@@ -1886,6 +1886,16 @@ def _measure_command(root: Path, run_id: str, sha: str, node: str) -> str:
     )
 
 
+def _pytest_route(root: Path, run_id: Optional[str], sha: str, command: str) -> str:
+    """The ``pytest_node`` route to append to a refused *command* that runs pytest; "" for any other command."""
+    if not re.search(r"(?<![\w-])(?:pytest|py\.test)(?![\w-])", command):
+        return ""
+    return (
+        f"; a test is proved by {PYTEST_NODE_FIELD}, not command: pass {{sha, {PYTEST_NODE_FIELD}, observed}} after "
+        f"`{_measure_command(root, run_id or '<run_id>', sha, '<file>::<test>')}`"
+    )
+
+
 def _pytest_node_verdict(root: Path, run_id: Optional[str], sha: str, node: str) -> tuple[Optional[str], Optional[str]]:
     """``(output, None)`` when ``test_leg_run`` stored a pass for *node* at *sha* under *run_id*, else ``(None, reason)``.
 
@@ -1949,7 +1959,7 @@ def _prove_met_by(root: Path, met_by: dict, proofs: dict, run_id: Optional[str] 
             problem = _live_path_problem(common, sha, proof["command"])
             problem = problem or _evidence_problem(common, sha, proof["recorded_at"] if "recorded_at" in proof else _iso_utc(started))
             if problem:
-                unwired[row] = problem
+                unwired[row] = problem + _pytest_route(root, run_id, sha, proof["command"])
             else:
                 items[row] = {"wired": True, "command": proof["command"], "observed": proof["observed"]}
                 stamps[row] = _iso_utc(_evidence_epoch(proof["recorded_at"]) if "recorded_at" in proof else started)
@@ -1970,7 +1980,7 @@ def _prove_met_by(root: Path, met_by: dict, proofs: dict, run_id: Optional[str] 
             credited[row] = met_by[row]
             wired[row] = {**rr.wired_evidence(item), "recorded_at": stamps[row]}
         else:
-            unwired[row] = _rerun_failure(got)
+            unwired[row] = _rerun_failure(got) + _pytest_route(root, run_id, met_by[row], item["command"])
     return credited, wired, unwired
 
 

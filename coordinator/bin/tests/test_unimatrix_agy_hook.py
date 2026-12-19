@@ -1613,3 +1613,37 @@ def test_a_failed_enrollment_heal_logs_a_hook_line_and_the_reply_still_returns(h
     assert pre.pre_invocation_reply({"conversationId": CONV}) == {}
     log = (home / "unimatrix" / "agy-legs" / f"{CONV}.log").read_text(encoding="utf-8")
     assert "heal-enrollment-failed RuntimeError" in log
+
+
+def test_hook_log_shares_the_leg_cap_and_resets_a_legacy_oversized_file(home):
+    leg = load("unimatrix-agy-leg")
+    d = home / "unimatrix" / "agy-legs"
+    d.mkdir(parents=True)
+    log = d / f"{CONV}.log"
+    log.write_bytes(b"x" * (3 * leg.LOG_MAX_BYTES))
+    pre.log_hook(CONV, "PreToolUse")
+    assert log.read_text().rstrip().endswith("hook PreToolUse")
+    assert log.stat().st_size < 100
+    for _ in range(40):
+        pre.log_hook(CONV, "PreToolUse " + "y" * 60000)
+        leg.append_log(str(log), "leg " + "z" * 60000)
+        assert log.stat().st_size <= leg.LOG_MAX_BYTES
+
+
+def test_concurrent_hook_appends_stay_whole_lines_within_the_cap(home):
+    import threading
+
+    leg = load("unimatrix-agy-leg")
+    log = home / "unimatrix" / "agy-legs" / f"{CONV}.log"
+    threads = [threading.Thread(target=lambda: [pre.log_hook(CONV, "PreToolUse " + "y" * 5000) for _ in range(60)])
+               for _ in range(6)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert 0 < log.stat().st_size <= leg.LOG_MAX_BYTES
+    assert all(line.endswith("y") for line in log.read_text().splitlines())
+
+
+def test_hook_log_refuses_a_conversation_id_that_is_not_a_leg_name(home):
+    pre.log_hook("../escape", "PreToolUse")
+    assert not (home / "unimatrix" / "escape.log").exists()
+    assert not (home / "unimatrix" / "agy-legs").exists()

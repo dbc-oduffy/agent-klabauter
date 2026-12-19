@@ -67,7 +67,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
-from coordinator_core.hooks._engine_ask_gates import EXISTING_RUN_KEY, PREDECESSOR_RUN_KEY, SUCCESSOR_RUN_KEY
+from coordinator_core.hooks._engine_ask_gates import PREDECESSOR_RUN_KEY, SUCCESSOR_RUN_KEY
 from coordinator_core.hooks._envelope import deny, no_advisory, payload_of, rewrite_input
 from coordinator_core.hooks.sizing_scout_deny import (
     ARGS_SHAPE,
@@ -490,47 +490,6 @@ def _missing_context(root: Path, paths: list[str]) -> Optional[str]:
     return None
 
 
-_RESOLVED_MEMO_STATUSES = frozenset({"actioned", "closed"})
-_STATUS_LINE = re.compile(r"^status:[ \t]*[\"']?([A-Za-z_-]+)", re.MULTILINE)
-_COMMIT_LINE = re.compile(r"^(?:actioned_commit|commit|sha):[ \t]*[\"']?([0-9a-fA-F]{7,40})\b", re.MULTILINE)
-_NOTE_LINE = re.compile(r"^actioned_note:(.*)$", re.MULTILINE)
-_NOTE_SHA = re.compile(r"\b(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b")
-
-
-def _memo_commit(front: str) -> str:
-    """The commit that actioned a memo: its commit key, else a sha inside `actioned_note`; "no commit recorded" otherwise."""
-    found = _COMMIT_LINE.search(front)
-    if found:
-        return f"commit {found.group(1)}"
-    note = _NOTE_LINE.search(front)
-    sha = _NOTE_SHA.search(note.group(1)) if note else None
-    return f"commit {sha.group(0)}" if sha else "no commit recorded"
-
-
-def _resolved_memos(root: Path, paths: list[str]) -> list[str]:
-    """`<memo> is <status> (<commit>)` per context under `state/cross-repo/{inbox,archive}` whose frontmatter status is resolved.
-
-    Feeds an advisory only: a re-sent actioned memo is duplicate work, never a deny."""
-    notes: list[str] = []
-    for raw in paths:
-        p = Path(raw.replace("\\", "/"))
-        parts = p.parts
-        if not any(a == "cross-repo" and b in ("inbox", "archive") for a, b in zip(parts, parts[1:])):
-            continue
-        try:
-            with open(p if p.is_absolute() else root / p, encoding="utf-8", errors="replace") as fh:
-                head = fh.read(4096)
-        except OSError:
-            continue
-        if not head.startswith("---"):
-            continue
-        front = head[3:].split("\n---", 1)[0]
-        found = _STATUS_LINE.search(front)
-        if found and found.group(1).lower() in _RESOLVED_MEMO_STATUSES:
-            notes.append(f"{p.name} is {found.group(1).lower()} ({_memo_commit(front)})")
-    return notes
-
-
 def _repo_root(repo_arg: Optional[str], payload: dict) -> Optional[Path]:
     """Root for the submission: absolute `repo`, else the session anchor's repo, else payload cwd.
 
@@ -731,9 +690,6 @@ def _context_home(root: Path, paths: list[str]) -> Path:
     return root
 
 
-_OVER_CAP = "-byte cap"
-
-
 @contextlib.contextmanager
 def _hoisting(on: bool):
     """Set `prompt_fragments.HOIST_ENABLED` to `on` for the block, restored on exit."""
@@ -749,12 +705,12 @@ def _hoisting(on: bool):
 
 def _default_emit(params: dict, repo_root: Path) -> dict:
     """`dispatch.emit` with fragment hoisting off: hoisting only shrinks the script and costs ~200ms per
-    run of process time. A script then over the Workflow byte cap is re-emitted hoisted. `FRESH_RUN_ID`
+    run of process time. A script then over the Workflow byte cap hoists inside its one compose. `FRESH_RUN_ID`
     is cleared on exit so a warm engine never carries a past run's id."""
     from coordinator_core.ops.dispatch_emit.op import FRESH_RUN_ID
 
     try:
-        result = _emit_hoist_retry(params, repo_root)
+        result = _emit_once(params, repo_root)
     finally:
         FRESH_RUN_ID.set(None)
     run_id = result.get("run_id") if isinstance(result, dict) and result.get("ok", True) is not False else None
@@ -802,29 +758,16 @@ def _hoists_first(params: dict, repo_root: Path) -> bool:
         return False
 
 
-def _emit_hoist_retry(params: dict, repo_root: Path) -> dict:
+def _emit_once(params: dict, repo_root: Path) -> dict:
+    """One `_dispatch_emit` per submit: hoisted from the start on a `_HOIST_FIRST_ROUTES` route, else unhoisted
+    until the compose's own size check goes over the cap and hoists inside it (`ask_compose._finish_script`)."""
     from coordinator_core.ops.dispatch_emit.op import FRESH_RUN_ID, _dispatch_emit
+    from coordinator_core.ops.dispatch_emit.sizing_fire import sizing_memo
 
     FRESH_RUN_ID.set(None)
-    if _hoists_first(params, repo_root):
-        with _hoisting(True):
+    with sizing_memo():  # the route read here and the emit's own reads of the sizing parse it once
+        with _hoisting(_hoists_first(params, repo_root)):
             return _dispatch_emit(params, repo_root)
-    try:
-        with _hoisting(False):
-            result = _dispatch_emit(params, repo_root)
-        over = isinstance(result, dict) and _OVER_CAP in str(_no_run_detail(result)) and not result.get("path")
-    except Exception as exc:
-        if _OVER_CAP not in str(exc):
-            raise
-        over = True
-    if not over:
-        return result
-    # Trap: the first attempt's failure rolled its mint back, and the hook may already have reported that id.
-    first = FRESH_RUN_ID.get()
-    if first and params.get("preminted_run_id") is None:
-        params = {**params, "preminted_run_id": first}
-    with _hoisting(True):
-        return _dispatch_emit(params, repo_root)
 
 
 #: Total stall one hook call may absorb across every read it makes; a read past it returns
@@ -2294,7 +2237,7 @@ def _unfired_holder(root: Path, ask: str, brief: Optional[Mapping[str, Any]] = N
     from coordinator_core.ops.dispatch_emit.op import _UNFIRED_RESEND_WINDOW_SECS, _script_written
 
     digest = _ask_digest(ask, brief)
-    held = [r for r in run_token.held_records(root) if isinstance(r.get("run_id"), str) and r.get("ask_sha256") == digest]
+    held = [r for r in run_token.held_records_for(root, ask_sha256=digest) if isinstance(r.get("run_id"), str)]
     if not held:
         return None
     dirs = warp_live._launch_dirs(None)
@@ -2715,7 +2658,7 @@ def _spent_after_ensure(root: Path, run_id: str) -> bool:
 def _resubmitted_as(root: Path, run_id: str, sizing_rel: Optional[str]) -> Optional[str]:
     """The newer run minted for `run_id`'s sizing, else None: a resubmission supersedes the older run, so no release is offered for it.
 
-    One directory listing of the record root; a failed read answers None (no resubmission known)."""
+    The sizing's runs come from `halted_run.bound_runs`, no listing of the record root; a failed read answers None (no resubmission known)."""
     from pathlib import PurePosixPath
 
     from coordinator_core.ops.dispatch_emit import halted_run, stopped_runs
@@ -2726,7 +2669,7 @@ def _resubmitted_as(root: Path, run_id: str, sizing_rel: Optional[str]) -> Optio
         return None
     prefix = f"warp-{PurePosixPath(halted_run._norm(sizing_rel)).stem}-"
     try:
-        for name in sorted(os.listdir(root / RECORD_DIR_ROOT)):
+        for name in sorted(halted_run.bound_runs(root, sizing_rel)):
             if not name.startswith(prefix) or not halted_run._STAMP.fullmatch(name[len(prefix):]):
                 continue
             stamp = stopped_runs._stamp_epoch(name)
@@ -2935,16 +2878,14 @@ def _resumed_predecessor(root: Path, sizing_rel: Optional[str], run_id: str) -> 
         prefix = f"warp-{PurePosixPath(norm).stem}-"
         own_stamp = run_id[len(prefix):] if run_id.startswith(prefix) else None
         base = Path(root) / RECORD_DIR_ROOT
-        with os.scandir(base) as it:
-            names = sorted(
-                (
-                    e.name for e in it
-                    if e.name != run_id and e.name.startswith(prefix) and e.is_dir()
-                    and halted_run._STAMP.fullmatch(e.name[len(prefix):])
-                    and (own_stamp is None or e.name[len(prefix):] < own_stamp)
-                ),
-                reverse=True,
-            )
+        names = sorted(
+            (
+                n for n in halted_run.bound_runs(root, sizing_rel)
+                if n != run_id and n.startswith(prefix) and halted_run._STAMP.fullmatch(n[len(prefix):])
+                and (own_stamp is None or n[len(prefix):] < own_stamp)
+            ),
+            reverse=True,
+        )
         for name in names:
             marker = halted_run._read(base / name)
             if marker is None:
@@ -3579,145 +3520,6 @@ def _live_write_overlap_hits(
     return {rid: list(paths) for rid, paths in sorted(hits.items())}
 
 
-_NEAR_DUP_MAX_RUNS = 48
-_NEAR_DUP_TEXT_BYTES = 65536
-
-
-def _near_dup_candidates(root: Path) -> list:
-    """`(run_id, ask text, target paths)` of each live run (live-run index, held tokens) and each run
-    landed inside `RECENT_LANDED_SECS` (spent receipts), newest first. A halted, superseded, closed or
-    otherwise ended run (overlap-gate evidence) is not a candidate (its refire is the resume route); a
-    run with no recorded ask text carries none.
-    Reads `run_token` private helpers (`_record_home`, `_cached_records`): the spent-receipt listing
-    has no public accessor."""
-    import time
-
-    from coordinator_core import warp_live
-    from coordinator_core.hooks._engine_ask_gates import RECENT_LANDED_SECS, ask_paths
-    from coordinator_core.ops.dispatch_emit import halted_run, live_run_index, run_token
-    from coordinator_core.ops.dispatch_emit.ask_contract import (
-        ASK_TEXT_FILE,
-        PM_INTENT_FILE,
-        RELAYED_ASK_FILE,
-        record_dir,
-    )
-    from coordinator_core.ops.dispatch_emit.live_run_writes import manifest_footprint
-
-    now = time.time()
-    ranked: dict = {}
-    index = live_run_index.read(root, _READ_DEADLINE_MS)
-    if isinstance(index, dict):
-        for run_id in index:
-            ranked.setdefault(run_id, 0.0)
-    for record in run_token.held_records(root):
-        if isinstance(record.get("run_id"), str):
-            ranked[record["run_id"]] = float(record.get("minted_at") or 0)
-    unlanded = set(ranked)
-    home = run_token._record_home(root)
-    if home is not None:
-        for _stem, receipt in run_token._cached_records(home / run_token._DIR / run_token._SPENT):
-            minted = receipt.get("minted_at")
-            if isinstance(receipt.get("run_id"), str) and isinstance(minted, (int, float)) and now - minted <= RECENT_LANDED_SECS:
-                ranked[receipt["run_id"]] = float(minted)
-                unlanded.discard(receipt["run_id"])
-    out: list = []
-    for run_id, _at in sorted(ranked.items(), key=lambda kv: kv[1], reverse=True)[:_NEAR_DUP_MAX_RUNS]:
-        try:
-            directory = record_dir(root, run_id)
-            marker = halted_run.read_strict(directory)
-            if marker and marker.get("status") in (halted_run.STATUS_HALTED, halted_run.STATUS_SUPERSEDED, halted_run.STATUS_CLOSED):
-                continue
-            if _stage_halted(root, run_id):
-                continue
-            if run_id in unlanded and (
-                _ended_on_evidence(root, run_id)
-                or _staged_without_workflow(root, run_id) or _never_ran_without_workflow(root, run_id)
-            ):  # the overlap gate's own ended-run exemption: a run no workflow holds is no twin
-                continue
-            text = ""
-            for name in (ASK_TEXT_FILE, RELAYED_ASK_FILE, PM_INTENT_FILE):
-                try:
-                    with open(directory / name, "rb") as fh:
-                        text = fh.read(_NEAR_DUP_TEXT_BYTES).decode("utf-8", errors="replace")
-                except OSError:
-                    continue
-                if text.strip():
-                    break
-            if not text.strip():
-                continue
-            manifest = warp_live._read_json(directory / "manifest.json")
-            footprint = manifest_footprint(manifest) if isinstance(manifest, dict) else frozenset()
-        except (OSError, ValueError):
-            continue
-        out.append((run_id, text, frozenset(p.casefold() for p in footprint) | ask_paths(text)))
-    return out
-
-
-def _near_duplicate_run(root: Path, ask: str, tool_input: Mapping[str, Any], briefed: bool = False) -> Optional[str]:
-    """The id of a live or recently landed run in `root` that already carries this raw `ask` (same normalized
-    text, or near text over the same target paths), else None. A stalled or failed read finds none: nothing is denied on it.
-    `briefed`: the ask carries brief inputs the run's recorded ask text does not, so text alone never matches."""
-    from coordinator_core.hooks._engine_ask_gates import ask_paths, near_duplicate
-
-    args = tool_input.get("args")
-    declared = args.get("writes") if isinstance(args, dict) else None
-    paths = ask_paths(ask) | frozenset(
-        w.strip().replace("\\", "/").strip("/").casefold() for w in (declared if isinstance(declared, list) else ()) if isinstance(w, str) and w.strip()
-    )
-    try:
-        candidates = _bounded_call(("near-dup", str(root)), lambda: _near_dup_candidates(root))
-    except Exception:  # noqa: BLE001 - a guard that cannot read denies nothing
-        return None
-    if not isinstance(candidates, list):
-        return None
-    found = near_duplicate(ask, paths, candidates, briefed)
-    return found if isinstance(found, str) else None
-
-
-_RESEARCH_NAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-(.+?)(?:\.md)?$")
-_RESEARCH_STOPWORDS = frozenset(
-    "the and for with that this from into what how why does did are was were can should would could "
-    "about when which where who whom your our its their not any all has have had".split()
-)
-_FUZZY_MIN_SHARED = 3
-_FUZZY_MIN_COVERAGE = 0.6
-
-
-def _slug_terms(slug: str) -> frozenset[str]:
-    return frozenset(t for t in slug.split("-") if len(t) >= 3 and t not in _RESEARCH_STOPWORDS)
-
-
-def _existing_research(root: Path, ask: Optional[str], sizing_rel: Optional[str]) -> list[str]:
-    """Repo-relative `docs/research/` entries (archived `<date>-<topic>/` dirs or flat `<date>-<name>.md` files) for this submission's topic.
-
-    One directory listing under `docs/research`, matched by name: the topic slug exactly, or at least
-    three shared slug terms covering most of the smaller side (a differently worded ask). Never reads
-    content, never spawns.
-    """
-    from coordinator_core.ops.dispatch_emit.research_emit import _TOPIC_FALLBACK, topic_slug
-
-    slug = topic_slug(ask or "", sizing_rel or "")
-    if slug == _TOPIC_FALLBACK:
-        return []
-    want = _slug_terms(slug)
-    found = []
-    try:
-        for p in (root / "docs" / "research").iterdir():
-            m = _RESEARCH_NAME_RE.match(p.name)
-            if not m or not (p.is_dir() or p.suffix == ".md"):
-                continue
-            name = m.group(1)
-            have = _slug_terms(name)
-            shared = len(want & have)
-            if name == slug or (
-                shared >= _FUZZY_MIN_SHARED and shared / min(len(want), len(have)) >= _FUZZY_MIN_COVERAGE
-            ):
-                found.append(f"docs/research/{p.name}{'/' if p.is_dir() else ''}")
-    except OSError:
-        return []
-    return sorted(found)
-
-
 _CODEX_ROUTE = "coordinator-invoke engine_ask.submit --params-file .coordinator-local/em-submit.json"
 
 
@@ -4021,14 +3823,11 @@ def _multi_root_asks(
             if cross:
                 return _refuse(cross)
 
-    notes: list[str] = []
     for i, item in enumerate(asks):
         paths = [c.strip() for c in _context_items(item.get("context") or [], "context")[0] if is_path_shaped(c)]
         missing = _missing_context(roots[i], paths)
         if missing:
             return _refuse(f"asks[{i}].context {missing}: no such file. Pass inline prose as context text, or fix the path.")
-        notes += [f"asks[{i}] {n}" for n in _resolved_memos(roots[i], paths)]
-    advisory = f" Advisory: context memo {'; '.join(notes)}. The work may already be done." if notes else ""
 
     session_id = payload.get("session_id") if isinstance(payload.get("session_id"), str) else None
     payloads: dict = {}
@@ -4117,7 +3916,7 @@ def _multi_root_asks(
     envelope = rewrite_input(
         "PreToolUse",
         {"scriptPath": str(entry)},
-        f"Submitted to the engine as runs {', '.join(started)} under {len(scripts)} launchers, one per repo.{advisory} "
+        f"Submitted to the engine as runs {', '.join(started)} under {len(scripts)} launchers, one per repo. "
         f"{' '.join(tails)} {_revise_hint(started[0])}",
     )
     hso = envelope["hookSpecificOutput"]
@@ -4752,6 +4551,8 @@ def _resume_route(
         if halted_id is hrr.STALLED:
             return _refuse(f"The own-records lookup of {sizing_rel} outran its budget. Next: submit again."), None
     if not isinstance(halted_id, str):
+        if reserved_run_id is None:
+            params["halted_resolved"] = "none"  # the op takes this answer and does not look the halted run up again
         return None, None
     if named_ask_form and halted_id != named_id:
         from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
@@ -5357,20 +5158,12 @@ def _evaluate(
         cross = _cross_repo_refusal(root, own, False, approved) or _main_branch_refusal(root, own)
         if cross:
             return _refuse(cross)
-    missing = _missing_context(root, brief.get("ask_context", []))
-    if missing:
-        return _refuse(f"context {missing}: no such file. Pass inline prose as brief or context text, or fix the path.")
-    resolved_notes: list[str] = []
     for i, item in enumerate(asks or ()):
         entry_paths = [c.strip() for c in _context_items(item.get("context") or [], "context")[0] if is_path_shaped(c)]
         missing = _missing_context(root, entry_paths)
         if missing:
             return _refuse(f"asks[{i}].context {missing}: no such file. Pass inline prose as context text, or fix the path.")
-        resolved_notes += [f"asks[{i}] {n}" for n in _resolved_memos(root, entry_paths)]
-    resolved_notes += _resolved_memos(root, brief.get("ask_context", []))
-    memo_advisory = (
-        f" Advisory: context memo {'; '.join(resolved_notes)}. The work may already be done." if resolved_notes else ""
-    )
+    advisory_text = ""
 
     if supersedes:
         from coordinator_core.ops.dispatch_emit.sibling_hold import supersede_refusal
@@ -5424,7 +5217,7 @@ def _evaluate(
         if payload["tool_input"]["args"].get("confirm_split") is True:
             fan_params["confirm_split"] = True
         if fanout is None:
-            reused = _reusable_envelope(root, payload, fan_params, memo_advisory, call_stop, launch, approved)
+            reused = _reusable_envelope(root, payload, fan_params, advisory_text, call_stop, launch, approved)
             if reused is not None:
                 return reused
         try:
@@ -5445,7 +5238,7 @@ def _evaluate(
             return deny("PreToolUse", f"The fan-out reported {unwritten} written under {writer_root}, but it is not on disk there.")
         _note_entries(_CALL.get(), asks, ready)
         if len(ready) >= 2:
-            return _launch_all(root, payload, fan_reply, ready, call_stop, launch, approved, writer_root, memo_advisory)
+            return _launch_all(root, payload, fan_reply, ready, call_stop, launch, approved, writer_root, advisory_text)
         first = ready[0]
         # Trap: rebinding moves every later `root` use (cross-repo, live-run, overlap, emit target_root), not only sizing.
         root = writer_root
@@ -5468,17 +5261,6 @@ def _evaluate(
                 )
             if held_sizing:
                 sizing_rel = held_sizing
-        if not sizing_rel and not supersedes and not named_ask_form and not _fresh_flag(payload["tool_input"]) and not _in_release():
-            twin = _near_duplicate_run(root, ask, payload["tool_input"], bool(brief))
-            if twin is not None and _folds_into(root, ask, ask_listed, brief) is None:  # trap: an exact holder folds inline below, answering allow with its run id; denying first breaks that contract
-                refusal = deny(
-                    "PreToolUse",
-                    f"Run {twin} already carries this ask (a live or recently landed run in this repo); no second run was minted. "
-                    f"Its completion is your one wake: read its record instead of re-submitting. "
-                    "To mint a distinct run anyway, resubmit with `fresh: true`.",
-                )
-                refusal["hookSpecificOutput"][EXISTING_RUN_KEY] = twin
-                return refusal
 
     try:
         sizing_doc = _load_sizing_doc(root, sizing_rel) if sizing_rel else {}
@@ -5519,7 +5301,7 @@ def _evaluate(
             why = _slice_deny(root, marker)
             if why:
                 return deny("PreToolUse", why)
-            memo_advisory += _slice_advisory(root, marker)
+            advisory_text += _slice_advisory(root, marker)
             if not _reservation_spent(root, marker[1]):
                 reserved_run_id = marker[1]
             ask_parent_id = marker[0]
@@ -5583,7 +5365,7 @@ def _evaluate(
             if stranded and not _fresh_flag(payload["tool_input"]):
                 changed = _retire_changed_sizing_run(root, sizing_rel, stranded, reserved_run_id)
                 if changed:
-                    memo_advisory += changed
+                    advisory_text += changed
                     live = None if live == stranded else live
                     stranded = None
             if stranded:
@@ -5717,6 +5499,9 @@ def _evaluate(
                 if spooled is not None:
                     return spooled
             _roll_back_refused_refire(root, [*(retired or ()), refiring], payload.get("tool_use_id"))
+            spooled = _spool_envelope(payload, root, "reach-budget-no-run")
+            if spooled is not None:
+                return spooled
             return _refuse(over.message)
         except Exception as exc:  # the engine's refusal text is the whole message
             why = _unavailable(exc)
@@ -5839,14 +5624,7 @@ def _evaluate(
         )
     if isinstance(result, dict) and result.get("pm_verification") == "unverifiable":
         derived += " source pm is unverified: no session turn log resolved."
-    derived += memo_advisory
-    if asks is None and not (sizing_rel and _has_research_block(sizing_doc)):
-        found = _existing_research(root, ask, sizing_rel)
-        if found:
-            derived += (
-                f" Research artifacts for this ask already exist: {', '.join(found)}. "
-                "Read them before the build reruns that work."
-            )
+    derived += advisory_text
     detached_steps = list(result.get("detached") or []) if isinstance(result, dict) else []
     call_now = _CALL.get()
     for step in (call_now or {}).get("detached", ()):

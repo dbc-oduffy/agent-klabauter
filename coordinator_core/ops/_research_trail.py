@@ -6,7 +6,9 @@ run-dir layout and the legacy docs/research/trail/<run-id>.yaml. Pure except ``l
 which only reads; no op registration.
 
 Negative-spec: writes and commits nothing; a record never carries an absolute path, a
-local_root value or output content, and a local-only record carries no `paths` key.
+local_root value or output content, and a local-only record carries no `paths` key. The one
+exception to "no output content" is a repo record's ``deferral_flags`` (the flagged sentence, whose
+output is in the same commit); a local-only record holds ``deferral_flag_count`` only.
 """
 
 from __future__ import annotations
@@ -22,7 +24,9 @@ LEGACY_TRAIL_DIR = Path("docs/research/trail")
 TRAIL_NAME = "trail.yaml"
 
 _KEYS = ("run_id", "sizing", "value_class", "tier", "destination", "audience",
-         "permanence", "promote_requested", "output_count", "paths")
+         "permanence", "promote_requested", "output_count", "paths", "deferral_flags",
+         "deferral_flag_count")
+_FLAG_FIELDS = ("file", "line", "phrase", "text")
 AUDIENCES = ("client", "internal")
 PERMANENCES = ("working", "permanent")
 
@@ -81,13 +85,16 @@ def record(
     audience: str | None = None,
     permanence: str = "working",
     promote_requested: bool = False,
+    deferral_flags: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build a trail record. ``paths`` is the repo-relative artifact list (repo only);
     ``output_count`` is the caller's count for a local-only run and ignored for repo.
     ``audience`` is ``client`` or ``internal``; None omits the key, any other value raises.
     ``permanence`` is what the run asked for (``working`` or ``permanent``, any other value
     raises); the record always stamps ``permanence: working`` and adds ``promote_requested: true``
-    when ``permanent`` was asked for or ``promote_requested`` is true."""
+    when ``permanent`` was asked for or ``promote_requested`` is true.
+    ``deferral_flags`` is a list of ``{file, line, phrase, text}``; empty or None omits the key. A
+    repo record carries the flags, a local-only record only ``deferral_flag_count`` (no output text)."""
     if not isinstance(run_id, str) or not safe_id(run_id):
         raise ValueError(f"run_id not a safe id: {run_id!r}")
     if destination not in rc.DESTINATIONS:
@@ -117,17 +124,33 @@ def record(
     rec["permanence"] = "working"
     if permanence == "permanent" or promote_requested:
         rec["promote_requested"] = True
+    flags = [_check_flag(f) for f in (deferral_flags or ())]
     if destination == "local-only":
         if paths:
             raise ValueError("a local-only record carries no paths")
         if not isinstance(output_count, int) or isinstance(output_count, bool) or output_count < 0:
             raise ValueError("a local-only record needs a non-negative integer output_count")
         rec["output_count"] = output_count
+        if flags:
+            rec["deferral_flag_count"] = len(flags)
         return rec
     checked = [_check_rel(p, "path") for p in (paths or ())]
     rec["output_count"] = len(checked)
     rec["paths"] = checked
+    if flags:
+        rec["deferral_flags"] = flags
     return rec
+
+
+def _check_flag(flag: Any) -> dict[str, Any]:
+    if not isinstance(flag, dict) or set(flag) != set(_FLAG_FIELDS):
+        raise ValueError(f"deferral flag needs exactly {_FLAG_FIELDS}: {flag!r}")
+    line = flag["line"]
+    if not isinstance(line, int) or isinstance(line, bool):
+        raise ValueError(f"deferral flag line must be an integer: {line!r}")
+    if not all(isinstance(flag[k], str) for k in ("file", "phrase", "text")):
+        raise ValueError(f"deferral flag file, phrase and text must be strings: {flag!r}")
+    return {k: flag[k] for k in _FLAG_FIELDS}
 
 
 def _scalar(value: Any) -> str:
@@ -150,6 +173,9 @@ def render(rec: dict[str, Any]) -> str:
                 lines.extend(f"  - {_scalar(p)}" for p in rec[key])
             else:
                 lines.append("paths: []")
+        elif key == "deferral_flags":
+            # One-line JSON flow sequence: valid YAML, and no "  - " line for a paths reader to take.
+            lines.append(f"deferral_flags: {json.dumps(rec[key], ensure_ascii=False)}")
         else:
             lines.append(f"{key}: {_scalar(rec[key])}")
     return "\n".join(lines) + "\n"

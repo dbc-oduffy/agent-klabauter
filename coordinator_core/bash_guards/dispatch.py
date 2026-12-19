@@ -218,15 +218,12 @@ from coordinator_core.guard_advisory_counter import (
     record_advisory_fire as _record_advisory_fire_impl,
     record_deny_fire as _record_deny_fire_impl,
 )
-from coordinator_core.bash_guards.chain_arrival_ledger import (
-    record_chain_arrival as _record_chain_arrival_impl,
-)
 
 _VERDICT_ONLY: "_contextvars.ContextVar[bool]" = _contextvars.ContextVar(
     "bash_guard_verdict_only", default=False
 )
 """True while a dispatch runs in verdict-only mode: the chain computes its envelope and
-writes no claim, chain-arrival, advisory/deny-fire or advisory-dedupe record."""
+writes no claim, advisory/deny-fire or advisory-dedupe record."""
 
 _VERDICT_ONLY_ENV = "COORDINATOR_GUARD_VERDICT_ONLY"
 
@@ -256,14 +253,6 @@ def _record_deny_fire(
     if _VERDICT_ONLY.get():
         return
     _record_deny_fire_impl(guard_name, session_id, cleared, cwd, command)
-
-
-def _record_chain_arrival(
-    session_id: str, has_agent_id: bool, cwd: Optional[str] = None
-) -> None:
-    if _VERDICT_ONLY.get():
-        return
-    _record_chain_arrival_impl(session_id, has_agent_id, cwd)
 
 
 from coordinator_core.warm.caller_context import (
@@ -1623,7 +1612,7 @@ def evaluate_payload_json(
 
     ``verdict_only`` (``None`` reads ``COORDINATOR_GUARD_VERDICT_ONLY == "1"``):
     returns the envelope a recording run returns but writes nothing -- no
-    touch/read claims, chain-arrival line, fire counters, advisory-dedupe
+    touch/read claims, fire counters, advisory-dedupe
     marker, nudge log or event claim, and no operator-unlock consumption (a
     deny stays a deny). The door's cold re-verdict after a delivered call
     runs this way so it appends no second record of the same call.
@@ -1912,21 +1901,6 @@ def _evaluate_payload_json_budgeted(
         cwd = ""
 
     cmd = cmd.replace("\r", "")
-
-    # Chain-arrival record (2026-08-30,
-    # state/audits/2026-08-30-why-the-stash-guards-did-not-fire.md): one line
-    # per evaluation that reaches this point, BEFORE
-    # `guard_chain` is even built -- piggybacks on the `session_id`/`agent_id`
-    # already parsed above rather than resolving identity a second time.
-    # `_record_chain_arrival` never raises (see its own module docstring's
-    # FAIL-SILENT contract); the outer try/except here is belt-and-braces
-    # only, matching the same defensive posture every other call site in this
-    # loop takes toward its own recorder.
-    try:
-        with _leg("chain_arrival"):
-            _record_chain_arrival(session_id, bool(agent_id), cwd)
-    except Exception:  # noqa: BLE001 -- belt-and-braces; the callee already never raises
-        pass
 
     if (
         resolved is None
@@ -3617,7 +3591,6 @@ def _build_guard_chain(
         # docs/reference/guard-tool-name-membership.md §8.
         GuardEntry("find-exec-rewrite", lambda: _dc.check_find_exec_rewrite(cmd, session_id, payload=payload), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.WINDOWS_COST_ONLY, matchers=("Bash",)),
         GuardEntry("grep-via-bash-rewrite", lambda: _dc.check_grep_via_bash_rewrite(cmd, session_id, payload=payload), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.HOST_INDEPENDENT, matchers=("Bash",)),
-        GuardEntry("sed-range-read-advise", lambda: _dc.check_sed_range_read_advise(cmd, session_id, payload=payload), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.HOST_INDEPENDENT, matchers=("Bash",)),
         GuardEntry("cat-heredoc-write-advise", lambda: _dc.check_cat_heredoc_write_advise(cmd, session_id, payload=payload), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.HOST_INDEPENDENT, matchers=("Bash",)),
         GuardEntry("heredoc-repo-write-advise", lambda: _dc.check_heredoc_repo_write_advise(cmd, session_id, payload, cwd), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.HOST_INDEPENDENT, matchers=("Bash",)),
         # Bash-only: PowerShell's `&` is the call operator, not job control

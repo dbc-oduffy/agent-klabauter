@@ -353,10 +353,30 @@ def _workflow_run(root: Path, session_id: str, agent_id: str, runs: list) -> Opt
     return found[0] if found and found[0] in runs else None
 
 
+def _prompt_runs(root: Path, transcript: str, session_id: str, runs: Sequence[str]) -> list:
+    """The runs of `session_id` named by the prompt that opens `transcript`."""
+    with open(transcript, "rb") as handle:
+        prompt = handle.readline(_PROMPT_READ_BYTES).decode("utf-8", "replace")
+    named = [r for r in runs if r in prompt]
+    return named + [r for r in set(_NAMED_RUN_RE.findall(prompt)) - set(runs) if _owned_by(root, r, session_id)]
+
+
+def _submission(root: Path, run_id: str) -> frozenset:
+    """Every run of the multi-ask submission `run_id` belongs to (its record's `parent.json`), else empty."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    try:
+        rows = json.loads((record_dir(root, run_id) / "parent.json").read_text(encoding="utf-8"))["runs"]
+        return frozenset(row["run_id"] for row in rows)
+    except (OSError, ValueError, KeyError, TypeError):
+        return frozenset()
+
+
 def workflow_owner(root: Path, session_id: str, agent_id: str, runs: Sequence[str] = ()) -> Optional[Tuple[str, Path]]:
     """`(run, transcript)` of the workflow agent `agent_id`, else None: the one run named by the prompt of the
     first agent, oldest first, in that workflow's transcript folder to name any run of this session (`runs`
-    are known to be). A prompt naming two of them settles nothing."""
+    are known to be). A prompt naming two of them settles nothing. Where that run has siblings from one
+    submission, the sibling the agent's own prompt names wins."""
     from coordinator_core.ops._path_guard import safe_id
 
     if not (safe_id(session_id) and safe_id(agent_id)):
@@ -369,16 +389,22 @@ def workflow_owner(root: Path, session_id: str, agent_id: str, runs: Sequence[st
             return None
         files = [e for e in os.scandir(folder) if e.name.startswith("agent-") and e.name.endswith(".jsonl")]
         files.sort(key=lambda e: (getattr(e.stat(), "st_birthtime", e.stat().st_ctime), e.name))
-        for entry in files[:_PROMPT_FILE_LIMIT]:
-            with open(entry.path, "rb") as handle:
-                prompt = handle.readline(_PROMPT_READ_BYTES).decode("utf-8", "replace")
-            named = [r for r in runs if r in prompt]
-            named += [r for r in set(_NAMED_RUN_RE.findall(prompt)) - set(runs) if _owned_by(root, r, session_id)]
-            if named:
-                return (named[0], Path(folder) / name) if len(named) == 1 else None
+        prompts = (_prompt_runs(root, e.path, session_id, runs) for e in files[:_PROMPT_FILE_LIMIT])
+        first = next((named for named in prompts if named), [])
+        if len(first) != 1:
+            return None
+        # trap: one launcher workflow hosts every run of a multi-ask submission, so the folder's first prompt
+        # names the first sibling whichever run dispatched this agent.
+        siblings = _submission(root, first[0])
+        if len(siblings) > 1:
+            own = siblings.intersection(_prompt_runs(root, os.path.join(folder, name), session_id, runs))
+            if len(own) == 1:
+                return next(iter(own)), Path(folder) / name
+            if own or any(siblings.intersection(named) - set(first) for named in prompts):
+                return None
+        return first[0], Path(folder) / name
     except OSError:
         return None
-    return None
 
 
 def resolve_run(

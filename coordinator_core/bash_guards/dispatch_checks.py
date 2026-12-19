@@ -320,7 +320,6 @@ from coordinator_core.bash_guards._dc_rewrites import (
     check_heredoc_repo_write_advise,
     check_multiprobe_banner_rewrite,
     check_runaway_find,
-    check_sed_range_read_advise,
 )
 from coordinator_core.bash_guards._dc_commit import (
     _COMMIT_GLOB_META_RE,

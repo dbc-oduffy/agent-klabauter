@@ -3,8 +3,9 @@ tool-call event, replacing one cold process per matching hook registration.
 
 `EVENT_TABLE` rows are (event, matcher regex, ordered hook ops, advisory flag, leg class). It is
 seeded from the existing per-family aggregators, which stay registered and are the bodies a row
-calls; no leg is re-folded here. `merge_envelopes` is the one merge rule: first deny wins and
-short-circuits, otherwise the first rewrite is kept and advisory text concatenates in table order.
+calls; no leg is re-folded here. `merge_envelopes` is the one merge rule, production's
+`_inproc_dispatch._absorb`/`_compose`: contexts and systemMessages join with one newline and keep
+their own stamps, the last `updatedInput` wins, and a deny ends the chain keeping what was gathered.
 
 `dispatch_event` runs every matching op in-process, in table order, under one
 `_preuse_phases.run_phased` frame, stops at the first deny, and merges the envelopes. Stdlib plus
@@ -18,15 +19,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Iterable, Optional, Tuple
 
-from coordinator_core._hook_envelope import (
-    COORDINATOR_PROVENANCE_MARKER,
-    context_only,
-    event_advisory,
-    no_advisory,
-    payload_of,
-    post_advisory,
-    rewrite_input,
-)
+from coordinator_core._hook_envelope import no_advisory, payload_of
 from coordinator_core.ipc import register_op
 
 OP_NAME = "hooks.dispatch_event"
@@ -63,6 +56,7 @@ class EventRow:
 
 EVENT_TABLE: Tuple[EventRow, ...] = (
     EventRow("PreToolUse", "Bash|PowerShell", ("hooks.preuse_bash_dispatch",), False, BLOCKING),
+    EventRow("PreToolUse", "AskUserQuestion", ("hooks.nudge_autonomous_askuserquestion",), True, RECONSTRUCTABLE),
     EventRow("PreToolUse", "Agent|Workflow", ("hooks.guard_brief_prescribed_method",), False, BLOCKING),
     EventRow("PreToolUse", "Agent|Workflow", ("hooks.nudge_em_agent_dispatch",), True, RECONSTRUCTABLE),
     EventRow("PreToolUse", "Agent", ("hooks.preuse_agent_dispatch",), False, BLOCKING),
@@ -76,6 +70,13 @@ EVENT_TABLE: Tuple[EventRow, ...] = (
     ),
     EventRow("PreToolUse", "Monitor", ("hooks.preuse_monitor_dispatch",), True, RECONSTRUCTABLE),
     EventRow("PreToolUse", "SendMessage", ("hooks.preuse_sendmessage_dispatch",), False, BLOCKING),
+    EventRow(
+        "PreToolUse",
+        "SendMessage",
+        ("hooks.block_group_em_agent_cap_grant", "hooks.rewrite_sendmessage_peer_name"),
+        True,
+        RECONSTRUCTABLE,
+    ),
     EventRow("PreToolUse", "Skill", ("hooks.preuse_skill_dispatch",), True, RECONSTRUCTABLE),
     EventRow("PreToolUse", "Workflow", ("hooks.preuse_workflow_dispatch",), False, BLOCKING),
     EventRow(
@@ -85,18 +86,19 @@ EVENT_TABLE: Tuple[EventRow, ...] = (
         False,
         BLOCKING,
     ),
+    EventRow("PreToolUse", "Bash|PowerShell", ("hooks.preuse_bash_bulk_cpu_priority",), True, RECONSTRUCTABLE),
     EventRow(
         "PostToolUse",
-        "Write|Edit|MultiEdit|NotebookEdit|Agent|Workflow",
-        ("hooks.postuse_advisory_dispatch",),
+        "Write|Edit|MultiEdit",
+        ("hooks.postuse_stop_family_dispatch",),
         True,
         RECONSTRUCTABLE,
     ),
     EventRow("PostToolUse", "Agent", ("hooks.agent_postuse_dispatch",), True, RECONSTRUCTABLE),
     EventRow(
         "PostToolUse",
-        "Write|Edit|MultiEdit",
-        ("hooks.postuse_stop_family_dispatch",),
+        "Write|Edit|MultiEdit|NotebookEdit|Agent|Workflow",
+        ("hooks.postuse_advisory_dispatch",),
         True,
         RECONSTRUCTABLE,
     ),
@@ -129,43 +131,102 @@ def _is_deny(envelope: Any) -> bool:
     return _hso(envelope).get("permissionDecision") == "deny" or envelope.get("decision") == "block"
 
 
-def _text_of(envelope: Any) -> str:
-    if not isinstance(envelope, dict):
-        return ""
-    text = _hso(envelope).get("additionalContext") or envelope.get("systemMessage") or ""
-    text = str(text).strip()
-    if text.startswith(COORDINATOR_PROVENANCE_MARKER):
-        text = text[len(COORDINATOR_PROVENANCE_MARKER):].strip()
-    return text
+_SHAPED_EVENTS = frozenset({"PreToolUse", "PostToolUse"})
+
+
+class _Gathered:
+    """What the ops before this one contributed, as production's `_Merge` holds it."""
+
+    def __init__(self) -> None:
+        self.contexts: list[str] = []
+        self.messages: list[str] = []
+        self.top: dict = {}
+        self.specific: dict = {}
+
+    def absorb(self, envelope: dict) -> None:
+        for key, value in _hso(envelope).items():
+            if key == "additionalContext":
+                if value:
+                    self.contexts.append(str(value))
+            elif key in ("hookEventName", "permissionDecision", "permissionDecisionReason"):
+                continue
+            elif key == "updatedInput":
+                self.specific[key] = value
+            else:
+                self.specific.setdefault(key, value)
+        for key, value in envelope.items():
+            if key == "hookSpecificOutput":
+                continue
+            if key == "systemMessage":
+                if value:
+                    self.messages.append(str(value))
+            else:
+                self.top.setdefault(key, value)
+
+    def empty(self) -> bool:
+        return not (self.contexts or self.messages or self.top or self.specific)
+
+    def compose(self, event: str, deny: Optional[dict] = None) -> dict:
+        out: dict = dict(self.top)
+        if self.messages:
+            out["systemMessage"] = "\n".join(self.messages)
+        specific = dict(self.specific)
+        if deny is not None:
+            deny_hso = _hso(deny)
+            if deny_hso.get("permissionDecision"):
+                specific["permissionDecision"] = deny_hso["permissionDecision"]
+                if deny_hso.get("permissionDecisionReason"):
+                    specific["permissionDecisionReason"] = deny_hso["permissionDecisionReason"]
+        if self.contexts:
+            specific["additionalContext"] = "\n".join(self.contexts)
+        if specific:
+            out["hookSpecificOutput"] = {"hookEventName": event, **specific}
+        return out
 
 
 def merge_envelopes(event: str, envelopes: Iterable[Any]) -> dict:
     """Fold per-op envelopes, in table order, into the one envelope the harness reads.
 
-    First deny wins and is returned unchanged. Otherwise the first `updatedInput` rewrite is kept,
-    and every advisory text concatenates (blank-line separator) into one envelope of the event's
-    shape. Non-dict and empty envelopes contribute nothing; nothing at all is `no_advisory()`.
+    Contexts join with one newline and keep their own stamps; systemMessages stay top-level, joined
+    with one newline; the last `updatedInput` wins. A deny ends the fold and keeps what was
+    gathered before it; a deny with nothing before it is returned unchanged. Non-dict and empty
+    envelopes contribute nothing; nothing at all is `no_advisory()`.
     """
-    texts: list[str] = []
-    rewrite: Optional[dict] = None
+    gathered = _Gathered()
     for envelope in envelopes:
+        if not isinstance(envelope, dict):
+            continue
         if _is_deny(envelope):
-            return envelope
-        if rewrite is None and _hso(envelope).get("updatedInput"):
-            rewrite = _hso(envelope)["updatedInput"]
-        text = _text_of(envelope)
-        if text:
-            texts.append(text)
-    context = "\n\n".join(texts)
-    if rewrite is not None:
-        return rewrite_input(event, rewrite, context)
-    if not context:
-        return no_advisory()
-    if event == "PostToolUse":
-        return post_advisory(context)
-    if event in ("Stop", "SubagentStop"):
-        return event_advisory(event, context)
-    return context_only(event, context)
+            if gathered.empty():
+                return envelope
+            gathered.absorb(envelope)
+            return gathered.compose(event, deny=envelope)
+        gathered.absorb(envelope)
+    return gathered.compose(event)
+
+
+def _shape(event_name: str, out: Any) -> Any:
+    """Narrow one op answer the way production's door does: drop `guardLevel`, an explicit `allow`
+    and the like; an answer left with only `hookEventName` contributes nothing. A non-dict answer
+    is `{}`; a shaping failure answers `{}` so one malformed answer never blanks the frame."""
+    if not isinstance(out, dict):
+        return {}
+    if event_name not in _SHAPED_EVENTS:
+        return out
+    try:
+        from coordinator_core.warm.hook_http import _decision_to_response
+
+        shaped = _decision_to_response(event_name, out)
+    except Exception as exc:  # noqa: BLE001 - per-leg fail-open
+        import sys
+
+        print(f"[event_dispatch] shaping skipped (fail-open): {type(exc).__name__}", file=sys.stderr)
+        return {}
+    if not isinstance(shaped, dict):
+        return {}
+    if set(shaped) == {"hookSpecificOutput"} and set(_hso(shaped)) <= {"hookEventName"}:
+        return {}
+    return shaped
 
 
 def _call_op(op: str, event: dict) -> Any:
@@ -206,11 +267,14 @@ def _chain(event: dict) -> dict:
     for op in ops_for(name, event.get("tool_name")):
         check_deadline(op)
         with leg(op):
-            out = _call_op(op, event)
+            out = _shape(name, _call_op(op, event))
         envelopes.append(out)
         if _is_deny(out):
-            hold_verdict(out)
+            hold_verdict(merge_envelopes(name, envelopes))
             break
+        updated = _hso(out).get("updatedInput")
+        if isinstance(updated, dict):
+            event = {**event, "tool_input": updated}
     return merge_envelopes(name, envelopes)
 
 

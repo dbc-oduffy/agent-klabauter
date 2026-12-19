@@ -17,6 +17,9 @@ decides it (identity, scope, ceiling), a deny returns through `_deny_text`, an a
 Legs, in order, each denying once (no hold, sleep or retry):
   identity     the main thread, or an agent_type exactly on heavy_command_allowlist.txt that a
                workflow did not spawn (read off where the agent's own transcript lives); a
+               UE build or editor launch (build-plugin.ps1, UnrealBuildTool, RunUAT, UnrealEditor,
+               through any shell the launch guard reads) is refused to every dispatched agent,
+               listed types included, and the main thread's class for it is never widened; a
                coordinator:executor running only one-shot `tsc --noEmit` is admitted here and
                bounded by the one-typecheck-per-session rule
   box-hold     every heavy class, scoped tests included: a live Group EM box hold set by another
@@ -401,6 +404,14 @@ def _identity_leg(payload: Dict[str, Any], command: str, heavy_name: str, cls) -
 
     allowlist = load_allowlist()
     listed = bool(payload.get("agent_id")) and payload.get("agent_type") in allowlist
+    if payload.get("agent_id") and cls.heavy_class is HeavyClass.UE:
+        # A UE build or editor run is a Group EM slot leg: no listed type is admitted to it.
+        return _deny_text(
+            LEG_IDENTITY,
+            "%s: a dispatched agent never launches an Unreal build or editor" % heavy_name,
+            _route("the run as a needs_slot leg", "the Group EM launching it in the slot"),
+            legacy="The Group EM runs it in the slot",
+        )
     verdict = identity_verdict(
         payload,
         allowlist=allowlist,
@@ -860,7 +871,8 @@ def check(
     if not isinstance(command, str) or not command.strip():
         return None
     cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else None
-    cls = classify(command, tool_input, cwd)
+    dispatched = bool(payload.get("agent_id"))
+    cls = classify(command, tool_input, cwd, dispatched=dispatched)
     if cls.heavy_class is None and not cls.background and not cls.scoped:
         return None
 
@@ -869,7 +881,7 @@ def check(
     # beside a `tsc --noEmit` must not hold the executor carve-out shut.
     if cls.heavy_class is not None and ("vitest" in command.lower() or "jest" in command.lower()):
         config = _read_config()
-        cls = classify(command, tool_input, cwd, _positive_int(config, KEY_VITEST_MAX_WORKERS))
+        cls = classify(command, tool_input, cwd, _positive_int(config, KEY_VITEST_MAX_WORKERS), dispatched=dispatched)
         if cls.heavy_class is None and not cls.background and not cls.scoped:
             return None
 

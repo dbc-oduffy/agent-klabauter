@@ -138,22 +138,24 @@ def _same_process(home):
 def test_a_second_session_in_one_process_receives_through_the_first_ones_listener(world):
     roster, _, grok, home = world
     _same_process(home)
-    inbox = grok.AgentInbox(home, SID_LIVE, on_line=lambda line: grok.append_shown(home, SID_LIVE, line)).start()
+    inbox = grok.AgentInbox(home, SID_LIVE).start()
     try:
         assert roster.grok_name_listening("grok-example-retrieval-repo-2") is True
         assert grok.post_agent_mail(home, SID_BARE, "hello two")["written"] is True
     finally:
         inbox.stop()
-    assert "hello two" in grok.take_shown_for_process(home, SID_BARE)
+    assert "hello two" in grok.offer_mail(home, SID_BARE, "p1")
 
 
-def test_mail_queued_under_a_listenerless_id_is_read_at_the_next_stop_once(world):
+def test_mail_queued_under_a_listenerless_id_is_read_at_the_next_stop_once(world, monkeypatch, tmp_path):
     _, _, grok, home = world
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     _same_process(home)
     queued = grok.post_agent_mail(home, SID_BARE, "waited")
     assert queued["queued"] is True and str(home / "unimatrix-inbox" / SID_BARE) in queued["custody"]
-    assert "waited" in grok.take_shown_for_process(home, SID_BARE)
-    assert grok.take_shown_for_process(home, SID_BARE) is None
+    assert "waited" in grok.offer_mail(home, SID_BARE, "p1")
+    assert grok.confirm_started(home, SID_BARE, "p1", True) == [queued["msg_id"]]
+    assert grok.offer_mail(home, SID_BARE, "p1") is None
 
 
 def test_a_listener_of_another_process_never_takes_the_mail(world):

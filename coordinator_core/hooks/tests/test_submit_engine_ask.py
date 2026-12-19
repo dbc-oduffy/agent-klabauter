@@ -228,7 +228,7 @@ def test_sizing_submission_routes_the_sizing(tmp_path: Path) -> None:
     root = _repo(tmp_path)
     emit = _Emit(fire_args={})
     out = mod.evaluate(_payload(root, {"sizing": "state/sizings/a.yaml"}), emit=emit)
-    assert emit.calls[0][0] == {"session_id": "sess-1", "ask": True, "sizing_path": "state/sizings/a.yaml"}
+    assert emit.calls[0][0] == {"session_id": "sess-1", "ask": True, "sizing_path": "state/sizings/a.yaml", "halted_resolved": "none"}
     assert "args" not in _hso(out)["updatedInput"]
 
 
@@ -1198,14 +1198,19 @@ def test_a_path_context_that_exists_reaches_ask_context_unchanged(tmp_path: Path
     assert "ask_brief" not in params
 
 
+from coordinator_core.hooks.tests import test_submit_engine_ask_real_emit as _real  # noqa: E402
+
+real_emit_repo = _real.repo
+
+
 @pytest.mark.parametrize("missing", ["docs/missing.md", "docs\\missing.md"])
-def test_a_missing_path_shaped_context_is_refused_naming_it(tmp_path: Path, missing) -> None:
-    root = _repo(tmp_path)
-    emit = _Emit()
-    out = mod.evaluate(_payload(root, {"ask": "a", "context": missing}), emit=emit)
-    assert _hso(out)["permissionDecision"] == "deny"
-    assert missing in _hso(out)["permissionDecisionReason"]
-    assert emit.calls == []
+def test_a_missing_path_shaped_context_is_refused_naming_it_by_the_real_emit(real_emit_repo, missing) -> None:
+    root = real_emit_repo
+    out = mod.evaluate(_real._payload(root, {"ask": "a", "context": missing}))
+    hso = _hso(out)
+    text = f"{hso.get('permissionDecisionReason', '')} {hso.get('additionalContext', '')}"
+    assert missing in text and "no such file" in text
+    assert hso["permissionDecision"] == "deny" and "The engine refused the submission" in text
 
 
 def test_a_mixed_context_list_splits_paths_from_prose(tmp_path: Path) -> None:
@@ -1741,66 +1746,25 @@ def _archived(root: Path, dirname: str) -> None:
     (root / "docs" / "research" / dirname).mkdir(parents=True)
 
 
-def test_a_build_ask_with_archived_research_warns_naming_it_and_still_fires(tmp_path: Path) -> None:
+def test_a_build_ask_beside_archived_research_fires_with_no_research_advice_and_lists_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _repo(tmp_path)
     _archived(root, "2026-10-19-how-does-the-hook-warn")
-    _archived(root, "2026-10-19-how-does-the-hook-warn-more")
+    (root / "docs" / "research" / "2026-10-19-how-does-the-hook-warn.md").write_text("x", encoding="utf-8")
+    listed: list[str] = []
+    real_iterdir = Path.iterdir
+
+    def watching_iterdir(self):
+        if self == root / "docs" / "research":
+            listed.append(str(self))
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", watching_iterdir)
     emit = _Emit()
     out = mod.evaluate(_payload(root, {"ask": "How does the hook warn?", "source": "pm"}), emit=emit)
-
     hso = _hso(out)
     assert hso["permissionDecision"] == "allow" and len(emit.calls) == 1
-    assert "Research artifacts for this ask already exist: docs/research/2026-10-19-how-does-the-hook-warn/." in (
-        hso["additionalContext"]
-    )
-    assert "warn-more" not in hso["additionalContext"]
-
-
-def test_a_build_sizing_with_archived_research_warns(tmp_path: Path) -> None:
-    root = _repo(tmp_path)
-    (root / "state" / "sizings").mkdir(parents=True)
-    (root / "state" / "sizings" / "2026-10-20-topic-x.yaml").write_text("name: x\n", encoding="utf-8")
-    _archived(root, "2026-10-19-topic-x")
-    out = mod.evaluate(_payload(root, {"sizing": "state/sizings/2026-10-20-topic-x.yaml"}), emit=_Emit())
-    assert "docs/research/2026-10-19-topic-x/" in _hso(out)["additionalContext"]
-
-
-def test_a_flat_research_file_for_the_ask_warns_naming_it(tmp_path: Path) -> None:
-    root = _repo(tmp_path)
-    research = root / "docs" / "research"
-    research.mkdir(parents=True)
-    (research / "2026-10-19-how-does-the-hook-warn.md").write_text("x", encoding="utf-8")
-    out = mod.evaluate(_payload(root, {"ask": "How does the hook warn?", "source": "pm"}), emit=_Emit())
-    assert "docs/research/2026-10-19-how-does-the-hook-warn.md" in _hso(out)["additionalContext"]
-
-
-def test_a_differently_worded_ask_for_the_same_subject_warns(tmp_path: Path) -> None:
-    root = _repo(tmp_path)
-    _archived(root, "2026-10-19-submission-hook-existing-research-warning")
-    (root / "docs" / "research" / "2026-10-19-existing-research-warning-hook.md").write_text("x", encoding="utf-8")
-    out = mod.evaluate(
-        _payload(root, {"ask": "Warning for existing research on the submission hook", "source": "pm"}),
-        emit=_Emit(),
-    )
-    ctx = _hso(out)["additionalContext"]
-    assert "docs/research/2026-10-19-submission-hook-existing-research-warning/" in ctx
-    assert "docs/research/2026-10-19-existing-research-warning-hook.md" in ctx
-
-
-def test_an_unrelated_build_ask_gets_no_warning_beside_flat_research(tmp_path: Path) -> None:
-    root = _repo(tmp_path)
-    _archived(root, "2026-10-19-submission-hook-existing-research-warning")
-    (root / "docs" / "research" / "2026-10-19-existing-research-warning-hook.md").write_text("x", encoding="utf-8")
-    out = mod.evaluate(_payload(root, {"ask": "Rename the cache directory layout", "source": "pm"}), emit=_Emit())
-    assert "Research artifacts" not in _hso(out)["additionalContext"]
-
-
-def test_no_archived_research_means_no_warning(tmp_path: Path) -> None:
-    root = _repo(tmp_path)
-    _archived(root, "2026-10-19-something-else")
-    out = mod.evaluate(_payload(root, {"ask": "Make X do Y.", "source": "pm"}), emit=_Emit())
-    assert _hso(out)["permissionDecision"] == "allow"
-    assert "Research artifacts" not in _hso(out)["additionalContext"]
+    assert "Research artifacts" not in hso["additionalContext"]
+    assert listed == []
 
 
 def test_a_research_sizing_gets_no_existing_research_warning(tmp_path: Path) -> None:
@@ -1820,13 +1784,13 @@ def _memo(root: Path, name: str, front: str) -> str:
     return rel
 
 
-def test_an_actioned_context_memo_advises_and_never_refuses(tmp_path: Path) -> None:
+def test_an_actioned_context_memo_carries_no_advisory_and_is_never_refused(tmp_path: Path) -> None:
     root = _repo(tmp_path)
     memo = _memo(root, "m1.md", "status: actioned\nactioned_commit: abcdef1234")
     out = mod.evaluate(_payload(root, {"ask": "Do X.", "context": [memo]}), emit=_Emit())
     hso = _hso(out)
     assert hso["permissionDecision"] == "allow"
-    assert "m1.md is actioned (commit abcdef1234)" in hso["additionalContext"]
+    assert "m1.md is actioned" not in hso["additionalContext"] and "may already be done" not in hso["additionalContext"]
 
 
 def test_an_open_context_memo_carries_no_advisory(tmp_path: Path) -> None:

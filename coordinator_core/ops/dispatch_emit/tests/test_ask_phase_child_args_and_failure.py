@@ -105,3 +105,29 @@ def test_a_script_without_the_halt_state_keeps_the_original_error(monkeypatch, t
     out = _run_parent(tmp_path, result.parent, result.children)
 
     assert "child exploded" in out["error"]
+
+
+def _aliased_regex_script() -> str:
+    body = ["const _RX1 = /gate-blocker:\\s*[a-z]+/i;", "const _BLOCKED_RE = _RX1;", "const _BLOCKED_TOO = _BLOCKED_RE;", "let _acc = 0;"]
+    body += [f"_acc = _acc + '{'p' * 20_000}'.length * 0 + (_BLOCKED_RE.test('gate-blocker: x') && _BLOCKED_TOO.test('GATE-BLOCKER: y') ? 1 : 0);" for _ in range(6)]
+    return _PREFIX + "\n".join([*body, "return JSON.stringify({ acc: _acc });"]) + "\n"
+
+
+def test_an_alias_of_a_regex_const_is_redeclared_in_the_child_never_carried(monkeypatch):
+    monkeypatch.setattr(ask_phase_children, "ASK_CHILD_CEILING_BYTES", 40_000)
+    result = ask_compose_split.split_over_cap(_aliased_regex_script(), {}, _RECORD, repo_root="/r", cap=60_000)
+    assert len(result.children) >= 2
+    for child in result.children.values():
+        take = next(line for line in child.splitlines() if line.startswith("let {"))
+        assert "_BLOCKED_RE" not in take and "_BLOCKED_TOO" not in take and "_RX1" not in take
+        assert child.index("_RX1") < child.index("_BLOCKED_RE")
+
+
+@pytest.mark.skipif(_NODE is None, reason="node is not installed")
+def test_a_split_run_tests_an_aliased_regex_in_every_child(monkeypatch, tmp_path):
+    monkeypatch.setattr(ask_phase_children, "ASK_CHILD_CEILING_BYTES", 40_000)
+    result = ask_compose_split.split_over_cap(
+        _aliased_regex_script(), {}, _RECORD, repo_root=tmp_path.as_posix(), cap=60_000
+    )
+    out = _run_parent(tmp_path, result.parent, result.children)
+    assert json.loads(out["r"])["acc"] == 6

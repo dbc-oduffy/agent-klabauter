@@ -134,7 +134,7 @@ def enroll_box(tmp_path, monkeypatch):
     monkeypatch.setattr(ui, "external_session_capability", lambda root: (True, "ready"))
     monkeypatch.setattr(ui, "install_scripts", lambda *a: [])
     monkeypatch.setattr(ui, "_seed_standing_doctrine", lambda *a: [])
-    monkeypatch.setattr(ui, "render_peer_doctrine", lambda *a: f"{ui.DOCTRINE_BEGIN}\npeer\n{ui.DOCTRINE_END}\n")
+    monkeypatch.setattr(ui, "render_peer_doctrine", lambda *a, **k: f"{ui.DOCTRINE_BEGIN}\npeer\n{ui.DOCTRINE_END}\n")
     return ui, tmp_path / "engine", home
 
 

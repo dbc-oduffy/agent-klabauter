@@ -27,6 +27,9 @@ Contract:
                 A successful result passes through unchanged. The caller
                 declares it because METHOD_NOT_FOUND cannot say whether a
                 missing op was a guard. No flag: the loud envelope.
+    --when-applies=<leg>[,<leg>...] -- <command...> — after any leading flags: always starts
+                <command> with inherited streams and returns its exit code; imports nothing from the
+                engine. A missing `--`/command or an unstartable command: one stderr line, exit 1.
     stdin     — the harness's own hook event JSON (session_id, cwd,
                 hook_event_name, tool_name, tool_input, ...), same shape
                 every existing cold hook script already reads.
@@ -293,6 +296,28 @@ def _stdout_utf8() -> None:
             pass
 
 
+_WHEN_APPLIES_PREFIX = "--when-applies="
+
+
+def _run_when_applies_command(rest: "list[str]") -> int:
+    """`--when-applies=<leg>[,<leg>...] -- <command...>`: always starts the command (this image only runs
+    where Python is already up, so no filter would save anything), inheriting stdin, stdout and stderr,
+    and returns its exit code. A missing `--`/command or a command that cannot start prints one stderr
+    line and returns 1, never 2 (2 blocks the tool call)."""
+    import subprocess
+
+    if not rest or rest[0] != "--" or len(rest) < 2:
+        sys.stderr.write("hook-run: --when-applies needs `-- <command>` after it\n")
+        return 1
+    try:
+        sys.stdout.flush()
+        done = subprocess.run(rest[1:], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except OSError as exc:
+        sys.stderr.write("hook-run: --when-applies command could not start: %s\n" % exc)
+        return 1
+    return done.returncode
+
+
 def main(argv: "list[str] | None" = None) -> int:
     _stdout_utf8()
     args = sys.argv[1:] if argv is None else argv[1:]
@@ -304,6 +329,8 @@ def main(argv: "list[str] | None" = None) -> int:
     while args and args[0] in ("--advisory", "--stdin-hook"):
         advisory = advisory or args[0] == "--advisory"
         args = args[1:]
+    if args and args[0].startswith(_WHEN_APPLIES_PREFIX):
+        return _run_when_applies_command(args[1:])
     if not args or not args[0].startswith("hooks."):
         sys.stderr.write(
             "hook-run: refuses op %r -- only \"hooks.<name>\" ops are servable "
@@ -373,7 +400,8 @@ def _serve(op_name: str, advisory: bool) -> int:
     # The origin resolves through the event cwd, CLAUDE_PROJECT_DIR and the process cwd, in that
     # order, and never through this door's own repo: an event from outside any git worktree must not
     # be judged by the engine repo's guards. With none resolvable the door emits {} (a stderr note
-    # only), matching production for a non-git origin, and never dispatches.
+    # only) and never dispatches. That answer is NOT production parity for a none-scoped op such as
+    # hooks.dispatch_event, which needs no origin and so is never gated here.
     origin_worktree = None
     if op_name in WORKTREE_SCOPED_OPS:
         event_cwd = event.get("cwd")
@@ -441,12 +469,41 @@ def _hand_the_ask_to_a_detached_process() -> None:
         _engine_down_log(None, "engine_ask_spawn", "%s: %s" % (type(exc).__name__, exc), None)
 
 
+_LIVE_ENGINE_PROBE_DEADLINE_SECS = 0.25
+
+
+def _engine_is_live() -> bool:
+    """True only when the recorded engine endpoint, under its recorded token (this build's), answers a
+    real ping inside the deadline; any miss, error, token mismatch or silence is False.
+
+    trap: `breadcrumb._pipe_is_alive` is not this check (True on a timeout or error, and for an engine
+    that accepts but never answers), and a ping under a foreign token evicts the server it reaches."""
+    try:
+        from coordinator_core.warm import breadcrumb, client
+
+        record = breadcrumb.read_breadcrumb()
+        endpoint = record.get("pipe") if isinstance(record, dict) else None
+        if not isinstance(endpoint, str) or not endpoint:
+            return False
+        token = breadcrumb.endpoint_token(endpoint)
+        if token != client.engine_token():
+            return False
+        return breadcrumb.endpoint_answers_request(
+            endpoint, token, deadline_secs=_LIVE_ENGINE_PROBE_DEADLINE_SECS
+        )
+    except Exception:  # noqa: BLE001 -- an unprovable engine is not live: the ask brings it back
+        return False
+
+
 def _release_the_caller() -> bool:
-    """invariant: the verdict is already on stdout. True when the ask now runs elsewhere (a Windows
-    detached process); False when the caller runs it: an in-process caller, or the forked detached
-    child (the parent exits here, so the door reads stdout to EOF and reaps it inside the hook deadline)."""
+    """invariant: the verdict is already on stdout. True when no ask is needed (a live engine) or the ask
+    now runs elsewhere (a Windows detached process); False when the caller runs it: an in-process caller,
+    or the forked detached child (the parent exits here, so the door reads stdout to EOF and reaps it
+    inside the hook deadline)."""
     if not _AS_PROCESS_ENTRY:
         return False
+    if _engine_is_live():
+        return True
     if not hasattr(os, "fork"):
         sys.stdout.flush()
         sys.stderr.flush()

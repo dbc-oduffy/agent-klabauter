@@ -274,5 +274,5 @@ def test_a_pytest_side_past_budget_secs_exits_2_unmeasured(tmp_path):
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     assert proc.returncode == 2, proc.stdout + proc.stderr
-    assert "parity unmeasured" in proc.stderr
-    assert "PARITY-SUMMARY" not in proc.stdout
+    assert "parity unmeasured, 0 of 1 modules judged" in proc.stderr and "tests/test_slow.py" in proc.stderr
+    assert "pass=0" in proc.stdout and "partial=yes" in proc.stdout

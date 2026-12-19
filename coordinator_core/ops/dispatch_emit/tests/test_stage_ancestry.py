@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import threading
+from pathlib import Path
+
+import pytest
 
 from coordinator_core.ops.dispatch_emit import stage_ancestry as sa
 
@@ -50,6 +53,34 @@ def test_retain_then_find_round_trips_and_dedupes(tmp_path):
     got = sa.find(rec, snap.manifest_sha256[:12])
     assert got is not None
     assert (got.manifest, got.run_stage, got.receipt) == (snap.manifest, snap.run_stage, snap.receipt)
+
+
+def test_find_at_twelve_or_more_characters_reads_one_file_and_lists_nothing(tmp_path, monkeypatch):
+    rec = tmp_path / "r"
+    _seed(rec)
+    snap = sa.snapshot(rec)
+    sa.retain(rec, snap)
+    sa.retain(rec, sa.Snapshot(b'{"m":2}', None, None))
+    monkeypatch.setattr(Path, "glob", lambda *a, **k: pytest.fail("the ancestry folder was listed"))
+    for n in (12, 40, 64):
+        got = sa.find(rec, snap.manifest_sha256[:n])
+        assert got is not None and got.manifest == snap.manifest
+    assert sa.find(rec, "0" * 12) is None
+    assert sa.find(rec, "../" + snap.manifest_sha256[:12]) is None
+
+
+def test_find_under_twelve_characters_lists_only_that_runs_folder(tmp_path):
+    rec = tmp_path / "r"
+    other = tmp_path / "other"
+    _seed(rec)
+    _seed(other, manifest=b'{"m":9}')
+    snap = sa.snapshot(rec)
+    sa.retain(rec, snap)
+    sa.retain(other, sa.snapshot(other))
+    got = sa.find(rec, snap.manifest_sha256[:6])
+    assert got is not None and got.manifest == snap.manifest
+    other_sha = sa.snapshot(other).manifest_sha256
+    assert sa.find(rec, other_sha[:6]) is None
 
 
 def test_find_refuses_unknown_and_short_prefix_and_retain_refuses_no_manifest(tmp_path):

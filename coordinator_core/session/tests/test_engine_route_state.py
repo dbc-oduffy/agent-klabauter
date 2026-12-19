@@ -346,7 +346,8 @@ def test_native_prior_fire_requires_the_same_caller_and_repo(
 
     _route(monkeypatch, [], None)
     monkeypatch.setattr(run_token, "live_records", lambda _: iter(()))
-    store = session_status.SessionStatusStore(tmp_path / "status", resolve_owner=lambda _: None)
+    monkeypatch.setattr(run_token, "session_records", lambda *_: [])
+    store =session_status.SessionStatusStore(tmp_path / "status", resolve_owner=lambda _: None)
     monkeypatch.setattr(session_status, "SessionStatusStore", lambda: store)
     registry = tmp_path / "fire-records"
     registry.mkdir()
@@ -395,10 +396,12 @@ def test_native_prior_fire_requires_the_same_caller_and_repo(
     assert reads == [registry / "native-fire.json"] * 3
 
     if expected == "in_flight":
-        monkeypatch.setattr(run_token, "live_records", lambda _: iter((
-            {"session_id": "different-session", "run_id": "ask-unrelated"},
-            {"session_id": "requesting-codex", "run_id": "ask-native"},
-        )))
+        monkeypatch.setattr(run_token, "session_records", lambda _, session: [
+            r for r in (
+                {"session_id": "different-session", "run_id": "ask-unrelated"},
+                {"session_id": "requesting-codex", "run_id": "ask-native"},
+            ) if r["session_id"] == session
+        ])
         assert session_route_phase(tmp_path, "requesting-codex").run_id == "ask-native"
         assert reads[-1] == registry / "native-fire.json"
         stamps = iter((0.0, 0.1, 0.2, 0.251))
@@ -429,7 +432,7 @@ def test_native_stage_index_miss_uses_admission_or_stays_unknown(tmp_path, monke
     _route(monkeypatch, [], None)
     monkeypatch.setattr(routes, "native_session_route_phase", lambda *_: None)
     token = {"session_id": session_id, "run_id": run_id, "script_path": str(script)}
-    monkeypatch.setattr(run_token, "live_records", lambda _: iter((token,)))
+    monkeypatch.setattr(run_token, "session_records", lambda _, session: [token] if token["session_id"] == session else [])
     registry = tmp_path / "fires"
     registry.mkdir()
     monkeypatch.setattr(fire, "_registry_dir", lambda _: registry)
@@ -460,6 +463,7 @@ def test_native_stage_index_miss_uses_admission_or_stays_unknown(tmp_path, monke
         exact_lookup.setattr(run_token, "_record_home", lambda _: tmp_path / "tokens")
         run_token.mint(tmp_path, run_id, str(script), session_id=session_id)
         exact_lookup.setattr(run_token, "live_records", lambda _: pytest.fail("listed run tokens"))
+        exact_lookup.setattr(run_token, "session_records", lambda *_: pytest.fail("listed run tokens"))
         admitted = session_route_phase(tmp_path, session_id, run_id)
         assert (admitted, admitted.run_id) == ("in_flight", run_id)
 

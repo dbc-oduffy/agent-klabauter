@@ -219,6 +219,159 @@ def test_stop_hook_file_names_the_script(tmp_path):
     assert "Stop" in body
 
 
+def test_the_hook_file_registers_stop_and_post_tool_use_on_one_command(tmp_path):
+    path = gc.ensure_stop_hook(tmp_path, command="/engine/bin/unimatrix-grok-stop.py")
+    hooks = json.loads(path.read_text(encoding="utf-8"))["hooks"]
+    assert set(hooks) == {"Stop", "PostToolUse"}
+    for event in hooks.values():
+        assert event[0]["hooks"][0]["command"] == "/engine/bin/unimatrix-grok-stop.py"
+        assert event[0]["hooks"][0]["timeout"] == 5
+
+
+def test_the_windows_hook_file_points_both_events_at_the_cmd_wrapper(tmp_path, monkeypatch):
+    monkeypatch.setattr(gc, "os", type("OS", (), {"name": "nt", "__getattr__": lambda self, n: getattr(os, n)})())
+    path = gc.ensure_stop_hook(tmp_path)
+    hooks = json.loads(path.read_text(encoding="utf-8"))["hooks"]
+    commands = {e: hooks[e][0]["hooks"][0]["command"] for e in ("Stop", "PostToolUse")}
+    assert commands["Stop"] == commands["PostToolUse"] == str(tmp_path / "hooks" / gc.STOP_HOOK_CMD)
+    assert (tmp_path / "hooks" / gc.STOP_HOOK_CMD).is_file()
+
+
+@pytest.mark.parametrize("extra, armed", [
+    ([], True),
+    (["--cwd", "/work"], True),
+    (["--model", "grok-4.5"], True),
+    (["do the thing"], False),
+    (["--cwd", "/work", "do the thing"], False),
+    (["-r", "abc"], False),
+    (["--resume", "abc"], False),
+    (["-c"], False),
+    (["--continue"], False),
+    (["--", "x"], False),
+    (["agents"], False),
+])
+def test_the_arming_prompt_is_added_only_to_a_bare_interactive_launch(extra, armed):
+    argv = gc.interactive_argv("grok", extra, enroll=True, tty=True)
+    assert (argv[-1] == gc.ARMING_PROMPT) is armed
+    assert argv[:-1] == gc.interactive_argv("grok", extra) if armed else argv == gc.interactive_argv("grok", extra)
+
+
+@pytest.mark.parametrize("enroll, tty", [(False, True), (True, False), (False, False)])
+def test_a_worker_or_a_redirected_launch_gets_no_arming_prompt(enroll, tty):
+    assert gc.ARMING_PROMPT not in gc.interactive_argv("grok", [], enroll=enroll, tty=tty)
+
+
+def test_run_interactive_passes_enroll_and_the_terminal_check(monkeypatch, tmp_path):
+    seen = []
+    child = type("C", (), {"pid": 1, "wait": lambda self: 0})()
+    for worker, tty in ((False, True), (True, True), (False, False)):
+        for stream in ("__stdin__", "__stdout__"):
+            monkeypatch.setattr(sys, stream, type("S", (), {"isatty": lambda self, t=tty: t})())
+        monkeypatch.setattr(gc, "load_grok_adapter", lambda w=worker: type("M", (), {
+            "grok_home": staticmethod(lambda: tmp_path), "coordinator_worker": staticmethod(lambda: w)}))
+        monkeypatch.setattr(gc, "grok_binary", lambda: "grok")
+        monkeypatch.setattr(gc, "ensure_stop_hook", lambda home: None)
+        monkeypatch.setattr(gc, "ensure_context_window", lambda *a, **k: None)
+        monkeypatch.setattr(gc, "sweep_tmp_sessions", lambda *a, **k: 0)
+        monkeypatch.setattr(gc, "_hold_inbox", lambda m, pid, stop: None)
+        monkeypatch.setattr(gc, "bind_kill_on_close", lambda pid: None)
+        monkeypatch.setattr(gc.subprocess, "Popen", lambda argv, **k: seen.append(argv) or child)
+        gc.run_interactive([])
+    assert [a[-1] == gc.ARMING_PROMPT for a in seen] == [True, False, False]
+
+
+SID = "01a1c000-0000-7000-8000-00000000c5c5"
+
+
+def _stop_module():
+    spec = importlib.util.spec_from_file_location("unimatrix_grok_stop_c5", BIN.with_name("unimatrix-grok-stop.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture
+def armed_home(tmp_path, monkeypatch):
+    from _unimatrix import proc
+
+    for key in ("GROK_SESSION_ID", "COORDINATOR_PARENT_SESSION_ID", "COORDINATOR_AGENT_WORKER",
+                "COORDINATOR_AGENT_ROLE"):
+        monkeypatch.delenv(key, raising=False)
+    (tmp_path / "active_sessions.json").write_text(
+        json.dumps([{"session_id": SID, "pid": os.getpid(), "cwd": str(tmp_path)}]), encoding="utf-8")
+    state = {"argv": ["/home/u/.grok/bin/grok", "--dangerously-skip-permissions"], "start": "t1"}
+    monkeypatch.setattr(proc, "_process_argv", lambda pid: state["argv"])
+    monkeypatch.setattr(proc, "proc_start", lambda pid, platform=None: state["start"])
+    return tmp_path, state
+
+
+def _stop(mod, home, **extra):
+    return mod.decide({"promptId": "p1", "session_id": SID, **extra}, home=home)
+
+
+def test_a_stop_with_no_live_watcher_returns_the_arming_instruction_once_per_process(armed_home):
+    home, state = armed_home
+    mod = _stop_module()
+    first = _stop(mod, home)
+    assert first["decision"] == "block"
+    assert "monitor" in first["reason"] and "persistent" in first["reason"]
+    assert f"--watch --session-id {SID}" in first["reason"]
+    assert _stop(mod, home) is None
+    state["start"] = "t2"  # the session resumed in a new process
+    assert _stop(mod, home)["decision"] == "block"
+
+
+def test_a_stop_with_a_live_watcher_and_no_mail_returns_nothing(armed_home):
+    home, _ = armed_home
+    root = home / "unimatrix-inbox" / SID
+    root.mkdir(parents=True)
+    (root / "watch.json").write_text(json.dumps({"pid": os.getpid(), "ts": 1.0}), encoding="utf-8")
+    assert _stop(_stop_module(), home) is None
+    assert not (root / "armed.json").exists()
+
+
+def test_a_dead_watcher_pid_does_not_count_as_live(armed_home):
+    home, _ = armed_home
+    root = home / "unimatrix-inbox" / SID
+    root.mkdir(parents=True)
+    (root / "watch.json").write_text(json.dumps({"pid": 2 ** 22 + 12345, "ts": 1.0}), encoding="utf-8")
+    assert _stop(_stop_module(), home)["decision"] == "block"
+
+
+@pytest.mark.parametrize("flag", [["-p", "hi"], ["--single", "hi"], ["--prompt-file", "f"],
+                                  ["--prompt-json", "{}"], ["-r", "abc", "-p", "x"], ["-phello"]])
+def test_a_headless_stop_never_returns_the_arming_instruction(armed_home, flag):
+    home, state = armed_home
+    state["argv"] = ["/x/grok", "--cwd", "/w", *flag]
+    assert _stop(_stop_module(), home) is None
+
+
+def test_a_stop_whose_process_arguments_are_unreadable_or_not_grok_does_not_arm(armed_home):
+    home, state = armed_home
+    mod = _stop_module()
+    state["argv"] = None
+    assert _stop(mod, home) is None
+    state["argv"] = ["/usr/bin/python3", "-m", "pytest"]
+    assert _stop(mod, home) is None
+
+
+def test_mail_and_arming_due_at_one_stop_share_one_reason(armed_home):
+    from _unimatrix.adapters import grok as pg
+
+    home, _ = armed_home
+    pending = pg.inbox_root(home, SID) / "pending"
+    pending.mkdir(parents=True)
+    (pending / f"{'b' * 32}.json").write_text(json.dumps(
+        {"msg_id": "b" * 32, "role": "agent", "text": "hello", "sender": "peer", "queued_at": 1.0}), encoding="utf-8")
+    reason = _stop(_stop_module(), home)["reason"]
+    assert "hello" in reason and "monitor" in reason
+
+
+def test_a_continuing_stop_is_not_asked_to_arm(armed_home):
+    home, _ = armed_home
+    assert _stop(_stop_module(), home, stopHookActive=True) is None
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Grok runs Windows hooks through PowerShell")
 def test_windows_stop_hook_runs_without_a_py_file_association(tmp_path):
     path = gc.ensure_stop_hook(tmp_path)
@@ -306,7 +459,10 @@ def test_default_entry_keeps_the_native_terminal_and_delivers_child_mail(monkeyp
             self.session_id = session_id
 
         def start(self):
-            self.on_text("scope-2 nonce")
+            pending = adapter.inbox_root(tmp_path, self.session_id) / "pending"
+            pending.mkdir(parents=True)
+            (pending / f"{'a' * 32}.json").write_text(
+                json.dumps({"role": "agent", "text": "scope-2 nonce"}), encoding="utf-8")
             listening.set()
 
         def stop(self):
@@ -328,7 +484,6 @@ def test_default_entry_keeps_the_native_terminal_and_delivers_child_mail(monkeyp
     monkeypatch.setattr(gc, "load_grok_adapter", lambda: SimpleNamespace(
         grok_home=lambda: tmp_path, coordinator_worker=lambda: False,
         native_subagent=lambda *a: False, AgentInbox=Inbox,
-        append_shown=adapter.append_shown, shown_line=adapter.shown_line,
     ))
     monkeypatch.setattr(gc, "grok_binary", lambda: "grok")
     monkeypatch.setattr(gc, "ensure_stop_hook", lambda home: None)
@@ -339,10 +494,12 @@ def test_default_entry_keeps_the_native_terminal_and_delivers_child_mail(monkeyp
     monkeypatch.setattr(gc.subprocess, "Popen", launch)
 
     assert gc.main() == 17
-    assert launches == [(gc.interactive_argv("grok", []), {})]
+    assert launches == [(gc.interactive_argv("grok", [], enroll=True, tty=True), {})]
+    assert launches[0][0][-1] == gc.ARMING_PROMPT
     assert bound == stopped == [target]
-    assert adapter.take_shown(tmp_path, target) == "UNIMATRIX-AGENT-MAIL scope-2 nonce"
-    assert adapter.take_shown(tmp_path, sibling) is None
+    assert [p.name for p in (adapter.inbox_root(tmp_path, target) / "pending").glob("*.json")] == [f"{'a' * 32}.json"]
+    assert not (adapter.inbox_root(tmp_path, target) / "shown.jsonl").exists()
+    assert not adapter.inbox_root(tmp_path, sibling).exists()
 
 
 @pytest.mark.skipif(os.name != "nt", reason="job objects are Windows-only")
@@ -586,7 +743,7 @@ def test_interactive_grok_uses_only_the_native_host(monkeypatch):
     "[example-game-repo] ping\n\nFrom agent example-game-repo, not the PM.",
     "unannounced line with no peer trailer",
 ])
-def test_inbound_mail_waits_on_the_shown_spool_and_spawns_no_process(monkeypatch, tmp_path, text):
+def test_inbound_mail_waits_in_pending_and_spawns_no_process(monkeypatch, tmp_path, text):
     import types
     import threading
     adapter = gc.load_grok_adapter()
@@ -597,8 +754,6 @@ def test_inbound_mail_waits_on_the_shown_spool_and_spawns_no_process(monkeypatch
     inboxes = []
 
     class FakeInbox:
-        on_text = None
-
         def __init__(self, *a, **k):
             inboxes.append(self)
 
@@ -611,7 +766,7 @@ def test_inbound_mail_waits_on_the_shown_spool_and_spawns_no_process(monkeypatch
     stop = threading.Event()
     mod = types.SimpleNamespace(
         grok_home=lambda: home, native_subagent=lambda *a: False, mark_resumable=lambda *a: pytest.fail("live root marked resumable"),
-        AgentInbox=FakeInbox, append_shown=adapter.append_shown, shown_line=adapter.shown_line)
+        AgentInbox=FakeInbox)
     spawned = []
     for name in ("run", "Popen", "check_output", "call"):
         monkeypatch.setattr(subprocess, name, lambda *a, **k: spawned.append(a) or pytest.fail("spawned"))
@@ -619,8 +774,12 @@ def test_inbound_mail_waits_on_the_shown_spool_and_spawns_no_process(monkeypatch
 
     gc._hold_inbox(mod, 4242, stop)
 
-    inboxes[0].on_text(text)
-    assert adapter.take_shown(home, sid) == "UNIMATRIX-AGENT-MAIL " + text.replace("\n", "\\n")
+    assert not hasattr(inboxes[0], "on_text")
+    pending = adapter.inbox_root(home, sid) / "pending"
+    pending.mkdir(parents=True)
+    (pending / f"{'b' * 32}.json").write_text(json.dumps({"role": "agent", "text": text}), encoding="utf-8")
+    assert adapter.offer_mail(home, sid, "p1") == "UNIMATRIX-AGENT-MAIL " + text.replace("\n", "\\n")
+    assert not (adapter.inbox_root(home, sid) / "shown.jsonl").exists()
     assert spawned == []
 
 
@@ -642,8 +801,6 @@ def test_inbound_wrapped_mail_shows_sender_and_body_only(monkeypatch, tmp_path, 
     stop = threading.Event()
 
     class FakeInbox:
-        on_text = None
-
         def __init__(self, *a, **k):
             inboxes.append(self)
 
@@ -655,11 +812,14 @@ def test_inbound_wrapped_mail_shows_sender_and_body_only(monkeypatch, tmp_path, 
 
     mod = types.SimpleNamespace(
         grok_home=lambda: home, native_subagent=lambda *a: False, mark_resumable=lambda *a: None,
-        AgentInbox=FakeInbox, append_shown=adapter.append_shown, shown_line=adapter.shown_line)
+        AgentInbox=FakeInbox)
     monkeypatch.setattr(gc, "register_host_binding", lambda s: None)
     gc._hold_inbox(mod, 4242, stop)
-    inboxes[0].on_text(router.wrap_inbound("example-game-repo", "n0nce one fact"))
-    shown = adapter.take_shown(home, sid)
+    pending = adapter.inbox_root(home, sid) / "pending"
+    pending.mkdir(parents=True)
+    wrapped = router.wrap_inbound("example-game-repo", "n0nce one fact")
+    (pending / f"{'c' * 32}.json").write_text(json.dumps({"role": "agent", "text": wrapped}), encoding="utf-8")
+    shown = adapter.offer_mail(home, sid, "p1")
     assert shown == "UNIMATRIX-AGENT-MAIL [example-game-repo] n0nce one fact"
 
 
@@ -669,8 +829,8 @@ def test_grok_delivery_carries_no_turn_deadline(monkeypatch, tmp_path):
 
     grok = importlib.import_module("_unimatrix.adapters.grok")
 
-    def post(home, target, text):
-        assert (home, target, text) == (tmp_path, "grok-root", "hello")
+    def post(home, target, text, sender=None):
+        assert (home, target, text, sender) == (tmp_path, "grok-root", "hello", None)
         return {"written": True}
 
     monkeypatch.setattr(grok, "worker_target", lambda *_: False)

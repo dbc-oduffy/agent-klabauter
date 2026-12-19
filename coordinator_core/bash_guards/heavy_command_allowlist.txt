@@ -1,6 +1,8 @@
 # Agent types that may launch heavy commands (guard-heavy-command-admission, identity leg).
 # One exact agent_type per line; '#' starts a comment. The main thread needs no entry.
 # Roster source of truth is DoE's agent definitions: a roster change is a DoE edit plus a bump here.
+# A listed type is still refused every UE build or editor launch (build-plugin.ps1, UnrealBuildTool,
+# RunUAT, UnrealEditor): those are Group EM slot legs, whatever the shell.
 # Never list workflow-subagent, general-purpose, Explore or coordinator:executor.
 coordinator:staff-eng
 coordinator:staff-data-sci

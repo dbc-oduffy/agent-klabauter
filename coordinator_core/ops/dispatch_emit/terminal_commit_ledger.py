@@ -988,15 +988,22 @@ def _undone_summary(text: str) -> str:
 
 
 def _partial_chunks(
-    worktree_root: Path, request: CommitRequest, incomplete: set, withheld: Optional[dict] = None
+    worktree_root: Path, request: CommitRequest, incomplete: set, withheld: Optional[dict] = None,
+    inline_review: Optional[dict] = None, report_cache: Optional[dict] = None,
 ) -> list:
     """Incomplete chunks whose executor itself reported DONE/DONE_WITH_CONCERNS: the row
     is incomplete only because the delivery verdict failed (an AC needing a later runtime
     step), and its files were reviewed with the wave. A PARTIAL report undone only by
     ``post-commit: bug_close <id>`` markers (``bug_close.delivered_with_post_commit``) lands
-    too: the landing closes those rows. Any other executor PARTIAL or BLOCKED, an
-    unreadable report, or one carrying no DONE status stays stranded; a PARTIAL row is
-    recorded in ``withheld`` as ``{id: undone AC text}``."""
+    too: the landing closes those rows. With ``inline_review``, an executor PARTIAL row also
+    lands when it has files and every declared and own-prefix file is a record path or sits in
+    the clean review's ``slice_files``; the row stays incomplete. Any other executor PARTIAL or
+    BLOCKED, an unreadable report, or one carrying no DONE status stays stranded; a PARTIAL row
+    is recorded in ``withheld`` as ``{id: undone AC text}``."""
+    from coordinator_core.ops.dispatch_emit.record_paths import is_record_path
+
+    clean = _clean_review_files(inline_review) if isinstance(inline_review, dict) else None
+    cache = report_cache if report_cache is not None else {}
     out: list = []
     for chunk in request.chunks:
         if chunk.id not in incomplete or not chunk.report:
@@ -1008,8 +1015,15 @@ def _partial_chunks(
             bug_close.delivered_with_post_commit(text)
         ):
             out.append(chunk)
-        elif withheld is not None and _PARTIAL_REPORT_RE.search(text):
-            withheld[chunk.id] = _undone_summary(text)
+        elif _PARTIAL_REPORT_RE.search(text):
+            if withheld is not None:
+                withheld[chunk.id] = _undone_summary(text)
+            if clean is None or _BLOCKED_REPORT_RE.search(text):
+                continue
+            prefix_files = _own_prefix_files(worktree_root, chunk, cache)
+            own = set(chunk.paths) | set(prefix_files or ())
+            if prefix_files is not None and own and all(is_record_path(p) or p in clean for p in own):
+                out.append(chunk)
     return out
 
 
@@ -1140,6 +1154,9 @@ def _lifecycle_owed(
         done.add("baton_archive")
     if reply.get("bugs_closed") and not reply.get("bug_close_refused"):
         done.add(bug_close.ACT)
+    evidence = reply.get("untrack_evidence")
+    if isinstance(evidence, dict) and evidence.get("clean") is True:
+        done.add(requirements_ledger.INDEX_UNTRACK_ACT)
     return requirements_ledger.post_commit_owed(verdict, sha, discharged=done)
 
 

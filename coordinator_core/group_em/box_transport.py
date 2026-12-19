@@ -643,10 +643,17 @@ def _relay_exchange(
         return _unknown("ssh_absent"), None, None
     if not _relay_registered(box, host, key):
         return _unknown("box_not_registered"), None, None
-    connect_s = max(1, math.ceil(min(timeout, CONNECT_TIMEOUT_S)))
+    return _relay_ssh(box["box_id"], host, key, ssh_bin, command, payload_line, runner, timeout)
+
+
+def _relay_ssh(
+    box_id: str, host: str, key: str, ssh_bin: str, command: str, payload_line: str,
+    runner: Optional[Callable], timeout: float, connect_cap: float = CONNECT_TIMEOUT_S,
+) -> tuple:
+    """One admitted relay-key ssh call: ``(failure or None, proc, last stdout line as JSON or None)``."""
+    connect_s = max(1, math.ceil(min(timeout, connect_cap)))
     argv = [ssh_bin, "-i", key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
             "-o", f"ConnectTimeout={connect_s}", host, command]
-    box_id = box["box_id"]
     nonce, refused = _admit(box_id, timeout)
     if refused:
         return _unknown(refused), None, None
@@ -674,16 +681,111 @@ def query_specs(
 ) -> dict:
     """Relay ``specs`` over the row's ``relay_key``: ``{"ok": True, "reply": <probe_specs>}`` (exit 0, a JSON object with ``box``), else the unknown reply; never raises."""
     try:
-        failure, proc, reply = _relay_exchange(box, "specs", "", runner, timeout)
-        if failure is not None:
-            return failure
-        if proc.returncode != 0:
-            return _relay_bad_reply(proc, f"ssh_exit_{proc.returncode}")
-        if not isinstance(reply, dict) or not isinstance(reply.get("box"), str) or not reply["box"]:
-            return _relay_bad_reply(proc, "bad_reply")
-        return {"ok": True, "reply": reply}
+        return _specs_result(*_relay_exchange(box, "specs", "", runner, timeout))
     except Exception as exc:  # noqa: BLE001 - contract: never raises
         return _unknown(f"specs_failed:{type(exc).__name__}:{exc}")
+
+
+def _specs_result(failure: Optional[dict], proc: Any, reply: Any) -> dict:
+    """The ``specs`` verdict of one relay exchange: exit 0 and a JSON object naming its ``box``, else the failure."""
+    if failure is not None:
+        return failure
+    if proc.returncode != 0:
+        return _relay_bad_reply(proc, f"ssh_exit_{proc.returncode}")
+    if not isinstance(reply, dict) or not isinstance(reply.get("box"), str) or not reply["box"]:
+        return _relay_bad_reply(proc, "bad_reply")
+    return {"ok": True, "reply": reply}
+
+
+MEMBER_CONNECT_CAP_S = 5.0
+_ANSWERED_STDERR = (
+    "permission denied", "host key verification failed", "too many authentication failures",
+    "connection refused", "connection reset", "connection closed by",
+)
+
+
+def box_answered(res: dict) -> bool:
+    """True when the far side answered, even to refuse: a ``remote_error``, a ``bad_reply``, an ``ssh_exit_<n>``
+    other than 255, or an ``ssh_exit_255`` whose stderr names a refusal (key, host key, refused/reset/closed)."""
+    reason = str(res.get("reason") or "") if isinstance(res, dict) else ""
+    if reason in ("remote_error", "bad_reply"):
+        return True
+    if not reason.startswith("ssh_exit_"):
+        return False
+    if reason != "ssh_exit_255":
+        return True
+    stderr = str(res.get("stderr") or "").lower()
+    return any(marker in stderr for marker in _ANSWERED_STDERR)
+
+
+def query_specs_member(
+    box: dict,
+    names: list,
+    runner: Optional[Runner] = None,
+    timeout: float = DEFAULT_TIMEOUT_S,
+    skip: Any = (),
+) -> dict:
+    """Relay ``specs`` to a signature-verified Unimatrix member over its relay key; never raises.
+
+    Host and key come only from ``member_box.member_routes(names)``; any ``transport`` on ``box`` is ignored and
+    ``box["box_id"]`` only keys the lock and rate window. ``skip`` holds ``(host, key)`` pairs already tried.
+    ``timeout`` is one budget across route lookup and every route (each connect capped at 5 s). The next route is
+    tried only after ``ssh_exit_255`` or ``ssh_timeout``; when all fail the reply is the first failure in which
+    the box answered (``box_answered``), else the last. Returns ``{"ok": True, "reply", "names"}`` or the unknown
+    reply, with ``no_member_route:<why>`` when no route could be tried."""
+    try:
+        return _query_specs_member(box, names, runner, timeout, skip)
+    except Exception as exc:  # noqa: BLE001 - contract: never raises
+        return _unknown(f"specs_failed:{type(exc).__name__}:{exc}")
+
+
+def _query_specs_member(box: dict, names: list, runner: Optional[Runner], timeout: float, skip: Any) -> dict:
+    from coordinator_core.group_em import member_box
+
+    box_id = box.get("box_id") if isinstance(box, dict) else None
+    if (
+        not isinstance(box_id, str) or not box_id
+        or isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not timeout > 0
+    ):
+        return _unknown("bad_invoke_args")
+    if runner is None and shutil.which("ssh") is None:
+        return _unknown("ssh_absent")
+    deadline = time.monotonic() + float(timeout)
+    skipped = {tuple(pair) for pair in skip}
+    failures: list = []
+    expired = False
+    why = "no_route"
+    routes = member_box.member_routes(names)
+    while True:
+        if deadline - time.monotonic() <= 0:
+            expired = True
+            break
+        try:
+            route = next(routes)
+        except StopIteration:
+            break
+        except LookupError as exc:
+            why = str(exc) or why
+            break
+        host, key = route["host"], route["key"]
+        if (host, key) in skipped:
+            continue
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            expired = True
+            break
+        if _safe_arg(host) is None or not member_box._usable_key(key):
+            continue
+        res = _specs_result(*_relay_ssh(
+            box_id, host, key, "ssh", "specs", "", runner, remaining, MEMBER_CONNECT_CAP_S))
+        if res.get("ok"):
+            return {**res, "names": list(route["names"])}
+        if res.get("reason") not in ("ssh_exit_255", "ssh_timeout"):
+            return res
+        failures.append(res)
+    if not failures:
+        return _unknown("no_member_route:lookup_timeout" if expired else f"no_member_route:{why}")
+    return next((f for f in failures if box_answered(f)), failures[-1])
 
 
 def deliver_grant(
@@ -805,6 +907,41 @@ def deliver_key_pin(
         box, _relay_keypin_command(payload), payload,
         "groupem.box_key_pin_from_peer", dict(payload) if isinstance(payload, dict) else {}, runner, timeout,
     )
+
+
+_ROLL_CALL_UNJUDGED = ("no_peer", "bad_payload")
+
+
+def relay_roll_call_reply(
+    box: dict,
+    params: dict,
+    runner: Optional[Runner] = None,
+    timeout: float = DEFAULT_TIMEOUT_S,
+) -> dict:
+    """Hand a roll-call reply to the issuing box's relay ``roll-call-reply`` mode; never raises.
+
+    ``{"ok": True, "reply": <object>}`` when the issuing box judged the reply (a refusal and its
+    ``refusals`` rows arrive whole); ``{"ok": False, "reason"}`` when it did not (``no_peer``,
+    ``bad_payload``, ``door_*``, ``roll_call_reply_failed*``), on a transport failure, or
+    ``relay_mode_absent`` for a relay that predates the mode."""
+    try:
+        failure, proc, reply = _relay_exchange(
+            box, "roll-call-reply", json.dumps(params, separators=(",", ":")) + "\n", runner, timeout
+        )
+        if failure is not None:
+            return failure
+        if proc.returncode in (0, 1) and isinstance(reply, dict):
+            reason = reply.get("reason")
+            if reply.get("ok") is False and isinstance(reason, str) and (
+                reason in _ROLL_CALL_UNJUDGED or reason.startswith(("door_", "roll_call_reply_failed"))
+            ):
+                return {"ok": False, "reason": reason}
+            return {"ok": True, "reply": reply}
+        if str(proc.stderr or "").strip().startswith("usage:"):
+            return _unknown("relay_mode_absent")
+        return _relay_bad_reply(proc, "bad_reply" if proc.returncode in (0, 1) else f"ssh_exit_{proc.returncode}")
+    except Exception as exc:  # noqa: BLE001 - contract: never raises
+        return _unknown(f"roll_call_reply_failed:{type(exc).__name__}:{exc}")
 
 
 def read_admission_spool(

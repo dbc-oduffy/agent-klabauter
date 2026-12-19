@@ -223,17 +223,37 @@ def _engine_root(args: 'list[str]') -> Path:
     return effective_engine_root(__file__, explicit)
 
 
-def _held_drain(payload: dict) -> str:
-    """additionalContext for the held Unimatrix messages claimed for this Codex session's PostToolUse; '' when none or on any fault."""
+def _held_drain(payload: dict) -> tuple:
+    """(additionalContext, claim) for the held Unimatrix messages claimed for this Codex session's PostToolUse; ('', None) when none or on any fault.
+
+    invariant: the rows stay `.claimed` until _write_answer settles the claim after the answer is written."""
     try:
         import importlib.util
         spec = importlib.util.spec_from_file_location(
             'unimatrix_codex_held_drain', Path(__file__).resolve().parent / 'unimatrix-codex-held-drain.py')
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        return module.drain(payload)[0]
+        return module.drain_for_response(payload)
     except Exception:  # noqa: BLE001 -- the drain never breaks the hook
-        return ''
+        return '', None
+
+
+def _write_answer(line: str, claim) -> int:
+    """Write the hook answer `line` and flush, then settle `claim`'s rows; a write that fails releases them. Returns 0 either way."""
+    try:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+    except BaseException:  # noqa: BLE001 -- the answer was not written, so the text is still unread
+        try:
+            claim.release()
+        except Exception:  # noqa: BLE001 -- also covers claim=None
+            pass
+        return 0
+    try:
+        claim.settle()
+    except Exception:  # noqa: BLE001 -- also covers claim=None
+        pass
+    return 0
 
 
 def _with_held(output: dict, held: str) -> dict:
@@ -248,7 +268,7 @@ def _with_held(output: dict, held: str) -> dict:
 
 def main(argv: 'list[str] | None' = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    held = ''
+    held, claim = '', None
     try:
         event = args[args.index('--event') + 1]
         root = _engine_root(args)
@@ -258,7 +278,7 @@ def main(argv: 'list[str] | None' = None) -> int:
         if not isinstance(payload, dict):
             raise ValueError('hook payload must be an object')
         if event == 'PostToolUse':
-            held = _held_drain(payload)
+            held, claim = _held_drain(payload)
         request = {'jsonrpc': '2.0', 'id': 1, 'method': OP,
                    'params': {'event': event, 'payload': payload, 'env': dict(os.environ), 'caller_pid': os.getpid()},
                    '_caller': {'cwd': os.getcwd(), 'pid': os.getpid()},
@@ -274,13 +294,12 @@ def main(argv: 'list[str] | None' = None) -> int:
             raise RuntimeError(f'warm engine refused {OP}: {str(response.get("error", response))[:200]}')
         for notice in result.get('notices') or ():
             sys.stderr.write(f'{notice}\n')
-        sys.stdout.write(json.dumps(_with_held(result['output'], held)) + '\n')
-        return 0
+        line = json.dumps(_with_held(result['output'], held)) + '\n'
     except BaseException as exc:  # noqa: BLE001 -- a hook must never break the session
         text = _degrade_text(exc)
         sys.stderr.write(f'host session context unavailable: degraded: {text}\n')
-        sys.stdout.write(json.dumps(_with_held({'systemMessage': f'{HOOK}: degraded: {text}'}, held)) + '\n')
-        return 0
+        line = json.dumps(_with_held({'systemMessage': f'{HOOK}: degraded: {text}'}, held)) + '\n'
+    return _write_answer(line, claim)
 
 
 if __name__ == '__main__':

@@ -41,6 +41,7 @@ _BLOCK = "_askBlk"
 _SER_SUFFIX = "__ser"
 _BLOCK_KW = re.compile(r"(?:if|for|while|try|switch|function|async\s+function|class|do|else)\b")
 _DECL = re.compile(r"\s*(const|let|var)\s+")
+_CONST_DECL = re.compile(r"\s*const\s+")
 _FUNCTION = re.compile(r"\s*(?:async\s+)?function\b")
 _NON_FN_PAREN = {"if", "for", "while", "switch", "catch", "with", "await"}
 _GLOBAL_GUARD = re.compile(r"\s*if\(typeof ([\w$]+)==='undefined'\)globalThis\.\1=")
@@ -448,10 +449,27 @@ class _Builder:
         return True
 
 
+def _mark_const_aliases(units: list[_Unit]) -> None:
+    """Make `const A=B;` pure when `B` is a pure const of the script, so a child redeclares both.
+
+    Trap: carried as state, an alias of a shared regex const (`_RXn`) crosses as JSON and arrives as `{}`."""
+    consts = {u.hoist[0] for u in units if u.pure and not u.fresh and len(u.hoist) == 1 and _CONST_DECL.match(u.code)}
+    grew = True
+    while grew:
+        grew = False
+        for u in units:
+            if u.pure or len(u.hoist) != 1 or u.exec_text != u.text or not _CONST_DECL.match(u.code):
+                continue
+            if _init_of(u).strip() in consts:
+                u.pure = grew = True
+                consts.add(u.hoist[0])
+
+
 def _state_names(units: list[_Unit], script_code: str) -> set[str]:
     """Names declared by non-pure units, grown until no pure literal declaration is mutated or reads one of them.
 
     A name a pure statement assigns a function to is function-valued state: its `let X=null` declaration is pure too."""
+    _mark_const_aliases(units)
     fn_names = {u.assigns for u in units if u.assigns}
     for u in units:
         if u.hoist and not u.pure and not u.exec_text.lstrip().startswith("if(") and set(u.hoist) <= fn_names:

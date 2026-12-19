@@ -159,8 +159,13 @@ def _codex_runner_start(params: dict, repo_root: Optional[Path] = None) -> dict:
         raise CallerFacingValidationError("codex_runner.start: verdicts must be a list of non-empty strings")
     if "assignment" in p and p["assignment"] is not None and not isinstance(p["assignment"], dict):
         raise CallerFacingValidationError("codex_runner.start: assignment must be an object")
+    fields = {k: p.get(k) for k in _PARAMS}
+    if p.get("mode") == "named-review" and not fields["parent_session_id"]:
+        from coordinator_core.session import core
+
+        fields["parent_session_id"] = core.carried_session_id() or None
     try:
-        req = RunRequest.from_dict({**{k: p.get(k) for k in _PARAMS}, "verdicts": verdicts})
+        req = RunRequest.from_dict({**fields, "verdicts": verdicts})
     except ValueError as exc:
         raise CallerFacingValidationError(f"codex_runner.start: {exc}") from exc
     if not os.path.isdir(req.repo_root):

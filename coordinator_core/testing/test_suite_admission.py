@@ -622,6 +622,24 @@ def test_an_older_unmeasured_waiter_holds_back_every_newer_admission_box_wide(tw
     assert "queued behind an older unmeasured waiter older" in sa.refusal_text(got, 0)
 
 
+@pytest.mark.parametrize("scoped", [True, False])
+def test_a_ticketed_run_never_waits_on_a_younger_unmeasured_run_queued_behind_it(two_slots: int, scoped: bool) -> None:
+    _stamp()
+    _measure()
+    queues = sa._Queues("first", os.getpid(), "wt", "scoped" if scoped else "broad", scoped, True)
+    try:
+        _older_ticket("wt", "unmeasured", owner="younger")
+        _older_ticket("wt", "unmeasured", owner="younger", path=sa.admission_queue_path(sa.UNMEASURED_RESOURCE))
+        assert queues.blocker("wt") is None
+        younger = sa._Queues("last", os.getpid(), "wt", "unmeasured", False, True)
+        try:
+            assert younger.blocker("wt")["short"][0]["owner"] == "first"
+        finally:
+            younger.drop()
+    finally:
+        queues.drop()
+
+
 def test_a_signed_waiter_overtakes_older_unmeasured_waiters_in_both_queues(two_slots: int) -> None:
     _stamp()
     _older_ticket("wt", "unmeasured")

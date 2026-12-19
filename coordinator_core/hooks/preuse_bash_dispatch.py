@@ -165,6 +165,18 @@ def _listing_scope() -> Generator[None, None, None]:
         yield
 
 
+@contextlib.contextmanager
+def _registry_scope() -> Generator[None, None, None]:
+    """`machine_resolver.registry_call_scope()` when `machine_resolver` is already imported, else a no-op
+    (importing it here would cost a cold hook its closure; a cold process stats each file per read)."""
+    resolver = sys.modules.get("coordinator_core.machine_resolver")
+    if resolver is None:
+        yield
+        return
+    with resolver.registry_call_scope():
+        yield
+
+
 def _prefire_deny(params: dict) -> dict | None:
     """Pre-fire survey deny envelope, else None; any failure is None (fail open).
 
@@ -192,7 +204,8 @@ def _timed_chain(params: dict) -> dict:
     try:
         with leg("payload_of"):
             params = payload_of(params)
-        return _run_chain(params)
+        with _registry_scope():
+            return _run_chain(params)
     finally:
         fields = {"handler_thread_ms": round((time.thread_time() - t0) * 1000.0, 1)}
         legs = leg_attribution.summary()

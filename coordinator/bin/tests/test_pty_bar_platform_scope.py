@@ -170,7 +170,6 @@ def launch(host, platform, monkeypatch, tmp_path, *, seed=True, extra_bar=False,
         monkeypatch.setattr(code_boundaries.subprocess, "run", run)
     if host == "codex":
         monkeypatch.setattr(code_boundaries.shutil, "which", lambda name: binary)
-        monkeypatch.setattr(code_boundaries, "ensure_engine_on_path", lambda filename: None)
         monkeypatch.setattr(code_boundaries, "interactive_terminal", lambda: False)
         monkeypatch.setattr(code_boundaries, "select_model", lambda args: (args, "test-model"))
     elif host == "agy":

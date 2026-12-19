@@ -60,8 +60,8 @@ def _run(monkeypatch, tmp_path, source: Path, *extra: str):
     reached = []
     (tmp_path / "root").mkdir(exist_ok=True)
     monkeypatch.setattr(_mod, "_resolve_percolate_root", lambda override: str(tmp_path / "root"))
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(source))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(tmp_path / "dest"))
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root, *_a, **_k: str(source))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root, *_a, **_k: str(tmp_path / "dest"))
     monkeypatch.setattr(_mod, "_cmd_round_default", lambda *a, **k: reached.append(a) or 0)
     args = _mod._build_parser().parse_args(["alpha", "--percolate-root", str(tmp_path / "root"), *extra])
     return _mod._cmd_round(args), reached
@@ -305,8 +305,8 @@ def test_non_empty_withholding_prints_advisory_and_reaches_the_round_with_the_ve
     monkeypatch.setattr(_mod, "_cmd_round_default", lambda *a, **k: seen.update(k) or 0)
     (tmp_path / "root").mkdir(exist_ok=True)
     monkeypatch.setattr(_mod, "_resolve_percolate_root", lambda override: str(tmp_path / "root"))
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(source))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(tmp_path / "dest"))
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root, *_a, **_k: str(source))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root, *_a, **_k: str(tmp_path / "dest"))
     args = _mod._build_parser().parse_args(["alpha", "--percolate-root", str(tmp_path / "root")])
 
     assert _mod._cmd_round(args) == 0
@@ -359,8 +359,8 @@ def test_empty_withholding_reaches_the_round_with_no_paths(monkeypatch, tmp_path
     monkeypatch.setattr(_mod, "_cmd_round_default", lambda *a, **k: seen.update(k) or 0)
     (tmp_path / "root").mkdir(exist_ok=True)
     monkeypatch.setattr(_mod, "_resolve_percolate_root", lambda override: str(tmp_path / "root"))
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(source))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(tmp_path / "dest"))
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root, *_a, **_k: str(source))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root, *_a, **_k: str(tmp_path / "dest"))
     args = _mod._build_parser().parse_args(["alpha", "--percolate-root", str(tmp_path / "root")])
 
     assert _mod._cmd_round(args) == 0

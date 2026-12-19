@@ -42,7 +42,7 @@ def _tree(root: Path) -> dict:
     seen: dict = {}
     for base in homes:
         for path in sorted(base.rglob("*")):
-            if path.is_file():
+            if path.is_file() and path.name != "coordinator-warp-run-pointers.json":  # an index any read rebuilds
                 st = path.stat()
                 seen[path.as_posix()] = (st.st_size, st.st_mtime_ns)
     return seen

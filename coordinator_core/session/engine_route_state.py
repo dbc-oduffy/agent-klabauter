@@ -204,10 +204,8 @@ def unbound_native_route_phase(
                 repo_root, session_id, engine_run_id, script_path,
             ):
                 return RoutePhase(PHASE_IN_FLIGHT, engine_run_id)
-    for token in run_token.live_records(repo_root):
+    for token in run_token.session_records(repo_root, session_id):
         run_id = token["run_id"]
-        if token.get("session_id") != session_id:
-            continue
         script_path = token.get("script_path")
         live = _live_indexed_native_fire(
             repo_root, session_id, run_id, script_path if isinstance(script_path, str) else None,
@@ -235,7 +233,7 @@ def _no_native_receipt_evidence(repo_root: Path, session_id: str, engine_run_id:
 
     if (read_run_stage(repo_root, engine_run_id) or {}).get("fire_id"):
         return False
-    return not any(t.get("session_id") == session_id for t in run_token.live_records(repo_root))
+    return not run_token.session_records(repo_root, session_id)
 
 
 def session_route_phase(repo_root, session_id: str, engine_run_id: Optional[str] = None) -> RoutePhase:
@@ -363,6 +361,21 @@ def _recent_headless_agent_files(base: Path, name: str, limit: int = 64) -> list
     return [path for _mtime, path in sorted(files, reverse=True)[:limit]]
 
 
+def _worker_receipts(base: Path, kind: str, key, name: str) -> list:
+    """The receipt `name` that the worker pointer `kind`-`key` leads to (a lead only: the caller
+    re-reads the receipt and applies its own proof). On a first miss in this process the pointers
+    are filled from one scan of the recent fires; no later call lists the fires dir."""
+    from coordinator_core.session import worker_pointers
+
+    for _ in (0, 1):
+        artifact = worker_pointers.read_pointer(base, kind, key)
+        if artifact is not None:
+            return [artifact / name]
+        if not worker_pointers.backfill_once(base, lambda n: _recent_headless_agent_files(base, n)):
+            break
+    return []
+
+
 def is_non_em_worker_payload(payload) -> bool:
     """True when the hook payload is a subagent or inside-engine worker call: ``agent_id`` set, or
     ``payload["env"]`` carries a truthy ``COORDINATOR_AGENT_WORKER`` or a worker-role
@@ -426,7 +439,7 @@ def is_non_em_worker_payload(payload) -> bool:
             if pid:
                 base = root / ".coordinator-local" / "coordinator-sessions" / "workflow-fires" / "headless"
                 if base.is_dir():
-                    attempts_files = _recent_headless_agent_files(base, "attempts.json")
+                    attempts_files = _worker_receipts(base, "pid", pid, "attempts.json")
                     for attempts_path in attempts_files:
                         try:
                             attempts = _json.loads(attempts_path.read_text(encoding="utf-8"))
@@ -448,7 +461,7 @@ def is_non_em_worker_payload(payload) -> bool:
 
             base = root / ".coordinator-local" / "coordinator-sessions" / "workflow-fires" / "headless"
             if base.is_dir():
-                receipts = _recent_headless_agent_files(base, "process.json")
+                receipts = _worker_receipts(base, "session", session_id, "process.json")
                 for receipt_path in receipts:
                     try:
                         receipt = _json.loads(receipt_path.read_text(encoding="utf-8"))

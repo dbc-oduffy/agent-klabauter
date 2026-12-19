@@ -26,8 +26,8 @@ __all__ = [
     "PIPELINE_RELAY_CLAUSE", "WORKFLOW_SCRIPT_CAP_BYTES", "HaltCount",
     "FlagSpec", "FanOut", "When", "Stage", "Manifest", "PipelineInputs", "Schedule",
     "PipelineEmitRefused", "SUBJECTS_MODE_SEQUENTIAL", "WHEN_FLAG", "WHEN_RETURN", "WHEN_NONEMPTY",
-    "ITEM_MARK", "subject_slug", "stage_phase", "VALIDATOR_TOKEN", "validator_bound",
-    "segment_name",
+    "ITEM_MARK", "FIRE_BACKEND_MARK", "FIRE_BACKEND_TOKEN", "subject_slug", "stage_phase", "VALIDATOR_TOKEN", "validator_bound",
+    "segment_name", "ProbeCheck",
 ]
 
 SCHEMA_VERSION = 1
@@ -40,6 +40,8 @@ RUN_ID_PREFIX = "pipeline-"
 SUBJECTS_MODE_SEQUENTIAL = "sequential"
 WHEN_FLAG, WHEN_RETURN, WHEN_NONEMPTY = "flag", "return", "nonempty"
 ITEM_MARK = "\x01item\x01"
+FIRE_BACKEND_MARK = "\x01fire-backend\x01"
+FIRE_BACKEND_TOKEN = "fire_backend"
 VALIDATOR_TOKEN = "validator"
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
@@ -125,7 +127,8 @@ class Stage:
     agent_type_from `inputs.<roster>` replaces agent_type with a per-item lookup; phase None is
     the stage id; max_concurrent None fans out unchunked. requires_output names a stage this one
     depends on, an un-fanned one whose `output` file must exist and be non-empty before this stage
-    dispatches, else the run halts naming that stage."""
+    dispatches, else the run halts naming that stage. fire_check marks the one stage whose template
+    may use `{{fire_backend}}`: it runs alone ahead of every scout and halts the run unless it returns true."""
 
     id: str
     agent_type: str | None
@@ -147,6 +150,7 @@ class Stage:
     halts_unless_nonempty: str | None = None
     halts_unless_count: HaltCount | None = None
     requires_output: str | None = None
+    fire_check: bool = False
 
 
 @dataclass(frozen=True)
@@ -166,6 +170,19 @@ class Manifest:
 
 
 @dataclass(frozen=True)
+class ProbeCheck:
+    """One probes-list item the composed script checks after the probe stage: `slug` names the item (its output file),
+    `need` is "required" or "optional", `refs` the local refs (`<probe>[:<arg>]`) its file answers, `commands` the
+    allowlist command text for the host OS with each ref filled in (never run), `questions` the question texts it serves."""
+
+    slug: str
+    need: str
+    refs: tuple[str, ...]
+    commands: tuple[str, ...]
+    questions: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class PipelineInputs:
     """Caller inputs: the brief file path (POSIX; `{{brief}}` substitutes the path, never the text), the subjects, a repo-relative POSIX scratch_dir, flag values, named lists.
 
@@ -179,6 +196,9 @@ class PipelineInputs:
 
     `segment_key` names this segment in a chain where two segments share a pipeline; a keyed
     segment always owns the scratch dir `<scratch>/<segment_key>` (see `segment_name`).
+
+    `probe_checks` (one per item of the `probes` list) makes the composed script check each probe's
+    output file after the probe stage, retry a required one once and halt before the next stage.
     """
 
     brief: str
@@ -188,6 +208,7 @@ class PipelineInputs:
     lists: Mapping[str, tuple] = field(default_factory=dict)
     validator: str | None = None
     segment_key: str | None = None
+    probe_checks: tuple[ProbeCheck, ...] = ()
 
 
 @dataclass(frozen=True)

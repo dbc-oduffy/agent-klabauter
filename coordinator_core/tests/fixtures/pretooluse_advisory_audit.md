@@ -37,7 +37,6 @@ Verdict `gate` means: first fire per (session, shape) emits, repeats are silent.
 | bash:grep-via-bash-rewrite | 185 | 1 | bash_guards/_dc_rewrites.py :: check_grep_via_bash_rewrite | 879-process stall incident (file header), DR-290 (test) | gate |
 | bash:inprocess-search | 485 | 3 | bash_guards/guard_inprocess_search.py | DR-009, incident, regression | gate |
 | bash:plumbing-and-loops | 817 | 2 | bash_guards/guard_plumbing_and_loops.py | DR-280, incident, regression tests | gate |
-| bash:sed-range-read-advise | 146 | 1 | bash_guards/_dc_rewrites.py :: check_sed_range_read_advise | none in the function; DESCOPED by docs/plans/2026-08-21-the-advisory-band-gets-smaller-cheaper-and-honest.md (CONTESTED E3.o2, per-call leg kept) | gate (never delete) |
 | hooks.block_ungranted_opus_subagent:check | 342 | 2 | hooks/block_ungranted_opus_subagent.py | state/audits/2026-09-18-why-the-opus-subagent-guard-did-not-fire.md, measured live | gate |
 | hooks.enforce_agent_dispatch_mode:_handler | 154 | 1 | hooks/enforce_agent_dispatch_mode.py | none; one fire per dispatch, a steering nudge | keep |
 | hooks.nudge_workflow_authoring_trampoline:_handler | 201 | 1 | hooks/nudge_workflow_authoring_trampoline.py | none; already once per session by its own sentinel | keep |
@@ -75,7 +74,7 @@ the prose outside those two stripped spans, so each firing mints a new key.
 | bash:inprocess-search | 3 | the in-process result listing is part of the advisory text and varies per query |
 | bash:git-commit-safe-commit-advise | 2 | two distinct shapes (no scope, amend): legitimate separate keys |
 | bash:plumbing-and-loops | 2 | two distinct shapes (for-loop, while-read): legitimate separate keys |
-| bash:block-approval-sentinel-creation, block-drive-root-new-dir-bash-write, find-exec-rewrite, grep-via-bash-rewrite, sed-range-read-advise | 1 each | one firing in the corpus; the echoed token is in the prose, so a repeat with a different token would escape |
+| bash:block-approval-sentinel-creation, block-drive-root-new-dir-bash-write, find-exec-rewrite, grep-via-bash-rewrite | 1 each | one firing in the corpus; the echoed token is in the prose, so a repeat with a different token would escape |
 
 C1 fixes the key, not the store: collapse backtick-quoted spans (and, for `inprocess-search`, the listing
 tail) to a placeholder before hashing, so shape-identical firings share one key. Distinct shapes keep
@@ -83,10 +82,9 @@ distinct keys.
 
 ## Cross-check against the 2026-08-21 advisory-band plan
 
-That plan retired `probe-spray`, `branch-set-precedence` and `longlived-branch-naming`, and descoped
-`sed-range-read-advise` (kept, per-call leg stays). None of the three retired ids is in the registry or in
-this table; `sed-range-read-advise` is verdict `gate`, never `delete`, so no site it retired is resurrected
-and none it kept is removed.
+That plan retired `probe-spray`, `branch-set-precedence` and `longlived-branch-naming`. None of the three
+retired ids is in the registry or in this table. `sed-range-read-advise` was later deleted outright (no
+requirement; `docs/reference/bash-guard-requirements.md`).
 
 ## Not in the table
 

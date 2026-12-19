@@ -131,7 +131,7 @@ def test_all_owed_prefix_in_js_maps_to_em_discharge() -> None:
 
 
 def test_exempt_and_fanned_sets() -> None:
-    assert hr.ENVELOPE_EXEMPT_KINDS == ("parked", "no-op")
+    assert hr.ENVELOPE_EXEMPT_KINDS == ("parked", "no-op", "partial-delivery")
     assert hr.FANNED_KINDS == ("split", "research")
     assert hr.INPUT_BY_HALT == {"design-review": "touchpoint", "usage_limit": "wait"}
 

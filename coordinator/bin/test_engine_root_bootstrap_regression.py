@@ -748,6 +748,7 @@ _RESOLVER_FAMILY_BY_FILE = {
     "coordinator-safe-commit.py": frozenset({"env_first"}),
     "coordinator-session-loe.py": frozenset({"env_first"}),
     "coordinator-tasks-mirror.py": frozenset({"env_first"}),
+    "coordinator-untrack-restore.py": frozenset({"env_first"}),
     "coordinator-validate-local-config.py": frozenset({"self_location"}),
     "cross-repo-memo.py": frozenset({"env_first", "self_location"}),
     "debash-scorecard.py": frozenset({"env_first"}),

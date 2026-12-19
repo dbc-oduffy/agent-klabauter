@@ -24,6 +24,7 @@ from collections.abc import Generator, Iterable, Mapping
 from coordinator_core._settings_home import settings_home
 from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.locked_write import held_lock
+from coordinator_core.session.host_session_registry import archived_row, drop_archived_copy, prior_row_text
 
 _RMW_TIMEOUT = 0.25
 PROVIDERS = ("codex", "agy", "grok", "mistral", "muse")
@@ -195,7 +196,12 @@ def _allocate_address(directory: Path, cwd: str, *, provider: str = "codex", pre
             sequence = 0
         sequence = max(sequence, 0)
         # Surviving rows prevent reuse even if the sequence file was reset.
-        for path in directory.glob("*.json"):
+        scan_paths = list(directory.glob("*.json"))
+        if provider == "agy":
+            idle_dir = directory / ".idle-seats"
+            if idle_dir.is_dir():
+                scan_paths.extend(idle_dir.glob("*.json"))
+        for path in scan_paths:
             try:
                 name = json.loads(path.read_text(encoding="utf-8")).get("name")
                 if provider == "muse":
@@ -531,7 +537,7 @@ def register_current(payload: dict, directory: Path | None = None, *,
         prior = None
         # Missing resume fields do not erase previously observed parent/transcript/title evidence.
         try:
-            prior = json.loads((destination / f"{sid}.json").read_text(encoding="utf-8"))
+            prior = json.loads(prior_row_text(destination, sid, provider, directory))
             if isinstance(prior, dict) and prior.get("provider") == provider and prior.get("session_id") == sid:
                 if prior.get("schema_version") == 1:
                     initial = prior.get("session_start_model_initial") or prior.get("session_start_model")
@@ -575,14 +581,39 @@ def register_current(payload: dict, directory: Path | None = None, *,
         _stamp_generation(prior, record, sid, provider)
         if "session_start_model" in record and "session_start_model_initial" not in record:
             record["session_start_model_initial"] = record["session_start_model"]
+        claimed_seat_path: Path | None = None
         if record["role"] not in ("worker", "reviewer", "workflow-agent") and not record.get("parent_session_id"):
             if _retained_address(prior, sid, provider=provider):
                 record.update({field:prior[field] for field in ("address_version", "name", "box")})
             else:
                 preferred = payload.get("name") if provider in ("agy", "grok", "mistral", "muse") else None
+                if provider == "agy" and record.get("role") == "em" and not (
+                    isinstance(preferred, str) and len(preferred) <= 64
+                    and _AGY_FLEET_ADDRESS.fullmatch(preferred) is not None
+                ):
+                    seat_path = destination / ".idle-seats" / f"{host.pid}-{epoch}.json"
+                    if seat_path.is_file():
+                        try:
+                            seat_row = json.loads(seat_path.read_text(encoding="utf-8"))
+                            seat_name = seat_row.get("name") if isinstance(seat_row, dict) else None
+                            if (isinstance(seat_row, dict)
+                                    and seat_row.get("pid") == host.pid
+                                    and seat_row.get("start_epoch") == epoch
+                                    and isinstance(seat_name, str) and len(seat_name) <= 64
+                                    and _AGY_FLEET_ADDRESS.fullmatch(seat_name) is not None):
+                                preferred = seat_name
+                                claimed_seat_path = seat_path
+                        except (OSError, ValueError, AttributeError):
+                            pass
                 record.update(_allocate_address(destination, cwd, provider=provider, preferred_name=preferred))
         atomic_write_bytes(destination / f"{sid}.json", (json.dumps(record) + "\n").encode("utf-8"))
         _invalidate_row(path)
+        drop_archived_copy(sid, provider, directory)
+        if claimed_seat_path is not None:
+            try:
+                claimed_seat_path.unlink(missing_ok=True)
+            except OSError:
+                pass
     # The same constructor that all other session writers use remains the only
     # constructor of repository-local coordinator session metadata.
     from coordinator_core.session import core
@@ -591,6 +622,330 @@ def register_current(payload: dict, directory: Path | None = None, *,
     except (OSError, ValueError):
         pass  # Non-git working directories still have valid host bindings.
     return record
+
+
+_AGY_ANCESTOR_HOPS = 24
+
+
+def _resolve_agy_root(environ: Mapping[str, str]) -> Path:
+    app_data = environ.get("ANTIGRAVITY_APP_DATA_DIR")
+    if isinstance(app_data, str) and app_data.strip():
+        return Path(app_data.strip())
+    brain = environ.get("AGY_BRAIN_DIR")
+    if isinstance(brain, str) and brain.strip():
+        return Path(brain.strip()).parent
+    return Path.home() / ".gemini" / "antigravity-cli"
+
+
+def _agy_summaries_db(root: Path) -> Path | None:
+    for candidate in (root / "conversation_summaries.db", root / "conversations" / "conversation_summaries.db"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _agy_summary_row(root: Path, sid: str) -> tuple | None:
+    import sqlite3
+
+    summaries_db = _agy_summaries_db(root)
+    if summaries_db is None:
+        return None
+    try:
+        con = sqlite3.connect(f"{summaries_db.as_uri()}?mode=ro", uri=True, timeout=0.25)
+        try:
+            return con.execute(
+                "SELECT parent_conversation_id, nesting_depth, agent_name, workspace_uris "
+                "FROM conversation_summaries WHERE conversation_id = ? LIMIT 1",
+                (sid,),
+            ).fetchone()
+        finally:
+            con.close()
+    except (sqlite3.Error, ValueError, OSError):
+        return None
+
+
+def _agy_conversation_is_child(root: Path, sid: str) -> bool:
+    import sqlite3
+
+    db = root / "conversations" / f"{sid}.db"
+    if db.is_file():
+        try:
+            con = sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True, timeout=0.25)
+            try:
+                row = con.execute("SELECT data FROM gen_metadata ORDER BY idx LIMIT 1").fetchone()
+            finally:
+                con.close()
+            if row and row[0]:
+                data = row[0] if isinstance(row[0], bytes) else str(row[0]).encode("utf-8", "replace")
+                if b"parent_cascade_id" in data:
+                    return True
+        except (sqlite3.Error, ValueError, OSError):
+            pass
+    summary = _agy_summary_row(root, sid)
+    if summary is None:
+        return False
+    parent_conv, depth, agent_name, _uris = summary
+    return (
+        (isinstance(parent_conv, str) and bool(parent_conv.strip()))
+        or (isinstance(depth, int) and not isinstance(depth, bool) and depth > 0)
+        or (isinstance(agent_name, str) and bool(agent_name.strip()))
+    )
+
+
+def _presence_lock_held(lock_path: Path) -> bool:
+    try:
+        fh = open(lock_path, "r+b" if sys.platform == "win32" else "rb")
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    with fh:
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                fh.seek(0)
+                try:
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                except OSError:
+                    return True
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                return False
+            import fcntl
+
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return True
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            return False
+        except (OSError, ImportError):
+            return False
+
+
+def _is_under_gemini(path: Path) -> bool:
+    try:
+        resolved = path.resolve()
+        gemini = (Path.home() / ".gemini").resolve()
+        return resolved == gemini or gemini in resolved.parents
+    except OSError:
+        return False
+
+
+def _valid_agy_cwd(candidate: object) -> str | None:
+    if not isinstance(candidate, str) or not candidate.strip():
+        return None
+    p = Path(candidate)
+    if not p.is_absolute() or _is_under_gemini(p):
+        return None
+    return str(p)
+
+
+def _agy_summary_cwd(root: Path, sid: str) -> str | None:
+    import urllib.parse
+    import urllib.request
+
+    summary = _agy_summary_row(root, sid)
+    if not summary or not isinstance(summary[3], str) or not summary[3].strip():
+        return None
+    try:
+        uris = json.loads(summary[3])
+    except ValueError:
+        return None
+    if not isinstance(uris, list):
+        return None
+    for uri in uris:
+        if not isinstance(uri, str) or not uri:
+            continue
+        parsed = urllib.parse.urlparse(uri)
+        if parsed.scheme == "file":
+            local = urllib.request.url2pathname(parsed.path)
+            if (valid := _valid_agy_cwd(local)) is not None:
+                return valid
+        elif (valid := _valid_agy_cwd(uri)) is not None:
+            return valid
+    return None
+
+
+def _resolve_agy_idle_cwd(payload: Mapping[str, object] | None, root: Path, sid: str, host) -> str | None:
+    if isinstance(payload, Mapping):
+        workspace = payload.get("workspace")
+        if isinstance(workspace, Mapping):
+            for key in ("project_dir", "current_dir"):
+                if (valid := _valid_agy_cwd(workspace.get(key))) is not None:
+                    return valid
+        if (valid := _valid_agy_cwd(payload.get("cwd"))) is not None:
+            return valid
+    if (valid := _agy_summary_cwd(root, sid)) is not None:
+        return valid
+    try:
+        return _valid_agy_cwd(host.cwd())
+    except Exception:
+        return None
+
+
+def adopt_idle_agy_session(
+    payload: Mapping[str, object] | None = None,
+    directory: Path | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    agy_root: Path | None = None,
+) -> dict | None:
+    """Discover and enroll an idle interactive Agy root conversation from its held presence lock.
+
+    Zero-spawn, fail-closed: requires an interactive `agy` CLI ancestor (`observed_agy_audience == "em"`),
+    no worker/subagent environment markers, no child conversation markers, and exactly one canonical UUID
+    `<agy_root>/presence/<uuid>.lock` held by that host. Returns the live row or None.
+    """
+    import psutil
+
+    environ: Mapping[str, str] = os.environ if env is None else env
+    try:
+        from coordinator_core.session.agent_role import explicit_worker_marker, observed_agy_audience
+
+        if explicit_worker_marker(environ) or environ.get("COORDINATOR_PARENT_SESSION_ID"):
+            return None
+        if environ.get("COORDINATOR_JOB_MODE") in ("blitz", "cron"):
+            return None
+        env_conv = environ.get("ANTIGRAVITY_CONVERSATION_ID")
+        env_root_conv = environ.get("ANTIGRAVITY_ROOT_CONVERSATION_ID")
+        if env_conv and env_root_conv and env_root_conv != env_conv:
+            return None
+
+        parents = list(psutil.Process(os.getpid()).parents())[:_AGY_ANCESTOR_HOPS]
+        host = _find_agy_host(parents)
+        if host is None or host.name().lower().removesuffix(".exe") != "agy":
+            return None
+        if observed_agy_audience(host.cmdline()) != "em":
+            return None
+
+        root = _resolve_agy_root(environ) if agy_root is None else Path(agy_root)
+        if env_conv and _agy_conversation_is_child(root, env_conv):
+            return None
+
+        presence_dir = root / "presence"
+        held_uuids: set[str] = set()
+        if presence_dir.is_dir():
+            try:
+                presence_resolved = presence_dir.resolve()
+            except OSError:
+                presence_resolved = presence_dir
+
+            try:
+                open_files = host.open_files()
+            except (psutil.Error, OSError, AttributeError):
+                open_files = ()
+            for item in open_files or ():
+                raw_path = getattr(item, "path", item)
+                if not isinstance(raw_path, (str, os.PathLike)):
+                    continue
+                p = Path(raw_path)
+                if not p.name.endswith(".lock"):
+                    continue
+                try:
+                    p_parent = p.parent.resolve()
+                except OSError:
+                    p_parent = p.parent
+                if p_parent != presence_resolved and p.parent != presence_dir:
+                    continue
+                try:
+                    held_uuids.add(_sid(p.stem))
+                except ValueError:
+                    continue
+
+            if not held_uuids and (sys.platform == "win32" or not open_files):
+                for lock_path in presence_dir.glob("*.lock"):
+                    try:
+                        sid_cand = _sid(lock_path.stem)
+                    except ValueError:
+                        continue
+                    bound = lookup(sid_cand, directory)
+                    if bound is not None and bound.get("pid") not in (None, host.pid):
+                        continue
+                    if _presence_lock_held(lock_path):
+                        held_uuids.add(sid_cand)
+
+        if len(held_uuids) > 1:
+            return None
+
+        if len(held_uuids) == 0:
+            destination = registry_dir(directory, provider="agy")
+            epoch = int(host.create_time())
+            live_matches: list[dict] = []
+            if destination.is_dir():
+                for entry_path in destination.glob("*.json"):
+                    row = _verified_row(entry_path.stem, destination, "agy", live=True)
+                    if row is None or row.get("ended_at") is not None:
+                        continue
+                    if row.get("pid") != host.pid or int(row["start_epoch"]) != epoch:
+                        continue
+                    healed = _heal_agy_role(row)
+                    if healed.get("role") in ("worker", "reviewer", "workflow-agent") or healed.get("parent_session_id"):
+                        continue
+                    live_matches.append(healed)
+            if len(live_matches) > 1:
+                return None
+            if len(live_matches) == 1:
+                return live_matches[0]
+
+            resolved_cwd = _resolve_agy_idle_cwd(payload, root, "", host)
+            if resolved_cwd is None:
+                return None
+            seats_dir = destination / ".idle-seats"
+            seats_dir.mkdir(parents=True, exist_ok=True)
+            seat_path = seats_dir / f"{host.pid}-{epoch}.json"
+            with held_lock(seat_path, timeout=_RMW_TIMEOUT, holder_label="external-registry-idle-seat"):
+                if seat_path.is_file():
+                    try:
+                        seat_row = json.loads(seat_path.read_text(encoding="utf-8"))
+                        if (isinstance(seat_row, dict)
+                                and seat_row.get("provider") == "agy"
+                                and seat_row.get("pid") == host.pid
+                                and seat_row.get("start_epoch") == epoch
+                                and _valid_address_name(seat_row.get("name"), "agy")):
+                            return seat_row
+                    except (OSError, ValueError):
+                        pass
+                address = _allocate_address(destination, resolved_cwd, provider="agy")
+                seat_row = {
+                    "schema_version": 1,
+                    "provider": "agy",
+                    "pid": host.pid,
+                    "start_epoch": epoch,
+                    "cwd": str(Path(resolved_cwd).resolve()),
+                    "role": "em",
+                    "observed_at": time.time(),
+                    **address,
+                }
+                atomic_write_bytes(seat_path, (json.dumps(seat_row) + "\n").encode("utf-8"))
+                return seat_row
+
+        sid = held_uuids.pop()
+        if _agy_conversation_is_child(root, sid):
+            return None
+
+        existing = lookup(sid, directory)
+        if existing is not None:
+            if (existing.get("provider") != "agy"
+                    or existing.get("role") in ("worker", "reviewer", "workflow-agent")
+                    or existing.get("parent_session_id")
+                    or existing.get("pid") != host.pid):
+                return None
+            return existing
+
+        resolved_cwd = _resolve_agy_idle_cwd(payload, root, sid, host)
+        if resolved_cwd is None:
+            return None
+        reg_payload = {
+            "session_id": sid,
+            "cwd": resolved_cwd,
+            "provider": "agy",
+            "hook_event_name": "SessionStart",
+            "source": "startup",
+        }
+        return register_current(reg_payload, directory, env=dict(environ), host_process=host)
+    except (psutil.Error, OSError, ValueError, TypeError, AttributeError, ImportError):
+        return None
 
 
 def adopt_agy_leg(session_id: str, env: "Mapping[str, str] | None" = None, directory: Path | None = None,
@@ -782,16 +1137,25 @@ def is_ended(session_id: str, directory: Path | None = None) -> bool:
     """Explicit thread terminal evidence overrides a surviving shared host PID."""
     try:
         sid = _sid(session_id)
+        held = False
         for folder, providers in _liveness_dirs(directory):
             path = folder / f"{sid}.json"
             if not path.is_file():
                 continue
-            row = json.loads(_read_row_text(path))
+            try:
+                row = json.loads(_read_row_text(path))
+            except FileNotFoundError:
+                continue
+            held = True
             stamp = row.get("ended_at")
             if (row.get("schema_version") == 1 and row.get("provider") in providers and
                     row.get("session_id") == sid and isinstance(stamp, (int, float)) and
                     not isinstance(stamp, bool) and math.isfinite(stamp) and stamp > 0):
                 return True
+        if directory is None and not held:
+            archived = archived_row(sid)
+            stamp = archived.get("ended_at") if archived is not None else None
+            return isinstance(stamp, (int, float)) and not isinstance(stamp, bool) and math.isfinite(stamp) and stamp > 0
         return False
     except Exception:
         return False
@@ -1092,11 +1456,11 @@ def terminal_receipt_dead(session_id: str, directory: Path | None = None, *,
         return False
 
 
-def _verified_row(session_id, directory: Path, provider: str | tuple[str, ...], *, live: bool = False) -> dict | None:
+def _verified_row(session_id, directory: Path, provider: str | tuple[str, ...], *, live: bool = False, text: str | None = None) -> dict | None:
     try:
         sid = _sid(session_id)
         allowed = (provider,) if isinstance(provider, str) else tuple(provider)
-        row = json.loads(_read_row_text(directory / f"{sid}.json", live=live))
+        row = json.loads(text if text is not None else _read_row_text(directory / f"{sid}.json", live=live))
         if not _row_shape_ok(row, sid, allowed):
             return None
         if not isinstance(row.get("cwd"), str) or not Path(row["cwd"]).is_absolute():
@@ -1335,27 +1699,87 @@ _REJECTED: dict[str, tuple[int, int, float]] = {}
 _REJECTED_TTL_S = 300.0
 
 
+def _ended_digest_path(folder: Path) -> Path:
+    return settings_home() / "cache" / f"host-session-ended-{folder.name}.json"
+
+
+def _load_ended_digest(path: Path) -> dict[str, list]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        names = data["ended"] if data.get("v") == 1 else None
+        return names if isinstance(names, dict) else {}
+    except Exception:
+        return {}
+
+
+def _read_ended(path: str) -> tuple[bool, str | None]:
+    try:
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+        row = json.loads(text)
+        return isinstance(row, dict) and "ended_at" in row, text
+    except Exception:
+        return False, None
+
+
+def _scan_folder(folder: Path, result: dict, now: float, digest: dict | None) -> bool:
+    """Returns True when `digest` changed. trap: a digest hit is keyed by (mtime_ns, size) taken before the read, so a rewrite never hits."""
+    kept: dict[str, list] = {}
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            name = entry.name
+            if not name.endswith(".json"):
+                continue
+            st = entry.stat()
+            key = [st.st_mtime_ns, st.st_size]
+            text = None
+            if digest is not None:
+                if digest.get(name) == key:
+                    kept[name] = key
+                    continue
+                ended, text = _read_ended(entry.path)
+                if ended:
+                    kept[name] = key
+                    continue
+            seen = _REJECTED.get(entry.path)
+            if seen is not None and seen[:2] == (st.st_mtime_ns, st.st_size) and now - seen[2] < _REJECTED_TTL_S:
+                continue
+            row = _verified_row(name[:-5], folder, PROVIDERS, text=text)
+            if row is None:
+                _REJECTED[entry.path] = (st.st_mtime_ns, st.st_size, now)
+                continue
+            _REJECTED.pop(entry.path, None)
+            result[row["session_id"]] = row
+    if digest is None:
+        return False
+    changed = kept != digest
+    if changed:
+        digest.clear()
+        digest.update(kept)
+    return changed
+
+
 def snapshot(directory: Path | None = None) -> dict[str, dict]:
+    """invariant: under the default dirs, ended rows are skipped from a persisted (mtime_ns, size) digest, so a cold process does not re-parse them."""
     result = {}
     now = time.monotonic()
     try:
         for folder in _search_dirs(directory):
             if not folder.is_dir():
                 continue
-            with os.scandir(folder) as entries:
-                for entry in entries:
-                    if not entry.name.endswith(".json"):
-                        continue
-                    st = entry.stat()
-                    seen = _REJECTED.get(entry.path)
-                    if seen is not None and seen[:2] == (st.st_mtime_ns, st.st_size) and now - seen[2] < _REJECTED_TTL_S:
-                        continue
-                    row = _verified_row(entry.name[:-5], folder, PROVIDERS)
-                    if row is None:
-                        _REJECTED[entry.path] = (st.st_mtime_ns, st.st_size, now)
-                        continue
-                    _REJECTED.pop(entry.path, None)
-                    result[row["session_id"]] = row
+            digest_path = _ended_digest_path(folder) if directory is None else None
+            digest = _load_ended_digest(digest_path) if digest_path is not None else None
+            if _scan_folder(folder, result, now, digest) and digest_path is not None:
+                try:
+                    digest_path.parent.mkdir(parents=True, exist_ok=True)
+                    atomic_write_bytes(
+                        digest_path,
+                        json.dumps({"v": 1, "ended": digest}, separators=(",", ":")).encode("utf-8"),
+                        preserve_mode=False,
+                        sweep=False,
+                    )
+                except Exception:
+                    pass
     except Exception:
         pass
     return result

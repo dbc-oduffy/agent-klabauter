@@ -729,6 +729,146 @@ def test_query_specs_keeps_the_relay_containment(monkeypatch):
     assert box_transport.query_specs(bad, runner=_relay_runner([], SPECS_REPLY))["reason"] == "relay_key_invalid"
 
 
+MEMBER_BOX = {"box_id": "gipsy-windows", "transport": {"kind": "ssh", "host": "-oProxyCommand=evil", "relay_key": "-i"}}
+ROUTE_A = {"host": "example-operator@gipsy.local", "key": "/keys/relay", "names": ["gipsy"]}
+ROUTE_B = {"host": "example-operator@gipsy", "key": "/keys/relay", "names": ["gipsy"]}
+
+
+def _routes(monkeypatch, routes, error=None):
+    from coordinator_core.group_em import member_box
+
+    pulled = []
+
+    def member_routes(names, home=None, run=None):
+        for r in routes:
+            pulled.append(r["host"])
+            yield r
+        if error:
+            raise LookupError(error)
+
+    monkeypatch.setattr(member_box, "member_routes", member_routes)
+    return pulled
+
+
+def _seq_runner(calls, outcomes):
+    queue = list(outcomes)
+
+    def run(argv, timeout, stdin_text):
+        calls.append((argv, stdin_text))
+        rc, out, err = queue.pop(0)
+        return subprocess.CompletedProcess(argv, rc, out, err)
+
+    return run
+
+
+def _specs(box="gipsy"):
+    return json.dumps({**SPECS_REPLY, "box": box})
+
+
+def test_query_specs_member_uses_only_the_membership_route_and_sends_the_literal_specs(monkeypatch):
+    _routes(monkeypatch, [ROUTE_A, ROUTE_B])
+    calls = []
+    out = box_transport.query_specs_member(MEMBER_BOX, ["gipsy"], runner=_seq_runner(calls, [(0, _specs(), "")]))
+    assert out["ok"] is True and out["names"] == ["gipsy"] and out["reply"]["box"] == "gipsy"
+    (argv, stdin), = calls
+    assert argv[1:3] == ["-i", "/keys/relay"] and argv[-2:] == ["example-operator@gipsy.local", "specs"] and stdin == ""
+    assert "-oProxyCommand=evil" not in argv and "-i" == argv[1] and argv.count("-i") == 1
+    assert box_registry.read_boxes() == [dict(BOX)]
+
+
+def test_query_specs_member_falls_through_on_255_only_and_not_after_the_alias_is_lazy(monkeypatch):
+    pulled = _routes(monkeypatch, [ROUTE_A, ROUTE_B])
+    calls = []
+    out = box_transport.query_specs_member(
+        MEMBER_BOX, ["gipsy"], runner=_seq_runner(calls, [(255, "", "Could not resolve hostname"), (0, _specs(), "")]))
+    assert out["ok"] is True and [c[0][-2] for c in calls] == ["example-operator@gipsy.local", "example-operator@gipsy"]
+    pulled.clear()
+    calls.clear()
+    out = box_transport.query_specs_member(MEMBER_BOX, ["gipsy"], runner=_seq_runner(calls, [(0, _specs(), "")]))
+    assert out["ok"] and pulled == ["example-operator@gipsy.local"]
+
+
+def test_query_specs_member_does_not_fall_through_on_a_remote_exit(monkeypatch):
+    _routes(monkeypatch, [ROUTE_A, ROUTE_B])
+    calls = []
+    out = box_transport.query_specs_member(MEMBER_BOX, ["gipsy"], runner=_seq_runner(calls, [(1, "", "boom")]))
+    assert out["reason"] == "ssh_exit_1" and len(calls) == 1
+    assert box_transport.box_answered(out) is True
+
+
+def test_a_key_refusal_beats_a_later_unresolved_name(monkeypatch):
+    _routes(monkeypatch, [ROUTE_A, ROUTE_B])
+    out = box_transport.query_specs_member(MEMBER_BOX, ["gipsy"], runner=_seq_runner(
+        [], [(255, "", "example-operator@gipsy.local: Permission denied (publickey)."), (255, "", "Could not resolve hostname gipsy")]))
+    assert out["reason"] == "ssh_exit_255" and "Permission denied" in out["stderr"]
+    assert box_transport.box_answered(out) is True
+    out = box_transport.query_specs_member(MEMBER_BOX, ["gipsy"], runner=_seq_runner(
+        [], [(255, "", "Could not resolve hostname a"), (255, "", "Could not resolve hostname b")]))
+    assert "hostname b" in out["stderr"] and box_transport.box_answered(out) is False
+
+
+def test_no_member_route_spawns_nothing(monkeypatch):
+    _routes(monkeypatch, [], error="not_a_member")
+    calls = []
+    out = box_transport.query_specs_member(MEMBER_BOX, ["nobody"], runner=_seq_runner(calls, []))
+    assert _refused(out, "no_member_route:not_a_member") and calls == []
+
+
+def test_query_specs_member_refuses_control_and_option_like_routes(monkeypatch):
+    bad = [
+        {"host": "example-operator@x", "key": "/k/unimatrix_control_x", "names": ["x"]},
+        {"host": "example-operator@x", "key": "-oProxyCommand=y", "names": ["x"]},
+        {"host": "-oProxyCommand=y", "key": "/keys/relay", "names": ["x"]},
+    ]
+    _routes(monkeypatch, bad)
+    calls = []
+    out = box_transport.query_specs_member(MEMBER_BOX, ["x"], runner=_seq_runner(calls, []))
+    assert out["reason"].startswith("no_member_route:") and calls == []
+
+
+def test_query_specs_member_skips_tried_routes_and_honours_the_budget(monkeypatch):
+    _routes(monkeypatch, [ROUTE_A, ROUTE_B])
+    calls = []
+    out = box_transport.query_specs_member(
+        MEMBER_BOX, ["gipsy"], runner=_seq_runner(calls, [(0, _specs(), "")]),
+        skip=[("example-operator@gipsy.local", "/keys/relay")])
+    assert out["ok"] and calls[0][0][-2] == "example-operator@gipsy"
+    _routes(monkeypatch, [ROUTE_A])
+    calls.clear()
+    out = box_transport.query_specs_member(MEMBER_BOX, ["gipsy"], runner=_seq_runner(calls, []), timeout=1e-9)
+    assert _refused(out, "no_member_route:lookup_timeout") and calls == []
+
+
+def test_query_specs_member_never_raises_and_keeps_the_box_lock(monkeypatch):
+    _routes(monkeypatch, [ROUTE_A])
+    assert box_transport.query_specs_member({}, ["g"], runner=_seq_runner([], []))["ok"] is False
+
+    def boom(argv, timeout, stdin_text):
+        raise subprocess.TimeoutExpired(argv, timeout)
+
+    assert box_transport.query_specs_member(MEMBER_BOX, ["g"], runner=boom)["reason"] == "ssh_timeout"
+    assert box_transport.query_specs_member(MEMBER_BOX, ["g"], runner=_seq_runner([], [(0, _specs(), "")]))["ok"]
+
+
+@pytest.mark.parametrize(
+    ("res", "answered"),
+    [
+        ({"reason": "remote_error"}, True),
+        ({"reason": "bad_reply"}, True),
+        ({"reason": "ssh_exit_1"}, True),
+        ({"reason": "ssh_exit_255", "stderr": "Connection refused"}, True),
+        ({"reason": "ssh_exit_255", "stderr": "Host key verification failed."}, True),
+        ({"reason": "ssh_exit_255", "stderr": "connection closed by 1.2.3.4"}, True),
+        ({"reason": "ssh_exit_255", "stderr": "Could not resolve hostname x"}, False),
+        ({"reason": "ssh_exit_255"}, False),
+        ({"reason": "ssh_timeout"}, False),
+        ({"reason": "box_busy"}, False),
+    ],
+)
+def test_box_answered(res, answered):
+    assert box_transport.box_answered(res) is answered
+
+
 def test_send_outcome_enqueued_is_not_an_ack():
     reply = json.dumps({"sent": True, "box_id": "box-mac", "path": "p"})
     out = box_transport.send_outcome(BOX, "s1", "hi", runner=_runner(reply))
@@ -752,3 +892,63 @@ def test_send_outcome_transport_failure_never_raises_or_claims_enqueue():
     refused = box_transport.send_outcome({"box_id": "b"}, "s", "t", runner=_runner("{}"))
     assert refused["outcome"] == "transport_failed"
     assert refused["reason"] == "not_ssh_transport"
+
+
+ROLL_CALL_PARAMS = {"roll_call_id": "rc-x", "session_key": "far-sess", "eta": "2026-12-11"}
+
+
+def _stderr_runner(calls, stderr, returncode, stdout=""):
+    def run(argv, timeout, stdin_text):
+        calls.append((argv, stdin_text))
+        return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
+
+    return run
+
+
+def test_relay_roll_call_reply_sends_the_params_on_stdin_to_the_mode(monkeypatch):
+    monkeypatch.setattr(box_registry, "read_boxes", lambda directory=None: [dict(RELAY_BOX)])
+    calls = []
+    out = box_transport.relay_roll_call_reply(RELAY_BOX, ROLL_CALL_PARAMS, runner=_relay_runner(calls, {"ok": True, "stored": True}))
+    assert out == {"ok": True, "reply": {"ok": True, "stored": True}}
+    argv, stdin = calls[0]
+    assert argv[-2:] == ["box.example", "roll-call-reply"] and json.loads(stdin) == ROLL_CALL_PARAMS
+
+
+def test_relay_roll_call_reply_returns_a_validation_refusal_whole(monkeypatch):
+    monkeypatch.setattr(box_registry, "read_boxes", lambda directory=None: [dict(RELAY_BOX)])
+    refusal = {"ok": False, "reason": "invalid_reply", "refusals": [{"goal_id": "g1", "why": "x"}]}
+    out = box_transport.relay_roll_call_reply(RELAY_BOX, ROLL_CALL_PARAMS, runner=_relay_runner([], refusal, 1))
+    assert out == {"ok": True, "reply": refusal}
+
+
+@pytest.mark.parametrize(
+    "reason", ["no_peer", "bad_payload", "door_unavailable:OSError", "door_bad_reply", "roll_call_reply_failed:ValueError"]
+)
+def test_relay_roll_call_reply_unjudged_reasons_are_not_a_reply(monkeypatch, reason):
+    monkeypatch.setattr(box_registry, "read_boxes", lambda directory=None: [dict(RELAY_BOX)])
+    out = box_transport.relay_roll_call_reply(
+        RELAY_BOX, ROLL_CALL_PARAMS, runner=_relay_runner([], {"ok": False, "reason": reason}, 1)
+    )
+    assert out == {"ok": False, "reason": reason}
+
+
+def test_relay_roll_call_reply_on_a_relay_without_the_mode_is_relay_mode_absent(monkeypatch):
+    monkeypatch.setattr(box_registry, "read_boxes", lambda directory=None: [dict(RELAY_BOX)])
+    out = box_transport.relay_roll_call_reply(
+        RELAY_BOX, ROLL_CALL_PARAMS, runner=_stderr_runner([], "usage: roster | capabilities", 1)
+    )
+    assert out["ok"] is False and out["reason"] == "relay_mode_absent"
+
+
+def test_relay_roll_call_reply_transport_failures_never_raise(monkeypatch):
+    monkeypatch.setattr(box_registry, "read_boxes", lambda directory=None: [dict(RELAY_BOX)])
+    down = box_transport.relay_roll_call_reply(RELAY_BOX, ROLL_CALL_PARAMS, runner=_stderr_runner([], "refused", 255))
+    assert down["ok"] is False and down["reason"] == "ssh_exit_255"
+    junk = box_transport.relay_roll_call_reply(RELAY_BOX, ROLL_CALL_PARAMS, runner=_stderr_runner([], "", 0, "not json"))
+    assert junk["ok"] is False and junk["reason"] == "bad_reply"
+    assert box_transport.relay_roll_call_reply(BOX, ROLL_CALL_PARAMS)["reason"] == "relay_key_invalid"
+
+    def boom(argv, timeout, stdin_text):
+        raise RuntimeError("x")
+
+    assert box_transport.relay_roll_call_reply(RELAY_BOX, ROLL_CALL_PARAMS, runner=boom)["ok"] is False

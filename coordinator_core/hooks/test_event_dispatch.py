@@ -148,8 +148,15 @@ def test_every_per_family_aggregator_is_seeded():
 
 
 def test_matcher_resolution_is_a_full_match_and_empty_matches_all():
-    assert ed.ops_for("PreToolUse", "Bash") == ("hooks.preuse_bash_dispatch", "hooks.em_submit_injection")
-    assert ed.ops_for("PreToolUse", "PowerShell") == ("hooks.preuse_bash_dispatch",)  # no em_submit_injection
+    assert ed.ops_for("PreToolUse", "Bash") == (
+        "hooks.preuse_bash_dispatch",
+        "hooks.em_submit_injection",
+        "hooks.preuse_bash_bulk_cpu_priority",
+    )
+    assert ed.ops_for("PreToolUse", "PowerShell") == (  # no em_submit_injection
+        "hooks.preuse_bash_dispatch",
+        "hooks.preuse_bash_bulk_cpu_priority",
+    )
     assert ed.ops_for("PreToolUse", "BashX") == ()
     assert ed.ops_for("PreToolUse", "Skill") == ("hooks.preuse_skill_dispatch",)
     assert ed.ops_for("Stop", None) == ("hooks.stop_dispatch",)
@@ -159,20 +166,39 @@ def test_matcher_resolution_is_a_full_match_and_empty_matches_all():
 
 def test_post_agent_runs_ordered_legs_once():
     ops = ed.ops_for("PostToolUse", "Agent")
-    assert ops == ("hooks.postuse_advisory_dispatch", "hooks.agent_postuse_dispatch")
+    assert ops == ("hooks.agent_postuse_dispatch", "hooks.postuse_advisory_dispatch")
     assert len(ops) == len(set(ops))
 
 
 def test_merge_first_deny_wins_and_short_circuits():
     first = env.deny("PreToolUse", "first")
     second = env.deny("PreToolUse", "second")
-    advisory = env.context_only("PreToolUse", "note")
-    assert ed.merge_envelopes("PreToolUse", [advisory, first, second]) is first
+    assert ed.merge_envelopes("PreToolUse", [first, second]) is first
+
+
+def test_merge_deny_keeps_earlier_contexts_and_rewrite():
+    deny = env.deny("PreToolUse", "no")
+    merged = ed.merge_envelopes(
+        "PreToolUse",
+        [
+            env.context_only("PreToolUse", "note"),
+            env.rewrite_input("PreToolUse", {"command": "one"}),
+            deny,
+            env.context_only("PreToolUse", "never"),
+        ],
+    )
+    hso = merged["hookSpecificOutput"]
+    assert hso["permissionDecision"] == "deny"
+    assert hso["permissionDecisionReason"] == deny["hookSpecificOutput"]["permissionDecisionReason"]
+    assert hso["additionalContext"] == "[coordinator] note"
+    assert hso["updatedInput"] == {"command": "one"}
 
 
 def test_merge_stop_block_is_a_deny():
     block = env.deny("Stop", "held")
-    assert ed.merge_envelopes("Stop", [env.event_advisory("Stop", "fyi"), block]) is block
+    assert ed.merge_envelopes("Stop", [block]) is block
+    merged = ed.merge_envelopes("Stop", [env.event_advisory("Stop", "fyi"), block])
+    assert merged == {"decision": "block", "reason": "[coordinator] held", "systemMessage": "[coordinator] fyi"}
 
 
 def test_merge_concatenates_advisories_in_order_with_one_stamp():
@@ -181,16 +207,16 @@ def test_merge_concatenates_advisories_in_order_with_one_stamp():
         [env.post_advisory("alpha"), {}, env.post_advisory("beta"), None],
     )
     text = merged["hookSpecificOutput"]["additionalContext"]
-    assert text == "[coordinator] alpha\n\nbeta"
+    assert text == "[coordinator] alpha\n[coordinator] beta"
     assert merged["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
 
 
 def test_merge_stop_advisory_is_system_message_only():
     merged = ed.merge_envelopes("Stop", [env.event_advisory("Stop", "a"), env.event_advisory("Stop", "b")])
-    assert merged == {"systemMessage": "[coordinator] a\n\nb"}
+    assert merged == {"systemMessage": "[coordinator] a\n[coordinator] b"}
 
 
-def test_merge_keeps_first_rewrite_and_folds_advisory_text():
+def test_merge_last_rewrite_wins_and_text_keeps_own_stamps():
     merged = ed.merge_envelopes(
         "PreToolUse",
         [
@@ -200,10 +226,96 @@ def test_merge_keeps_first_rewrite_and_folds_advisory_text():
         ],
     )
     hso = merged["hookSpecificOutput"]
-    assert hso["updatedInput"] == {"command": "one"}
-    assert hso["additionalContext"] == "[coordinator] note\n\nwhy one"
+    assert hso["updatedInput"] == {"command": "two"}
+    assert hso["additionalContext"] == "[coordinator] note\n[coordinator] why one"
 
 
 def test_merge_nothing_is_no_advisory():
     assert ed.merge_envelopes("PreToolUse", []) == {}
     assert ed.merge_envelopes("PreToolUse", [{}, None, "x"]) == {}
+
+
+def test_merge_keeps_system_message_top_level_with_no_guard_level_or_allow():
+    merged = ed.merge_envelopes(
+        "PreToolUse",
+        [{"systemMessage": "a"}, env.context_only("PreToolUse", "ctx"), {"systemMessage": "b"}],
+    )
+    assert merged["systemMessage"] == "a\nb"
+    assert merged["hookSpecificOutput"]["additionalContext"] == "[coordinator] ctx"
+    assert "guardLevel" not in merged and "permissionDecision" not in merged["hookSpecificOutput"]
+
+
+def test_new_rows_resolve_in_manifest_order():
+    assert ed.ops_for("PreToolUse", "SendMessage") == (
+        "hooks.preuse_sendmessage_dispatch",
+        "hooks.block_group_em_agent_cap_grant",
+        "hooks.rewrite_sendmessage_peer_name",
+    )
+    assert ed.ops_for("PreToolUse", "AskUserQuestion") == ("hooks.nudge_autonomous_askuserquestion",)
+    assert ed.ops_for("PostToolUse", "Write") == (
+        "hooks.postuse_stop_family_dispatch",
+        "hooks.postuse_advisory_dispatch",
+    )
+    for tool in ("Bash", "PowerShell"):
+        assert ed.ops_for("PreToolUse", tool)[-1] == "hooks.preuse_bash_bulk_cpu_priority"
+    for op in (
+        "hooks.block_group_em_agent_cap_grant",
+        "hooks.rewrite_sendmessage_peer_name",
+        "hooks.nudge_autonomous_askuserquestion",
+        "hooks.preuse_bash_bulk_cpu_priority",
+    ):
+        (row,) = [r for r in ed.EVENT_TABLE if op in r.ops]
+        assert row.advisory and row.leg_class == ed.RECONSTRUCTABLE
+
+
+def test_later_op_sees_earlier_rewritten_tool_input_without_mutating_event(monkeypatch):
+    seen = []
+    original = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "a"}}
+
+    def second(e):
+        seen.append(e["tool_input"])
+        return env.context_only("PreToolUse", "two")
+
+    _stub_ops(
+        monkeypatch,
+        {
+            "hooks.preuse_bash_dispatch": lambda e: env.rewrite_input("PreToolUse", {"command": "b"}),
+            "hooks.em_submit_injection": second,
+            "hooks.preuse_bash_bulk_cpu_priority": lambda e: {},
+        },
+    )
+    out = ed.dispatch_event(original)
+    assert seen == [{"command": "b"}]
+    assert original["tool_input"] == {"command": "a"}
+    assert out["hookSpecificOutput"]["updatedInput"] == {"command": "b"}
+
+
+def test_op_answer_is_shaped_before_merging(monkeypatch):
+    explicit_allow = {
+        "guardLevel": "x",
+        "hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow"},
+    }
+    _stub_ops(
+        monkeypatch,
+        {
+            "hooks.block_group_em_agent_cap_grant": lambda e: explicit_allow,
+            "hooks.preuse_sendmessage_dispatch": lambda e: None,
+            "hooks.rewrite_sendmessage_peer_name": lambda e: "garbage",
+        },
+    )
+    assert ed.dispatch_event({"hook_event_name": "PreToolUse", "tool_name": "SendMessage"}) == {}
+
+
+def test_deny_after_advisory_keeps_context_through_dispatch(monkeypatch):
+    _stub_ops(
+        monkeypatch,
+        {
+            "hooks.preuse_sendmessage_dispatch": lambda e: env.context_only("PreToolUse", "note"),
+            "hooks.block_group_em_agent_cap_grant": lambda e: env.deny("PreToolUse", "no"),
+            "hooks.rewrite_sendmessage_peer_name": lambda e: env.context_only("PreToolUse", "never"),
+        },
+    )
+    out = ed.dispatch_event({"hook_event_name": "PreToolUse", "tool_name": "SendMessage"})
+    hso = out["hookSpecificOutput"]
+    assert hso["permissionDecision"] == "deny"
+    assert hso["additionalContext"] == "[coordinator] note"

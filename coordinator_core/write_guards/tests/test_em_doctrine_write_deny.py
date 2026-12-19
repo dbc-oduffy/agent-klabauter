@@ -250,3 +250,14 @@ def test_a_file_outside_every_protected_surface_is_untouched(box) -> None:
     other = home / ".claude" / "notes.md"
     other.write_text("x", encoding="utf-8")
     assert guard.check(_edit(other, repo)) is None
+
+
+@pytest.mark.parametrize("level", ["off", "warn", "strict"])
+@pytest.mark.parametrize("approved", [False, True])
+def test_subagent_rules_file_edit_is_denied_at_every_level_and_with_the_sentinel(box, monkeypatch, level, approved) -> None:
+    repo, home = box
+    monkeypatch.setattr(machine_profile, "doctrine_guard_level", lambda name: level)
+    if approved:
+        _touch_sentinel(repo)
+    out = guard.check(_edit(_targets(repo, home)["rules"], repo, **_SUBAGENT))
+    assert (out or {}).get("hookSpecificOutput", {}).get("permissionDecision") == "deny"

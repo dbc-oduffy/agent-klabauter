@@ -36,6 +36,7 @@ WIRED = {
     "postuse-subagent-compaction-warning": "PostToolUse",
     "postusefailure-cross-repo-memo-remediate": "PostToolUseFailure",
     "preuse-agent-dispatch": "PreToolUse",
+    "preuse-bash-bulk-cpu-priority": "PreToolUse",
     "preuse-bash-dispatch": "PreToolUse",
     "preuse-search-dispatch": "PreToolUse",
     "preuse-sendmessage-dispatch": "PreToolUse",
@@ -151,6 +152,7 @@ _DISPATCHED = (
     "guard-doctrine-changelog-prose",
     "guard-doctrine-surface-ratio",
     "guard-doctrine-surface-ratio-precommit",
+    "guard-grep-tool-scope",
     "guard-handoff-summary-cap-on-write",
     "guard-hook-generation-self-probe",
     "guard-host-subagent-bash-ban",
@@ -234,6 +236,7 @@ _DELETED = (
 _REDIRECT = {
     "block-worktree-tool": "disjoint file scope on the shared tree",
     "block-workflow-foreign-emission": "emit the script from this session, then fire it",
+    "guard-grep-tool-scope": "example-retrieval-repo for discovery, or a Grep path scoped to a file or subpath",
     "block-dispatch-suite-invocation": "name the touched test files or node ids in the brief",
     "submit-engine-ask": "report the submission to the EM; the main EM session fires engine runs itself",
     "nudge-em-code-dispatch": "submit the ask via coordinator-invoke engine_ask.submit, or verify terminal engine-failure recovery",

@@ -149,7 +149,7 @@ def test_send_batch_without_digest_still_serves_by_pid(monkeypatch: pytest.Monke
     serve(monkeypatch, "pipe", PIPE_A, tmp_path)
     monkeypatch.setattr(R.sys, "stdin", _Stdin(b'{"message":{"a":1}}\n'))
     R.send_batch(7)
-    assert json.loads(capsys.readouterr().out) == {"ok": True, "written": True, "injected": False}
+    assert json.loads(capsys.readouterr().out) == {"ok": True, "written": True, "injected": False, "observed": "handed"}
 
 
 def test_main_dispatches_send_to_with_the_digest(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -199,7 +199,7 @@ def test_send_named_matching_name_delivers(monkeypatch: pytest.MonkeyPatch, tmp_
                                    (8, {"messagingSocketPath": b, "name": "other"})], tmp_path)
     monkeypatch.setattr(R.sys, "stdin", _Stdin(b'{"message":{"a":1}}\n'))
     R.send_batch(7, digest(a), ndigest("g"))
-    assert json.loads(capsys.readouterr().out) == {"ok": True, "written": True, "injected": False}
+    assert json.loads(capsys.readouterr().out) == {"ok": True, "written": True, "injected": False, "observed": "handed"}
     assert [p for p, _ in written] == [a]
 
 
@@ -296,10 +296,39 @@ def test_send_session_mismatch_or_absent_session_is_refused_before_reading(
     stdin = _Stdin(b'{"message":{"a":1}}\n')
     monkeypatch.setattr(R.sys, "stdin", stdin)
     with pytest.raises(SystemExit) as exc:
-        R.send_batch(7, digest(a), ndigest("g"), "sid-g")
+        R.send_batch(7, digest(a), None, "sid-g")
     assert str(exc.value) == f"target mismatch: pid 7 holds session {held} (g), not addressed session sid-g"
     assert stdin.buffer.tell() == 0
     assert written == []
+
+
+@pytest.mark.parametrize("kind", ["pipe", "socket"])
+@pytest.mark.parametrize("held", ["sid-other", None])
+def test_send_session_held_by_another_session_with_no_live_holder_of_the_name_is_gone(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, written, kind, held) -> None:
+    a, b = paths(kind, tmp_path)
+    entry = {"messagingSocketPath": a, "name": "someone-else"}
+    if held is not None:
+        entry["sessionId"] = held
+    serve_many(monkeypatch, kind, [(7, entry)], tmp_path)
+    stdin = _Stdin(b'{"message":{"a":1}}\n')
+    monkeypatch.setattr(R.sys, "stdin", stdin)
+    with pytest.raises(SystemExit) as exc:
+        R.send_batch(7, digest(a), ndigest("g"), "sid-g")
+    assert str(exc.value) == f"name gone: {ndigest('g')}"
+    assert stdin.buffer.tell() == 0
+    assert written == []
+
+
+@pytest.mark.parametrize("kind", ["pipe", "socket"])
+def test_send_session_follows_the_session_to_the_pid_now_holding_it(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], written, kind) -> None:
+    a, b = paths(kind, tmp_path)
+    serve_many(monkeypatch, kind, [(7, {"messagingSocketPath": a, "name": "reused", "sessionId": "sid-new"}),
+                                   (8, {"messagingSocketPath": b, "name": "g", "sessionId": "sid-g"})], tmp_path)
+    monkeypatch.setattr(R.sys, "stdin", _Stdin(b'{"message":{"a":1}}\n'))
+    R.send_batch(7, digest(a), ndigest("g"), "sid-g")
+    assert json.loads(capsys.readouterr().out)["reached_session"] == "sid-g"
+    assert [p for p, _ in written] == [b]
 
 
 @pytest.mark.parametrize("kind", ["pipe", "socket"])
@@ -308,8 +337,8 @@ def test_send_session_still_refuses_wrong_name_and_ambiguity(monkeypatch: pytest
     serve_many(monkeypatch, kind, [(7, {"messagingSocketPath": a, "name": "agent-klabauter-c6", "sessionId": "s"})], tmp_path)
     monkeypatch.setattr(R.sys, "stdin", _Stdin(b'{"message":{"a":1}}\n'))
     with pytest.raises(SystemExit) as exc:
-        R.send_batch(7, digest(a), ndigest("group-em-ad"), "s")
-    assert str(exc.value) == "target mismatch: pid 7 holds agent-klabauter-c6, not the addressed session"
+        R.send_batch(7, digest(a), ndigest("group-em-ad"), "other-session")
+    assert str(exc.value) == f"name gone: {ndigest('group-em-ad')}"
     serve_many(monkeypatch, kind, [(7, {"messagingSocketPath": a, "name": "dup", "sessionId": "s"}),
                                    (8, {"messagingSocketPath": b, "name": "dup", "sessionId": "t"})], tmp_path)
     with pytest.raises(SystemExit) as exc:

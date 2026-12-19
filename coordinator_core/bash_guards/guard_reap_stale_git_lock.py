@@ -89,6 +89,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import time
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -242,6 +243,33 @@ def _resolve_git_dir(
     return _walk_up_for_git_dir(base)
 
 
+#: git dir -> mtime_ns at which its listing last found no ``next-index-*.lock``.
+_CLEAN_LISTING: dict = {}
+
+#: A directory whose mtime is this recent is relisted: a file created within the filesystem's timestamp
+#: granularity of the recorded listing leaves the same mtime.
+_MTIME_GRANULARITY_NS = 2_000_000_000
+
+
+def _next_index_locks(git_dir: Path) -> list:
+    """The ``next-index-*.lock`` files in ``git_dir``, sorted; no listing when ``git_dir`` is unchanged
+    since a listing that found none (creating a lock file changes the directory's mtime)."""
+    key = str(git_dir)
+    try:
+        mtime = os.stat(git_dir).st_mtime_ns
+    except OSError:
+        _CLEAN_LISTING.pop(key, None)
+        return []
+    if _CLEAN_LISTING.get(key) == mtime:
+        return []
+    found = sorted(git_dir.glob("next-index-*.lock"))
+    if found:
+        _CLEAN_LISTING.pop(key, None)
+    elif time.time_ns() - mtime > _MTIME_GRANULARITY_NS:
+        _CLEAN_LISTING[key] = mtime
+    return found
+
+
 def _reap_candidate_locks(git_dir: Path) -> None:
     """Offer every lock ``reap_stale_locks`` itself already understands --
     ``index.lock``, every ``next-index-*.lock``, and the shared-object-store
@@ -269,7 +297,7 @@ def _reap_candidate_locks(git_dir: Path) -> None:
     if index_lock.exists():
         do_reap(index_lock, age_sec, "index.lock", reap_log, stability_sec, no_sleep)
 
-    for next_lock in sorted(git_dir.glob("next-index-*.lock")):
+    for next_lock in _next_index_locks(git_dir):
         do_reap(next_lock, age_sec, "next-index lock", reap_log, stability_sec, no_sleep)
 
     maint_lock = git_dir / "objects" / "maintenance.lock"

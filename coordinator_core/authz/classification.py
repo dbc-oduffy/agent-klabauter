@@ -452,6 +452,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     "hooks.derive_setup_copies": OpClass.MUTATING,
     "hooks.guard_doctrine_surface_ratio": OpClass.MUTATING,
     "hooks.guard_family_stage_prompt_preamble": OpClass.MUTATING,
+    "hooks.preuse_bash_bulk_cpu_priority": OpClass.COMPUTE_ONLY,  # Reads the payload and whether nice is on PATH; writes nothing.
     "hooks.example_retrieval_repo_detect": OpClass.MUTATING,
     "hooks.claude_host_session_registry": OpClass.MUTATING,
     "hooks.claude_external_registry": OpClass.MUTATING,  # Writes/removes the session row in the machine-local external registry.
@@ -472,6 +473,8 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     "hooks.preuse_agent_dispatch": OpClass.MUTATING,
     "hooks.preuse_skill_dispatch": OpClass.MUTATING,
     "hooks.preuse_search_dispatch": OpClass.MUTATING,
+    "hooks.preuse_workflow_dispatch": OpClass.MUTATING,  # Hosts the engine submission stage, which fires the run.
+    "grok.wake": OpClass.MUTATING,  # Starts a turn in an idle Grok session.
     "hooks.preuse_monitor_dispatch": OpClass.MUTATING,
     "hooks.preuse_sendmessage_dispatch": OpClass.MUTATING,
     "hooks.enforce_agent_dispatch_mode": OpClass.MUTATING,
@@ -3287,6 +3290,9 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #   5. Persistent state changes observable across process boundaries?     No.
     #      Returns {"rows": [...]} only.
     "session.peer_roster": OpClass.COMPUTE_ONLY,
+    # addressing.suggest — COMPUTE_ONLY: ranks live same-box names against a mistyped one; one build_roster read
+    # (or none with supplied rows). Writes nothing, spawns nothing, never sends.
+    "addressing.suggest": OpClass.COMPUTE_ONLY,
     # codex_runner.start — MUTATING: creates <settings-home>/codex-runs/<run_id>/ with
     # request.json, child.json and worker.log, and spawns the detached worker that
     # writes result.json and a worker-roster record.

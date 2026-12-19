@@ -31,8 +31,14 @@ def indexed_repo(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def _payload(repo, tool: str = "Grep", pattern: str = "foo", session_id=None, agent_id=None, path=None):
+_SCOPED = object()
+
+
+def _payload(repo, tool: str = "Grep", pattern: str = "foo", session_id=None, agent_id=None, path=_SCOPED):
+    """`path` defaults to a scoped subpath of the repo (a bare Grep from the repo root is denied); None omits it."""
     tool_input = {"pattern": pattern}
+    if path is _SCOPED:
+        path = str(Path(repo) / "pkg")
     if path is not None:
         tool_input["path"] = path
     p = {
@@ -297,7 +303,7 @@ def test_hook_deadline_stops_before_the_first_leg(indexed_repo, monkeypatch: pyt
     token = op_row_fields.begin()
     assert m._handler(_payload(indexed_repo, pattern="some text")) == {}
     fields = op_row_fields.drain(token)
-    assert fields["deadline_stop"] == "prefire_survey"
+    assert fields["deadline_stop"] == "grep_tool_scope"
     assert not called
 
 
@@ -313,9 +319,10 @@ def test_subagent_read_skips_live_run_checks(indexed_repo, monkeypatch):
 
 def test_prefire_survey_and_turn_budget_scan_live_runs_once(indexed_repo, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core import warp_live
+    from coordinator_core.ops.dispatch_emit import run_token
 
     scans: list[Path] = []
-    monkeypatch.setattr(warp_live, "_token_records", lambda root: scans.append(root) or iter(()))
+    monkeypatch.setattr(run_token, "session_records", lambda root, session: scans.append(root) or iter(()))
     sid = str(uuid.uuid4())
 
     def _lookup(_params) -> None:
@@ -419,3 +426,77 @@ def test_a_steady_grep_io_does_not_grow_with_the_session_dir(indexed_repo) -> No
         _IO_RECORDING[0] = False
     assert not any(e == "os.listdir" or e == "os.scandir" for e, _ in _IO_EVENTS), _IO_EVENTS
     assert len(_IO_EVENTS) <= _STEADY_IO_BOUND, _IO_EVENTS
+
+
+_SCOPE_DENY = (
+    "[guard] DENY-GREP-TOOL-SCOPE: non-scoped Grep target ({cls}) is box poison. Use example-retrieval-repo for "
+    "discovery or supply a scoped file or subpath. A file-type glob does not lift this denial."
+)
+
+
+def _scope_reason(out: dict) -> str:
+    return (out.get("hookSpecificOutput") or {}).get("permissionDecisionReason") or ""
+
+
+def test_grep_scope_denies_each_non_scoped_target_with_production_text(indexed_repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = indexed_repo.parent / "home-dir"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    cases = [
+        (str(home), "large"),
+        ("/", "drive_root"),
+        (str(indexed_repo), "repo_root"),
+        (str(indexed_repo.parent), "ancestor"),
+    ]
+    for target, cls in cases:
+        out = m._handler(_payload(indexed_repo, pattern="foo", path=target))
+        assert _scope_reason(out) == _SCOPE_DENY.format(cls=cls), target
+        assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_grep_scope_without_a_path_judges_the_cwd(indexed_repo) -> None:
+    out = m._handler(_payload(indexed_repo, pattern="foo", path=None))
+    assert _scope_reason(out) == _SCOPE_DENY.format(cls="repo_root")
+
+
+def test_grep_scope_runs_before_the_session_id_checks(indexed_repo) -> None:
+    payload = _payload(indexed_repo, pattern="foo", path=str(indexed_repo))
+    payload["session_id"] = ""
+    assert _scope_reason(m._handler(payload)) == _SCOPE_DENY.format(cls="repo_root")
+
+
+def test_grep_scope_is_silent_for_a_scoped_subpath(indexed_repo) -> None:
+    out = m._handler(_payload(indexed_repo, pattern="foo", path=str(indexed_repo / "pkg")))
+    assert _scope_reason(out) == ""
+    assert "permissionDecision" not in (out.get("hookSpecificOutput") or {})
+
+
+@pytest.mark.parametrize("tool", ["Read", "Glob"])
+def test_grep_scope_is_silent_for_read_and_glob(indexed_repo, tool) -> None:
+    out = m._handler(_payload(indexed_repo, tool=tool, pattern="foo", path=str(indexed_repo)))
+    assert "permissionDecision" not in (out.get("hookSpecificOutput") or {})
+
+
+def test_grep_scope_failure_fails_open(indexed_repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    def _boom(params):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(m.guard_grep_tool_scope, "evaluate", _boom)
+    out = m._handler(_payload(indexed_repo, pattern="foo", path=str(indexed_repo)))
+    assert "permissionDecision" not in (out.get("hookSpecificOutput") or {})
+
+
+def test_grep_scope_advisory_envelope_is_returned_verbatim_and_skips_later_legs(
+    indexed_repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.hooks import guard_grep_tool_scope as scope
+
+    advisory = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": "scope advisory"}}
+    monkeypatch.setattr(scope, "apply_guard_level", lambda *a, **k: advisory)
+
+    def _later_leg(params):
+        raise AssertionError("later leg ran after the grep scope envelope")
+
+    monkeypatch.setattr(m, "_prefire_deny", _later_leg)
+    out = m._handler(_payload(indexed_repo, pattern="foo", path=str(indexed_repo), agent_id="sub1"))
+    assert out == advisory

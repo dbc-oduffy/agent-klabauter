@@ -400,29 +400,10 @@ def _untracked_chunk_paths(root: Path, request: object) -> list:
     acceptance asks ``untracked`` (``hunk_stage.asks_untracked``): the landing removes them from the
     index and never stages a blob. Empty when no plan is named; None when the plan's spine cannot be read
     (the caller refuses rather than stage a blob for a row that may ask ``untracked``)."""
-    from coordinator_core.ops.dispatch_emit import hunk_stage, requirements_ledger as rl
+    from coordinator_core.ops.dispatch_emit import untrack_rows
 
     text = _read_rel(root, getattr(request, "plan_path", None))
-    if not text:
-        return []
-    try:
-        spine = rl._spine_rows(text) or []
-    except Exception:  # noqa: BLE001 -- an unreadable spine is unknown, not "asks nothing"
-        return None
-    asking = {
-        str(r["id"]) for r in spine
-        if isinstance(r, dict) and r.get("id") and hunk_stage.asks_untracked(r.get("acceptance"))
-    }
-    wanted = [
-        p.replace("\\", "/") for c in getattr(request, "chunks", ()) if c.id in asking for p in c.paths
-        if (root / p).is_file()
-    ]
-    if not wanted:
-        return []
-    from coordinator_core.git.commit import partition_declared_deletions
-
-    split = partition_declared_deletions(root, wanted)
-    return sorted(set(split[0])) if split is not None else []
+    return untrack_rows.untrack_row_paths(root, text, getattr(request, "chunks", ()))
 
 
 def _read_rel(root: Path, rel: Optional[str]) -> Optional[str]:
@@ -866,7 +847,7 @@ def _commit_started() -> bool:
     """True once this process's land record reads `committing` or later: a commit may exist."""
     from coordinator_core.ops.dispatch_emit import land_intent
 
-    held = land_intent._held
+    held = land_intent.current()
     return held is not None and held[2].get("phase") in (land_intent.PHASE_COMMITTING, land_intent.PHASE_COMMITTED)
 
 
@@ -1093,7 +1074,7 @@ def _committing_evidence(
     Built from what the commit is built with, never the worktree; empty outside a keyed dispatch."""
     from coordinator_core.ops.dispatch_emit import land_intent
 
-    if land_intent._held is None:
+    if land_intent.current() is None:
         return {}
     base = _close_job_run_base(root, run_base, run_id)
     if base is None:
@@ -1118,7 +1099,7 @@ def _git_verdict_after_commit_began() -> dict:
     from coordinator_core.ops.dispatch_emit import land_intent
     from coordinator_core.ops.dispatch_emit.land_reconcile import reconcile_landing
 
-    held = land_intent._held
+    held = land_intent.current()
     if not _commit_started() or held is None:
         return {"verdict": "unknown"}
     body = held[2]
@@ -1172,7 +1153,7 @@ def _deadline_halt(root: Path, params: dict, exc: land_deadline.LandDeadlineExce
 
     reply = land_deadline.halt_reply(exc, root, params.get("run_id"), _halt_landing_paths(root, params))
     verdict = _git_verdict_after_commit_began()
-    held = land_intent._held
+    held = land_intent.current()
     unlanded = list((held[2].get("unlanded_product") if held is not None else None) or ())
     if verdict.get("verdict") == "committed" and verdict.get("sha") and unlanded:
         return _not_landed_product(reply, verdict["sha"], [], unlanded, land_deadline.REFUSED)
@@ -1210,7 +1191,7 @@ def _halt_landing_paths(root: Path, params: dict) -> list:
     product, else the stage manifest's declared writes; `[]` when neither is readable."""
     from coordinator_core.ops.dispatch_emit import land_intent
 
-    held = land_intent._held
+    held = land_intent.current()
     body = held[2] if held is not None else {}
     named = [*(body.get("expected_blobs") or {}), *(body.get("unlanded_product") or ())]
     if not named:
@@ -4173,10 +4154,18 @@ def _credited_absent_chunks(
     return out
 
 
-def _partial_chunks(root: Path, request, incomplete: set, blockers: dict) -> list:
+def _partial_chunks(
+    root: Path, request, incomplete: set, blockers: dict, inline_review: Optional[dict] = None,
+    cache: Optional[dict] = None,
+) -> list:
     """Incomplete chunks whose executor itself reported DONE: the row is incomplete only because the
     delivery verdict failed, and its files were reviewed with the wave. A PARTIAL row's undone text is
-    recorded in ``blockers``."""
+    recorded in ``blockers``; with ``inline_review`` it also lands (and stays open) when it has files
+    and every declared and own-prefix file is a record path or in a clean review's ``slice_files``."""
+    from coordinator_core.ops.dispatch_emit.record_paths import is_record_path
+
+    clean = _reviewed_files(inline_review, need_pass=False) if isinstance(inline_review, dict) else None
+    cache = cache if cache is not None else {}
     out: list = []
     for chunk in request.chunks:
         if chunk.id not in incomplete or not chunk.report:
@@ -4188,6 +4177,12 @@ def _partial_chunks(root: Path, request, incomplete: set, blockers: dict) -> lis
             out.append(chunk)
         elif _PARTIAL_REPORT_RE.search(text):
             blockers[chunk.id] = _undone_summary(text)
+            if clean is None or _BLOCKED_REPORT_RE.search(text):
+                continue
+            prefix_files = _own_prefix_files(root, chunk, cache)
+            own = set(chunk.paths) | set(prefix_files or ())
+            if prefix_files is not None and own and all(is_record_path(p) or p in clean for p in own):
+                out.append(chunk)
     return out
 
 
@@ -4428,9 +4423,15 @@ def _spawn_parent(sid: str) -> str:
             path = host_session_registry.registry_dir(provider=provider) / f"{sid.lower()}.json"
             if not path.is_file():
                 continue
-            row = json.loads(path.read_text(encoding="utf-8"))
+            try:
+                row = json.loads(path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                continue
             parent = row.get("parent_session_id") if isinstance(row, dict) and row.get("session_id") == sid.lower() else None
             return parent if isinstance(parent, str) else ""
+        row = host_session_registry.archived_row(sid.lower())
+        parent = row.get("parent_session_id") if row is not None else None
+        return parent if isinstance(parent, str) else ""
     except (OSError, ValueError, AttributeError, TypeError):
         pass
     return ""
@@ -6416,7 +6417,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         }
     stranded.update({c.id: list(c.paths) for c in request.chunks if c.id in incomplete})
     blockers: dict = {}
-    partial = [c for c in _partial_chunks(root, request, incomplete, blockers) if c.id not in held_ids | recovery_out]
+    partial = [c for c in _partial_chunks(root, request, incomplete, blockers, inline_review, cache) if c.id not in held_ids | recovery_out]
     done = [c for c in request.chunks if c.id not in incomplete]
     credited_absent = _credited_absent_chunks(
         plan_text, request,
@@ -7377,6 +7378,10 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     if untrack_paths:
         paragraphs.append("Untracks (removed from the index, file kept on disk): " + ", ".join(untrack_paths))
     trailers = []
+    if untrack_paths:
+        from coordinator_core.ops.dispatch_emit import untrack_rows
+
+        trailers.extend(untrack_rows.untrack_trailers(untrack_paths))
     trailers.extend(f"Targeted-Tests-Note: {n}" for n in deleted_notes)
     if request.deliverable_id:
         trailers.append(f"Deliverable-Id: {request.deliverable_id}")
@@ -7910,7 +7915,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                 {k: v for k, v in expected.items() if k in merge_keep} if merge_plan is not None else expected,
             ),
             unlanded_product=_own_product_unlanded(
-                (declared_writes or measured_carries) | set(refire_union.paths), {*commit_set, *commit_deleted}, changed - ignored,
+                (declared_writes or measured_carries) | set(refire_union.paths), {*commit_set, *commit_deleted, *untrack_paths}, changed - ignored,
             ),
         )
         try:
@@ -8184,7 +8189,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             + " have declared writes still dirty after the commit"
         )
         reply["error"] = f"{left_error}; {reply['error']}" if reply.get("error") else left_error
-    landed_now_set = {*paths, *deleted}
+    landed_now_set = {*paths, *deleted, *untrack_paths}
     foreign_named = {p: why for p, why in withhold_reason.items() if p not in landed_now_set}
     foreign_named.update({
         p: f"withheld by {holder}" for p, (_h, holder, partial) in halted_clear.items()

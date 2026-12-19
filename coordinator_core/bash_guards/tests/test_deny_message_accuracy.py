@@ -24,9 +24,9 @@ Full-depth message-accuracy coverage:
   - The three platform-conditioned shape guards this plan authored/retargeted:
     `guard_grep_via_bash` (BX-6), `guard_multiprobe_banner` (BX-7),
     `guard_plumbing_and_loops` (BX-8).
-  - The seven BX-16 rewrite/advisory functions in `dispatch_checks.py`:
+  - The six BX-16 rewrite/advisory functions in `dispatch_checks.py`:
     `check_find_exec_rewrite`, `check_grep_via_bash_rewrite`,
-    `check_sed_range_read_advise`, `check_cat_heredoc_write_advise`,
+    `check_cat_heredoc_write_advise`,
     `check_heredoc_repo_write_advise`, `check_git_commit_safe_commit_advise`,
     `check_multiprobe_banner_rewrite`, `check_head_tail_plumbing_rewrite`.
   - `_shape_classifier`'s shape-overlap precedence rule, exercised through
@@ -553,18 +553,6 @@ class TestGrepViaBashRewriteMessageAccuracy:
         rewrite_cmd = hso["updatedInput"]["command"]
         resolved_prefix = dispatch_checks._bt_python3_invocation()
         assert rewrite_cmd.startswith(resolved_prefix)
-
-
-class TestSedRangeReadAdviseMessageAccuracy:
-    def test_advisory_names_the_read_tool_and_the_exact_range(self) -> None:
-        cmd = "sed -n '10,20p' path/to/file.py"
-        advisory = _advisory_text(
-            _hso(_enveloped(dispatch_checks.check_sed_range_read_advise)(cmd, "sess-bx12"))
-        )
-        assert "Read(path/to/file.py, offset=10, limit=11)" in advisory
-
-    def test_non_range_sed_returns_none(self) -> None:
-        assert _enveloped(dispatch_checks.check_sed_range_read_advise)("sed 's/a/b/' f.txt", "s") is None
 
 
 class TestCatHeredocWriteAdviseMessageAccuracy:

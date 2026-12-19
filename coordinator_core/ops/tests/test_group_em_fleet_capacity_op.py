@@ -75,6 +75,11 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(op, "_refresh_local", lambda: False)
     monkeypatch.setattr(capacity_probe, "sample", lambda *a, **k: dict(_LIVE_SAMPLE))
     monkeypatch.setattr(box_transport, "invoke_remote", _far_unreachable)
+    monkeypatch.setattr(box_transport, "query_specs_member",
+                        lambda box, names, **k: {"ok": False, "reason": "no_member_route:no_member"})
+    from coordinator_core.group_em import member_box
+
+    monkeypatch.setattr(member_box, "member_roster", lambda home=None, run=None: [])
     box_registry.ensure_identity(h)
     assert capacity_record.stamp(_sample(), h)
     job_peaks.record("fits", {"vram_mib": 20000, "ram_mb": 4000, "cores": 2}, h)
@@ -189,8 +194,23 @@ def test_fleet_capacity_per_box_timeout_default_and_clamp_sit_under_the_ipc_back
     default, clamped = calls[0][2], calls[1][2]
     backstop = ipc._timeout_for("groupem.fleet_capacity")
     assert default == op._PER_BOX_TIMEOUT_S == 8.0
-    assert default < backstop and clamped < backstop and clamped * 1.1 < backstop
+    assert default < backstop and clamped < backstop and 2 * clamped * 1.1 < backstop
+    assert op._timeout_ceiling(ipc) == 2 * op._timeout_ceiling(ipc, legs=2)
     assert _call("fleet_capacity", {"timeout": 1})["live"]
+
+
+def test_a_far_box_that_is_ok_in_live_is_not_stale_in_boxes_at_default_params(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    peer = _peer(tmp_path, _sample(os_name="Linux"))
+    monkeypatch.setattr(box_transport, "invoke_remote", _far_ok([]))
+    out = _call("fleet_capacity", {})
+    row = next(b for b in out["boxes"] if b["box_id"] == peer)
+    assert next(r for r in out["live"] if r["box"] == peer)["state"] == "ok"
+    assert row["stale"] is False and isinstance(row["age_s"], int) and row["os"] == "Linux" and row["cores"] == 8
+    monkeypatch.setattr(box_transport, "invoke_remote", _far_unreachable)
+    down = next(b for b in _call("fleet_capacity", {})["boxes"] if b["box_id"] == peer)
+    assert down == {"box_id": peer, "stale": True, "age_s": None}
 
 
 @pytest.mark.parametrize("params", [{"local_only": "yes"}, {"timeout": 0}, {"timeout": -1}, {"timeout": "5"}, {"timeout": True}])
@@ -410,17 +430,24 @@ def test_fleet_capacity_lists_every_box_once_and_marks_the_unrouted_ones_unreach
     monkeypatch.setattr("socket.gethostname", lambda: "machine-a")
     local = box_registry.local_box_id(home)
     box_registry.register(home, {}, box_id="machine-a", transport={"kind": "ssh", "host": "u@machine-a.local"})
+    from coordinator_core.group_em import box_transport, member_box
+
+    monkeypatch.setattr(member_box, "member_roster", lambda home=None, run=None: [
+        {"box_id": b, "names": [b]} for b in ("Machine-b", "gipsy-windows", "machine-a")])
+    monkeypatch.setattr(box_transport, "query_specs_member",
+                        lambda box, names, **k: {"ok": False, "reason": "no_member_route:no_member"})
     (home / "state" / "box-specs.json").write_text(
-        json.dumps({"peers": ["Machine-b", "gipsy-windows", "Machine-a"]}), "utf-8")
+        json.dumps({"boxes": {"Machine-b": {"box": "Machine-b", "cpu_cores": 4, "ram_gb": 8,
+                                            "sampled_at": "2999-01-01T00:00:00+00:00"}}}), "utf-8")
     out = _call("fleet_capacity", {})
     ids = [b["box_id"] for b in out["boxes"]]
     assert sorted(ids) == sorted([local, "Machine-b", "gipsy-windows"]) and len(set(ids)) == len(ids)
     assert sorted(r["box"] for r in out["live"]) == sorted(ids)
     assert all(r["box_id"] == r["box"] for r in out["live"])
     states = {r["box"]: r["state"] for r in out["live"]}
-    assert states == {local: "ok", "Machine-b": "unreachable", "gipsy-windows": "unreachable"}
-    assert len(out["power_on"]) == 2 and all("UNREACHABLE" in line for line in out["power_on"])
-    assert len(out["table"].splitlines()) == 1 + 3 + 2
+    assert states == {local: "ok", "Machine-b": "error", "gipsy-windows": "error"}
+    assert out["power_on"] == []
+    assert len(out["table"].splitlines()) == 1 + 3
 
 
 def test_admit_books_pid_owner_window_and_rate_and_job_progress_updates_the_row(home: Path) -> None:

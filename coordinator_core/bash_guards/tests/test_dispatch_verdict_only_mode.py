@@ -1,5 +1,5 @@
 """`evaluate_payload_json(verdict_only=True)` (or `COORDINATOR_GUARD_VERDICT_ONLY=1`) returns the
-envelope a recording run returns and leaves every claim, chain-arrival, fire-counter and
+envelope a recording run returns and leaves every claim, fire-counter and
 advisory-dedupe file untouched; the recording run is the control that proves those files exist."""
 from __future__ import annotations
 
@@ -76,7 +76,6 @@ def test_verdict_only_writes_nothing_and_returns_the_recording_envelope(
     recorded = _run(world, cmd, verdict_only=False)
     assert recorded == quiet
     written = set(_snapshot(world)) - set(before)
-    assert any("chain-arrival-ledger" in name for name in written), written
     if cmd == _DENY_CMD:
         assert any(name.endswith("deny-fire-counts.jsonl") for name in written), written
     else:

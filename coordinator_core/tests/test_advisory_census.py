@@ -140,7 +140,3 @@ def test_audit_has_one_row_per_baseline_site_with_a_closed_verdict():
     assert set(rows) == set(_baseline()["sites"])
     for site, verdict in rows.items():
         assert verdict.split()[0] in {"delete", "gate", "keep"}, site
-
-
-def test_audit_never_deletes_the_descoped_sed_guard():
-    assert _audit_rows()["bash:sed-range-read-advise"].startswith("gate")

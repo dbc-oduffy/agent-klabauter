@@ -106,6 +106,33 @@ def test_refresh_launches_only_after_the_admit_admits(monkeypatch: pytest.Monkey
     assert "--admit-peak" in calls[0] and "--timeout" in calls[1]
 
 
+def _window(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, minutes: float) -> None:
+    from coordinator_core import machine_resolver, quiet_window
+    from coordinator_core.testing.registry_sandbox import sandbox_registry_dir
+
+    sandbox_registry_dir(monkeypatch, tmp_path / "reg")
+    expires = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=minutes)).replace(microsecond=0).isoformat()
+    machine_resolver.registry_set(
+        quiet_window.KEY, json.dumps({"owner": "bench", "reason": "timing", "expires_at": expires})
+    )
+
+
+def test_refresh_is_held_by_an_open_quiet_window_before_any_spawn(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _window(monkeypatch, tmp_path, 10)
+    calls = _fake_run(monkeypatch, 0)
+    code, out = manifest.structural_index_refresh_admitted(tmp_path)
+    assert code == 0 and "held by quiet window" in out and "bench" in out and "timing" in out
+    assert calls == []
+
+
+def test_refresh_launches_after_the_quiet_window_expires(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _window(monkeypatch, tmp_path, -5)
+    calls = _fake_run(monkeypatch, 0)
+    code, out = manifest.structural_index_refresh_admitted(tmp_path)
+    assert (code, out) == (0, "structural-index: cold build started")
+    assert [c[1] for c in calls] == ["box-memory-snapshot.py", "structural-index-refresh.py"]
+
+
 @pytest.mark.parametrize("rc", [manifest.ADMIT_HOLD_EXIT, 1, 6])
 def test_refresh_is_skipped_when_the_admit_holds_or_fails(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, rc: int

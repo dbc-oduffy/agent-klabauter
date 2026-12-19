@@ -70,7 +70,7 @@ def test_overrun_before_mint_is_taken_as_a_deferred_emit(repo, monkeypatch):
         release.set()
     hso = env["hookSpecificOutput"]
     assert hso["permissionDecision"] == "allow", env
-    assert RUN_ID not in str(env) and "Do not re-submit" in hso["additionalContext"]
+    assert RUN_ID not in str(env) and "Do not resubmit" in hso["additionalContext"]
     assert Path(hso["updatedInput"]["scriptPath"]).parent == repo / "scratch" / "warp"
 
 
@@ -156,13 +156,13 @@ def test_in_budget_emit_still_allows(repo, monkeypatch):
 @pytest.mark.deliberate_wall_clock(reason="bounds the hook timeout against a stall plus a slow emit; blocked time burns no CPU")
 def test_stall_before_the_emit_and_a_slow_emit_together_still_name_the_run(repo, monkeypatch):
     monkeypatch.setenv("COORDINATOR_WORKFLOW_HOOK_TIMEOUT_S", "2.5")
-    real_missing = mod._missing_context
+    real_queue = mod._queue_behind
 
-    def slow_missing(root, paths):
+    def slow_queue(root, payload, after_run, hits):
         time.sleep(1.2)
-        return real_missing(root, paths)
+        return real_queue(root, payload, after_run, hits)
 
-    monkeypatch.setattr(mod, "_missing_context", slow_missing)
+    monkeypatch.setattr(mod, "_queue_behind", slow_queue)
     release = threading.Event()
     try:
         started = time.monotonic()
@@ -181,11 +181,16 @@ def test_stall_after_the_emit_returns_names_the_run(repo, monkeypatch):
     script = repo / "run.js"
     script.write_text("//", encoding="utf-8")
 
-    def stuck_research(root, ask, sizing_rel):
-        release.wait(30)
-        return []
+    real_hint = mod._revise_hint
+    stalled: list[int] = []
 
-    monkeypatch.setattr(mod, "_existing_research", stuck_research)
+    def stuck_hint(run_id):
+        if not stalled:
+            stalled.append(1)
+            release.wait(30)
+        return real_hint(run_id)
+
+    monkeypatch.setattr(mod, "_revise_hint", stuck_hint)
     try:
         started = time.monotonic()
         env = mod.evaluate(_payload(repo), emit=lambda p, r: {"path": str(script), "run_id": RUN_ID})
@@ -200,7 +205,7 @@ def test_stall_after_the_emit_returns_names_the_run(repo, monkeypatch):
 def test_stall_before_any_mint_answers_inside_the_budget_and_says_nothing_was_taken(repo, monkeypatch):
     monkeypatch.setenv("COORDINATOR_WORKFLOW_HOOK_TIMEOUT_S", "2.5")
     release = threading.Event()
-    monkeypatch.setattr(mod, "_missing_context", lambda root, paths: release.wait(30))
+    monkeypatch.setattr(mod, "_queue_behind", lambda root, payload, after_run, hits: release.wait(30) and None)
     try:
         started = time.monotonic()
         env = mod.evaluate(_payload(repo))

@@ -1388,6 +1388,8 @@ def _assert_credential_ready(root: Path) -> None:
     Ordered ensure-then-assert because the directory is created by the
     first write, so the assertion needs something to read.
     """
+    if cookie.repair_directory_private(root):
+        print(f"[warm-http-supervisor] narrowed the DACL of {breadcrumb.svc_dir(root)}", file=sys.stderr)
     cookie.ensure(root)
     cookie.assert_directory_private(root)
 
@@ -1400,6 +1402,40 @@ def _start_basetemp_sweeper() -> None:
         start_sweeper()
     except Exception as exc:  # noqa: BLE001 -- housekeeping must never stop the server
         print(f"[warm-http-supervisor] pytest basetemp sweeper not started: {exc!r}", file=sys.stderr)
+
+
+LAST_REFUSAL_FILENAME = "warm-http-last-refusal.json"
+
+
+def _record_refusal(root: Path, reason: str, detail: str) -> bool:
+    """Overwrite `<svc dir>/warm-http-last-refusal.json` with why this boot served nothing. The spawner
+    discards this process's stdio, so without it a refusing boot retries unseen. Never raises. True when the
+    refusal differs from the recorded one, so a caller logs a retried refusal once."""
+    try:
+        svc = breadcrumb.svc_dir(root)
+        svc.mkdir(parents=True, exist_ok=True)
+        path = svc / LAST_REFUSAL_FILENAME
+        try:
+            prior = json.loads(path.read_text(encoding="utf-8"))
+            changed = (prior["reason"], prior["detail"]) != (reason, detail)
+        except (OSError, ValueError, KeyError, TypeError):
+            changed = True
+        path.write_text(
+            json.dumps({"reason": reason, "detail": detail, "pid": os.getpid(), "at": time.time()}) + "\n",
+            encoding="utf-8",
+        )
+        return changed
+    except Exception:  # noqa: BLE001 -- the record must not mask the refusal
+        return False
+
+
+def _record_child_failure(root: Path, exc: BaseException) -> None:
+    try:
+        from coordinator_core.ops.ceremony.detached_spawn import record_child_failure
+
+        record_child_failure(str(root), __file__, exc=exc)
+    except Exception:  # noqa: BLE001 -- the failure record must not mask the refusal
+        pass
 
 
 def main() -> int:
@@ -1431,16 +1467,13 @@ def main() -> int:
     divergence = engine_root_divergence_message(root)
     if divergence is not None:
         print(f"[warm-http-supervisor] {divergence}", file=sys.stderr)
-        try:
-            from coordinator_core.ops.ceremony.detached_spawn import record_child_failure
-
-            record_child_failure(str(root), __file__, exc=RuntimeError(divergence))
-        except Exception:  # noqa: BLE001 -- the failure record must not mask the refusal
-            pass
+        _record_refusal(root, "engine_root_divergence", divergence)
+        _record_child_failure(root, RuntimeError(divergence))
         return 2
 
     if idle.ladder_gone_tombstoned(root):
         print(f"[warm-http-supervisor] ladder gone for {root}; not starting", file=sys.stderr)
+        _record_refusal(root, "ladder_gone", str(root))
         return 0
 
     if breadcrumb.publish_marker_blocks_boot(breadcrumb.svc_dir(root)):
@@ -1448,6 +1481,7 @@ def main() -> int:
             f"[warm-http-supervisor] publish in progress for {root}; not starting",
             file=sys.stderr,
         )
+        _record_refusal(root, "publish_marker", str(root))
         return 0
 
     try:
@@ -1458,6 +1492,7 @@ def main() -> int:
             "process already supervises this clone's http route, exiting",
             file=sys.stderr,
         )
+        _record_refusal(root, "election_lost", str(exc.endpoint))
         return 0
 
     _log_priority_boost("supervisor", _raise_worker_priority(_POSIX_SUPERVISOR_NICE))
@@ -1477,6 +1512,8 @@ def main() -> int:
             f"[warm-http-supervisor] refusing to serve: {exc}",
             file=__import__("sys").stderr,
         )
+        if _record_refusal(root, "credential", str(exc)):
+            _record_child_failure(root, exc)
         _release_election_handle(handle)
         return 3
 

@@ -98,13 +98,13 @@ def test_ac1_behind_clean_fast_forwards_and_runs_mapped_installers(world):
     assert spy.calls == [kf.INSTALLER_UNIMATRIX, kf.INSTALLER_CURRENCY_CACHE]
 
 
-def test_ac1_unrelated_change_skips_unimatrix_installer(world):
+def test_ac1_unrelated_change_still_runs_the_forced_unimatrix_refresh(world):
     _commit(world["seed"], "docs/note.md", "x\n")
     _g(world["seed"], "push", "-q", "origin", "main")
     spy = _Spy()
     res = _run(world, spy)
     assert res.moved
-    assert spy.calls == []
+    assert spy.calls == [kf.INSTALLER_UNIMATRIX]
 
 
 def test_ac2_live_run_defers_without_moving_ref(world):

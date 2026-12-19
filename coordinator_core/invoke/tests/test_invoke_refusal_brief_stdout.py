@@ -96,16 +96,16 @@ def test_main_full_reply_flag_passes_a_refusal_through_byte_identical(monkeypatc
     assert out == stdout
 
 
-def test_fact_less_refusal_writes_no_record_and_names_the_op(tmp_path: Path) -> None:
-    out = cli._project_refusal_stdout(json.dumps({"halted": "refusal"}), ["dispatch.land_run", "{}"], str(tmp_path))
-    brief = json.loads(out)
-    assert brief == {
-        "refused": "refusal-fact-missing",
-        "fact": "dispatch.land_run replied refusal with no fact; record not written",
-        "next": "fix the op's reply to carry fact",
-        "record": None,
+def test_fact_less_halt_after_a_commit_keeps_the_record_the_commit_and_the_next_step(tmp_path: Path) -> None:
+    reply = {
+        "halted": "criterion_not_met", "committed": True, "sha": "a" * 40, "open_rows": [{"id": "T18"}],
+        "next_action": {"op": "engine-ask refire", "fire": "Workflow({name: 'x'})"},
     }
-    assert not (tmp_path / ".coordinator-local").exists()
+    brief = json.loads(cli._project_refusal_stdout(json.dumps(reply), ["research.close", "{}"], str(tmp_path)))
+    assert brief["refused"] == "criterion_not_met" and "criterion_not_met" in brief["fact"]
+    assert brief["committed"] is True and brief["sha"] == "a" * 40
+    assert brief["next"] == "Workflow({name: 'x'})"
+    assert json.loads((tmp_path / brief["record"]).read_text(encoding="utf-8")) == reply
 
 
 def test_reply_with_a_fact_key_is_written_and_projected(tmp_path: Path) -> None:
@@ -113,3 +113,17 @@ def test_reply_with_a_fact_key_is_written_and_projected(tmp_path: Path) -> None:
     brief = json.loads(cli._project_refusal_stdout(json.dumps(reply), ["dispatch.land_run", "{}"], str(tmp_path)))
     assert brief["fact"] == "writes overlap live run X" and brief["next"] == "none: wait"
     assert json.loads((tmp_path / brief["record"]).read_text(encoding="utf-8")) == reply
+
+
+@pytest.mark.parametrize("already", [False, True])
+def test_a_cancel_that_took_effect_prints_its_own_reply(already: bool, tmp_path: Path) -> None:
+    reply = {"ok": True, "run_id": "ask-20261219T000000-aaaaaa", "halted": "cancelled", "sizing": None,
+             "already_cancelled": already, "stopped": True, "stopped_pids": [41], "released": True}
+    stdout = json.dumps({"jsonrpc": "2.0", "id": 1, "result": reply})
+    assert cli._project_refusal_stdout(stdout, ["workflow.cancel"], str(tmp_path)) == stdout
+
+
+def test_a_run_that_ended_cancelled_is_still_briefed(tmp_path: Path) -> None:
+    reply = {"ok": True, "halted": "cancelled", "reason": "cancelled by workflow.cancel"}
+    brief = json.loads(cli._project_refusal_stdout(json.dumps(reply), ["workflow.fire_wait"], str(tmp_path)))
+    assert brief["refused"] == "cancelled"

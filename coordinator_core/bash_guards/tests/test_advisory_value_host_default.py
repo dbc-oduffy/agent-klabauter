@@ -97,7 +97,6 @@ _TRIGGERS = {
     # `search/engine.py`, on the first socket it met). Still `-r` over a
     # real directory, so the tree-walk leg stays exercised.
     "inprocess-search": "grep -rn TODO /tmp/h6-search",
-    "sed-range-read-advise": "sed -n '5,10p' /tmp/h6-somefile.txt",
     "cat-heredoc-write-advise": "cat > /tmp/h6-probe.txt <<'EOF'\nhello\nEOF",
     "block-illegal-filename": "echo hi > file:name.txt",
     "multiprobe-banner": 'echo "=== SESSION FACTS ==="; pwd; whoami; date',
@@ -134,7 +133,6 @@ _EXPECTED_VALUE = {
     "head-tail-plumbing-rewrite": AdvisoryValue.WINDOWS_COST_ONLY,
     "plumbing-and-loops": AdvisoryValue.WINDOWS_COST_ONLY,
     "inprocess-search": AdvisoryValue.HOST_INDEPENDENT,
-    "sed-range-read-advise": AdvisoryValue.HOST_INDEPENDENT,
     "cat-heredoc-write-advise": AdvisoryValue.HOST_INDEPENDENT,
     "block-illegal-filename": AdvisoryValue.HOST_INDEPENDENT,
     "multiprobe-banner": AdvisoryValue.HOST_INDEPENDENT,

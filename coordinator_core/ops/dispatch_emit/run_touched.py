@@ -23,6 +23,37 @@ def _norm(path: object) -> Optional[str]:
     return path.replace("\\", "/")
 
 
+TOUCHED_FILE = "touched.json"
+
+
+def write_touched_json(root: object, run_id: object) -> Optional[str]:
+    """Write `touched.json` (`{"run_id", "paths"}`, paths sorted) into the run's record dir: the run's own-delta index
+    paths, declared, written, adopted and recorded, never its snapshot entries. One atomic replace. Returns the file's
+    path, or None when the run has no record dir or the index or write failed (logged to stderr, never raised): a
+    failed pointer never fails the commit. Not `touched_paths`, which is the commit's admission set."""
+    import json
+    import sys
+    from pathlib import Path
+
+    if not isinstance(run_id, str) or not run_id:
+        return None
+    try:
+        from coordinator_core.atomic_replace import atomic_write_bytes
+        from coordinator_core.ops.dispatch_emit import clean_overlay_verify
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        home = record_dir(Path(str(root)), run_id)
+        paths = clean_overlay_verify.own_touched_paths(Path(str(root)), run_id)
+        home.mkdir(parents=True, exist_ok=True)
+        target = home / TOUCHED_FILE
+        doc = {"run_id": run_id, "paths": paths}
+        atomic_write_bytes(target, (json.dumps(doc, indent=1, sort_keys=True) + "\n").encode("utf-8"))
+        return str(target)
+    except Exception as exc:  # noqa: BLE001 -- the pointer is advisory
+        print(f"[terminal-commit] advisory: {TOUCHED_FILE} not written for {run_id}: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return None
+
+
 def touched_paths(
     request: "CommitRequest",
     inline_review: Optional[dict],

@@ -54,6 +54,53 @@ def _why(reason: str) -> LegEntry:
     return LegEntry(reason=reason)
 
 
+@dataclass(frozen=True)
+class RecordedDivergence:
+    """A production denial the engine answers differently on purpose, with the reason.
+
+    A saved payload diff is recorded only when the production answer contains `marker` and the
+    native answer is the expected one: it contains `native_marker`, or is `{}` when `native_marker`
+    is None. `tool_regex` is matched in full against the payload's tool name.
+    """
+
+    leg: str
+    event: str
+    tool_regex: str
+    marker: str
+    native_marker: Optional[str]
+    reason: str
+
+    def __post_init__(self) -> None:
+        if not self.reason.strip() or any(p in self.reason.lower() for p in _BANNED_REASON_PHRASES):
+            raise ValueError("RecordedDivergence reason must state why the engine answers differently")
+
+
+RECORDED_DIVERGENCES: Tuple[RecordedDivergence, ...] = (
+    RecordedDivergence(
+        leg="guard-home-root-write",
+        event="PreToolUse",
+        tool_regex="Write|Edit|MultiEdit|NotebookEdit",
+        marker="AN-AGENT-WRITE-TO-THE-HOME-ROOT-IS-REFUSED",
+        native_marker="DENY: file created directly in the home dir",
+        reason=(
+            "deny_registry ADVISORY_BY_RULING lists block-home-root-write as recoverable clutter at "
+            "the home root, so the engine answers its own advisory where production denies."
+        ),
+    ),
+    RecordedDivergence(
+        leg="guard-loop-arming-cadence",
+        event="PreToolUse",
+        tool_regex="Skill|CronCreate|ScheduleWakeup",
+        marker="loop-arming-cadence:",
+        native_marker=None,
+        reason=(
+            "A loop arm is recoverable and its cadence floor and default live only in the plugin's "
+            "_loop_cadence.py; the engine carries no copy of those figures, so it stays silent."
+        ),
+    ),
+)
+
+
 PRODUCTION_LEG_LEDGER: Mapping[str, LegEntry] = {
     # --- PreToolUse: Bash|PowerShell ---
     "guard-recursive-grep-repo-root": _op("bash_guards.guard_recursive_grep_repo_root"),
@@ -81,11 +128,8 @@ PRODUCTION_LEG_LEDGER: Mapping[str, LegEntry] = {
         "so it cannot route through a warm-engine door op."
     ),
     # --- PreToolUse: search, grep, corpus ---
-    "guard-grep-tool-scope": _why(
-        "Classifies the Grep tool's target through the plugin-resident _runaway_patterns "
-        "classify_search_target helper, which the engine carries no copy of; a second copy would "
-        "fork the classifier."
-    ),
+    "guard-grep-tool-scope": _op("hooks.preuse_search_dispatch"),
+    "preuse-bash-bulk-cpu-priority": _op("hooks.preuse_bash_bulk_cpu_priority"),
     "preuse-search-rag-hint": _op("hooks.preuse_search_dispatch"),
     "guard-corpus-first": _why(
         "Judges a topic against the repo's corpus declaration through the plugin-resident "
@@ -137,3 +181,42 @@ PRODUCTION_LEG_LEDGER: Mapping[str, LegEntry] = {
     "postuse-stop-family-dispatch": _op("hooks.postuse_stop_family_dispatch"),
     "postuse-agent-dispatch": _op("hooks.agent_postuse_dispatch"),
 }
+
+
+@dataclass(frozen=True)
+class LegRule:
+    """When a production-only leg's script could act on a hook payload (`door_leg_rules` in door_core.c).
+
+    All fields are strings; "" is the empty part. A `leg` with `*` is a glob over ledger names. `events` and `tools` are `|` lists (a tool name with
+    `*` is a case-insensitive glob); `field` is "", `command`, `file_path` or `tool_input`; `needles` are
+    `|` alternatives of `&`-joined parts; `probe` names an optional check that can only rule a match out.
+    """
+
+    leg: str
+    events: str
+    tools: str
+    field: str
+    needles: str
+    probe: str
+
+
+PRODUCTION_LEG_RULES: Tuple[LegRule, ...] = (
+    LegRule("guard-runaway-spawn", "PreToolUse", "Bash|PowerShell", "command", "python|nohup|setsid|disown|start-process|start&/b|git&gc|git&repack|owned-launch:", ""),
+    LegRule("guard-git-merge-dirty-tree", "PreToolUse", "Bash|PowerShell", "command", "git&merge", ""),
+    LegRule("em-presubmit-advisory", "PreToolUse", "Read|Grep|Glob|Bash|PowerShell", "", "", "em-task-turn"),
+    LegRule("em-presubmit-advisory", "PreToolUse", "Bash|PowerShell", "command", "coordinator-invoke", "em-open-turn"),
+    LegRule("em-presubmit-advisory", "PreToolUse", "Workflow", "", "", "em-open-turn"),
+    LegRule("guard-corpus-first", "PreToolUse", "WebSearch|WebFetch", "", "", ""),
+    LegRule("guard-corpus-first", "PreToolUse", "Workflow", "tool_input", "research", ""),
+    LegRule("guard-corpus-first", "PreToolUse", "mcp__*project_semantic_search|mcp__*project_rag_blended_query|mcp__*project_band_search", "", "", ""),
+    LegRule("block-unharvested-canvas-dispatch", "PreToolUse", "Workflow", "", "", ""),
+    LegRule("block-unharvested-canvas-dispatch", "PreToolUse", "Agent", "tool_input", "claude", ""),
+    LegRule("guard-loop-arming-cadence", "PreToolUse", "Skill", "tool_input", "loop", "em-only"),
+    LegRule("guard-loop-arming-cadence", "PreToolUse", "CronCreate|ScheduleWakeup", "", "", "em-only"),
+    LegRule("guard-p4-no-submit-mcp", "PreToolUse", "mcp__*submit*|mcp__*shelve*|mcp__*check*", "", "", ""),
+    LegRule("guard-p4-no-submit-mcp", "PreToolUse", "mcp__*execute_domain_tool|mcp__*execute_python_code", "tool_input", "submit|shelve|check", ""),
+    LegRule("pretooluse-config-abs-path-guard", "PreToolUse", "Write|Edit|MultiEdit", "file_path", ".toml", ""),
+    LegRule("postuse-sendmessage-unimatrix-route", "PostToolUse|PostToolUseFailure", "SendMessage", "", "", "em-only"),
+    LegRule("postuse-split-readme-autosync", "PostToolUse", "Write|Edit|MultiEdit", "file_path", ".md", "split-dir"),
+    LegRule("*_abort_banner", "PostToolUse|PostToolUseFailure", "mcp__project-rag__*", "", "", ""),
+)

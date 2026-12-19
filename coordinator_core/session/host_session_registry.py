@@ -9,24 +9,32 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import contextvars
+import copy
 import json
 import math
 import os
 import re
 import socket
+import stat as _stat
 from pathlib import Path
 import sys
 import threading
 import time
 import uuid
 from collections.abc import Generator, Iterable, Mapping
+from typing import NamedTuple
 
 from coordinator_core._settings_home import settings_home
 from coordinator_core.atomic_replace import atomic_write_bytes
-from coordinator_core.locked_write import held_lock
+from coordinator_core.locked_write import LockTimeout, held_lock
 
 _RMW_TIMEOUT = 0.25
 PROVIDERS = ("codex", "agy", "grok", "mistral", "muse")
+ARCHIVE_FOLDER = "ended"
+_ARCHIVE_AFTER_S = 14 * 24 * 3600.0
+_ARCHIVE_BATCH = 64
+_ARCHIVE_LOCK_TIMEOUT = 0.01
 
 
 def registry_dir(directory: Path | None = None, *, provider: str = "codex") -> Path:
@@ -41,6 +49,61 @@ def _search_dirs(directory: Path | None = None) -> list[Path]:
     if directory is not None:
         return [Path(directory)]
     return [settings_home() / "host-sessions" / provider for provider in PROVIDERS]
+
+
+def archive_dir() -> Path:
+    """Folder of ended rows moved out of the provider folders; outside PROVIDERS so no live-row search lists it."""
+    return settings_home() / "host-sessions" / ARCHIVE_FOLDER
+
+
+def archived_text(session_id: str) -> str | None:
+    """The raw text of `session_id`'s archived row when it is a well-formed host binding for that sid, else None.
+
+    Readers consult it only after no provider folder holds the sid, so a resumed session's live row always wins.
+    """
+    try:
+        sid = _sid(session_id)
+        text = (archive_dir() / f"{sid}.json").read_text(encoding="utf-8")
+        row = json.loads(text)
+    except (OSError, ValueError, TypeError):
+        return None
+    if isinstance(row, dict) and row.get("schema_version") == 1 and row.get("provider") in PROVIDERS \
+            and row.get("session_id") == sid:
+        return text
+    return None
+
+
+def archived_row(session_id: str) -> dict | None:
+    """`session_id`'s archived row, or None when it was never archived or the copy is malformed."""
+    text = archived_text(session_id)
+    return json.loads(text) if text is not None else None
+
+
+def prior_row_text(destination: Path, sid: str, provider: str, directory: Path | None) -> str:
+    """The text of `destination/<sid>.json`; under the default dirs a missing live file falls back to this provider's archived copy.
+
+    Raises FileNotFoundError when neither exists.
+    """
+    try:
+        return (destination / f"{sid}.json").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if directory is None:
+            text = archived_text(sid)
+            if text is not None and json.loads(text).get("provider") == provider:
+                return text
+        raise
+
+
+def drop_archived_copy(sid: str, provider: str, directory: Path | None) -> None:
+    """Remove `provider`'s archived copy of a session whose live row was just rewritten; never raises."""
+    if directory is not None:
+        return
+    try:
+        row = archived_row(sid)
+        if row is not None and row.get("provider") == provider:
+            (archive_dir() / f"{sid}.json").unlink()
+    except (OSError, ValueError, TypeError):
+        pass
 
 
 def _require_thread_lifecycle(payload: dict | None) -> None:
@@ -573,7 +636,7 @@ def register_current(payload: dict, directory: Path | None = None, *,
         prior = None
         # Missing resume fields do not erase previously observed parent/transcript/title evidence.
         try:
-            prior = json.loads((destination / f"{sid}.json").read_text(encoding="utf-8"))
+            prior = json.loads(prior_row_text(destination, sid, provider, directory))
             if isinstance(prior, dict) and prior.get("provider") == provider and prior.get("session_id") == sid:
                 if prior.get("schema_version") == 1:
                     initial = prior.get("session_start_model_initial") or prior.get("session_start_model")
@@ -625,6 +688,7 @@ def register_current(payload: dict, directory: Path | None = None, *,
                 record.update(_allocate_address(destination, cwd, provider=provider, preferred_name=preferred))
         atomic_write_bytes(destination / f"{sid}.json", (json.dumps(record) + "\n").encode("utf-8"))
         _invalidate_row(path)
+        drop_archived_copy(sid, provider, directory)
     # The same constructor that all other session writers use remains the only
     # constructor of repository-local coordinator session metadata.
     from coordinator_core.session import core
@@ -801,6 +865,7 @@ def adopt_vibe_session(session_id: str, env: "Mapping[str, str] | None" = None, 
 def unregister(session_id: str, directory: Path | None = None, *, payload: dict | None = None) -> None:
     _require_thread_lifecycle(payload)
     sid = _sid(session_id)
+    stamped = False
     for folder in _search_dirs(directory):
         path = folder / f"{sid}.json"
         if not path.is_file():
@@ -817,23 +882,48 @@ def unregister(session_id: str, directory: Path | None = None, *, payload: dict 
             row["ended_at"] = time.time()
             atomic_write_bytes(path, (json.dumps(row) + "\n").encode("utf-8"))
             _invalidate_row(path)
-            return
+            stamped = True
+            break
+    if stamped and directory is None:
+        try:
+            _archive_long_ended()
+        except Exception:
+            pass  # pruning never fails a session end
+
+
+def _ended_stamp(row, sid: str, providers=PROVIDERS) -> float | None:
+    """The finite positive `ended_at` of a well-formed host binding for `sid`, else None."""
+    if not isinstance(row, dict) or row.get("schema_version") != 1 or row.get("provider") not in providers \
+            or row.get("session_id") != sid:
+        return None
+    stamp = row.get("ended_at")
+    if isinstance(stamp, (int, float)) and not isinstance(stamp, bool) and math.isfinite(stamp) and stamp > 0:
+        return stamp
+    return None
 
 
 def is_ended(session_id: str, directory: Path | None = None) -> bool:
-    """Explicit thread terminal evidence overrides a surviving shared host PID."""
+    """Explicit thread terminal evidence overrides a surviving shared host PID.
+
+    invariant: under the default dirs the archive is read only after no provider folder holds the sid, and a row
+    that vanishes between the folder check and its read counts as absent, so a concurrent archive move never reads False.
+    """
     try:
         sid = _sid(session_id)
+        held = False
         for folder in _search_dirs(directory):
             path = folder / f"{sid}.json"
             if not path.is_file():
                 continue
-            row = json.loads(_read_row_text(path))
-            stamp = row.get("ended_at")
-            if (row.get("schema_version") == 1 and row.get("provider") in PROVIDERS and
-                    row.get("session_id") == sid and isinstance(stamp, (int, float)) and
-                    not isinstance(stamp, bool) and math.isfinite(stamp) and stamp > 0):
+            try:
+                row = json.loads(_read_row_text(path))
+            except FileNotFoundError:
+                continue
+            held = True
+            if _ended_stamp(row, sid) is not None:
                 return True
+        if directory is None and not held:
+            return _ended_stamp(archived_row(sid), sid) is not None
         return False
     except Exception:
         return False
@@ -1395,34 +1485,48 @@ def _read_ended(path: str) -> tuple[bool, str | None]:
         return False, None
 
 
-def _scan_folder(folder: Path, result: dict, now: float, digest: dict | None) -> bool:
-    """Returns True when `digest` changed. trap: a digest hit is keyed by (mtime_ns, size) taken before the read, so a rewrite never hits."""
+def _visit_row(folder: Path, name: str, path: str, st, now: float, result: dict, ended: dict | None,
+               prior: dict | None = None) -> bool:
+    """Weigh one row file; True when it is ended, its stat key then held in `ended` (None: ended rows are not tracked).
+
+    `prior` is the earlier ended map to hit against when `ended` is being rebuilt from scratch.
+    trap: a digest hit is keyed by (mtime_ns, size) taken before the read, so a rewrite never hits.
+    """
+    key = [st.st_mtime_ns, st.st_size]
+    text = None
+    known = ended if prior is None else prior
+    if known is not None and known.get(name) == key:
+        ended[name] = key
+        return True
+    seen = _REJECTED.get(path)
+    if seen is not None and seen[:2] == (st.st_mtime_ns, st.st_size) and now - seen[2] < _REJECTED_TTL_S:
+        return False
+    if ended is not None:
+        is_ended, text = _read_ended(path)
+        if is_ended:
+            ended[name] = key
+            return True
+    row = _verified_row(name[:-5], folder, PROVIDERS, text=text)
+    if row is None:
+        _REJECTED[path] = (st.st_mtime_ns, st.st_size, now)
+        return False
+    _REJECTED.pop(path, None)
+    result[row["session_id"]] = row
+    return False
+
+
+def _scan_folder(folder: Path, result: dict, now: float, digest: dict | None, others: list | None = None) -> bool:
+    """Lists `folder`; returns True when `digest` (the prior ended map, rebuilt in place) changed, and appends the names of the rows not known ended to `others`."""
     kept: dict[str, list] = {}
     with os.scandir(folder) as entries:
         for entry in entries:
             name = entry.name
             if not name.endswith(".json"):
                 continue
-            st = entry.stat()
-            key = [st.st_mtime_ns, st.st_size]
-            text = None
-            if digest is not None:
-                if digest.get(name) == key:
-                    kept[name] = key
-                    continue
-                ended, text = _read_ended(entry.path)
-                if ended:
-                    kept[name] = key
-                    continue
-            seen = _REJECTED.get(entry.path)
-            if seen is not None and seen[:2] == (st.st_mtime_ns, st.st_size) and now - seen[2] < _REJECTED_TTL_S:
-                continue
-            row = _verified_row(name[:-5], folder, PROVIDERS, text=text)
-            if row is None:
-                _REJECTED[entry.path] = (st.st_mtime_ns, st.st_size, now)
-                continue
-            _REJECTED.pop(entry.path, None)
-            result[row["session_id"]] = row
+            ended = _visit_row(folder, name, entry.path, entry.stat(), now, result,
+                               None if digest is None else kept, digest)
+            if not ended and others is not None:
+                others.append(name)
     if digest is None:
         return False
     changed = kept != digest
@@ -1432,25 +1536,258 @@ def _scan_folder(folder: Path, result: dict, now: float, digest: dict | None) ->
     return changed
 
 
+class _FolderState(NamedTuple):
+    """What a provider folder held when `mtime_ns` was read: the ended rows' stat keys and the other rows' names. Never mutated."""
+
+    mtime_ns: int
+    settled: bool
+    ended: dict
+    others: tuple
+
+
+_FOLDER_SETTLE_NS = 50_000_000
+_FOLDER_STATE: dict[str, _FolderState] = {}
+_FOLDER_LOCK = threading.Lock()
+_ONE_SNAPSHOT: contextvars.ContextVar = contextvars.ContextVar("host_session_one_snapshot", default=None)
+
+
+def _folder_state_path(folder: Path) -> Path:
+    return settings_home() / "cache" / f"host-session-folder-state-{folder.name}.json"
+
+
+def _load_folder_state(folder: Path) -> _FolderState | None:
+    try:
+        data = json.loads(_folder_state_path(folder).read_text(encoding="utf-8"))
+        ended, others = data["ended"], data["others"]
+        if data.get("v") != 1 or type(data["mtime_ns"]) is not int or not isinstance(ended, dict) \
+                or not isinstance(others, list) or not isinstance(data["settled"], bool):
+            return None
+        return _FolderState(data["mtime_ns"], data["settled"], ended, tuple(others))
+    except Exception:
+        return None
+
+
+def _persist_folder_state(folder: Path, state: _FolderState) -> None:
+    try:
+        path = _folder_state_path(folder)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        body = {"v": 1, "mtime_ns": state.mtime_ns, "settled": state.settled, "ended": state.ended, "others": list(state.others)}
+        atomic_write_bytes(path, json.dumps(body, separators=(",", ":")).encode("utf-8"), preserve_mode=False, sweep=False)
+    except Exception:
+        pass
+
+
+def _known_folder_state(folder: Path) -> _FolderState | None:
+    """The in-process state of `folder`, else the persisted one (published for later calls); never lists the folder."""
+    key = str(folder)
+    state = _FOLDER_STATE.get(key)
+    if state is None:
+        state = _load_folder_state(folder)
+        if state is not None:
+            with _FOLDER_LOCK:
+                state = _FOLDER_STATE.setdefault(key, state)
+    return state
+
+
+def _publish_folder_state(folder: Path, state: _FolderState, previous: _FolderState | None) -> None:
+    with _FOLDER_LOCK:
+        _FOLDER_STATE[str(folder)] = state
+    if previous is None or previous != state:
+        _persist_folder_state(folder, state)
+
+
+def _snapshot_folder(folder: Path, result: dict, now: float) -> None:
+    """invariant: a folder whose mtime equals the one its last scan began under, outside the settle window, is not listed.
+
+    Every row writer replaces its file by rename, which moves the folder mtime; only the names not known ended are visited.
+    """
+    try:
+        st = os.stat(folder)
+    except OSError:
+        return
+    if not _stat.S_ISDIR(st.st_mode):
+        return
+    key = str(folder)
+    state = _known_folder_state(folder)
+    if state is not None and state.settled and state.mtime_ns == st.st_mtime_ns:
+        ended = dict(state.ended)
+        remaining = []
+        for name in state.others:
+            path = os.path.join(key, name)
+            try:
+                row_st = os.stat(path)
+            except OSError:
+                continue
+            if _visit_row(folder, name, path, row_st, now, result, ended):
+                continue
+            remaining.append(name)
+        if len(remaining) != len(state.others) or len(ended) != len(state.ended):
+            _publish_folder_state(folder, state._replace(ended=ended, others=tuple(remaining)), state)
+        return
+    started_ns = time.time_ns()
+    digest = dict(state.ended) if state is not None else _load_ended_digest(_ended_digest_path(folder))
+    others: list[str] = []
+    _scan_folder(folder, result, now, digest, others)
+    fresh = _FolderState(st.st_mtime_ns, started_ns - st.st_mtime_ns > _FOLDER_SETTLE_NS, digest, tuple(others))
+    _publish_folder_state(folder, fresh, state)
+
+
 def snapshot(directory: Path | None = None) -> dict[str, dict]:
-    """invariant: under the default dirs, ended rows are skipped from a persisted (mtime_ns, size) digest, so a cold process does not re-parse them."""
-    result = {}
+    """The un-ended rows whose host pid is alive at its recorded birth, keyed by session id.
+
+    Inside `one_snapshot()` the first call scans and every call returns its own copy of that scan.
+    """
+    scope = _ONE_SNAPSHOT.get()
+    scope_key = None if directory is None else str(directory)
+    if scope is not None and scope_key in scope:
+        return copy.deepcopy(scope[scope_key])
+    result: dict[str, dict] = {}
     now = time.monotonic()
     try:
         for folder in _search_dirs(directory):
-            if not folder.is_dir():
-                continue
-            digest_path = _ended_digest_path(folder) if directory is None else None
-            digest = _load_ended_digest(digest_path) if digest_path is not None else None
-            if _scan_folder(folder, result, now, digest) and digest_path is not None:
-                try:
-                    digest_path.parent.mkdir(parents=True, exist_ok=True)
-                    atomic_write_bytes(digest_path, json.dumps({"v": 1, "ended": digest}, separators=(",", ":")).encode("utf-8"), preserve_mode=False, sweep=False)
-                except Exception:
-                    pass
+            if directory is None:
+                _snapshot_folder(folder, result, now)
+            elif folder.is_dir():
+                _scan_folder(folder, result, now, None)
     except Exception:
         pass
+    if scope is not None:
+        scope[scope_key] = result
+        return copy.deepcopy(result)
     return result
+
+
+@contextlib.contextmanager
+def one_snapshot() -> Generator[None]:
+    """Inside the scope `snapshot()` scans once per directory argument and hands each caller its own copy.
+
+    Re-entrant and context-local: a nested scope joins the outer one, and another thread's calls are unaffected.
+    """
+    if _ONE_SNAPSHOT.get() is not None:
+        yield
+        return
+    token = _ONE_SNAPSHOT.set({})
+    try:
+        yield
+    finally:
+        _ONE_SNAPSHOT.reset(token)
+
+
+def _alias_number(row: dict, provider: str) -> int | None:
+    """The alias sequence number `row`'s engine-allocated name carries, else None."""
+    name = row.get("name")
+    if not isinstance(name, str):
+        return None
+    try:
+        if provider == "muse":
+            return _muse_sequence(name)
+        pattern = (_AGY_ADDRESS if provider == "agy" else _GROK_ADDRESS if provider == "grok"
+                   else _MISTRAL_ADDRESS if provider == "mistral" else _ADDRESS)
+        match = pattern.fullmatch(name)
+        return int(match[1]) if match else None
+    except (ValueError, AttributeError):
+        return None
+
+
+def _raise_alias_sequence(folder: Path, number: int) -> None:
+    """Raise `folder`'s `.alias-sequence` to at least `number`; caller holds the row's record lock (record first, sequence second)."""
+    counter = folder / ".alias-sequence"
+    with held_lock(counter, timeout=_ARCHIVE_LOCK_TIMEOUT, holder_label="host-session-registry-alias-sequence"):
+        try:
+            current = int(counter.read_text(encoding="ascii").strip())
+        except (OSError, ValueError):
+            current = 0
+        if current < number:
+            atomic_write_bytes(counter, f"{number}\n".encode("ascii"))
+
+
+def _peer_targets() -> set[str] | None:
+    """Lower-cased `target` of every `unimatrix/peers.json` row (empty when the file is absent); None when it exists but cannot be read."""
+    try:
+        data = json.loads((settings_home() / "unimatrix" / "peers.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return set()
+    except (OSError, ValueError):
+        return None
+    rows = data.get("peers") if isinstance(data, dict) else data
+    if not isinstance(rows, list):
+        return None
+    return {row["target"].lower() for row in rows if isinstance(row, dict) and isinstance(row.get("target"), str)}
+
+
+def _archive_row(folder: Path, name: str, cutoff: float) -> bool:
+    """Move one long-ended row from `folder` to the archive; True when the live row was removed.
+
+    A row whose archive copy already exists has only its live file unlinked, so it never recurs as a candidate.
+
+    invariant: the archive copy is written before the live file is unlinked, so a reader sees the live row only, both,
+    or the archive only, never neither. Raises LockTimeout when the row's lock is held.
+    """
+    sid = _sid(name[:-5])
+    path = folder / name
+    target = archive_dir() / name
+    with held_lock(path, timeout=_ARCHIVE_LOCK_TIMEOUT, holder_label="host-session-registry-archive"):
+        try:
+            text = path.read_text(encoding="utf-8")
+            row = json.loads(text)
+        except (OSError, ValueError):
+            return False
+        stamp = _ended_stamp(row, sid)
+        if stamp is None or stamp >= cutoff or row["provider"] != folder.name:
+            return False
+        number = _alias_number(row, row["provider"])
+        if number is not None:
+            _raise_alias_sequence(folder, number)
+        if not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_bytes(target, text.encode("utf-8"), preserve_mode=False, sweep=False)
+        path.unlink()
+        _invalidate_row(path)
+    return True
+
+
+def _archive_long_ended() -> int:
+    """Move up to `_ARCHIVE_BATCH` rows ended over 14 days ago from the provider folders to the archive; returns the count moved.
+
+    Candidates come from the folder states' ended maps by file mtime, never from a listing, and every row is re-read
+    under its lock. A row without a finite `ended_at` is never moved. Only the default dirs are archived.
+    """
+    cutoff = time.time() - _ARCHIVE_AFTER_S
+    candidates = []
+    for folder in _search_dirs(None):
+        state = _known_folder_state(folder)
+        if state is None:
+            continue
+        candidates.extend((entry[0], folder, name) for name, entry in state.ended.items()
+                          if entry[0] / 1e9 < cutoff)
+    if not candidates:
+        return 0
+    protected = _peer_targets()
+    if protected is None:
+        return 0
+    candidates.sort(key=lambda item: item[0])
+    moved: dict[Path, set[str]] = {}
+    attempts = 0
+    for _mtime_ns, folder, name in candidates:
+        if attempts >= _ARCHIVE_BATCH:
+            break
+        if name[:-5] in protected:
+            continue
+        attempts += 1
+        try:
+            if _archive_row(folder, name, cutoff):
+                moved.setdefault(folder, set()).add(name)
+        except LockTimeout:
+            break
+        except Exception:
+            continue
+    for folder, names in moved.items():
+        state = _FOLDER_STATE.get(str(folder))
+        if state is not None:
+            with _FOLDER_LOCK:
+                _FOLDER_STATE[str(folder)] = state._replace(
+                    ended={n: v for n, v in state.ended.items() if n not in names})
+    return sum(len(names) for names in moved.values())
 
 
 def main(argv=None) -> int:

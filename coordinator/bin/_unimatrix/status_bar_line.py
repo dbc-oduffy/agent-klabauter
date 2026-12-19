@@ -21,10 +21,8 @@ def _registry() -> object:
         from coordinator_core.session import external_registry
         return external_registry
     except ImportError:
-        from _unimatrix.hook_roots import hook_engine_root
-        root = str(hook_engine_root(__file__))
-        if root not in sys.path:
-            sys.path.insert(0, root)
+        from _unimatrix.hook_roots import hook_engine_root, place_engine_root_on_path
+        place_engine_root_on_path(hook_engine_root(__file__))
         from coordinator_core.session import external_registry
         return external_registry
 

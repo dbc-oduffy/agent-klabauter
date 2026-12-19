@@ -364,17 +364,19 @@ def _hoist_states(monkeypatch, replies):
     return seen
 
 
-def test_over_cap_script_is_re_emitted_hoisted(monkeypatch, tmp_path):
+def test_over_cap_reply_is_never_emitted_again(monkeypatch, tmp_path):
+    """The compose hoists inside its one emit (`_finish_script`); the hook no longer reruns `_dispatch_emit`."""
     over = {"ok": False, "findings": ["composed ask script is over the Workflow runner's 100-byte cap: 200 bytes"]}
     seen = _hoist_states(monkeypatch, [over, {"path": "x.js"}])
-    assert mod._default_emit({}, tmp_path) == {"path": "x.js"}
-    assert seen == [False, True]
+    assert mod._default_emit({}, tmp_path) == over
+    assert seen == [False]
 
 
-def test_over_cap_raise_is_re_emitted_hoisted(monkeypatch, tmp_path):
+def test_over_cap_raise_is_never_emitted_again(monkeypatch, tmp_path):
     seen = _hoist_states(monkeypatch, [ValueError("script is over the Workflow runner's 100-byte cap"), {"path": "x.js"}])
-    assert mod._default_emit({}, tmp_path) == {"path": "x.js"}
-    assert seen == [False, True]
+    with pytest.raises(ValueError):
+        mod._default_emit({}, tmp_path)
+    assert seen == [False]
 
 
 def test_under_cap_and_other_errors_are_not_re_emitted(monkeypatch, tmp_path):

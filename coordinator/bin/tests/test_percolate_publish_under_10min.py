@@ -334,6 +334,7 @@ def test_a_warm_mirror_clone_that_succeeds_reports_seeded(tmp_path, monkeypatch)
     )
     assert publish._clone_round_mirror_from_warm("k", "https://example.invalid/r.git", "main", tmp_path / "d") is True
     assert len(steps) == 4
+    assert [s[0] if s[0] != "-C" else s[2] for s in steps] == ["clone", "remote", "fetch", "checkout"]
 
 
 def _git_out(cwd: Path, *args: str) -> str:

@@ -39,7 +39,6 @@ C0_SITE_BYTES = {
     "bash:grep-via-bash-rewrite": 185,
     "bash:inprocess-search": 485,
     "bash:plumbing-and-loops": 817,
-    "bash:sed-range-read-advise": 146,
     "hooks.block_ungranted_opus_subagent:check": 342,
     "hooks.nudge_workflow_authoring_trampoline:_handler": 201,
     "hooks.preuse_search_dispatch:_handler": 535,

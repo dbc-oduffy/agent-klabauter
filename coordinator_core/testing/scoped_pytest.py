@@ -2,7 +2,9 @@
 
     python -m coordinator_core.testing.scoped_pytest --allow <target> [--allow <target> ...] [--tier fast|full] -- <pytest args and targets>
 
-Exit codes: pytest's own; 75 admission refused (nothing spawned); 64 target outside --allow or none
+pytest runs under the target repo's declared `targeted_test_python` pin, else the launcher's Python.
+
+Exit codes: pytest's own; 75 admission refused (nothing spawned); 78 declared pin does not resolve (nothing spawned); 64 target outside --allow or none
 named, nesting depth exceeded, or selection includes the calling test (nothing spawned); 137 an ancestor of the launcher died and the tree was killed.
 
 The pytest child runs in its own process group (POSIX) or a process- and memory-capped kill-on-close
@@ -31,6 +33,7 @@ ADMIT_KEY = "test-runner-pytest"
 COLD_START_FLOOR_GIB = 1.0
 EXIT_ADMISSION_REFUSED = 75
 EXIT_TARGET_REFUSED = 64
+EXIT_INTERPRETER_REFUSED = 78  # a declared targeted_test_python pin does not resolve (nothing spawned)
 EXIT_PARENT_DIED = 137
 WATCH_INTERVAL_S = 2.0
 _exit = os._exit  # module alias so tests can substitute it; the real call must skip finalizers
@@ -254,6 +257,25 @@ def remove_finished_basetemp(basetemp: Optional[Path], code: int) -> None:
         pass
 
 
+def target_python(repo_root: Any) -> tuple:
+    """(interpreter, refusal) for pytest in `repo_root`: the repo's declared `targeted_test_python` pin
+    (same resolver retest_targeted uses), so worker, verifier and landing retest share one Python.
+    No declared pin (none, or the agent-klabauter root's provisioned default) keeps `sys.executable`; a declared
+    pin that does not resolve gives (None, the interpreter error)."""
+    from coordinator_core.ops.dispatch_emit import interpreter_pin as ip
+
+    try:
+        pin = ip.resolve_targeted_test_python(repo_root)
+    except Exception as exc:  # noqa: BLE001 -- an unreadable pin must refuse, not silently use the launcher's Python
+        return None, "interpreter error: cannot resolve targeted_test_python for %s: %s" % (repo_root, exc)
+    if pin.defect:
+        return None, "interpreter error: declared targeted_test_python does not resolve: %s; %s" % (
+            pin.defect, ip.remedy_for(repo_root))
+    if pin.command and pin.source in (ip.SOURCE_KEY, ip.SOURCE_FAST_CMD):
+        return pin.command, None
+    return sys.executable, None
+
+
 def main(argv: Optional[Sequence[str]] = None, host: Any = None) -> int:
     """Parse, allow-list, admit, spawn contained, then watch; see the module docstring for exit codes."""
     args = list(sys.argv[1:] if argv is None else argv)
@@ -276,6 +298,11 @@ def main(argv: Optional[Sequence[str]] = None, host: Any = None) -> int:
         print("scoped_pytest: %s" % refusal, file=sys.stderr)
         return EXIT_TARGET_REFUSED
 
+    python, interpreter_refusal = target_python(os.getcwd())
+    if interpreter_refusal:
+        print("scoped_pytest: %s" % interpreter_refusal, file=sys.stderr)
+        return EXIT_INTERPRETER_REFUSED
+
     from coordinator_core.bash_guards import _heavy_command_class as hcc
 
     # The launcher's own pid holds the reservation (it outlives the child and reaps with it): the
@@ -294,7 +321,7 @@ def main(argv: Optional[Sequence[str]] = None, host: Any = None) -> int:
         from coordinator_core.ops.fleet.pytest_basetemp_sweep import SUITE_TIER_ENV
 
         os.environ[SUITE_TIER_ENV] = opts.tier
-    proc, kill = _spawn([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", *run_args])
+    proc, kill = _spawn([python, "-m", "pytest", "-p", "no:cacheprovider", *run_args])
 
     gone = threading.Event()
 

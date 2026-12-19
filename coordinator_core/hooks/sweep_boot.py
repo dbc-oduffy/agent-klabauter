@@ -190,8 +190,20 @@ def _session_reap_due(repo_root: "Optional[str]") -> bool:
         return True
 
 
+def _quiet_window_holds_reap() -> bool:
+    """True while a quiet window is open; the reap's cadence marker is left alone so it runs after expiry."""
+    try:
+        from coordinator_core import quiet_window
+
+        return quiet_window.held("session reap") is not None
+    except Exception:
+        return False
+
+
 async def _reap_sessions(repo_root: "Optional[str]") -> None:
     if os.environ.get(_SESSION_REAP_OFF):
+        return
+    if _quiet_window_holds_reap():
         return
     if not _session_reap_due(repo_root):
         return

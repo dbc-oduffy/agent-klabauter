@@ -107,7 +107,6 @@ def test_killed_child_leaves_pid_tagged_dirs_before_the_next_run(killed_child):
 
 def test_next_publish_run_and_round_reap_leave_neither(killed_child, monkeypatch):
     dest, store_root, _pid = killed_child
-    monkeypatch.setattr(publish, "lower_process_priority_self", lambda: None)
 
     def next_run(_argv):
         publish._sweep_stale_publish_staging_dirs(dest, publish.RunTotals())

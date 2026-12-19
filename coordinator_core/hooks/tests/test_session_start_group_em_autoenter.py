@@ -116,6 +116,27 @@ def test_empty_result_with_a_clean_exit_renders_the_error(home, monkeypatch):
     assert "NOT ENTERED (exit code 0)" in text and "groupem.enter returned no result" in text
 
 
+def test_box_blocks_loads_and_spawns_nothing_for_a_box_specs_script(tmp_path, monkeypatch):
+    loaded, spawned = [], []
+    real_load = hook._load_bin_module
+
+    def load(bin_dir, filename, name):
+        loaded.append(filename)
+        return real_load(bin_dir, filename, name)
+
+    monkeypatch.setattr(hook, "_load_bin_module", load)
+    monkeypatch.setattr(hook, "_spawn_detached", lambda script: spawned.append(script))
+    bin_dir = tmp_path / "coordinator" / "bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "group-em-box-specs.py").write_text("raise RuntimeError('must not load')\n")
+    (bin_dir / "group-em-box-specs-refresh.py").write_text("")
+    monkeypatch.setattr(hook, "_ENGINE_ROOT", tmp_path)
+    blocks = hook._box_blocks("repo", SID, CLAIMED)
+    assert "group-em-box-specs.py" not in loaded
+    assert spawned == []
+    assert all("Box specs" not in b for b in blocks)
+
+
 def test_active_context_is_a_pointer_not_a_roster_paste():
     roster = [{"session_id": f"p{i}", "state": "IDLE", "reason": "r" * 120} for i in range(40)]
     entered = {**CLAIMED, "roster": roster}

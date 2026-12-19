@@ -133,6 +133,35 @@ static int run_native_guard_mode(void) {
     return 0;
 }
 
+/* `--when-applies <legs>`: reads a whole payload from stdin, prints `0`/`1`. */
+static int run_when_applies_mode(const char *legs) {
+    buf_t in;
+    if (!buf_init(&in, 1024)) return 2;
+    char chunk[1024];
+    size_t got;
+    while ((got = fread(chunk, 1, sizeof(chunk), stdin)) > 0) {
+        if (!buf_append(&in, chunk, got)) return 2;
+    }
+    printf("%d\n", door_when_applies(legs, in.data, in.len));
+    free(in.data);
+    return 0;
+}
+
+/* One door_when_applies case on a payload that needs no file state. */
+static void check_applies(const char *label, const char *legs, const char *payload, int want) {
+    char name[160];
+    snprintf(name, sizeof name, "applies/%s", label);
+    check_int(name, door_when_applies(legs, payload, strlen(payload)), want);
+}
+
+static void check_applies_bash(const char *legs, const char *cmd, int want) {
+    char payload[1024], label[160];
+    snprintf(payload, sizeof payload,
+             "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"%s\"}}", cmd);
+    snprintf(label, sizeof label, "%.40s/%.100s", legs, cmd);
+    check_applies(label, legs, payload, want);
+}
+
 /* One native-guard case: `cmd` is JSON-escaped by the caller; `tool` Bash or PowerShell. */
 static void check_native(const char *tool, const char *cmd, int want) {
     char payload[1024], reason[512], label[160];
@@ -148,6 +177,7 @@ static void check_native(const char *tool, const char *cmd, int want) {
 
 int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "--native-guard") == 0) return run_native_guard_mode();
+    if (argc >= 3 && strcmp(argv[1], "--when-applies") == 0) return run_when_applies_mode(argv[2]);
     if (argc >= 3 && strcmp(argv[1], "--precheck") == 0) return run_precheck_mode(0, argv[2]);
     if (argc >= 2 && strcmp(argv[1], "--precheck-payload") == 0) return run_precheck_mode(1, NULL);
 
@@ -681,6 +711,78 @@ int main(int argc, char **argv) {
         buf_append(&e, "", 1);
         check_int("repeat/short_line", strstr(e.data, "guard did not run again (the engine did not answer in time); details in /x/door-fail-open.log.") != NULL, 1);
         free(e.data);
+    }
+
+    {
+        const char *spawn = "guard-runaway-spawn", *merge = "guard-git-merge-dirty-tree";
+        check_applies_bash(spawn, "ls -la", 0);
+        check_applies_bash(spawn, "git status", 0);
+        check_applies_bash(spawn, "python3 x.py", 1);
+        check_applies_bash(spawn, "nohup ./a &", 1);
+        check_applies_bash(spawn, "git gc", 1);
+        check_applies_bash(spawn, "g\\\"it\\\" g\\\"c\\\"", 1);
+        check_applies_bash(spawn, "bash -c 'python x.py'", 1);
+        check_applies("powershell_encoded", spawn,
+                      "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"PowerShell\",\"tool_input\":{\"command\":\"powershell -EncodedCommand AAAA\"}}", 1);
+        check_applies_bash(merge, "git log", 0);
+        check_applies_bash(merge, "git merge x", 1);
+        check_applies("edit_py", "pretooluse-config-abs-path-guard",
+                      "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"/r/a.py\"}}", 0);
+        check_applies("edit_toml", "pretooluse-config-abs-path-guard",
+                      "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"/r/a.local.toml\"}}", 1);
+        check_applies("mcp_spawn", "guard-p4-no-submit-mcp",
+                      "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"mcp__example_game_repo__spawn_actor\",\"tool_input\":{}}", 0);
+        check_applies("mcp_submit", "guard-p4-no-submit-mcp",
+                      "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"mcp__example_game_repo__source_control_submit\",\"tool_input\":{}}", 1);
+        check_applies("no_command", spawn,
+                      "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{}}", 1);
+        check_applies("number_command", spawn,
+                      "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":7}}", 1);
+        check_applies("unrelated_tool_without_command", spawn,
+                      "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Read\",\"tool_input\":{}}", 0);
+        check_applies("empty_payload", spawn, "", 1);
+        check_applies("open_brace", spawn, "{", 1);
+        check_applies("array", spawn, "[]", 1);
+        check_applies("cut_mid_string", spawn,
+                      "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls", 1);
+        check_applies("trailing_garbage", spawn,
+                      "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"}} x", 1);
+        check_applies("missing_event", spawn, "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"}}", 1);
+        check_applies("non_string_tool", spawn,
+                      "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":3,\"tool_input\":{\"command\":\"ls\"}}", 1);
+        check_applies("duplicate_command_last_wins", spawn,
+                      "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"python x\",\"command\":\"ls\"}}", 0);
+        check_applies_bash("no-such-leg", "ls", 1);
+        check_applies_bash("guard-runaway-spawn,no-such-leg", "ls", 1);
+        check_applies_bash("guard-runaway-spawn,,guard-git-merge-dirty-tree", "ls", 1);
+        check_applies_bash("guard-runaway-spawn,guard-git-merge-dirty-tree", "ls", 0);
+        check_applies_bash("guard-runaway-spawn,guard-git-merge-dirty-tree", "git merge x", 1);
+        check_applies("agent_plain", "block-unharvested-canvas-dispatch",
+                      "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Agent\",\"tool_input\":{\"prompt\":\"hello\"}}", 0);
+        check_applies("agent_artifact", "block-unharvested-canvas-dispatch",
+                      "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Agent\",\"tool_input\":{\"prompt\":\"see claude.ai/artifact/x\"}}", 1);
+        check_applies("workflow_script_path", "block-unharvested-canvas-dispatch",
+                      "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Workflow\",\"tool_input\":{\"scriptPath\":\"a.js\"}}", 1);
+        check_applies("skill_loop", "guard-loop-arming-cadence",
+                      "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Skill\",\"tool_input\":{\"skill\":\"loop\"}}", 1);
+        check_applies("skill_loop_subagent", "guard-loop-arming-cadence",
+                      "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Skill\",\"tool_input\":{\"skill\":\"loop\"},\"agent_id\":\"a1\"}", 0);
+        check_applies("skill_other", "guard-loop-arming-cadence",
+                      "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Skill\",\"tool_input\":{\"skill\":\"commit\"}}", 0);
+        check_applies("skill_escaped_loop", "guard-loop-arming-cadence",
+                      "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Skill\",\"tool_input\":{\"skill\":\"l\\u006fop\"}}", 1);
+        check_applies("glob_is_case_insensitive", "guard-corpus-first",
+                      "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"MCP__X__Project_Semantic_Search\",\"tool_input\":{}}", 1);
+        check_applies("exact_tool_is_case_sensitive", "guard-corpus-first",
+                      "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"websearch\",\"tool_input\":{}}", 0);
+        check_applies("post_event_is_not_pre", "guard-corpus-first",
+                      "{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"WebSearch\",\"tool_input\":{}}", 0);
+        check_applies("rag_banner_failure_event", "example_retrieval_repo_abort_banner",
+                      "{\"hook_event_name\":\"PostToolUseFailure\",\"tool_name\":\"mcp__project-rag__project_file\",\"tool_input\":{}}", 1);
+        check_applies("subagent_sendmessage", "postuse-sendmessage-unimatrix-route",
+                      "{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"SendMessage\",\"tool_input\":{},\"agent_id\":\"a1\"}", 0);
+        check_applies("em_sendmessage", "postuse-sendmessage-unimatrix-route",
+                      "{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"SendMessage\",\"tool_input\":{}}", 1);
     }
 
     check_int("hook_plan/probe_constant", DOOR_HOOK_PROBE_MS, 500);

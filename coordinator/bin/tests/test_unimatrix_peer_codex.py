@@ -1836,3 +1836,145 @@ def test_cli_fallback_other_failure_still_reads_delivery_uncertain(tmp_path, mon
     with pytest.raises(RuntimeError, match="delivery is uncertain"):
         asyncio.run(pcx.queue_turn("thr-1", "hi"))
     assert pcx.queue_full_state("thr-1") is None
+
+
+THREAD = "021a1241-4543-7400-bcb3-f2cd11345670"
+
+
+class _Ws:
+    """A scripted app-server connection: `script` maps a method to a result, an exception to raise, or a callable of the params."""
+
+    def __init__(self, script):
+        self.script, self.calls = dict(script), []
+        self.writer = types.SimpleNamespace(close=lambda: None)
+
+    async def call(self, method, params, timeout=None):
+        self.calls.append((method, params))
+        out = self.script.get(method, {})
+        out = out(params) if callable(out) else out
+        if isinstance(out, Exception):
+            raise out
+        return out
+
+    async def send(self, text):
+        return None
+
+
+def _connect_to(monkeypatch, by_endpoint):
+    seen = []
+
+    async def connect(endpoint, host="localhost", path="/"):
+        seen.append(endpoint)
+        ws = by_endpoint.get(endpoint)
+        if ws is None:
+            raise OSError("no server")
+        return ws
+
+    monkeypatch.setattr(pcx.WsClient, "connect", connect)
+    return seen
+
+
+def _add_ws():
+    return _Ws({"thread/queue/add": lambda p: {"queuedSubmission": {"id": "s", "clientUserMessageId": p["clientUserMessageId"]}}})
+
+
+def test_a_win32_enqueue_gets_a_client_id_through_the_control_socket_and_falls_back_to_the_cli_when_it_is_absent(monkeypatch, tmp_path):
+    monkeypatch.setattr(pcx.sys, "platform", "win32")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setenv("CODEX_APP_SERVER_SOCK", "elsewhere.sock")
+    control = str(tmp_path / pcx.CONTROL_SOCKET)
+    seen = _connect_to(monkeypatch, {control: _add_ws()})
+    client_id = asyncio.run(pcx.enqueue_native(pcx.socket_path(), THREAD, "hello"))
+    assert pcx.uuid.UUID(client_id) and seen == [control]
+    seen = _connect_to(monkeypatch, {})
+    assert asyncio.run(pcx.enqueue_native(pcx.socket_path(), THREAD, "hello")) is None  # the CLI path takes it
+    assert seen == [control]
+
+
+def _write_rollout(tmp_path, rows):
+    path = tmp_path / "rollout.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    return path
+
+
+def _stamped(row, at):
+    return {**row, "timestamp": pcx.datetime.fromtimestamp(at, pcx.datetime.now().astimezone().tzinfo).isoformat()}
+
+
+def test_withdraw_reports_delivered_withdrawn_absent_and_unknown_with_one_listing(monkeypatch, tmp_path):
+    ws = _ReconcileWs(["wd", "stuck", "ran"])
+    ws.writer = types.SimpleNamespace(close=lambda: None)
+    real_call = ws.call
+
+    async def call(method, params, timeout=None):
+        if method == "initialize":
+            return {}
+        if method == "thread/queue/delete" and params["queuedSubmissionId"] == "sub-stuck":
+            return {"deleted": False}
+        return await real_call(method, params, timeout)
+
+    ws.call = call
+    ws.send = lambda text: asyncio.sleep(0)
+    _connect_to(monkeypatch, {"ep": ws})
+    monkeypatch.setattr(pcx, "rollout_path", lambda _t: _write_rollout(tmp_path, [_consumed_row(THREAD, "ran")]))
+    out = asyncio.run(pcx.withdraw_native("ep", THREAD, ["wd", "stuck", "ran", "gone"]))
+    assert out == {"wd": "withdrawn", "stuck": "unknown", "ran": "delivered", "gone": "absent"}
+    assert ws.calls.count("thread/queue/list") == 1
+    _connect_to(monkeypatch, {})
+    assert asyncio.run(pcx.withdraw_native("ep", THREAD, ["wd", "ran"])) == {"wd": "unknown", "ran": "unknown"}
+
+
+def test_an_echo_older_than_a_fixed_size_tail_still_reads_delivered(monkeypatch, tmp_path):
+    old = _stamped(_consumed_row(THREAD, "old"), 1_000.0)
+    filler = [_stamped({"type": "response_item", "payload": {"type": "message", "pad": "x" * 200}}, 5_000.0) for _ in range(4000)]
+    path = _write_rollout(tmp_path, [old, *filler])
+    assert path.stat().st_size > 3 * pcx.ROLLOUT_CHUNK_BYTES
+    assert pcx.rollout_delivered_since(path, THREAD, None) == {"old"}
+    assert pcx.rollout_delivered_since(path, THREAD, 900.0) == {"old"}
+    monkeypatch.setattr(pcx, "rollout_path", lambda _t: path)
+    _connect_to(monkeypatch, {"ep": _Ws({"thread/queue/list": {"data": []}})})
+    assert asyncio.run(pcx.withdraw_native("ep", THREAD, ["old"], since=900.0)) == {"old": "delivered"}
+
+
+def test_a_skipped_steer_names_why(monkeypatch):
+    running = {"data": [{"id": "turn-1", "status": "inProgress"}]}
+    idle = {"data": [{"id": "turn-1", "status": "completed"}]}
+    cases = {
+        "no-endpoint": (None, ""),
+        "connect-failed": ({}, "ep"),
+        "no-running-turn": ({"ep": _Ws({"thread/turns/list": idle})}, "ep"),
+        "steer-refused": ({"ep": _Ws({"thread/turns/list": running, "turn/steer": pcx.RpcError("turn/steer", {"code": -32600, "message": "no"})})}, "ep"),
+    }
+    for reason, (servers, endpoint) in cases.items():
+        _connect_to(monkeypatch, servers or {})
+        outcome = {}
+        assert asyncio.run(pcx.steer_native(endpoint, THREAD, "hi", outcome)) is None
+        assert outcome["reason"] == reason and bool(outcome.get("sent")) is (reason == "steer-refused")
+
+
+def test_a_steer_finds_the_turn_on_the_tuis_own_server_and_never_steers_twice_after_a_lost_reply(monkeypatch):
+    running = {"data": [{"id": "turn-1", "status": "inProgress"}]}
+    tui = _Ws({"thread/turns/list": running, "turn/steer": {"turnId": "turn-1"}})
+    control = _Ws({"thread/turns/list": {"data": []}})
+    seen = _connect_to(monkeypatch, {"tui": tui, "control": control})
+    assert asyncio.run(pcx.steer_thread(["tui", "control"], THREAD, "hi")) == "turn-1" and seen == ["tui"]
+    lost = _Ws({"thread/turns/list": running, "turn/steer": pcx.RpcError("turn/steer", {"code": -32603, "message": "lost"})})
+    seen = _connect_to(monkeypatch, {"tui": lost, "control": _Ws({"thread/turns/list": running, "turn/steer": {"turnId": "turn-1"}})})
+    outcome = {}
+    assert asyncio.run(pcx.steer_thread(["tui", "control"], THREAD, "hi", outcome)) is None
+    assert seen == ["tui"] and outcome["reason"] == "steer-refused"
+    seen = _connect_to(monkeypatch, {"control": _Ws({"thread/turns/list": running, "turn/steer": {"turnId": "turn-1"}})})
+    assert asyncio.run(pcx.steer_thread(["tui", "control"], THREAD, "hi")) == "turn-1" and seen == ["tui", "control"]
+
+
+def test_turn_running_asks_the_tuis_server_then_the_control_socket_then_the_rollout(monkeypatch, tmp_path):
+    running = {"data": [{"id": "turn-1", "status": "inProgress"}]}
+    _connect_to(monkeypatch, {"tui": _Ws({"thread/turns/list": running}), "ctl": _Ws({"thread/turns/list": {"data": []}})})
+    assert asyncio.run(pcx.turn_running("ctl", THREAD, private="tui")) is True
+    assert asyncio.run(pcx.turn_running("ctl", THREAD)) is False
+    _connect_to(monkeypatch, {})
+    started = {"type": "event_msg", "payload": {"type": "task_started"}}
+    ended = {"type": "event_msg", "payload": {"type": "task_complete"}}
+    for rows, expect in (([started], True), ([started, ended], False), ([{"type": "turn_context"}], None)):
+        monkeypatch.setattr(pcx, "rollout_path", lambda _t, rows=rows: _write_rollout(tmp_path, rows))
+        assert asyncio.run(pcx.turn_running("ctl", THREAD, private="tui")) is expect

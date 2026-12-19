@@ -137,7 +137,44 @@ _TMP_FIXTURE_REASON = (
     "any session's claimable space"
 )
 
+_MACHINE_LOCAL_STATE_REASON = (
+    "rotates or retires a machine-local log, spool, or route record under "
+    "coordinator state outside the worktree, never a claimable work path"
+)
+
 _ALLOWED: Dict[Tuple[str, str, str, str, str, int], str] = {
+    ('bin', '_unimatrix/adapters/agy.py', '_retire_child_route', 'os.replace', 'os.replace(next_pin, pin)', 1): _MACHINE_LOCAL_STATE_REASON,
+    ('bin', '_unimatrix/adapters/agy.py', '_retire_child_route', 'os.replace', 'os.replace(record, custody)', 1): _MACHINE_LOCAL_STATE_REASON,
+    ('bin', 'tests/test_unimatrix_codex_tui_idle_held_for_hook.py', 'go', 'os.replace', "os.replace(spool, spool.with_suffix('.hooked'))", 1): _TMP_FIXTURE_REASON,
+    ('bin', 'tests/test_unimatrix_peer_router.py', 'go', 'Path.rename', "(spool / f'{mid}.json').rename(spool / f'{mid}.hooked')", 1): _TMP_FIXTURE_REASON,
+    ('bin', 'tests/test_unimatrix_peer_router.py', 'go', 'Path.rename', "(spool / f'{mid}.json').rename(spool / f'{mid}.hooked')", 2): _TMP_FIXTURE_REASON,
+    ('bin', 'tests/test_unimatrix_peer_router.py', 'go', 'Path.rename', "(spool / f'{mid}.claimed').rename(spool / f'{mid}.hooked')", 1): _TMP_FIXTURE_REASON,
+    ('bin', 'tests/test_unimatrix_peer_router.py', 'go', 'Path.rename', "(spool / f'{mid}.json').rename(spool / f'{mid}.claimed')", 1): _TMP_FIXTURE_REASON,
+    ('bin', 'tests/test_unimatrix_peer_router.py', 'go', 'Path.rename', "(spool / f'{mid}.json').rename(spool / f'{mid}.claimed')", 2): _TMP_FIXTURE_REASON,
+    ('bin', 'unimatrix-peer-router.py', 'log', 'os.replace', "os.replace(self.log_path, self.log_path + '.1')", 1): _MACHINE_LOCAL_STATE_REASON,
+    ('bin', 'unimatrix-peer-router.py', '_release_stale_claim', 'os.replace', 'os.replace(claimed, path)', 1): _MACHINE_LOCAL_STATE_REASON,
+    ('bin', 'unimatrix-peer-router.py', '_spool_move', 'os.replace', 'os.replace(path.with_suffix(src), path.with_suffix(dst))', 1): _MACHINE_LOCAL_STATE_REASON,
+    ('bin', 'tests/test_unimatrix_vibe_delivery_status.py', 'test_receipt_index_rebuilds_after_shrink_and_replacement', 'Path.replace', 'replacement.replace(path)', 1): _TMP_FIXTURE_REASON,
+    ('bin', 'unimatrix-codex-hook-mcp.py', 'record_cause', 'Path.replace', "path.replace(path.with_suffix('.jsonl.1'))", 1): _MACHINE_LOCAL_STATE_REASON,
+    ('bin', 'unimatrix-host-guard.py', '_record_allow', 'Path.replace', "path.replace(path.with_suffix('.jsonl.1'))", 1): _MACHINE_LOCAL_STATE_REASON,
+    ('bin', 'unimatrix-peer-router.py', '_flush_held', 'os.replace', "os.replace(self._held_spool_path(m['id']), self._held_spool_path(m['id']).with_suffix('.flushed'))", 1): _MACHINE_LOCAL_STATE_REASON,
+    ('coordinator_core', 'agent_pipe/bridge.py', '_append_log_line', 'os.replace', "os.replace(path, path.with_name(path.name + '.1'))", 1): _MACHINE_LOCAL_STATE_REASON,
+    ('coordinator_core', 'agent_pipe/bridge.py', '_hold_notice', 'Path.replace', 'merged.replace(path)', 1): _MACHINE_LOCAL_STATE_REASON,
+    ('coordinator_core', 'agent_pipe/bridge.py', '_hold_notice', 'Path.replace', 'path.replace(merged)', 1): _MACHINE_LOCAL_STATE_REASON,
+    ('coordinator_core', 'agent_pipe/codex_held_spool.py', '_move', 'os.replace', 'os.replace(path, dst)', 1): _MACHINE_LOCAL_STATE_REASON,
+    ('coordinator_core', 'ask_spool/record.py', '_retire_minted', 'os.rename', 'os.rename(src, dst)', 1): _MACHINE_LOCAL_STATE_REASON,
+    ('coordinator_core', 'bash_guards/guard_heavy_command_admission.py', '_append_log', 'Path.replace', "path.replace(path.with_name(path.name + '.1'))", 1): _MACHINE_LOCAL_STATE_REASON,
+    ('coordinator_core', 'hooks/tests/test_submit_engine_ask_overrun_minted_spool.py', '_seed_minted', 'os.rename', 'os.rename(record.entry_path(str(root), spool_id), record.entry_path(str(root), spool_id, record.MINTED_SUFFIX))', 1): _TMP_FIXTURE_REASON,
+    ('coordinator_core', 'hooks/tests/test_submit_engine_ask_overrun_minted_spool.py', 'test_stalled_spool_write_without_a_tool_use_id_still_names_the_minted_run_ids', 'os.rename', 'os.rename(record.entry_path(str(repo), spool_id), record.entry_path(str(repo), spool_id, record.MINTED_SUFFIX))', 1): _TMP_FIXTURE_REASON,
+    ('coordinator_core', 'ops/dispatch_emit/tests/test_halt_pauses.py', 'test_an_archived_sizing_is_not_missing', 'Path.replace', '(repo / REL).replace(archived)', 1): _TMP_FIXTURE_REASON,
+    ('coordinator_core', 'percolate/shadow_store.py', 'adopt', 'os.replace', 'os.replace(source, entry)', 1): 'adopts an extracted (or staged-copy) shadow tree as its keyed store entry; both ends sit in the percolate shadow store, a machine-local cache outside the worktree, never a claimable work path',
+    ('coordinator_core', 'percolate/test_transform_parity.py', '_materialize', 'os.replace', 'os.replace(held.pop(old, xf_dir / old), xf_dir / new)', 1): _TMP_FIXTURE_REASON,
+    ('coordinator_core', 'percolate/test_transform_parity.py', '_materialize', 'os.replace', 'os.replace(xf_dir / new, parked)', 1): _TMP_FIXTURE_REASON,
+    ('coordinator_core', 'ops/dispatch_emit/tests/test_halt_pauses.py', 'test_an_archived_sizing_is_found_by_its_month_folder_without_a_walk', 'Path.replace', '(repo / REL).replace(archived)', 1): _TMP_FIXTURE_REASON,
+    ('coordinator_core', 'percolate/shadow_store.py', '_acquire_claim', 'os.replace', 'os.replace(path, aside)', 1): 'sets a stale claim file aside inside the percolate shadow store root, a machine-local cache outside the worktree, never a claimable work path',
+    ('bin', '_unimatrix/adapters/grok.py', '_evict_stale_wake_marker', 'os.rename', 'os.rename(marker, aside)', 1): _MACHINE_LOCAL_STATE_REASON,
+    ('coordinator_core', 'warm/telemetry.py', 'record_internal_error', 'os.replace', "os.replace(path, path.with_name(path.name + '.1'))", 1): _MACHINE_LOCAL_STATE_REASON,
+    ('coordinator_core', 'warm/tests/test_safe_commit_kill_reconcile.py', 'test_an_unreadable_repo_is_inconclusive_not_not_committed', 'Path.rename', 'repo.rename(moved)', 1): _TMP_FIXTURE_REASON,
     # --- C1: relocate_touched_path IS the move; seeded first, per the plan ---
     ("coordinator_core", "session/scope.py", "relocate_touched_path", "shutil.move", "shutil.move(src_abs, dst_abs)", 1):
         "relocate_touched_path's own shutil.move -- this function IS the "
@@ -220,8 +257,6 @@ _ALLOWED: Dict[Tuple[str, str, str, str, str, int], str] = {
     ("coordinator_core", "ops/review_reverify.py", "review_reverify", "os.replace", "os.replace(target, dest)", 1): "revert's never-unlink move-aside of a review-created path to `<snapshot>/removed/<rel>`: dest is machinery space under the snapshot share dir, not claimable, so no T-claim should follow it; the source is re-declared via declare_write(target) right after",
     ("coordinator_core", "bash_guards/block_subagent_destructive_action.py", "_rotate_fail_open_log_if_oversized", "os.replace", "os.replace(log_path, log_path.with_name(f'{log_path.name}.1'))", 1): "generation rotation of this guard's OWN fail-open log: live file -> `.1`, both under the guard's log dir, never a claimable working-tree path",
     ("coordinator_core", "bash_guards/block_subagent_destructive_action.py", "_rotate_fail_open_log_if_oversized", "os.replace", "os.replace(src, dst)", 1): "same rotation, the `.N` -> `.N+1` shift ahead of it; identical reasoning to the entry above",
-    ("coordinator_core", "bash_guards/chain_arrival_ledger.py", "_rotate_if_oversize", "os.replace", "os.replace(path, path.with_name(path.name + '.1'))", 1): "generation rotation of the chain-arrival ledger the guard owns; live -> `.1`, never a claimable working-tree path",
-    ("coordinator_core", "bash_guards/chain_arrival_ledger.py", "_rotate_if_oversize", "os.replace", "os.replace(src, dst)", 1): "same rotation, the `.N` -> `.N+1` shift ahead of it; identical reasoning to the entry above",
     ("coordinator_core", "launch_records.py", "migrate_flat_records", "os.replace", "os.replace(src, dest)", 1): "moves a workflow launch record from the flat <managed temp>/workflow-run-<session>-<task>.json name into <managed temp>/workflow-runs/<session>/; both ends sit in the OS temp dir, outside every repo and claimable space, and the move is skipped when dest exists (ask-20261102T051316-eee780)",
     ("coordinator_core", "install/door_install.py", "_replace_possibly_running_image", "os.replace", "os.replace(displaced, dest)", 1): "the rollback leg of the displacement above; same installed-image reasoning",
     ("coordinator_core", "group_em/gem_home.py", "migrate_legacy_home", "os.rename", "os.rename(legacy, target)", 1): "renames the machine-local group-em home dir `<settings-home>/general-work` -> `group-em`; the home is never inside a checkout (inside_checkout refuses it first), so no session claims a path under it and nothing claimable moves",
@@ -738,7 +773,6 @@ _ALLOWED: Dict[Tuple[str, str, str, str, str, int], str] = {
     ('coordinator_core', 'ops/workflow_fire/tests/test_issued_submit_deadline_e2e.py', 'test_approval_is_pinned_to_opened_private_member', 'Path.rename', "member.rename(tmp_path / 'replacement.json')", 1): _TMP_FIXTURE_REASON,
     ('coordinator_core', 'ops/workflow_fire/tests/test_ntfs_receipt_owners.py', 'test_prepared_status_finds_old_writer_same_name_replacement', 'os.replace', 'os.replace(staged, path)', 1): _TMP_FIXTURE_REASON,
     ('coordinator_core', 'ops/workflow_fire/tests/test_session_runs.py', 'test_unreliable_directory_stamp_reads_replaced_receipt_without_the_index', 'os.replace', 'os.replace(staged, path)', 1): _TMP_FIXTURE_REASON,
-    ('coordinator_core', 'percolate/shadow_store.py', 'adopt', 'os.replace', 'os.replace(extracted, entry)', 1): 'adopts an extracted shadow tree as its keyed store entry; both ends sit in the percolate shadow store, a machine-local cache outside the worktree, never a claimable work path',
     ('coordinator_core', 'ops/dispatch_emit/tests/test_clean_overlay_rotated_dispatch_report.py', '_print_then_rotate', 'Path.rename', '(root / REPORT).rename(root / ROTATED)', 1): _TMP_FIXTURE_REASON,
     ('coordinator_core', 'session/op_dispatch_nag.py', '_claim', 'os.replace', 'os.replace(stamp, grave)', 1): 'renames a stale nag stamp aside to a uniquely named grave so exactly one concurrent caller re-creates it; session-state stamp, not a T-claimable work path',
     ('coordinator_core', 'tests/test_engine_landing.py', 'test_moved_tracks_the_unit_directory_inode', 'os.rename', "os.rename(staged / 'coordinator_core', unit)", 1): _TMP_FIXTURE_REASON,

@@ -116,7 +116,9 @@ def _send(r, text):
 
 async def _held_behind_an_idle_boundary(r):
     first = asyncio.create_task(_send(r, "one"))
-    await _spin()
+    async with asyncio.timeout(5):
+        while not r.outbox.get(NAME, {}).get("inflight"):  # trap: a threaded journal write precedes it, so loop ticks alone race
+            await asyncio.sleep(0.005)
     r.outbox[NAME]["inflight"]["boundary_at"] = time.time()  # the thread's turn ended: the held message flushes as a fresh turn
     resp = await asyncio.wait_for(_send(r, "two"), 5)
     return first, resp

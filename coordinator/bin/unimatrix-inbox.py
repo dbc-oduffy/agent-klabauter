@@ -72,13 +72,23 @@ def default_key():
     return str(next((c for c in cands if c.is_file()), cands[0]))
 
 
+_ROSTER = []  # [(mtime_ns, size) of the loaded file, module]
+
+
 def _roster():
-    """LAN alias when it answers, else the tunnel alias; see unimatrix-roster.py (vendored beside this script)."""
+    """LAN alias when it answers, else the tunnel alias; see unimatrix-roster.py (vendored beside this script).
+
+    Loaded once per version of the file: the mux asks per mirrored name on every poll, and a publish may
+    replace the roster without touching this script."""
     path = Path(__file__).resolve().parent / "unimatrix-roster.py"
-    spec = importlib.util.spec_from_file_location("unimatrix_roster", path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    st = os.stat(path)
+    stamp = (st.st_mtime_ns, st.st_size)
+    if not _ROSTER or _ROSTER[0] != stamp:
+        spec = importlib.util.spec_from_file_location("unimatrix_roster", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _ROSTER[:] = [stamp, mod]
+    return _ROSTER[1]
 
 
 

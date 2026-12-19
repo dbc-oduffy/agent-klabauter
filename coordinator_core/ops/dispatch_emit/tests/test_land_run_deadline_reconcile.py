@@ -152,3 +152,23 @@ def test_own_product_already_at_head_counts_as_landed() -> None:
     own = {"src/a.py", "tests/test_a.py"}
     assert land_run._own_product_unlanded(own, {"tests/test_a.py"}, {"tests/test_a.py"}) == []
     assert land_run._own_product_unlanded(own, {"tests/test_a.py"}, {"src/a.py", "tests/test_a.py"}) == ["src/a.py"]
+
+
+def test_another_ops_committed_record_is_never_reported_as_this_landing(landing, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A warm worker that landed run A, then a deadline on run B before B recorded anything: B is not landed."""
+    root, base = landing
+    before = _head(root)
+    (root / "other.txt").write_text("run A\n", encoding="utf-8")
+    prof._git(["add", "other.txt"], root)
+    prof._git(["commit", "-q", "-m", "run A"], root)
+    sha = _head(root)
+    blob = prof._git(["rev-parse", "HEAD:other.txt"], root).strip()
+    land_intent._held = ("journal", "an-earlier-dispatch", {
+        "phase": land_intent.PHASE_COMMITTED, "repo_root": str(root), "run_id": "run-a", "sha": sha,
+        "base": before, "expected_blobs": {"other.txt": {"blob": blob}},
+    })
+    exc = land_deadline.LandDeadlineExceeded("land_run.test_leg", [{"leg": "land_run.test_leg", "elapsed_secs": 1.0}])
+    reply = land_run._deadline_halt(root, {"run_id": prof.RUN_ID}, exc)
+    assert reply["committed"] is False and reply["sha"] is None, reply
+    assert land_run._commit_started() is False
+    assert "other.txt" not in land_run._halt_landing_paths(root, {"run_id": prof.RUN_ID})

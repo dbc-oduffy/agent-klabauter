@@ -1,0 +1,1 @@
+{"hook_event_name": "PostToolUse", "session_id": "c1-parity", "cwd": "/placeholder-rewritten-by-the-check", "tool_name": "PowerShell", "tool_input": {"command": "ls"}, "transcript_path": "/nonexistent", "tool_response": {"output": "ok"}}

@@ -1,4 +1,4 @@
-"""A diverged branch blocked by a dead session's tracked edit is published; a live or unattributed holder still declines."""
+"""A diverged branch blocked by a dead session's tracked edit is published, and so is one blocked by a live or unattributed edit, which stays untouched."""
 
 from __future__ import annotations
 
@@ -74,6 +74,15 @@ def _remote_tip(origin, tmp_path) -> str:
     return _git(["--git-dir", str(origin), "rev-parse", _BRANCH], tmp_path).strip()
 
 
+def _assert_published_only(repo, origin, tmp_path, reason, local_tip) -> None:
+    """The remote tip is a merge carrying the local tip; the local branch and index did not move."""
+    remote_tip = _remote_tip(origin, tmp_path)
+    assert reason.startswith(f"{push_mod._PUBLISHED_WITHOUT_WORKTREE}{remote_tip}|")
+    parents = _git(["--git-dir", str(origin), "rev-list", "--parents", "-n1", remote_tip], tmp_path).split()[1:]
+    assert len(parents) == 2 and local_tip in parents
+    assert _git(["diff", "--cached", "--name-only"], repo) == ""
+
+
 def test_dead_session_edit_is_set_aside_published_and_restored(tmp_path, monkeypatch):
     dirty = _BASE.replace("a\n", "a-dead-session\n", 1)
     repo, origin = _setup(tmp_path, dirty)
@@ -111,7 +120,7 @@ def test_dead_session_edit_conflicting_with_the_merge_is_left_named(tmp_path, mo
     assert dirt_aside.list_records(repo)[0]["restored"] is False
 
 
-def test_dead_session_edit_with_retry_still_refused_is_restored_and_declined(tmp_path, monkeypatch):
+def test_dead_session_edit_with_retry_still_refused_is_restored_and_published(tmp_path, monkeypatch):
     dirty = _BASE.replace("a\n", "a-dead-session\n", 1)
     repo, origin = _setup(tmp_path, dirty)
     local_tip = _git(["rev-parse", "HEAD"], repo).strip()
@@ -130,32 +139,32 @@ def test_dead_session_edit_with_retry_still_refused_is_restored_and_declined(tmp
     code, reason = push_mod._rebase_onto_fetched_ref(repo, f"origin/{_BRANCH}", _BRANCH)
 
     record_id = dirt_aside.list_records(repo)[0]["record_id"]
-    assert code != 0
+    assert code == 0, reason
+    _assert_published_only(repo, origin, tmp_path, reason, local_tip)
     assert "not uptodate" in reason and record_id in reason
     assert (repo / _PLAN).read_text(encoding="utf-8") == dirty
     assert _git(["rev-parse", "HEAD"], repo).strip() == local_tip
 
 
-def test_live_session_edit_declines_naming_holder_and_next_step(tmp_path, monkeypatch):
+def test_live_session_edit_publishes_and_names_holder_and_next_step(tmp_path, monkeypatch):
     dirty = _BASE.replace("a\n", "a-live-session\n", 1)
     repo, origin = _setup(tmp_path, dirty)
     local_tip = _git(["rev-parse", "HEAD"], repo).strip()
-    remote_before = _remote_tip(origin, tmp_path)
     _attribution(monkeypatch, ["live-sid"], False)
 
     code, reason = push_mod._rebase_onto_fetched_ref(repo, f"origin/{_BRANCH}", _BRANCH)
 
-    assert code == 1
+    assert code == 0, reason
+    _assert_published_only(repo, origin, tmp_path, reason, local_tip)
     assert "not uptodate" in reason
     assert f"held by live session(s) {_PLAN}: live-sid" in reason
-    assert f"next step: the holder commits or releases {_PLAN}, then the next sweep merges" in reason
+    assert f"next step: the holder commits or releases {_PLAN}, then this checkout can take the merge" in reason
     assert dirt_aside.list_records(repo) == []
     assert _git(["rev-parse", "HEAD"], repo).strip() == local_tip
     assert (repo / _PLAN).read_text(encoding="utf-8") == dirty
-    assert _remote_tip(origin, tmp_path) == remote_before
 
 
-def test_unattributed_edit_declines_with_hand_next_step(tmp_path, monkeypatch):
+def test_unattributed_edit_publishes_with_hand_next_step(tmp_path, monkeypatch):
     dirty = _BASE.replace("a\n", "a-nobody\n", 1)
     repo, origin = _setup(tmp_path, dirty)
     local_tip = _git(["rev-parse", "HEAD"], repo).strip()
@@ -163,8 +172,50 @@ def test_unattributed_edit_declines_with_hand_next_step(tmp_path, monkeypatch):
 
     code, reason = push_mod._rebase_onto_fetched_ref(repo, f"origin/{_BRANCH}", _BRANCH)
 
-    assert code == 1
+    assert code == 0, reason
+    _assert_published_only(repo, origin, tmp_path, reason, local_tip)
     assert f"{_PLAN} held by unattributed; next step: commit or discard by hand" in reason
     assert dirt_aside.list_records(repo) == []
     assert _git(["rev-parse", "HEAD"], repo).strip() == local_tip
+    assert (repo / _PLAN).read_text(encoding="utf-8") == dirty
+
+
+def test_live_edit_and_untracked_collision_publish_on_every_later_push(tmp_path, monkeypatch):
+    dirty = _BASE.replace("a\n", "a-live-session\n", 1)
+    repo, origin = _setup(tmp_path, dirty)
+    other = tmp_path / "other"
+    (other / "new.txt").write_text("upstream\n", encoding="utf-8")
+    _git(["add", "--", "new.txt"], other)
+    _git(["commit", "-q", "-m", "peer adds a path"], other)
+    _git(["push", "-q", "origin", _BRANCH], other)
+    (repo / "new.txt").write_text("local untracked\n", encoding="utf-8")
+    _attribution(monkeypatch, ["live-sid"], False)
+
+    for n in (1, 2):
+        (repo / f"later{n}.txt").write_text("x\n", encoding="utf-8")
+        _git(["add", "--", f"later{n}.txt"], repo)
+        _git(["commit", "-q", "-m", f"later {n}"], repo)
+        local_tip = _git(["rev-parse", "HEAD"], repo).strip()
+        outcome = push_mod.push_with_retry(repo)
+        assert outcome.exit_code == 0, (outcome.failed, outcome.unconfirmed)
+        _git(["--git-dir", str(origin), "merge-base", "--is-ancestor", local_tip, _BRANCH], tmp_path)
+        assert _git(["rev-parse", "HEAD"], repo).strip() == local_tip
+
+    assert (repo / _PLAN).read_text(encoding="utf-8") == dirty
+    assert (repo / "new.txt").read_text(encoding="utf-8") == "local untracked\n"
+
+
+def test_staged_edit_publishes_and_stays_staged(tmp_path, monkeypatch):
+    dirty = _BASE.replace("a\n", "a-staged\n", 1)
+    repo, origin = _setup(tmp_path, dirty)
+    _git(["add", "--", _PLAN], repo)
+    local_tip = _git(["rev-parse", "HEAD"], repo).strip()
+    _attribution(monkeypatch, ["live-sid"], False)
+
+    code, reason = push_mod._rebase_onto_fetched_ref(repo, f"origin/{_BRANCH}", _BRANCH)
+
+    assert code == 0, reason
+    assert reason.startswith(f"{push_mod._PUBLISHED_WITHOUT_WORKTREE}{_remote_tip(origin, tmp_path)}|")
+    assert _git(["rev-parse", "HEAD"], repo).strip() == local_tip
+    assert _git(["diff", "--cached", "--name-only"], repo).strip() == _PLAN
     assert (repo / _PLAN).read_text(encoding="utf-8") == dirty

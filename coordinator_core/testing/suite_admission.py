@@ -447,7 +447,11 @@ class _Queues:
 
     def _older(self, path: Path, ticket: Optional[str]) -> list:
         live = suite_mutex._live_tickets(suite_mutex._queue_dir(path))
-        return [(n, m) for n, m in live if ticket is None or n < ticket]
+        # trap: a run with no ticket in the unmeasured queue still has its place in line from its worktree
+        # ticket. Read as "every ticket is older", it waits on a younger unmeasured run that is itself queued
+        # behind it in the worktree queue, and neither ever starts.
+        mine = ticket or self.wt_ticket
+        return [(n, m) for n, m in live if mine is None or n < mine]
 
     def _backfill_ok(self, older: list, worktree: str) -> bool:
         """A scoped run may overtake only scoped waiters, with surplus free slots, inside the aging bound."""

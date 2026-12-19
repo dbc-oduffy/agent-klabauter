@@ -31,6 +31,7 @@ STATE_DIVERGED = "diverged"
 INSTALLER_UNIMATRIX = "unimatrix_install_scripts"
 INSTALLER_BIN_SHIMS = "bin_impl_drift_check_and_refresh"
 INSTALLER_CURRENCY_CACHE = "skew_write_currency_cache"
+INSTALLER_LAUNCHER = "coordinator_invoke_launcher"
 
 #: Mirrors `coordinator_core.warm.skew._ENGINE_TOUCHING_PATHS`
 #: (pinned equal by the test; skew is not imported to keep this module cheap).

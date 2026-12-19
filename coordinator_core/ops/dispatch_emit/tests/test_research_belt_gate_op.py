@@ -636,6 +636,128 @@ def test_a_refire_reuses_its_lineage_answers_by_question_and_asks_nothing(tmp_pa
     assert out["verdict"] == "research_leg" and out["gap_ids"] == ["game-dev/G1"]
 
 
+def _point_forward(root: Path, link: dict, child: str) -> None:
+    """Stamp `child` as a successor on each parent `link` names, as `requirements_ledger.start` does."""
+    for key in ("resumed_from", "adopted_from", "supersedes"):
+        value = link.get(key)
+        for parent in value if isinstance(value, list) else [value]:
+            if isinstance(parent, str) and parent != "warp-2026-11-30-other-bbbbbb":
+                pdir = root / "state" / "warp" / parent
+                pdir.mkdir(parents=True, exist_ok=True)
+                prior = json.loads((pdir / "run.json").read_text()) if (pdir / "run.json").is_file() else {}
+                prior["successor_runs"] = [*prior.get("successor_runs", []), child]
+                (pdir / "run.json").write_text(json.dumps(prior))
+
+
+def _child_answers(root: Path, child: str, link: dict) -> None:
+    """File the parent's issued question answered on run `child`, whose run.json carries `link`."""
+    key = gate._issued(_run_dir(root))["game-dev/G1"]
+    cdir = root / "state" / "warp" / child
+    (cdir / "pre-planning" / "research-leg" / "by-question").mkdir(parents=True)
+    (cdir / "run.json").write_text(json.dumps(link))
+    _point_forward(root, link, child)
+    doc = {"schema": "research-answer", "commission_id": "game-dev/G1", "answer": "use XPBD", "cites": ["https://e.com/x"]}
+    (cdir / "pre-planning" / "research-leg" / "by-question" / f"{key}.json").write_text(json.dumps(doc))
+
+
+def test_a_commission_answered_on_a_child_run_is_satisfied_when_the_refire_resolves_to_the_parent(tmp_path):
+    _asked(tmp_path, {"G1": "skin and iris binding"})
+    assert _run(tmp_path, [_provider()])["verdict"] == "research_leg"
+    assert gate.issued_commissions_answered(_run_dir(tmp_path), tmp_path, SIZING) is False
+    _child_answers(tmp_path, RUN + "-child", {"resumed_from": RUN})
+    assert gate.issued_commissions_answered(_run_dir(tmp_path), tmp_path, SIZING) is True
+    assert _run(tmp_path, [_provider()], answers=True)["verdict"] == "ok"
+
+
+def test_a_grandchild_answer_reaches_the_parent_and_an_unlinked_run_answer_is_ignored(tmp_path):
+    _asked(tmp_path, {"G1": "skin and iris binding"})
+    assert _run(tmp_path, [_provider()])["verdict"] == "research_leg"
+    (tmp_path / "state" / "warp" / (RUN + "-child")).mkdir(parents=True)
+    (tmp_path / "state" / "warp" / (RUN + "-child") / "run.json").write_text(json.dumps({"adopted_from": RUN}))
+    _point_forward(tmp_path, {"adopted_from": RUN}, RUN + "-child")
+    _child_answers(tmp_path, RUN + "-stranger", {"resumed_from": "warp-2026-11-30-other-bbbbbb"})
+    assert gate.issued_commissions_answered(_run_dir(tmp_path), tmp_path, SIZING) is False
+    _child_answers(tmp_path, RUN + "-grandchild", {"supersedes": [RUN + "-child"]})
+    assert gate.issued_commissions_answered(_run_dir(tmp_path), tmp_path, SIZING) is True
+
+
+def test_descendant_search_is_cycle_safe(tmp_path):
+    for a, b in ((RUN, RUN + "-x"), (RUN + "-x", RUN)):
+        (tmp_path / "state" / "warp" / a).mkdir(parents=True, exist_ok=True)
+        (tmp_path / "state" / "warp" / a / "run.json").write_text(json.dumps({"successor_runs": [b]}))
+    assert gate._descendant_runs(_run_dir(tmp_path), tmp_path) == [RUN + "-x"]
+
+
+def test_a_halted_marker_successor_and_superseded_by_are_followed(tmp_path):
+    base = tmp_path / "state" / "warp"
+    (base / RUN).mkdir(parents=True)
+    (base / RUN / "halted.json").write_text(json.dumps({"superseded_evidence": {"kind": "superseded-by-refire", "successor": RUN + "-a"}}))
+    (base / (RUN + "-a")).mkdir()
+    (base / (RUN + "-a") / "halted.json").write_text(json.dumps({"superseded_by": RUN + "-b"}))
+    assert gate._descendant_runs(_run_dir(tmp_path), tmp_path) == [RUN + "-a", RUN + "-b"]
+
+
+def test_start_stamps_the_forward_pointer_the_descendant_search_follows(tmp_path):
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+
+    rl.start(tmp_path, RUN)
+    rl.start(tmp_path, RUN + "-child", resumed_from=RUN)
+    assert gate._descendant_runs(_run_dir(tmp_path), tmp_path) == [RUN + "-child"]
+    rl.start(tmp_path, RUN)
+    assert gate._descendant_runs(_run_dir(tmp_path), tmp_path) == [RUN + "-child"]
+
+
+def test_descendant_search_cost_is_independent_of_the_run_dir_corpus(tmp_path):
+    import time
+
+    base = tmp_path / "state" / "warp"
+    for i in range(3000):
+        d = base / f"warp-2026-11-30-decoy-{i:06d}"
+        d.mkdir(parents=True)
+        (d / "run.json").write_text(json.dumps({"resumed_from": f"warp-2026-11-30-decoy-{i + 1:06d}"}))
+    _point_forward(tmp_path, {"resumed_from": RUN}, RUN + "-child")
+    t0 = time.process_time()
+    for _ in range(20):
+        found = gate._descendant_runs(_run_dir(tmp_path), tmp_path)
+    assert found == [RUN + "-child"]
+    assert time.process_time() - t0 < 0.1
+
+
+def test_answer_dirs_cost_is_independent_of_the_run_dir_corpus(tmp_path, monkeypatch):
+    import time
+
+    base = tmp_path / "state" / "warp"
+    earlier = "warp-2026-11-30-s-20261101T000000-cccccc"
+    _sizing_link(tmp_path, RUN)
+    _sizing_link(tmp_path, earlier)
+    _point_forward(tmp_path, {"resumed_from": RUN}, RUN + "-child")
+    for i in range(3000):
+        d = base / f"warp-2026-11-30-s-decoy-{i:06d}"
+        d.mkdir(parents=True)
+        (d / "run.json").write_text(json.dumps({"sizing_rel": "state/sizings/other.yaml"}))
+    gate._answer_dirs(_run_dir(tmp_path), tmp_path, DSIZING)
+    touched: list[str] = []
+    real_scandir, real_stat, real_listdir = os.scandir, os.stat, os.listdir
+
+    def spy(real):
+        def wrapped(path=".", *a, **kw):
+            touched.append(os.fspath(path))
+            return real(path, *a, **kw)
+        return wrapped
+
+    monkeypatch.setattr(os, "scandir", spy(real_scandir))
+    monkeypatch.setattr(gate, "scandir", spy(real_scandir))
+    monkeypatch.setattr(os, "stat", spy(real_stat))
+    monkeypatch.setattr(os, "listdir", spy(real_listdir))
+    t0 = time.process_time()
+    dirs = gate._answer_dirs(_run_dir(tmp_path), tmp_path, DSIZING)
+    spent = time.process_time() - t0
+    monkeypatch.undo()
+    assert (base / (RUN + "-child") / gate.ANSWERS_DIR) in dirs and (base / earlier / gate.ANSWERS_DIR) in dirs
+    assert not any("decoy" in p for p in touched) and not any("decoy" in str(d) for d in dirs)
+    assert os.fspath(base) not in touched and spent < 0.2
+
+
 def test_an_unsafe_commission_id_is_unanswered_and_its_path_is_never_built(tmp_path):
     for bad in ("game-dev/a b", "game-dev\\..\\x", "game-dev/a:b", ".."):
         assert gate._answer_path(_run_dir(tmp_path), bad) is None, bad
@@ -1553,7 +1675,8 @@ def test_a_ue_addon_run_whose_only_missing_commissions_are_repo_local_is_ok_not_
     assert [s["cause"] for s in out["skipped"]] == [ac.BELT_SKIP_COMMISSION_REPO_LOCAL]
 
 
-PRIOR = "warp-2026-11-29-belt-bbbbbb"
+DSIZING = "state/sizings/2026-11/2026-11-30-s.yaml"
+PRIOR = "warp-2026-11-30-s-20261129T000000-bbbbbb"
 
 
 def _prior_put(root: Path, plugin: str, *, found, basis=None):
@@ -1602,12 +1725,14 @@ def test_the_runs_own_found_file_wins_over_the_lineage_one(tmp_path):
     assert out["verdict"] == "ok" and out["thin"] == []
 
 
-def _sizing_link(root: Path, run: str, sizing=SIZING, mtime=None):
+def _sizing_link(root: Path, run: str, sizing=DSIZING):
+    """Bind `run` to `sizing` in its run.json and the bound-run index, as `requirements_ledger._write_run` does."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+
     d = root / "state" / "warp" / run
     d.mkdir(parents=True, exist_ok=True)
     (d / "run.json").write_text(json.dumps({"sizing_rel": sizing}))
-    if mtime is not None:
-        os.utime(d / "run.json", (mtime, mtime))
+    halted_run.track_run_binding(d, sizing)
 
 
 def _put_run(root: Path, run: str, found):
@@ -1617,10 +1742,10 @@ def _put_run(root: Path, run: str, found):
 
 
 def test_carry_only_reuses_the_newest_same_sizing_run_found_material(tmp_path):
-    older, newer = "warp-2026-11-01-belt-cccccc", "warp-2026-11-02-belt-dddddd"
+    older, newer = "warp-2026-11-30-s-20261101T000000-cccccc", "warp-2026-11-30-s-20261102T000000-dddddd"
     _sizing_link(tmp_path, RUN)
-    _sizing_link(tmp_path, older, mtime=1_000_000)
-    _sizing_link(tmp_path, newer, mtime=2_000_000)
+    _sizing_link(tmp_path, older)
+    _sizing_link(tmp_path, newer)
     _put_run(tmp_path, older, _found(findings=False, thin=True))
     _put_run(tmp_path, newer, _found())
     out = _run(tmp_path, [_provider()], carry_only=True)
@@ -1630,8 +1755,9 @@ def test_carry_only_reuses_the_newest_same_sizing_run_found_material(tmp_path):
 
 def test_carry_only_with_no_prior_found_material_replies_a_typed_gap(tmp_path):
     _sizing_link(tmp_path, RUN)
-    _sizing_link(tmp_path, "warp-2026-11-01-belt-cccccc", sizing="state/sizings/2026-11/other.yaml")
-    _put_run(tmp_path, "warp-2026-11-01-belt-cccccc", _found())
+    other = "warp-2026-11-30-other-20261101T000000-cccccc"
+    _sizing_link(tmp_path, other, sizing="state/sizings/2026-11/2026-11-30-other.yaml")
+    _put_run(tmp_path, other, _found())
     out = _run(tmp_path, [_provider()], carry_only=True)
     assert out["verdict"] == "gap" and out["cause"] == "no_prior_found_material"
     assert not (_run_dir(tmp_path) / "research-found-material.json").exists()
@@ -2022,7 +2148,7 @@ def _precursor_answered_by_id_only(root: Path, link: dict, issued: bool = True) 
 
 
 @pytest.mark.parametrize("answers", [False, True])
-@pytest.mark.parametrize("link", [{"resumed_from": PRIOR}, {"sizing_rel": SIZING}])
+@pytest.mark.parametrize("link", [{"resumed_from": PRIOR}, {"sizing_rel": DSIZING}])
 def test_a_refire_carries_precursor_answers_filed_only_by_id_and_issues_no_commission(tmp_path, answers, link):
     _precursor_answered_by_id_only(tmp_path, link)
     if "sizing_rel" in link:

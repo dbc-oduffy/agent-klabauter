@@ -199,6 +199,58 @@ def test_after_the_bound_steer_is_retried_once_and_lands(tmp_path, monkeypatch):
     asyncio.run(go())
 
 
+def test_a_held_message_being_steered_is_not_hook_claimable_and_its_row_is_dropped_once_steered(tmp_path, monkeypatch):
+    async def go():
+        monkeypatch.setattr(pr, "HOLD_BOUND_S", 0.05)
+        monkeypatch.setattr(pr, "INFLIGHT_AGE_BOUND_S", 5.0)
+        seen = []
+        results = iter([None, "turn-2"])
+
+        def steer():
+            seen.append(sorted(p.name.split(".", 1)[1] for p in (tmp_path / "held-spool").glob("*")))
+            return next(results)
+
+        fake = Fake(steer_result=steer)
+        r = _router(fake, tmp_path, monkeypatch)
+        first = asyncio.create_task(_send(r, "one"))
+        await _spin()
+        resp = await _send(r, "two")
+        await _until(lambda: len(fake.steers) == 2)
+        await r._journal_flush()
+        assert "handed" in seen[1] and "json" not in seen[1]  # the bound-check steer ran with the row taken by rename
+        assert list((tmp_path / "held-spool").glob(f"{resp['msg_id']}.*")) == [], "journalled injected: the row is gone"
+        await fake.run_turn()
+        await first
+        await _drain(r)
+
+    asyncio.run(go())
+
+
+def test_a_refused_steer_gives_the_row_back_to_the_spool(tmp_path, monkeypatch):
+    async def go():
+        monkeypatch.setattr(pr, "HOLD_BOUND_S", 0.05)
+        monkeypatch.setattr(pr, "INFLIGHT_AGE_BOUND_S", 5.0)
+        during = []
+
+        def steer():
+            during.extend(p.name.split(".", 1)[1] for p in (tmp_path / "held-spool").glob("*"))
+            return None
+
+        fake = Fake(steer_result=steer)
+        r = _router(fake, tmp_path, monkeypatch)
+        first = asyncio.create_task(_send(r, "one"))
+        await _spin()
+        resp = await _send(r, "two")
+        await _until(lambda: "HOLD-OVERDUE" in _log(tmp_path))
+        assert "handed" in during  # taken by rename before the steer left
+        assert (tmp_path / "held-spool" / f"{resp['msg_id']}.json").exists() or r.outbox[NAME]["held"] == []
+        assert not (tmp_path / "held-spool" / f"{resp['msg_id']}.handed").exists()
+        await _drain(r)
+        first.cancel()
+
+    asyncio.run(go())
+
+
 def test_after_the_bound_a_never_echoing_inflight_item_is_abandoned_and_the_held_message_delivers(tmp_path, monkeypatch):
     async def go():
         monkeypatch.setattr(pr, "INFLIGHT_AGE_BOUND_S", 0.05)

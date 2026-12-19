@@ -42,3 +42,38 @@ def test_needs_copy_false_for_identical_zero_byte_files(tmp_path):
     src.write_text("", encoding="utf-8")
     dst.write_text("", encoding="utf-8")
     assert publish_sync._needs_copy(src, dst) is False
+
+
+def test_needs_copy_with_sha_miss_byte_compares_then_hits(tmp_path):
+    src = tmp_path / "src.txt"
+    dst = tmp_path / "dst.txt"
+    src.write_text("payload", encoding="utf-8")
+    dst.write_text("payload", encoding="utf-8")
+    cache = publish_sync.DestShaCache(None)
+    publish_sync.reset_full_compares()
+    assert publish_sync._needs_copy(src, dst, "sha-1", cache, "r") is False
+    assert publish_sync.FULL_COMPARES == 1
+    assert publish_sync._needs_copy(src, dst, "sha-1", cache, "r") is False
+    assert publish_sync.FULL_COMPARES == 1
+
+
+def test_needs_copy_with_cached_different_sha_copies_without_reading(tmp_path):
+    src = tmp_path / "src.txt"
+    dst = tmp_path / "dst.txt"
+    src.write_text("aaaa", encoding="utf-8")
+    dst.write_text("bbbb", encoding="utf-8")
+    cache = publish_sync.DestShaCache(None)
+    cache.record("r", dst.stat(), "sha-old")
+    publish_sync.reset_full_compares()
+    assert publish_sync._needs_copy(src, dst, "sha-new", cache, "r") is True
+    assert publish_sync.FULL_COMPARES == 0
+
+
+def test_needs_copy_without_sha_ignores_the_cache(tmp_path):
+    src = tmp_path / "src.txt"
+    dst = tmp_path / "dst.txt"
+    src.write_text("aaaa", encoding="utf-8")
+    dst.write_text("bbbb", encoding="utf-8")
+    cache = publish_sync.DestShaCache(None)
+    cache.record("r", dst.stat(), "sha-x")
+    assert publish_sync._needs_copy(src, dst, None, cache, "r") is True

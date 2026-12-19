@@ -198,6 +198,57 @@ def test_a_late_echo_clears_the_aged_verdict_and_writes_one_injected_row(tmp_pat
     asyncio.run(go())
 
 
+def _flushed_item(r, mid="abc123abc123"):
+    msg = {"id": mid, "sender": CLAUDE, "received": time.time() - 3, "text": "t"}
+    r._spool_held(NAME, msg, ".flushed")
+    item = {"msgs": [msg], "text": "t", "echoed": False, "started": time.time(), "received": time.time() - 3}
+    r.outbox[NAME] = box = {"inflight": item, "held": [], "failed": [], "p": {}}
+    return box, item, r._held_spool_path(mid).with_suffix(".flushed")
+
+
+def test_an_aged_id_keeps_its_row_until_it_is_read_and_a_late_echo_then_drops_it(tmp_path, monkeypatch):
+    async def go():
+        r, home, _ = _router(lambda peer, text: None, tmp_path, monkeypatch)
+        box, item, row = _flushed_item(r)
+        r._age_out(NAME, box, item)
+        assert row.exists() and box["aged"] == [item] and r.codex_pending(NAME)["pending"] == 1
+        r._on_echo(NAME, item)
+        await r._journal_flush()
+        assert not row.exists() and box["aged"] == []
+
+    asyncio.run(go())
+
+
+def test_a_session_that_has_ended_keeps_the_holder_gone_outcome_and_loses_its_row(tmp_path, monkeypatch):
+    async def go():
+        r, home, _ = _router(lambda peer, text: None, tmp_path, monkeypatch)
+        box, item, row = _flushed_item(r)
+        r.dead_holders.add(NAME)
+        r._age_out(NAME, box, item)
+        assert not row.exists() and not box.get("aged")
+        assert await r._reclaim_items(NAME, [item]) == []
+
+    asyncio.run(go())
+
+
+def test_stranded_on_a_withdrawn_item_neither_re_enqueues_nor_marks_it_failed(tmp_path, monkeypatch):
+    async def go():
+        calls = []
+
+        async def adapter(peer, text):
+            calls.append(text)
+            r.outbox[NAME]["inflight"]["withdrawn"] = True  # a send reclaimed the native copy meanwhile
+            return pr.STRANDED_REPLY
+
+        r, home, _ = _router(adapter, tmp_path, monkeypatch)
+        await asyncio.wait_for(_send(r, "probe"), BOUND_S)
+        await r._journal_flush()
+        assert len(calls) == 1 and not [row for row in _rows(home) if row["event"] in ("failed", "harvested")]
+        assert r.outbox[NAME]["failed"] == []
+
+    asyncio.run(go())
+
+
 def _aged_and_echoed(r):
     item = {"msgs": [{"id": "abc123abc123", "sender": CLAUDE, "received": time.time() - 3, "text": "t"}],
             "text": "t", "echoed": False, "started": time.time(), "received": time.time() - 3}

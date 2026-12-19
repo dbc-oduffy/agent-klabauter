@@ -55,7 +55,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Callable, Iterable, Mapping
 
 from .ignore import (
     PercolateIgnoreMatcher as IgnoreMatcher,
@@ -243,11 +243,136 @@ def _archived_or_orphan(rel_path: str) -> bool:
 # ---------------------------------------------------------------------------
 # Copy / compare primitives
 # ---------------------------------------------------------------------------
-def _needs_copy(src: Path, dst: Path) -> bool:
+#: Count of full byte compares (`filecmp.cmp`) `_needs_copy` has run in this process.
+FULL_COMPARES = 0
+
+
+def reset_full_compares() -> None:
+    """Zero `FULL_COMPARES`."""
+    global FULL_COMPARES
+    FULL_COMPARES = 0
+
+
+_SHA_CACHE_VERSION = 1
+_SHA_CACHE_SUBDIR = "publish-dest-sha"
+
+
+def _sha_cache_dir() -> "Path | None":
+    """Durable directory holding the persisted dest sha caches, or None when it
+    cannot be resolved (the cache then lives in memory for one sync call)."""
+    try:
+        from coordinator_core.session.machinery_paths import durable_cache_dir
+        return Path(durable_cache_dir(str(Path(__file__).resolve().parents[3]))) / _SHA_CACHE_SUBDIR
+    except Exception:
+        return None
+
+
+def _stat_key(st: os.stat_result) -> "tuple[int, int, int]":
+    return (st.st_size, st.st_mtime_ns, st.st_ino)
+
+
+class DestShaCache:
+    """Maps a row-relative path plus a destination stat tuple (size, mtime_ns,
+    inode) to the git blob sha of the bytes that file held when recorded.
+
+    Never keyed on the staging root; never stored inside the mirror. A corrupt
+    or missing file loads as empty, so a cache failure degrades to the byte
+    compare and never to "unchanged"."""
+
+    def __init__(self, path: "Path | None" = None) -> None:
+        self._path = path
+        self._entries: "dict[str, tuple[int, int, int, str]]" = {}
+        self._dirty = False
+        if path is not None:
+            self._load()
+
+    @classmethod
+    def for_dest(cls, dest_id: str) -> "DestShaCache":
+        """Cache persisted under the durable cache dir, named by `dest_id` (the
+        caller's identity for the real destination, not the staging path)."""
+        import hashlib
+        base = _sha_cache_dir()
+        if base is None:
+            return cls(None)
+        name = hashlib.sha256(dest_id.encode("utf-8")).hexdigest()[:32] + ".json"
+        return cls(base / name)
+
+    def _load(self) -> None:
+        try:
+            data = json.loads(self._path.read_text(encoding="utf-8"))
+            if data.get("v") != _SHA_CACHE_VERSION:
+                return
+            loaded = {}
+            for rel, ent in data["entries"].items():
+                size, mtime_ns, ino, sha = ent
+                loaded[str(rel)] = (int(size), int(mtime_ns), int(ino), str(sha))
+            self._entries = loaded
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            self._entries = {}
+
+    def lookup(self, rel: str, st: os.stat_result) -> "str | None":
+        """The sha recorded for `rel` at exactly this stat tuple, else None."""
+        ent = self._entries.get(rel)
+        if ent is not None and ent[:3] == _stat_key(st):
+            return ent[3]
+        return None
+
+    def record(self, rel: str, st: os.stat_result, sha: str) -> None:
+        """Record that the dest file `rel`, at stat tuple `st`, holds blob `sha`."""
+        ent = _stat_key(st) + (sha,)
+        if self._entries.get(rel) != ent:
+            self._entries[rel] = ent
+            self._dirty = True
+
+    def save(self) -> None:
+        """Persist if changed; failure to write is swallowed (cache only)."""
+        if self._path is None or not self._dirty:
+            return
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._path.with_name(f"{self._path.name}.{os.getpid()}.tmp")
+            tmp.write_text(
+                json.dumps({"v": _SHA_CACHE_VERSION, "entries": {k: list(v) for k, v in self._entries.items()}}),
+                encoding="utf-8",
+            )
+            os.replace(tmp, self._path)
+            self._dirty = False
+        except OSError:
+            pass
+
+
+def _make_sha_cache(src_blob_shas: "Mapping[str, str] | None", dest_cache_id: "str | None") -> "DestShaCache | None":
+    if src_blob_shas is None:
+        return None
+    return DestShaCache.for_dest(dest_cache_id) if dest_cache_id else DestShaCache(None)
+
+
+def _record_copied(cache: "DestShaCache | None", rel: str, dst: Path, sha: "str | None") -> None:
+    """After a byte-faithful copy, record dst's new stat tuple -> `sha`."""
+    if cache is None or not sha:
+        return
+    try:
+        cache.record(rel, dst.stat(), sha)
+    except OSError:
+        pass
+
+
+def _needs_copy(
+    src: Path,
+    dst: Path,
+    src_sha: "str | None" = None,
+    cache: "DestShaCache | None" = None,
+    rel: "str | None" = None,
+) -> bool:
     """Decide whether dst needs (re)copying from src.
 
     Copy iff: dst missing, OR size differs, OR (size-equal AND) bytes
-    differ. Content-only — deliberately NOT mtime-gated (§ removed
+    differ. `src_sha` (git blob sha naming the exact bytes of `src`) plus
+    `cache` and `rel` let a size-equal file be decided from the cache with no
+    byte read: the cache entry for `rel` at dst's current stat tuple holds the
+    sha dst had when recorded, equal iff it matches `src_sha`. A miss falls
+    through to the byte compare and records the result on equal.
+    Content-only — deliberately NOT mtime-gated (§ removed
     "src mtime > dst mtime" branch, task brief "Deliverable 3 — honest
     change reporting"): source rows are materialized from a committed ref
     via `git archive` + extraction (`publish.py::_extract_git_archive`),
@@ -267,11 +392,18 @@ def _needs_copy(src: Path, dst: Path) -> bool:
     many files fall through. Cost in the all-same-size case is RAM/IO
     bound — for the coordinator main mirror (~800 same-size files) that
     is ~800 in-process memcmps, tolerable."""
-    if not dst.is_file():
+    try:
+        s_dst = dst.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        s_dst = None
+    if s_dst is not None and not stat.S_ISREG(s_dst.st_mode):
         return True
     try:
         s_src = src.stat()
-        s_dst = dst.stat()
+        if s_dst is None:
+            s_dst = dst.stat()
     except OSError as exc:
         # Fail-safe to copy; log so a permission error doesn't hide silently
         # behind a downstream shutil.copy2 error. The forced copy may also
@@ -286,7 +418,17 @@ def _needs_copy(src: Path, dst: Path) -> bool:
     # Zero-byte short-circuit: two empty files are always byte-equal.
     if s_src.st_size == 0:
         return False
-    return not filecmp.cmp(str(src), str(dst), shallow=False)
+    use_cache = bool(src_sha) and cache is not None and rel is not None
+    if use_cache:
+        known = cache.lookup(rel, s_dst)
+        if known is not None:
+            return known != src_sha
+    global FULL_COMPARES
+    FULL_COMPARES += 1
+    differs = not filecmp.cmp(str(src), str(dst), shallow=False)
+    if use_cache and not differs:
+        cache.record(rel, s_dst, src_sha)
+    return differs
 
 
 def _walk_files(root: Path) -> Iterable[Path]:
@@ -516,6 +658,12 @@ def _guard_against_empty_source_mass_delete(
 CopyFileFn = Callable[[Path, Path, bool], None]
 
 
+def _require_dry_run_for_removals_only(removals_only: bool, dry_run: bool) -> None:
+    """`removals_only` answers what a dry run would delete; a real run must copy, so it refuses."""
+    if removals_only and not dry_run:
+        raise ValueError("removals_only is valid only with dry_run=True")
+
+
 def _default_copy_file(src_file: Path, dst_file: Path, dry_run: bool) -> None:
     """The behavior every call site here had before `copy_file` existed:
     no-op under dry-run, plain `shutil.copy2` otherwise."""
@@ -548,6 +696,9 @@ def _sync_mirror_top_level_files(
     *,
     changed_paths: "set[str] | None" = None,
     preserve_paths: "frozenset[str]" = frozenset(),
+    src_blob_shas: "Mapping[str, str] | None" = None,
+    sha_cache: "DestShaCache | None" = None,
+    removals_only: bool = False,
 ) -> int:
     """Copy the regular files sitting directly under `src_dir`, returning how
     many were synced.
@@ -592,8 +743,11 @@ def _sync_mirror_top_level_files(
             continue
         if ignore.matches(rel_path):
             continue
+        if removals_only:
+            continue
         dst_file = dst_dir / rel_path
-        if not _needs_copy(src_file, dst_file):
+        src_sha = src_blob_shas.get(rel_path) if src_blob_shas is not None else None
+        if not _needs_copy(src_file, dst_file, src_sha, sha_cache, rel_path):
             continue
         is_new = not dst_file.exists()
         label = "NEW:   " if is_new else "UPDATE:"
@@ -603,6 +757,8 @@ def _sync_mirror_top_level_files(
             dst_file.parent.mkdir(parents=True, exist_ok=True)
             copier(src_file, dst_file, False)
             _restore_shebang_executable_bit(dst_file)
+            if copier is _default_copy_file:
+                _record_copied(sha_cache, rel_path, dst_file, src_sha)
         print(f"  {label} {rel_path}")
         if changed_paths is not None:
             changed_paths.add(rel_path)
@@ -723,7 +879,10 @@ def _sync_only_paths(
     renamed_file_names: "frozenset[str]",
     injected_paths: "frozenset[str]",
     preserve_paths: "frozenset[str]" = frozenset(),
-    after_copy: "Callable[[Path, str], None] | None" = None,
+    after_copy: "Callable[[Path, str], bool | None] | None" = None,
+    src_blob_shas: "Mapping[str, str] | None" = None,
+    sha_cache: "DestShaCache | None" = None,
+    removals_only: bool = False,
 ) -> "tuple[int, int]":
     """Visit exactly `only_paths` (src-relative posix) and nothing else: no
     directory walk, no orphan sweep, no empty-source guard. A path present at
@@ -747,7 +906,10 @@ def _sync_only_paths(
         src_file = src_dir / rel
         dst_file = dst_dir / rel
         if src_file.is_file():
-            if not _needs_copy(src_file, dst_file):
+            if removals_only:
+                continue
+            src_sha = src_blob_shas.get(rel) if src_blob_shas is not None else None
+            if not _needs_copy(src_file, dst_file, src_sha, sha_cache, rel):
                 continue
             is_new = not dst_file.exists()
             if dry_run:
@@ -755,9 +917,10 @@ def _sync_only_paths(
             else:
                 dst_file.parent.mkdir(parents=True, exist_ok=True)
                 copier(src_file, dst_file, False)
-                if after_copy is not None:
-                    after_copy(dst_file, rel)
+                rewrote = after_copy(dst_file, rel) if after_copy is not None else False
                 _restore_shebang_executable_bit(dst_file)
+                if copier is _default_copy_file and not rewrote:
+                    _record_copied(sha_cache, rel, dst_file, src_sha)
             print(f"    {'NEW:   ' if is_new else 'UPDATE:'} {rel}")
             if changed_paths is not None:
                 changed_paths.add(rel)
@@ -877,8 +1040,22 @@ def sync_mirror(
     removed_sink: "set[str] | None" = None,
     enforce_guards: bool = False,
     preserve_paths: Iterable[str] = (),
+    src_blob_shas: "Mapping[str, str] | None" = None,
+    dest_cache_id: "str | None" = None,
+    removals_only: bool = False,
 ) -> tuple[int, int]:
-    """`enforce_guards` (default `False`): under `dry_run`, the abort guards
+    """`removals_only` (default `False`; valid only with `dry_run=True`, else `ValueError`): the
+    dry run decides removals and compares no file content -- no `_needs_copy` call, no NEW/UPDATE
+    report, `changed_paths` untouched. The source walk, ignore and rename handling, orphan sweep,
+    guards and aborts run as they do in a full dry run, so `removed_sink` and every refusal match it.
+
+    `src_blob_shas` (default `None`, today's byte compare): src_dir-relative
+    posix path -> git blob sha naming the exact bytes of that source file; a
+    path with no entry (or a rewritten one) is byte-compared. `dest_cache_id`
+    names the real destination (never the staging path) for the persisted
+    (size, mtime_ns, inode) -> sha cache; without it the cache is per call.
+
+    `enforce_guards` (default `False`): under `dry_run`, the abort guards
     (empty-source mass delete, top-level presence check, >50% orphan sweep)
     refuse exactly as a real run would instead of warning; nothing is deleted
     either way. A caller that previews deletions to act on them elsewhere sets
@@ -995,6 +1172,7 @@ def sync_mirror(
     because it never reaches the resolved row set, not because something filtered it out
     of that set.
     """
+    _require_dry_run_for_removals_only(removals_only, dry_run)
     # Internal API paths are row-destination-relative; CLI callers MUST project
     # repository-root holds with project_preserve_paths before entering here.
     preserve_paths = normalize_preserve_paths(dst_dir, preserve_paths)
@@ -1027,8 +1205,10 @@ def sync_mirror(
     injected_paths = injected_paths or frozenset()
     guard_dry_run = dry_run and not enforce_guards
 
+    sha_cache = None if removals_only else _make_sha_cache(src_blob_shas, dest_cache_id)
+
     if only_paths is not None:
-        return _sync_only_paths(
+        result = _sync_only_paths(
             src_dir, dst_dir, ignore, dry_run, copier, only_paths,
             flat=False,
             preserve_paths=preserve_paths,
@@ -1037,10 +1217,17 @@ def sync_mirror(
             renamed_dir_names=renamed_dir_names,
             renamed_file_names=renamed_file_names,
             injected_paths=injected_paths,
+            src_blob_shas=src_blob_shas,
+            sha_cache=sha_cache,
+            removals_only=removals_only,
         )
+        if sha_cache is not None and not dry_run:
+            sha_cache.save()
+        return result
 
     synced += _sync_mirror_top_level_files(
-        src_dir, dst_dir, ignore, dry_run, copier, changed_paths=changed_paths, preserve_paths=preserve_paths
+        src_dir, dst_dir, ignore, dry_run, copier, changed_paths=changed_paths, preserve_paths=preserve_paths,
+        src_blob_shas=src_blob_shas, sha_cache=sha_cache, removals_only=removals_only,
     )
     if sweep_top_level_orphans:
         removed += _sweep_mirror_top_level_orphans(
@@ -1090,7 +1277,11 @@ def sync_mirror(
             if ignore.matches(f"{plugin_name}/{rel_path}"):
                 continue
             dst_file = dst_plugin / rel_path
-            if not _needs_copy(src_file, dst_file):
+            sha_rel = f"{plugin_name}/{rel_path}"
+            if removals_only:
+                continue
+            src_sha = src_blob_shas.get(sha_rel) if src_blob_shas is not None else None
+            if not _needs_copy(src_file, dst_file, src_sha, sha_cache, sha_rel):
                 continue
             is_new = not dst_file.exists()
             if dry_run:
@@ -1100,6 +1291,8 @@ def sync_mirror(
                 dst_file.parent.mkdir(parents=True, exist_ok=True)
                 copier(src_file, dst_file, False)
                 _restore_shebang_executable_bit(dst_file)
+                if copier is _default_copy_file:
+                    _record_copied(sha_cache, sha_rel, dst_file, src_sha)
                 print(f"    {'NEW:   ' if is_new else 'UPDATE:'} {rel_path}")
             if changed_paths is not None:
                 changed_paths.add(f"{plugin_name}/{rel_path}")
@@ -1316,6 +1509,8 @@ def sync_mirror(
                 print(f"    REMOVE DIR: {orphan_name}/ ({file_count} file(s), not in source)")
             removed += file_count
 
+    if sha_cache is not None and not dry_run:
+        sha_cache.save()
     return synced, removed
 
 
@@ -1478,9 +1673,13 @@ def sync_flat_mirror(
     removed_sink: "set[str] | None" = None,
     enforce_guards: bool = False,
     preserve_paths: Iterable[str] = (),
+    src_blob_shas: "Mapping[str, str] | None" = None,
+    dest_cache_id: "str | None" = None,
+    removals_only: bool = False,
 ) -> tuple[int, int]:
-    """`only_paths` / `removed_sink` / `enforce_guards` — see `sync_mirror`; here
-    only top-level names are meaningful.
+    """`only_paths` / `removed_sink` / `enforce_guards` / `src_blob_shas` /
+    `dest_cache_id` / `removals_only` — see `sync_mirror`; here only top-level
+    names are meaningful.
 
     `changed_paths` — see `sync_mirror`'s own parameter docstring for the
     full contract (structured copy-decision sink, `None`-default no-op,
@@ -1503,6 +1702,7 @@ def sync_flat_mirror(
     Flat-mirror has no plugin prefix, so `renamed_file_names` matches on the
     top-level basename exactly as `sync_mirror`'s does, and `injected_paths`
     matches on the bare rel_path rather than a plugin-qualified one."""
+    _require_dry_run_for_removals_only(removals_only, dry_run)
     # Internal API paths are row-destination-relative; CLI callers MUST project
     # repository-root holds with project_preserve_paths before entering here.
     preserve_paths = normalize_preserve_paths(dst_dir, preserve_paths)
@@ -1512,9 +1712,10 @@ def sync_flat_mirror(
     copier = copy_file or _default_copy_file
     renamed_file_names = renamed_file_names or frozenset()
     injected_paths = injected_paths or frozenset()
+    sha_cache = None if removals_only else _make_sha_cache(src_blob_shas, dest_cache_id)
 
     if only_paths is not None:
-        def _rewrite(dst_file: Path, rel: str) -> None:
+        def _rewrite(dst_file: Path, rel: str) -> bool:
             if (
                 manifest_layout_rewrite is not None
                 and rel == manifest_layout_rewrite.filename
@@ -1522,8 +1723,10 @@ def sync_flat_mirror(
                 and apply_manifest_layout_rewrite(dst_file, manifest_layout_rewrite)
             ):
                 print(f"    TRANSFORM: {rel} layout rewrite applied", file=sys.stderr)
+                return True
+            return False
 
-        return _sync_only_paths(
+        result = _sync_only_paths(
             src_dir, dst_dir, ignore, dry_run, copier, only_paths,
             flat=True,
             preserve_paths=preserve_paths,
@@ -1533,7 +1736,13 @@ def sync_flat_mirror(
             renamed_file_names=renamed_file_names,
             injected_paths=injected_paths,
             after_copy=_rewrite,
+            src_blob_shas=src_blob_shas,
+            sha_cache=sha_cache,
+            removals_only=removals_only,
         )
+        if sha_cache is not None and not dry_run:
+            sha_cache.save()
+        return result
 
     _guard_against_empty_source_mass_delete(
         dst_dir.name or str(dst_dir),
@@ -1556,10 +1765,14 @@ def sync_flat_mirror(
             continue
         if ignore.matches(rel_path):
             continue
+        if removals_only:
+            continue
         dst_file = dst_dir / rel_path
-        if not _needs_copy(src_file, dst_file):
+        src_sha = src_blob_shas.get(rel_path) if src_blob_shas is not None else None
+        if not _needs_copy(src_file, dst_file, src_sha, sha_cache, rel_path):
             continue
         is_new = not dst_file.exists()
+        rewrote = False
         if dry_run:
             copier(src_file, dst_file, True)
             print(f"    {'NEW:   ' if is_new else 'UPDATE:'} {rel_path}")
@@ -1577,8 +1790,11 @@ def sync_flat_mirror(
                 and src_dir.as_posix().endswith(manifest_layout_rewrite.src_dir_suffix)
             ):
                 if apply_manifest_layout_rewrite(dst_file, manifest_layout_rewrite):
+                    rewrote = True
                     print(f"    TRANSFORM: {rel_path} layout rewrite applied", file=sys.stderr)
             _restore_shebang_executable_bit(dst_file)
+            if copier is _default_copy_file and not rewrote:
+                _record_copied(sha_cache, rel_path, dst_file, src_sha)
             print(f"    {'NEW:   ' if is_new else 'UPDATE:'} {rel_path}")
         if changed_paths is not None:
             changed_paths.add(rel_path)
@@ -1612,6 +1828,8 @@ def sync_flat_mirror(
                 removed_sink.add(rel_path)
             removed += 1
 
+    if sha_cache is not None and not dry_run:
+        sha_cache.save()
     return synced, removed
 
 

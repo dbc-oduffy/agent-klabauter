@@ -799,3 +799,51 @@ def test_a_non_research_sizing_derives_no_questions(repo: Path) -> None:
 
 def test_derive_research_questions_blank_ask_is_empty() -> None:
     assert sa.derive_research_questions("  \n") == [] and sa.derive_research_questions(None) == []
+
+
+_LIVE = "read-only inventory of builds and process ids on the {box} box"
+
+
+@pytest.mark.parametrize("box", ["Gipsy", "Atlas"])
+def test_live_host_ask_drops_the_research_block_and_says_why(repo: Path, capsys, box: str) -> None:
+    code, doc = _run(
+        repo, "--research-class", "scouts", "--research-question", _LIVE.format(box=box)
+    )
+    assert code == sa.EXIT_OK
+    assert "research" not in doc
+    assert doc["route"] != "research"
+    assert "dropped the research block" in capsys.readouterr().err
+
+
+def test_live_host_question_with_a_local_target_keeps_the_block(repo: Path) -> None:
+    code, doc = _run(
+        repo, "--research-class", "scouts", "--research-question", _LIVE.format(box="Gipsy"),
+        "--research-question-target", "1=local:claude-settings-tree",
+    )
+    assert code == sa.EXIT_OK
+    assert doc["research"]["questions"] == [_LIVE.format(box="Gipsy")]
+    assert doc["route"] == "research"
+
+
+def test_mixed_ask_keeps_its_block(repo: Path) -> None:
+    code, doc = _run(
+        repo, "--research-class", "scouts",
+        "--research-question", _LIVE.format(box="Gipsy"),
+        "--research-question", "How does Unreal's build process work on Windows",
+    )
+    assert code == sa.EXIT_OK
+    assert len(doc["research"]["questions"]) == 2
+
+
+def test_non_live_topic_text_keeps_its_block(repo: Path) -> None:
+    code, doc = _run(
+        repo, "--research-class", "scouts", "--research-question", "How are process ids assigned on Linux"
+    )
+    assert code == sa.EXIT_OK
+    assert doc["research"]["questions"]
+
+
+def test_amend_research_refuses_a_block_the_write_path_would_drop(repo: Path) -> None:
+    _run(repo, "--research-class", "corpus", "--research-source", "repo")
+    with pytest.raises(sa.SizingAssembleError, match="would be dropped"):
+        sa.amend_research(repo, _rel(repo), {"questions": [_LIVE.format(box="Atlas")]})

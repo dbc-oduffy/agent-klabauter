@@ -1790,7 +1790,7 @@ def test_default_adapters_grok_delivers_to_the_agent_inbox(monkeypatch, tmp_path
 
 
 @portable
-def test_default_adapters_reload_an_adapter_whose_source_changed_and_keep_an_unchanged_one(monkeypatch):
+def test_default_adapters_reload_an_adapter_whose_source_changed_and_keep_an_unchanged_one(monkeypatch, tmp_path):
     loads = []
     real = pr._load("unimatrix-peer-grok.py", "unimatrix_peer_grok_probe")
 
@@ -1801,7 +1801,7 @@ def test_default_adapters_reload_an_adapter_whose_source_changed_and_keep_an_unc
     monkeypatch.setattr(real.subprocess, "run", lambda argv, **kw: Proc())
     monkeypatch.setattr(pr, "_load", lambda filename, modname: loads.append(filename) or real)
     grok = pr.default_adapters()["grok"]
-    peer = {"target": "sid-1", "cwd": "/w/repo"}
+    peer = {"target": "sid-1", "cwd": "/w/repo", "grok_home": str(tmp_path)}
     run(grok(peer, "a"))
     run(grok(peer, "b"))
     assert loads == ["unimatrix-peer-grok.py"]  # unchanged source: loaded once
@@ -5887,6 +5887,52 @@ def test_flushing_held_messages_removes_their_spool_rows_so_a_hook_cannot_claim_
 
 
 @portable
+def test_a_flush_leaves_a_message_a_hook_has_claimed_but_not_settled(tmp_path, monkeypatch):
+    async def go():
+        fake = _HookFake(steer_result=None)
+        monkeypatch.setattr(pr, "HOOK_CLAIM_POLL_S", 5.0)
+        r = _hook_router(tmp_path, monkeypatch, fake)
+        first = await _hook_busy(r, fake)
+        mid = (await _hook_send(r))["msg_id"]
+        spool = tmp_path / "held-spool"
+        (spool / f"{mid}.json").rename(spool / f"{mid}.claimed")
+        box = r.outbox["codex-hook"]
+        box["inflight"] = None
+        queued_before = len(fake.queued)
+        r._flush_held("codex-hook")
+        assert [m["id"] for m in box["held"]] == [mid]
+        assert len(fake.queued) == queued_before and box["inflight"] is None
+        (spool / f"{mid}.claimed").rename(spool / f"{mid}.hooked")
+        r._flush_held("codex-hook")
+        assert box["held"] == [] and box["inflight"] is None
+        await _hook_stop(r, fake, first)
+
+    asyncio.run(go())
+
+
+@portable
+def test_a_stale_claim_is_released_and_flushed_but_a_fresh_one_is_not(tmp_path, monkeypatch):
+    async def go():
+        fake = _HookFake(steer_result=None)
+        monkeypatch.setattr(pr, "HOOK_CLAIM_POLL_S", 5.0)
+        r = _hook_router(tmp_path, monkeypatch, fake)
+        first = await _hook_busy(r, fake)
+        mid = (await _hook_send(r))["msg_id"]
+        spool = tmp_path / "held-spool"
+        (spool / f"{mid}.json").rename(spool / f"{mid}.claimed")
+        old = time.time() - pr.HELD_CLAIM_STALE_S - 5
+        os.utime(spool / f"{mid}.claimed", (old, old))
+        box = r.outbox["codex-hook"]
+        box["inflight"] = None
+        r._flush_held("codex-hook")
+        assert box["held"] == [] and box["inflight"] is not None
+        assert not (spool / f"{mid}.claimed").exists()
+        await _hook_stop(r, fake, first)
+
+    asyncio.run(go())
+
+
+@portable
 def test_an_unclaimed_hold_still_reaches_the_queue_at_the_hold_bound(tmp_path, monkeypatch):
     async def go():
         fake = _HookFake(steer_result=None)
@@ -5905,3 +5951,136 @@ def test_an_unclaimed_hold_still_reaches_the_queue_at_the_hold_bound(tmp_path, m
         await _hook_stop(r, fake, first)
 
     asyncio.run(go())
+
+
+def _registry_router(tmp_path, monkeypatch, *names):
+    """A router over a tmp session registry holding a live row for each of `names`."""
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    (tmp_path / "sessions").mkdir()
+    (tmp_path / "state").mkdir()
+    for index, name in enumerate(names):  # file names stay distinct on a case-insensitive filesystem
+        (tmp_path / "sessions" / f"row-{index}.json").write_text(json.dumps(
+            {"name": name, "pid": os.getpid(), "messagingSocketPath": str(tmp_path / f"{name}.sock"),
+             "sessionId": f"sid-{name}"}))
+    router = pr.Router([], sessions_dir=tmp_path / "sessions", state_dir=tmp_path / "state",
+                       endpoint_dir=tmp_path / "eps", adapters={})
+    router.logged = []
+    router.log = lambda *a: router.logged.append(" ".join(str(x) for x in a))
+    return router
+
+
+def _fold_send(router, to, who="relay"):
+    async def go():
+        if who == "relay":
+            return await router._transport_send_to_session("cli", to, "hello")
+        router.peers["codex-a"] = {"name": "codex-a", "vendor": "codex", "target": THR_1}
+        return await router._peer_send_to_session("codex-a", to, "hello")
+    return run(go())
+
+
+@portable
+@pytest.mark.parametrize("who", ["relay", "peer"])
+def test_a_send_folds_a_case_only_miss_before_it_refuses(tmp_path, monkeypatch, who):
+    r = _registry_router(tmp_path, monkeypatch, "Foo-machine-a")
+    out = _fold_send(r, "foo-machine-a", who)
+    assert not [line for line in r.logged if line.startswith("RELAY-REFUSED")]
+    assert any(line.startswith("NAME-FOLDED foo-machine-a -> Foo-machine-a") for line in r.logged)
+    assert "no session is registered" not in str(out.get("error"))
+    assert out.get("resolved_to") in (None, "Foo-machine-a")
+
+
+@portable
+@pytest.mark.parametrize("who", ["relay", "peer"])
+def test_a_send_to_a_name_no_live_name_matches_is_still_refused(tmp_path, monkeypatch, who):
+    r = _registry_router(tmp_path, monkeypatch, "Foo-machine-a")
+    out = _fold_send(r, "bar-machine-a", who)
+    assert out["ok"] is False and "no session is registered" in out["error"]
+    assert any(line.startswith("RELAY-REFUSED bar-machine-a") for line in r.logged)
+
+
+@portable
+@pytest.mark.parametrize("who", ["relay", "peer"])
+def test_a_folded_send_to_a_dead_inbox_is_undelivered_not_sent(tmp_path, monkeypatch, who):
+    r = _registry_router(tmp_path, monkeypatch, "Foo-machine-a")
+    monkeypatch.setattr(r, "_folded_inbox_refusal", lambda canonical: "no live inbox")
+    out = _fold_send(r, "foo-machine-a", who)
+    assert out["ok"] is False and out["error"].startswith("undelivered") and out["resolved_to"] == "Foo-machine-a"
+    assert out["msg_id"]
+    assert any(line.startswith("FOLDED-UNDELIVERED foo-machine-a -> Foo-machine-a") for line in r.logged)
+
+
+@portable
+@pytest.mark.parametrize("who", ["relay", "peer"])
+def test_a_send_to_an_address_two_live_names_share_ignoring_case_is_refused_with_the_list(tmp_path, monkeypatch, who):
+    r = _registry_router(tmp_path, monkeypatch, "Foo-machine-a", "FOO-machine-a")
+    out = _fold_send(r, "foo-machine-a", who)
+    assert out["ok"] is False and out["error"].startswith("ambiguous")
+    assert sorted(out["matches"]) == ["FOO-machine-a", "Foo-machine-a"]
+
+
+@portable
+def test_a_scan_read_stops_at_shutdown_and_a_send_read_does_not(tmp_path, monkeypatch):
+    r = _registry_router(tmp_path, monkeypatch, "a-one", "a-two", "a-three")
+    r.stop_requested.set()
+    assert len(r._session_rows()) == 3  # a send reads the whole registry however late shutdown is requested
+
+    async def scan_read():
+        r._scan_abortable.set(True)
+        with pytest.raises(pr._ScanAborted):
+            await asyncio.to_thread(r._session_rows, strict=True)
+        with pytest.raises(pr._ScanAborted):
+            await asyncio.to_thread(r._gone_peer_names, [("face", {})], [], {})
+
+    run(scan_read())
+
+
+@portable
+def test_an_aborted_scan_cycle_logs_no_failure_and_retires_nothing(tmp_path, monkeypatch):
+    r = _registry_router(tmp_path, monkeypatch, "a-one")
+    monkeypatch.setattr(pr, "LEG_SCAN_SECONDS", 0.01)
+    r.peers["disc"] = {"name": "disc", "vendor": "grok", "target": "t1"}
+    r.discovered.add("disc")
+    retired = []
+
+    async def retire(name):
+        retired.append(name)
+
+    r._retire = retire
+
+    async def go():
+        r.stop_requested.set()
+        scan = asyncio.create_task(r._scan_discovered())
+        await asyncio.sleep(0.3)
+        scan.cancel()
+        await asyncio.gather(scan, return_exceptions=True)
+
+    run(go())
+    assert not [line for line in r.logged if line.startswith("DISCOVER-SCAN-FAILED")]
+    assert retired == []
+
+
+@portable
+def test_a_discovery_cycle_reads_the_registry_once_and_again_only_after_the_shape_changed(tmp_path, monkeypatch):
+    r = _registry_router(tmp_path, monkeypatch, "a-one", "a-two")
+    listings = []
+    real = os.listdir
+    monkeypatch.setattr(pr.os, "listdir", lambda path=".": (listings.append(str(path)), real(path))[1])
+
+    async def go():
+        await r._take_scan_rows()
+        names = [row["name"] for row in r._cycle_rows()]
+        r._cycle_rows()[0]["name"] = "mutated"  # a caller's copy never reaches the snapshot
+        assert [row["name"] for row in r._cycle_rows()] == names
+        await r._refresh_scan_rows()
+        assert len(listings) == 1
+        (tmp_path / "sessions" / "a-three.json").write_text(json.dumps(
+            {"name": "a-three", "pid": os.getpid(), "messagingSocketPath": "/s/x", "sessionId": "sid-3"}))
+        await r._refresh_scan_rows()  # nothing registered by this router changed, so the snapshot stands
+        assert len(listings) == 1
+        r.faces["new-face"] = object()
+        await r._refresh_scan_rows()
+        assert len(listings) == 2 and len(r._cycle_rows()) == 3
+
+    run(go())
+    assert len(r._cycle_rows()) == 3  # outside the scan task there is no snapshot: a fresh read
+    assert len(listings) == 3

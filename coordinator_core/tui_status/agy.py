@@ -263,10 +263,27 @@ def to_model(payload: dict, *, name: Any = _UNSET, run: Any = _UNSET, extras: tu
     `name` and `run` default to the router-published name and the session store's run for this
     payload; a caller may pass them to supply facts the native payload cannot carry.
     """
+    adopted_sid: str | None = None
     if name is _UNSET:
-        name = resolve_name("agy", [payload.get("session_id"), payload.get("conversation_id")])
+        ids = [payload.get("session_id"), payload.get("conversation_id")]
+        if any(isinstance(i, str) and i for i in ids):
+            name = resolve_name("agy", ids)
+        else:
+            from coordinator_core.session import external_registry
+
+            adopted = external_registry.adopt_idle_agy_session(payload)
+            if adopted is not None:
+                raw_sid = adopted.get("session_id")
+                if isinstance(raw_sid, str) and raw_sid:
+                    adopted_sid = raw_sid
+                    name = resolve_name("agy", [raw_sid]) or adopted.get("name")
+                else:
+                    name = adopted.get("name")
+            else:
+                name = None
     if run is _UNSET:
-        run = workflow_run(payload)
+        run_payload = {**payload, "conversation_id": adopted_sid} if adopted_sid else payload
+        run = workflow_run(run_payload)
     ctx, basis, seen_model = _observe_context(payload)
     cost = usd_or_none(payload.get("cost"))
     priced = priced_lifetime_usd(payload) if cost is None else None

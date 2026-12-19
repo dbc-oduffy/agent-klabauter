@@ -26,20 +26,49 @@ from coordinator_core.session.core import resolve_session_id
 GENERATES = []
 
 
+#: `(loader identities, file stats)` -> `(fragment, stage_schemas)` of the last parse.
+_REVIEW_INPUTS_MEMO: dict = {}
+
+
+def _review_inputs_key() -> Optional[tuple]:
+    """The memo key of the two review input files, None when either cannot be statted (the loaders then decide)."""
+    try:
+        root = review_mint_op._doe_content_root()
+        stats = []
+        for rel in (review_mint_op._REVIEW_ROSTER_FRAGMENT_RELPATH, review_mint_op._REVIEW_STAGE_SCHEMA_RELPATH):
+            st = (root / rel).stat()
+            stats.append((str(root / rel), st.st_mtime_ns, st.st_size))
+        return (review_mint_op.load_fragment, review_mint_op.load_stage_schemas, *stats)
+    except (OSError, ValueError):
+        return None
+
+
 def _load_review_inputs(route: str) -> tuple:
     """Return ``(fragment, stage_schemas)`` for ``route``; raise
     ``NoReviewStageError`` when either input is unloadable or the fragment's
-    ``required_for_emit`` omits the route."""
+    ``required_for_emit`` omits the route.
+
+    The two JSON files parse once per `(mtime_ns, size)`; each call gets its own copies."""
+    import copy
+
     from coordinator_core.ops.dispatch_emit.emit import NoReviewStageError
 
-    try:
-        fragment = review_mint_op.load_fragment()
-    except (FileNotFoundError, OSError, ValueError) as exc:
-        raise NoReviewStageError(f"review roster fragment unloadable ({exc})") from exc
-    try:
-        stage_schemas = review_mint_op.load_stage_schemas()
-    except (FileNotFoundError, OSError, ValueError) as exc:
-        raise NoReviewStageError(str(exc)) from exc
+    key = _review_inputs_key()
+    cached = _REVIEW_INPUTS_MEMO.get(key) if key is not None else None
+    if cached is not None:
+        fragment, stage_schemas = copy.deepcopy(cached)
+    else:
+        try:
+            fragment = review_mint_op.load_fragment()
+        except (FileNotFoundError, OSError, ValueError) as exc:
+            raise NoReviewStageError(f"review roster fragment unloadable ({exc})") from exc
+        try:
+            stage_schemas = review_mint_op.load_stage_schemas()
+        except (FileNotFoundError, OSError, ValueError) as exc:
+            raise NoReviewStageError(str(exc)) from exc
+        if key is not None:
+            _REVIEW_INPUTS_MEMO.clear()
+            _REVIEW_INPUTS_MEMO[key] = copy.deepcopy((fragment, stage_schemas))
     try:
         require_emit_route(fragment, route)
     except RosterFragmentError as exc:

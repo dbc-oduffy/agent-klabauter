@@ -5,12 +5,13 @@ root; this module resolves nothing from git.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import threading
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Iterator, Sequence
 
 from coordinator_core.rulings.contract import (
     REGISTER_DIR,
@@ -48,6 +49,84 @@ _MAX_STALLS = 2
 _FEED_CACHE: dict[tuple[str, str], tuple[tuple[int, int], Ruling | None]] = {}
 
 
+_REGISTER_CACHE: dict[str, tuple[tuple[int, int], Ruling | None, str]] = {}
+_REC = threading.local()
+
+
+class ReadLog:
+    """What one `recording()` block read: each path with its stat signature taken before the read
+    (None when absent), and whether any read failed with an OSError or stalled."""
+
+    def __init__(self) -> None:
+        self.sigs: dict[str, tuple[int, int] | None] = {}
+        self.failed = False
+
+
+@contextlib.contextmanager
+def recording() -> "Iterator[ReadLog]":
+    """Collect, in a `ReadLog`, the files the store reads on this thread inside the block."""
+    log, prev = ReadLog(), getattr(_REC, "log", None)
+    _REC.log = log
+    try:
+        yield log
+    finally:
+        _REC.log = prev
+
+
+def path_signature(path: Path | str) -> tuple[int, int] | None:
+    """(mtime_ns, size) of `path`, None when it does not exist; any other OSError raises."""
+    try:
+        st = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def note_path(path: Path | str) -> None:
+    """Record `path` and its current signature in the active `recording()`; a no-op outside one."""
+    log = getattr(_REC, "log", None)
+    if log is None or str(path) in log.sigs:
+        return
+    try:
+        log.sigs[str(path)] = path_signature(path)
+    except OSError:
+        log.failed = True
+
+
+def note_failure() -> None:
+    """Mark the active `recording()` as holding a read that failed or stalled: its verdict is not cacheable."""
+    log = getattr(_REC, "log", None)
+    if log is not None:
+        log.failed = True
+
+
+def state_signature(worktree_root: Path | str) -> tuple:
+    """Name, mtime_ns and size of every file in the four sources `scan` reads: `state/pm-rulings`
+    (`*.yaml` and the verbatim feed), `docs/decisions`, `coordinator/docs/decisions` and
+    `state/apm-rulings` (`*.md`). One listing per directory; equal signatures mean `scan` reads the same bytes."""
+    base = Path(worktree_root)
+    out = []
+    for rel, wanted in (
+        (REGISTER_DIR, lambda n: n.endswith(".yaml") or n == "_verbatims.jsonl"),
+        *((r, lambda n: n.endswith(".md")) for r in (*DECISION_DIRS, APM_DIR)),
+    ):
+        entries: list[tuple] = []
+        try:
+            with os.scandir(base / rel) as it:
+                for e in it:
+                    if wanted(e.name):
+                        try:
+                            st = e.stat()
+                            entries.append((e.name, st.st_mtime_ns, st.st_size))
+                        except OSError:
+                            entries.append((e.name, None, None))
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        entries.sort(key=lambda t: t[0])
+        out.append((rel, tuple(entries)))
+    return tuple(out)
+
+
 def _register_scan(worktree_root: Path | str) -> tuple[list[Ruling], list[Refusal]]:
     from coordinator_core.frontmatter.yaml_load import safe_load
 
@@ -57,10 +136,29 @@ def _register_scan(worktree_root: Path | str) -> tuple[list[Ruling], list[Refusa
     if not d.is_dir():
         return rulings, problems
     for path in sorted(d.glob("*.yaml")):
+        key = str(path)
         try:
-            rulings.append(Ruling.from_dict(safe_load(path.read_text(encoding="utf-8"))))
-        except Exception as exc:  # OSError, yaml errors and ValueError all mean one bad file
+            st = path.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+            hit = _REGISTER_CACHE.get(key)
+            if hit is not None and hit[0] == sig:
+                ruling, reason = hit[1], hit[2]
+            else:
+                try:
+                    ruling, reason = Ruling.from_dict(safe_load(path.read_text(encoding="utf-8"))), ""
+                except OSError:
+                    raise
+                except Exception as exc:  # yaml errors and ValueError mean one bad file, stable until it changes
+                    ruling, reason = None, f"unreadable: {exc}"
+                _REGISTER_CACHE[key] = (sig, ruling, reason)
+        except OSError as exc:
+            note_failure()
             problems.append({"id": path.stem, "reason": f"unreadable: {exc}"})
+            continue
+        if ruling is None:
+            problems.append({"id": path.stem, "reason": reason})
+        else:
+            rulings.append(ruling)
     return rulings, problems
 
 
@@ -272,6 +370,8 @@ def _feed_scan(
                     raise
                 _FEED_CACHE[key] = (sig, ruling)
         except Exception as exc:  # one unreadable record never hides the rest
+            if isinstance(exc, OSError):
+                note_failure()
             problems.append({"id": path.stem, "reason": f"unreadable: {exc}"})
             continue
         if ruling is not None and ruling.id not in taken:
@@ -333,13 +433,17 @@ def _scan_clearances(worktree_root: Path | str) -> tuple[set[tuple[str, str]], s
             plan_out |= hit[1][1]
             continue
         if stalls >= _MAX_STALLS:
+            note_failure()
             break
         try:
             found = _memo_clearances(path, safe_load)
         except _ReadStalled:
             stalls += 1
+            note_failure()
             continue
-        except Exception:  # one unreadable memo never hides the rest
+        except Exception as exc:  # one unreadable memo never hides the rest
+            if isinstance(exc, OSError):
+                note_failure()
             continue
         _CLEARS_CACHE[key] = (sig, found)
         out |= found[0]
@@ -439,6 +543,7 @@ def _verbatim_feed_scan(
         try:
             feed, bad = _parse_verbatim_feed(path)
         except OSError as exc:
+            note_failure()
             problems.append({"id": path.name, "reason": f"unreadable: {exc}"})
             return
         _VERBATIM_CACHE[str(path)] = (sig, feed, bad)
@@ -498,10 +603,14 @@ def upsert_verbatim(
 
 
 def _read_small(path: Path) -> str | None:
+    note_path(path)
     try:
         with open(path, "rb") as fh:
             return fh.read(_SOURCE_MAX_BYTES).decode("utf-8", errors="replace")
+    except (FileNotFoundError, NotADirectoryError):
+        return None
     except OSError:
+        note_failure()
         return None
 
 
@@ -514,7 +623,10 @@ def _contained_file(root: Path, rel: str) -> Path | None:
         full.resolve().relative_to(root.resolve())
     except (OSError, ValueError):
         return None
-    return full if full.is_file() else None
+    if full.is_file():
+        return full
+    note_path(full)
+    return None
 
 
 def _date_in(name: str) -> str:

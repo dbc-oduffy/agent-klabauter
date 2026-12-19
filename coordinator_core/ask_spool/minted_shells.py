@@ -32,10 +32,11 @@ def _sizing_of(root: Path, run_id: str) -> Optional[str]:
 def shells(root: Path, sizing: Optional[str] = None, now: Optional[float] = None) -> list[dict]:
     """Minted never-started shells under `root` as `{run_id, sizing, age_s}`, oldest first; `sizing` filters to one sizing.
 
-    Read-only; one scandir of the record root, a stage read only for in-window `ask-*` dirs, no spawn. A shell whose
+    Read-only; one listing of the record root (shared inside an open `wrd.one_listing_per_sweep`), a stage read only for in-window `ask-*` dirs, no spawn. A shell whose
     sizing does not resolve has `sizing: None` and is excluded when `sizing` is given. Never raises."""
     try:
         from coordinator_core.ask_spool import drain
+        from coordinator_core.ops import warp_run_deliverable as wrd
         from coordinator_core.ops.dispatch_emit import run_token
         from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT, read_run_stage
 
@@ -43,19 +44,16 @@ def shells(root: Path, sizing: Optional[str] = None, now: Optional[float] = None
         now = time.time() if now is None else now
         want = (run_token.normalize_sizing_rel(root, sizing) or sizing) if sizing else None
         window: list = []
-        try:
-            with os.scandir(root / RECORD_DIR_ROOT) as it:
-                for e in it:
-                    try:
-                        if not (e.name.startswith("ask-") and drain._SAFE_NAME.match(e.name) and e.is_dir()):
-                            continue
-                        age = now - e.stat().st_mtime
-                        if age <= drain.MINTED_SWEEP_LOOKBACK_SECONDS:
-                            window.append((e.name, e.path, age))
-                    except OSError:
-                        continue
-        except OSError:
+        with wrd.one_listing_per_sweep():
+            listed = wrd.listing(root / RECORD_DIR_ROOT)
+        if listed is None:
             return []
+        for e in listed:
+            if not (e.is_dir and e.name.startswith("ask-") and drain._SAFE_NAME.match(e.name)):
+                continue
+            age = now - e.mtime
+            if age <= drain.MINTED_SWEEP_LOOKBACK_SECONDS:
+                window.append((e.name, str(root / RECORD_DIR_ROOT / e.name), age))
         live: Optional[set] = None
         out: list[dict] = []
         for run_id, path, age in sorted(window, key=lambda t: -t[2]):

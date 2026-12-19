@@ -55,6 +55,14 @@ def test_a_same_box_grok_reply_is_not_sent_to_the_far_ack_wait(monkeypatch, caps
     assert rc == 0
 
 
+def test_a_same_box_grok_inbox_ack_says_waiting_and_never_a_nudge(monkeypatch, capsys) -> None:
+    rc = _send(monkeypatch, [_local_grok()], {**LOCAL_GROK_REPLY, "channel": "agent-inbox"}, "grok-example-retrieval-repo")
+    out = capsys.readouterr().out
+    assert out.startswith("queued, not seen for grok-example-retrieval-repo: m-local")
+    assert "waiting" in out and "nudge" not in out
+    assert rc == 0
+
+
 def test_a_far_bridge_mirror_with_no_row_still_reports_unconfirmed(monkeypatch, capsys) -> None:
     mirror = _local_grok(name="grok-example-retrieval-repo.machine-a", unimatrixFarName="grok-example-retrieval-repo",
                          unimatrixRemote="example-operator@machine-a.local", macSocketPath="/tmp/s.sock")

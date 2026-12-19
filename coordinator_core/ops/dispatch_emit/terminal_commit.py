@@ -445,6 +445,7 @@ from coordinator_core.ops.dispatch_emit.terminal_commit_stamp import (  # noqa: 
     _criterion_reason,
     _stamp_plan_implemented,
     _subject,
+    _not_done_paragraph,
     _regenerate_landing_allowlist,
 )
 from coordinator_core.session import record_homes
@@ -1555,8 +1556,9 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     the stranded chunk ids whose uncommitted ``.py`` files it imports (transitively): landing it
     would leave an unresolvable import at that sha. It is stranded with them, its reason
     ``entangled: ...``; land the pair by hand once the definer is finished.
-    ``blockers`` (present only when non-empty) maps each executor-PARTIAL row, whose
-    files stay uncommitted, to the undone work its report names.
+    ``blockers`` (present only when non-empty) maps each executor-PARTIAL row to the undone work
+    its report names; its files stay uncommitted unless every declared file is a record path or in a
+    clean review's slice, when it lands (``partial_committed``) and stays open.
     ``regraded`` (present only when non-empty) maps each executor-PARTIAL row, re-graded
     complete, to why. Three sources: ``outside-footprint...`` (the report's ``gate-blocker:
     outside-footprint`` line, every file of the row in the passed review's ``prep.slice_files``);
@@ -2549,10 +2551,19 @@ def _terminal_commit_inner(
             presets=presets,
         )
 
+    from coordinator_core.ops.dispatch_emit import untrack_rows
+
+    # An untrack-only run leaves every declared file equal to HEAD: the removal is its change.
+    untrack_asked = bool(untrack_rows.untrack_row_paths(
+        worktree_root, _read_rel(worktree_root, request.plan_path) if request.plan_path else None,
+        [c for c in request.chunks if c.id not in incomplete_chunks],
+    ))
     no_change = _no_change_refusal(
         worktree_root, manifest if ask_run_dir is not None else None, request, inline_review,
         ask_run_dir,
     )
+    if untrack_asked:
+        no_change = None
     no_op = _empty_diff_landing(worktree_root, request) if no_change is not None and inline_review else None
     if no_change is not None and no_op is None:
         return no_change
@@ -2585,7 +2596,7 @@ def _terminal_commit_inner(
     floor_note = _review_floor_note(request, inline_review, prep_from_disk, worktree_root)
     from coordinator_core.ops.dispatch_emit import requirements_ledger
 
-    if no_op is None and floor_note is not None and ask_run_dir is not None:
+    if no_op is None and floor_note is not None and ask_run_dir is not None and not untrack_asked:
         no_op = _empty_diff_landing(worktree_root, request)
     if no_op is not None:
         unmet, no_op_ledger, _ = _ledger_gate(
@@ -2948,6 +2959,7 @@ def _terminal_commit_inner(
     obliged_files = [p for p in commit_obliged if p not in obliged_dirs]
 
     stage("terminal_commit.snapshot")
+    _run_touched.write_touched_json(worktree_root, review_run_id)
     _prep = inline_review.get("prep") if isinstance(inline_review, dict) else None
     _slice = _prep.get("slice_files") if isinstance(_prep, dict) else None
     if isinstance(_slice, list):
@@ -3065,7 +3077,9 @@ def _terminal_commit_inner(
     )
 
     withheld_partial: dict = {}
-    partial_chunks = _partial_chunks(worktree_root, request, incomplete_chunks, withheld_partial)
+    partial_chunks = _partial_chunks(
+        worktree_root, request, incomplete_chunks, withheld_partial, inline_review, report_cache
+    )
     partial_ids = {c.id for c in partial_chunks}
     entangled = _entangled_chunks(
         worktree_root, request, incomplete_chunks - partial_ids, report_cache, snapshot
@@ -3347,7 +3361,25 @@ def _terminal_commit_inner(
         )
         all_paths = [p for p in all_paths if p not in deleted_paths]
 
-    if not all_paths and not deleted_paths:
+    # An untrack row's declared paths leave the index and never ride `paths` or `deleted_paths`: an
+    # already-untracked file would be added back, and one gone from disk would land as a deletion.
+    _plan_for_untrack = _read_rel(worktree_root, request.plan_path) if request.plan_path else None
+    untrack_declared = untrack_rows.untrack_row_declared(_plan_for_untrack, done_chunks)
+    untrack = untrack_rows.untrack_row_paths(worktree_root, _plan_for_untrack, done_chunks)
+    if untrack is None or untrack_declared is None:
+        if close_ctx is not None:
+            close_ctx.clear()
+        return _error(
+            "cannot read the plan spine to tell which declared paths an untrack row asks to remove "
+            "from the index; fix the plan's plan-tasks block and re-fire",
+            refused="untrack-spine-unreadable",
+        )
+    if untrack_declared:
+        _declared_untrack = set(untrack_declared)
+        all_paths = [p for p in all_paths if p not in _declared_untrack]
+        deleted_paths = [p for p in deleted_paths if p not in _declared_untrack]
+    untrack = list(untrack)
+    if not all_paths and not deleted_paths and not untrack:
         if close_ctx is not None:
             close_ctx.clear()
         return _with_process_withheld(_with_siblings({"committed": False, "nothing_to_commit": not sibling_paths}))
@@ -3441,6 +3473,7 @@ def _terminal_commit_inner(
         chunk_declared.difference_update(local_bookkeeping)
         all_paths = [p for p in all_paths if p not in proc_wh]
         deleted_paths = [p for p in deleted_paths if p not in proc_wh]
+        untrack = [p for p in untrack if p not in proc_wh]
         run_owned = [p for p in run_owned if p not in proc_wh]
         scope["run_owned"] = list(run_owned)
 
@@ -3480,6 +3513,7 @@ def _terminal_commit_inner(
         if wh_map:
             all_paths = [p for p in all_paths if p not in wh_map]
             deleted_paths = [p for p in deleted_paths if p not in wh_map]
+            untrack = [p for p in untrack if p not in wh_map]
             run_owned = [p for p in run_owned if p not in wh_map]
             scope["run_owned"] = list(run_owned)
             if art_landable is not None:
@@ -3503,7 +3537,7 @@ def _terminal_commit_inner(
             reply["withhold_unmatched"] = wh_unmatched
         return reply
 
-    if (wh_map or proc_wh) and not all_paths and not deleted_paths:
+    if (wh_map or proc_wh) and not all_paths and not deleted_paths and not untrack:
         scope.update(root=worktree_root, request=request, snapshot=snapshot, session_id=session_id)
         if close_ctx is not None:
             close_ctx.clear()
@@ -3594,14 +3628,15 @@ def _terminal_commit_inner(
     from coordinator_core.ops.ceremony.commit_gates import is_never_commit
 
     never_commit_dropped = sorted(
-        {p for p in [*all_paths, *deleted_paths] if is_never_commit(p)}
+        {p for p in [*all_paths, *deleted_paths, *untrack] if is_never_commit(p)}
     )
     if never_commit_dropped:
         dropped_never = set(never_commit_dropped)
         all_paths = [p for p in all_paths if p not in dropped_never]
         deleted_paths = [p for p in deleted_paths if p not in dropped_never]
+        untrack = [p for p in untrack if p not in dropped_never]
         review_land = tuple(p for p in review_land if p not in dropped_never)
-        if not all_paths and not deleted_paths:
+        if not all_paths and not deleted_paths and not untrack:
             if close_ctx is not None:
                 close_ctx.clear()
             return _with_withheld(_with_siblings({
@@ -3613,7 +3648,7 @@ def _terminal_commit_inner(
 
     stage("terminal_commit.changed")
     changed = _changed(snapshot, worktree_root, all_paths)
-    if token_state.get("since_halt_close") is not None and changed is not None and not deleted_paths:
+    if token_state.get("since_halt_close") is not None and changed is not None and not deleted_paths and not untrack:
         run_artifact_paths = {
             *record_dir_present, *(artifacts.paths() if artifacts is not None else ()),
             *([bookkeeping_record_path] if bookkeeping_record_path else ()),
@@ -3625,7 +3660,7 @@ def _terminal_commit_inner(
     # Only a path this commit actually carries can absorb a peer's edit: a clean declared path a
     # peer holds is not contention, and refusing on it wedges every review-only close behind it.
     stage("terminal_commit.peer_claims")
-    carried = [p for p in all_paths if changed is None or p in changed] + list(deleted_paths)
+    carried = [p for p in all_paths if changed is None or p in changed] + list(deleted_paths) + list(untrack)
     own_seniority = _own_run_seniority(worktree_root, params.get("run_id"), script_path_raw)
     peer_holds: list = []
     commit_v2_mod._peer_claim_warnings(worktree_root, carried, peer_holds, own_sid=session_id)
@@ -3659,7 +3694,7 @@ def _terminal_commit_inner(
         def in_commit(p: str) -> bool:
             return p in final_paths_set and (changed is None or p in changed)
 
-        return any(in_commit(p) or p in deleted_paths for p in list(c.paths)) or any(
+        return any(in_commit(p) or p in deleted_paths or p in untrack for p in list(c.paths)) or any(
             in_commit(p) for p in _own_prefix_files(worktree_root, c, report_cache) or []
         )
 
@@ -3704,7 +3739,7 @@ def _terminal_commit_inner(
             declared - absent_dropped - set(wh_reasons) - set(never_commit_dropped) - set(reverted_absent)
         )
     sibling_set = {p for ps in sibling_paths.values() for p in ps}
-    landing_now = set(all_paths) | set(deleted_paths) | sibling_set
+    landing_now = set(all_paths) | set(deleted_paths) | set(untrack) | sibling_set
 
     def _lands_under_prefix(c) -> bool:
         bounds = [p.rstrip("/") + "/" for p in c.prefixes]
@@ -3739,7 +3774,7 @@ def _terminal_commit_inner(
         probed = _changed(snapshot, worktree_root, unprobed)
         credit_changed = None if probed is None else set(changed) | set(probed)
     uncommitted = credit_gate.uncommitted_credited(
-        credited, set(all_paths), set(deleted_paths), sibling_set,
+        credited, set(all_paths), set(deleted_paths) | set(untrack), sibling_set,
         None if credit_changed is None else set(credit_changed),
     )
     if uncommitted:
@@ -3785,12 +3820,18 @@ def _terminal_commit_inner(
     if not product_only:
         all_paths.extend(receipt_paths)
 
+    in_commit_paths = {p for p in final_paths_set if changed is None or p in changed} | set(deleted_paths)
+
+    def _row_report(c) -> Optional[str]:
+        return _read_rel(worktree_root, c.report) if c.report else None
+
     subject = (
         f"review anchor: {request.plan_path} -- delivery PASS, no product files"
         if anchor_only
         else _subject(
             contributing_chunks or contributing_partial,
             f"review trail: {inline_review['integration_stem']}",
+            in_commit=in_commit_paths, report_text=_row_report,
         )
     )
     if not subject.strip(" :"):
@@ -3801,6 +3842,12 @@ def _terminal_commit_inner(
             refused="empty-subject",
         )
     paragraphs = [subject]
+    if not anchor_only:
+        not_done = _not_done_paragraph(
+            contributing_chunks or contributing_partial, in_commit_paths, _row_report
+        )
+        if not_done:
+            paragraphs.append(not_done)
     caller_message = params.get("message")
     if isinstance(caller_message, str) and caller_message.strip():
         paragraphs.append(caller_message.strip())
@@ -3891,14 +3938,15 @@ def _terminal_commit_inner(
     # never part of the commit's pathspec: the commit guard refuses them.
     from coordinator_core.git.machine_local_paths import machine_local_paths as _machine_local
 
-    _local = set(_machine_local([*all_paths, *deleted_paths]))
+    _local = set(_machine_local([*all_paths, *deleted_paths, *untrack]))
     record_dropped = bookkeeping_record_path in _local
     if _local:
         all_paths = [p for p in all_paths if p not in _local]
         deleted_paths = [p for p in deleted_paths if p not in _local]
+        untrack = [p for p in untrack if p not in _local]
     # A record-only commit still anchors the review stamp: it lands as a marker on the plan path.
     marker_anchor = record_dropped and (bool(request.review_only) or not request.chunks)
-    if record_dropped and not all_paths and not deleted_paths and request.plan_path:
+    if record_dropped and not all_paths and not deleted_paths and not untrack and request.plan_path:
         all_paths = [request.plan_path]
         marker_anchor = True
     # With the record dropped, a review that applied fixes still lands its trailer when the
@@ -3940,13 +3988,15 @@ def _terminal_commit_inner(
     widened = list(widened_paths(ask_run_dir)) if ask_run_dir is not None else []
     own_declared.update(widened)
     all_paths, sibling_withheld = _sc.filter_own(
-        all_paths, claims_over([*all_paths, *deleted_paths]), own_declared,
+        all_paths, claims_over([*all_paths, *deleted_paths, *untrack]), own_declared,
     )
     deleted_paths, withheld_deleted = _sc.filter_own(deleted_paths, sibling_claims, own_declared)
     sibling_withheld.update(withheld_deleted)
+    untrack, withheld_untrack = _sc.filter_own(untrack, sibling_claims, own_declared)
+    sibling_withheld.update(withheld_untrack)
     from coordinator_core.ops.dispatch_emit import peer_hunk_gate as _phg
     foreign_held = _phg.landing_holds(
-        worktree_root, session_id, sibling_run_id, request.plan_path, all_paths, deleted_paths,
+        worktree_root, session_id, sibling_run_id, request.plan_path, all_paths, [*deleted_paths, *untrack],
         chunk_declared, own_declared, own_seniority,
         ledger_conflicts=_ledger_conflict_strings(params.get("ledger_verdict")),
     )
@@ -3958,6 +4008,7 @@ def _terminal_commit_inner(
     if foreign_held:
         all_paths = [p for p in all_paths if p not in foreign_held]
         deleted_paths = [p for p in deleted_paths if p not in foreign_held]
+        untrack = [p for p in untrack if p not in foreign_held]
         sibling_withheld.update(foreign_held)
 
     def _naming_held(reply: dict) -> dict:
@@ -3968,7 +4019,7 @@ def _terminal_commit_inner(
 
     if sibling_withheld:
         review_land = tuple(p for p in review_land if p not in sibling_withheld)
-        if not all_paths and not deleted_paths:
+        if not all_paths and not deleted_paths and not untrack:
             _remove(worktree_root, receipt_paths)
             if close_ctx is not None:
                 close_ctx.clear()
@@ -4003,10 +4054,14 @@ def _terminal_commit_inner(
         deleted_paths, declared=declared_writes, declared_prefixes=own_prefixes,
         own_artifacts=own_artifacts,
     )
-    foreign_excluded = sorted({*foreign_now, *foreign_deleted, *run_owned_foreign})
+    untrack, foreign_untrack = _ls.own_landing_set(
+        untrack, declared=declared_writes, declared_prefixes=own_prefixes,
+        own_artifacts=own_artifacts,
+    )
+    foreign_excluded = sorted({*foreign_now, *foreign_deleted, *foreign_untrack, *run_owned_foreign})
     if foreign_excluded:
         review_land = tuple(p for p in review_land if p not in foreign_excluded)
-        if not all_paths and not deleted_paths:
+        if not all_paths and not deleted_paths and not untrack:
             _remove(worktree_root, receipt_paths)
             if close_ctx is not None:
                 close_ctx.clear()
@@ -4025,7 +4080,7 @@ def _terminal_commit_inner(
                 art_landable,
                 ignored_excluded=tuple(sorted({*art_landable.ignored_excluded, *state_paths, *state_deleted})),
             )
-        if not all_paths and not deleted_paths and not (
+        if not all_paths and not deleted_paths and not untrack and not (
             anchor_only or request.review_only or params.get("allow_empty") is True or marker_anchor
         ):
             _remove(worktree_root, receipt_paths)
@@ -4049,6 +4104,12 @@ def _terminal_commit_inner(
         if merge_plan.get("refusal"):
             _remove(worktree_root, receipt_paths)
             return _error(merge_plan["refusal"], **merge_plan["extra"])
+        if untrack:
+            _remove(worktree_root, receipt_paths)
+            return _error(
+                "an open merge cannot land an untrack request: " + ", ".join(untrack),
+                refused="untracked-in-merge-landing",
+            )
         all_paths = merge_plan["paths"]
         deleted_paths = merge_plan["deleted"]
         merge_artifacts = merge_plan["artifacts"]
@@ -4066,7 +4127,7 @@ def _terminal_commit_inner(
                 art_landable,
                 ignored_excluded=tuple(sorted({*art_landable.ignored_excluded, *dropped_local})),
             )
-        if not all_paths and not deleted_paths and not (
+        if not all_paths and not deleted_paths and not untrack and not (
             anchor_only or request.review_only or params.get("allow_empty") is True or marker_anchor
         ):
             _remove(worktree_root, receipt_paths)
@@ -4094,11 +4155,21 @@ def _terminal_commit_inner(
         commit_params["finish_merge"] = True
     if deleted_paths:
         commit_params["deleted_paths"] = deleted_paths
+    if untrack:
+        commit_params["untracked_paths"] = untrack
+        # Its own paragraph ahead of the trailer block, which stays last for git's trailer parser.
+        head, _, trailer_block = message.rpartition("\n\n")
+        commit_params["message"] = (
+            (head + "\n\n" if head else "")
+            + "Untracks (removed from the index, file kept on disk): " + ", ".join(untrack)
+            + "\n\n" + trailer_block.rstrip("\n") + "\n"
+            + "\n".join(untrack_rows.untrack_trailers(untrack)) + "\n"
+        )
     # A DONE chunk's own declared write that is now absent is a planned deletion; when it removes a
     # file added since the rollback window opened, commit_v2's staged-rollback check reads it as
     # restoring the older absence. Caller-named restores count only inside the run's own staged set.
     asked_reverts = params.get("declared_reverts") or []
-    own_staged = set(all_paths) | set(deleted_paths)
+    own_staged = set(all_paths) | set(deleted_paths) | set(untrack)
     declared_reverts_ignored = sorted({p for p in asked_reverts if p not in own_staged})
     own_reverts = sorted({p for p in asked_reverts if p in own_staged} | set(deleted_paths))
     if own_reverts:
@@ -4119,7 +4190,7 @@ def _terminal_commit_inner(
             should_stamp = stage_dir.is_dir() and any(
                 not p.startswith(stage_dir_rel)
                 and (snapshot is None or not snapshot.covers(p) or p in snapshot.changed)
-                for p in (*all_paths, *deleted_paths)
+                for p in (*all_paths, *deleted_paths, *untrack)
             )
             if should_stamp:
                 stage_before = (_ac_stage.read_run_stage(worktree_root, art_run_id) or {}).get("stage")
@@ -4210,7 +4281,7 @@ def _terminal_commit_inner(
                 [p for p in all_paths if p not in fresh]
             )
 
-    _carried = set(all_paths) | set(deleted_paths)
+    _carried = set(all_paths) | set(deleted_paths) | set(untrack)
     residue_py = sorted(
         p for p in snapshot.changed
         if p.endswith(".py") and p not in _carried and (worktree_root / p).is_file()
@@ -4485,10 +4556,10 @@ def _terminal_commit_inner(
     # Receipts are run-unique so no peer can touch them; the regenerated allowlist stays in the
     # compared paths because a peer's change to it must refuse rather than be overwritten.
     _own_receipts = set(receipt_paths)
-    _overlap_paths = [p for p in (*all_paths, *deleted_paths) if p not in _own_receipts]
+    _overlap_paths = [p for p in (*all_paths, *deleted_paths, *untrack) if p not in _own_receipts]
 
     claims_before = (
-        _claims_before_landing(worktree_root, [*all_paths, *deleted_paths])
+        _claims_before_landing(worktree_root, [*all_paths, *deleted_paths, *untrack])
         if session_id is not None and not anchor_only else {}
     )
 
@@ -4498,7 +4569,7 @@ def _terminal_commit_inner(
         _remove(worktree_root, receipt_paths)
         return _snapshot_unavailable_refusal(recorded_pc)
     if recorded_pc:
-        landing = set(all_paths) | set(deleted_paths)
+        landing = set(all_paths) | set(deleted_paths) | set(untrack)
         named = _post_checkpoint_named(
             wh_reasons, proc_wh, art_landable=art_landable, sibling_withheld=sibling_withheld,
             left_out=left_out_map, held=held_paths,
@@ -4506,7 +4577,7 @@ def _terminal_commit_inner(
         unclaimed = _unclaimed_post_checkpoint(snapshot, recorded_pc, landing=landing, named=named)
         if unclaimed and session_id is not None:
             carried_after = set(_session_left_behind(
-                worktree_root, session_id, [*all_paths, *deleted_paths], claims_before, _claimed_or_held,
+                worktree_root, session_id, [*all_paths, *deleted_paths, *untrack], claims_before, _claimed_or_held,
             ))
             unclaimed = [p for p in unclaimed if p not in carried_after]
         if unclaimed:
@@ -4634,7 +4705,7 @@ def _terminal_commit_inner(
     left_behind: list = []
     if reply.get("committed") and reply.get("sha") and session_id is not None and not anchor_only:
         left_behind = _session_left_behind(
-            worktree_root, session_id, [*all_paths, *deleted_paths], claims_before, _claimed_or_held,
+            worktree_root, session_id, [*all_paths, *deleted_paths, *untrack], claims_before, _claimed_or_held,
         )
     held_report = _dirty_held_by_halted_run(worktree_root, halted_held)
     if held_report:
@@ -4706,6 +4777,7 @@ def _terminal_commit_inner(
         # Advance plan status so a re-fire (which selects live `open` rows)
         # cannot redo landed work. incomplete_chunks never reach here.
         scope.setdefault("landed", set()).update(all_paths)
+        scope["landed"].update(untrack)
         if land_unbased:
             reply["unbased"] = land_unbased
         if merge_artifacts:
@@ -4715,12 +4787,18 @@ def _terminal_commit_inner(
             if reply["merge_artifacts"].get("committed") or reply["merge_artifacts"].get("nothing_to_commit"):
                 scope["landed"].update(merge_artifacts["paths"])
                 scope["landed"].update(merge_artifacts["deleted"])
+        untrack_gone = None
+        if untrack_declared:
+            untrack_gone = untrack_rows.untrack_evidence_refusal(worktree_root, untrack_declared)
+            reply["untrack_evidence"] = {"clean": untrack_gone is None, "reason": untrack_gone}
         withheld_product = (
             _withheld_product_files(
-                worktree_root, snapshot, declared_writes, {*all_paths, *deleted_paths}, str(reply["sha"]),
+                worktree_root, snapshot, declared_writes, {*all_paths, *deleted_paths, *untrack}, str(reply["sha"]),
             )
             if ledger is not None else []
         )
+        if untrack_gone is not None:
+            withheld_product = sorted({*withheld_product, *untrack_declared})
         if withheld_product:
             ledger_met = None
             if close_ctx is not None:
@@ -4731,9 +4809,9 @@ def _terminal_commit_inner(
         coded_chunks = [
             c for c in contributing_chunks
             if any(
-                p in deleted_paths or p not in no_delta
+                p in deleted_paths or p in untrack or p not in no_delta
                 for p in list(c.paths) + (_own_prefix_files(worktree_root, c, report_cache) or [])
-                if p in final_paths_set or p in deleted_paths
+                if p in final_paths_set or p in deleted_paths or p in untrack
             )
         ]
         if len(coded_chunks) != len(contributing_chunks):
@@ -5133,7 +5211,7 @@ def _terminal_commit_inner(
     if reply.get("committed") and reply.get("sha"):
         residue = _commit_residue(
             worktree_root, request, snapshot, report_cache, session_id,
-            excluded=local_bookkeeping | set(all_paths) | set(deleted_paths) | set(scope.get("landed", ())) | set(dropped_absent) | set(wh_map) | set(never_commit_dropped) | set(closure_withheld) | {p for ps in sibling_paths.values() for p in ps},
+            excluded=local_bookkeeping | set(all_paths) | set(deleted_paths) | set(untrack) | set(scope.get("landed", ())) | set(dropped_absent) | set(wh_map) | set(never_commit_dropped) | set(closure_withheld) | {p for ps in sibling_paths.values() for p in ps},
             unfinished=incomplete_chunks | held_ids,
             commit_v2_mod=commit_v2_mod,
         )
@@ -5153,7 +5231,7 @@ def _terminal_commit_inner(
 
             product_residue = declared_product_residue(
                 declared_writes, snapshot.changed,
-                set(all_paths) | set(deleted_paths) | set(scope.get("landed", ())) | set(dropped_absent)
+                set(all_paths) | set(deleted_paths) | set(untrack) | set(scope.get("landed", ())) | set(dropped_absent)
                 | set(wh_map) | set(never_commit_dropped) | set(held_paths) | set(sibling_withheld)
                 | set(closure_withheld) | set(_local) | {p for ps in sibling_paths.values() for p in ps},
             )
@@ -5266,6 +5344,7 @@ def _terminal_commit_inner(
     reply["dropped_absent"] = dropped_absent
     reply["never_commit_dropped"] = never_commit_dropped
     reply["deleted_paths"] = deleted_paths
+    reply["untracked_paths"] = list(untrack)
     if reverted_absent:
         reply["reverted_absent"] = reverted_absent
     if declared_reverts_ignored:

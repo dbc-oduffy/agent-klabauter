@@ -117,9 +117,17 @@ class GitError(RuntimeError):
     """A git spawn failed (ROOT not a work tree, bad revision)."""
 
 
+def _place_engine() -> None:
+    lib = os.path.join(_BIN_DIR, "lib")
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    from cc_invoke import place_engine_root_on_path
+
+    place_engine_root_on_path(_AGENT_KLABAUTER_ROOT)
+
+
 def _run(root: str, *args: str) -> str:
-    if _AGENT_KLABAUTER_ROOT not in sys.path:
-        sys.path.insert(0, _AGENT_KLABAUTER_ROOT)
+    _place_engine()
     from coordinator_core.git.run import run_git
 
     proc = run_git(["-C", root, *args])
@@ -133,8 +141,7 @@ def _batch(root: str, specs: list[str]) -> dict:
     None when the spec names no object. Two spawns per window at most (plan bodies, sizing objects)."""
     if not specs:
         return {}
-    if _AGENT_KLABAUTER_ROOT not in sys.path:
-        sys.path.insert(0, _AGENT_KLABAUTER_ROOT)
+    _place_engine()
     from coordinator_core.git.run import run_git
 
     payload = "".join(spec + "\n" for spec in specs).encode("utf-8")

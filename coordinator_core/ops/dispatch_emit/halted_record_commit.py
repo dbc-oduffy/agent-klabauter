@@ -908,7 +908,7 @@ def _mark_committing(worktree_root: Path, commit_params: dict) -> None:
     bytes read now (the commit is not made yet), None for a deletion. A no-op outside a keyed dispatch."""
     from coordinator_core.ops.dispatch_emit import land_intent
 
-    if land_intent._held is None:
+    if land_intent.current() is None:
         return
     from coordinator_core.git.git_state import head_sha
     from coordinator_core.ops.dispatch_emit import kept_work

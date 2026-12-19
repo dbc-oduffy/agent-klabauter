@@ -2,6 +2,10 @@
 
 The router (and the bridge) append one record per message that must not cost a queued turn; the
 hook drain claims them. Stdlib-only and spawn-free so it runs inside the 3 s PostToolUse budget.
+
+Row states, each `<id>` plus a suffix: `.json` pending; `.claimed` taken by a hook whose answer is not yet
+written; `.hooked` the answer was written (the router records the delivery from it); `.flushed` in Codex's
+native queue, not claimable; `.handed` taken by the router for a send reply.
 """
 from __future__ import annotations
 
@@ -17,7 +21,10 @@ INSTALL_DIR_NAME = "unimatrix"
 ROUTER_DIR_NAME = "router"
 SPOOL_DIR_NAME = "held-spool"
 RECORD_SUFFIX = ".json"
+CLAIMED_SUFFIX = ".claimed"
 HOOKED_SUFFIX = ".hooked"
+HANDED_SUFFIX = ".handed"
+CLAIM_STALE_S = 120.0
 
 
 class SettingsHomeError(RuntimeError):
@@ -26,7 +33,9 @@ class SettingsHomeError(RuntimeError):
 
 @dataclass(frozen=True)
 class HeldRecord:
-    """One held message: `msg_id`, `sender`, `text`, `thread_id` (the Codex thread/session it is for), `peer` (the router peer name, or None) and `received` (epoch seconds)."""
+    """One held message: `msg_id`, `sender`, `text`, `thread_id` (the Codex thread/session it is for), `peer` (the router peer name, or None) and `received` (epoch seconds).
+
+    `client_message_id` is the native queue entry carrying the text, and `reported_at` the epoch second the sender was told it is unread; both stay out of the row while unset."""
 
     msg_id: str
     sender: str
@@ -34,11 +43,18 @@ class HeldRecord:
     thread_id: str | None = None
     peer: str | None = None
     received: float = 0.0
+    client_message_id: str | None = None
+    reported_at: float | None = None
 
     def to_row(self) -> dict:
         """The on-disk row; `id` (not `msg_id`) matches the router's existing held-spool rows."""
-        return {"id": self.msg_id, "sender": self.sender, "text": self.text, "thread_id": self.thread_id,
-                "peer": self.peer, "received": self.received or time.time()}
+        row = {"id": self.msg_id, "sender": self.sender, "text": self.text, "thread_id": self.thread_id,
+               "peer": self.peer, "received": self.received or time.time()}
+        if self.client_message_id:
+            row["client_message_id"] = self.client_message_id
+        if self.reported_at is not None:
+            row["reported_at"] = self.reported_at
+        return row
 
     @classmethod
     def from_row(cls, row) -> "HeldRecord | None":
@@ -49,7 +65,9 @@ class HeldRecord:
         return cls(msg_id=row["id"], sender=str(row.get("sender") or ""), text=row["text"],
                    thread_id=row["thread_id"] if isinstance(row.get("thread_id"), str) else None,
                    peer=row["peer"] if isinstance(row.get("peer"), str) else None,
-                   received=float(received) if isinstance(received, (int, float)) else 0.0)
+                   received=float(received) if isinstance(received, (int, float)) else 0.0,
+                   client_message_id=row["client_message_id"] if isinstance(row.get("client_message_id"), str) and row["client_message_id"] else None,
+                   reported_at=float(row["reported_at"]) if isinstance(row.get("reported_at"), (int, float)) else None)
 
 
 def resolve_settings_home(anchor=None, env=None) -> Path:
@@ -124,14 +142,14 @@ def claim(settings_home, *, thread_id=None, peer=None, paths: list[Path] | None 
 
     Pass a pending_paths snapshot to reuse the caller's scan.
 
-    invariant: a row is claimed by one `os.replace` to `<id>.hooked`; a concurrent claimer whose replace fails skips it, so a row is returned to at most one caller. The router later sees `<id>.hooked` and records the delivery."""
+    invariant: a row is claimed by one rename to `<id>.claimed`; a concurrent claimer whose rename fails skips it, so a row is returned to at most one caller. A claimed row is not yet read: the caller writes its answer, then settle()s the ids (`.hooked`, which the router records as a delivery) or release()s them (`.json`, claimable again)."""
     if not thread_id and not peer:
         return []
     # invariant: the hook server sets CODEX_THREAD_ID to the calling thread; a subagent's thread never claims its parent's mail.
     caller = os.environ.get("CODEX_THREAD_ID", "").strip()
     if thread_id and caller and caller != thread_id:
         return []
-    if paths is None:
+    if release_stale(settings_home) or paths is None:
         paths = pending_paths(settings_home)
     mine = []
     for path in paths:
@@ -143,13 +161,58 @@ def claim(settings_home, *, thread_id=None, peer=None, paths: list[Path] | None 
             continue
         if not ((thread_id and record.thread_id == thread_id) or (peer and record.peer == peer)):
             continue
+        # invariant: stamp before the rename, so a `.claimed` row never carries the older `.json` mtime that release_stale() would read as an abandoned claim.
         try:
-            os.replace(path, path.with_suffix(HOOKED_SUFFIX))
+            os.utime(path)
         except OSError:
+            continue
+        if not _move(path, CLAIMED_SUFFIX):
             continue
         mine.append(record)
     mine.sort(key=lambda r: r.received)
     return mine
+
+
+def _move(path: Path, suffix: str) -> bool:
+    """Rename the spool row `path` to the same id under `suffix`; False when the source is gone or the rename fails."""
+    dst = path.with_suffix(suffix)
+    try:
+        os.replace(path, dst)
+    except OSError:
+        return False
+    return True
+
+
+def settle(settings_home, msg_ids) -> list[str]:
+    """Turn each `<id>.claimed` into `<id>.hooked` once the hook answer carrying its text is written; the ids actually settled.
+
+    An id whose `.claimed` row is gone (released or reaped by the router) is skipped, never recreated."""
+    base = spool_dir(settings_home)
+    return [m for m in msg_ids if _move(base / f"{_safe_id(m)}{CLAIMED_SUFFIX}", HOOKED_SUFFIX)]
+
+
+def release(settings_home, msg_ids) -> list[str]:
+    """Turn each `<id>.claimed` back into the pending `<id>.json` when the hook answer was not written; the ids actually released."""
+    base = spool_dir(settings_home)
+    return [m for m in msg_ids if _move(base / f"{_safe_id(m)}{CLAIMED_SUFFIX}", RECORD_SUFFIX)]
+
+
+def release_stale(settings_home, max_age_s: float = CLAIM_STALE_S, now: float | None = None) -> list[str]:
+    """Release every `<id>.claimed` untouched for over `max_age_s` back to `<id>.json`; the ids released.
+
+    A hook killed between claim and settle leaves its row claimed; claim() stamps the row's mtime, so age is time since the claim."""
+    base = spool_dir(settings_home)
+    cutoff = (time.time() if now is None else now) - max_age_s
+    released = []
+    try:
+        with os.scandir(base) as entries:
+            stale = [e for e in entries if e.name.endswith(CLAIMED_SUFFIX) and e.stat().st_mtime < cutoff]
+    except OSError:
+        return released
+    for entry in stale:
+        if _move(Path(entry.path), RECORD_SUFFIX):
+            released.append(entry.name[: -len(CLAIMED_SUFFIX)])
+    return released
 
 
 def render_context(records) -> str:

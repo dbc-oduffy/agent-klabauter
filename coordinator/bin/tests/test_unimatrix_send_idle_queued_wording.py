@@ -43,12 +43,29 @@ def _send(monkeypatch, resp, to="grok-a", entries=()):
     return us.main(["--to", to, "nonce"])
 
 
-def test_a_grok_queued_receipt_says_it_will_not_wake(monkeypatch, capsys) -> None:
-    resp = {"ok": True, "queued": True, "msg_id": "m1", "custody": "/c/m1.json", "delivers_on": "next-prompt"}
+def test_a_live_grok_queued_receipt_says_waiting_and_never_asks_for_a_nudge(monkeypatch, capsys) -> None:
+    resp = {"ok": True, "queued": True, "msg_id": "m1", "custody": "/c/m1.json", "delivers_on": "next-prompt",
+            "woke": {"woke": False, "reason": "session process live", "live": True}}
     assert _send(monkeypatch, resp) == 0
     out = capsys.readouterr().out
-    assert f"queued for grok-a: m1; {NOT_WAKING} (ask for a nudge)" in out
-    assert "handed to" not in out
+    assert "queued for grok-a: m1; waiting" in out
+    assert "nudge" not in out and NOT_WAKING not in out and "handed to" not in out
+    assert "next tool call" in out
+
+
+def test_a_grok_queued_receipt_with_no_live_key_is_also_waiting(monkeypatch, capsys) -> None:
+    resp = {"ok": True, "queued": True, "msg_id": "m1b", "custody": "/c/m1.json", "delivers_on": "next-prompt"}
+    assert _send(monkeypatch, resp) == 0
+    out = capsys.readouterr().out
+    assert "waiting" in out and "nudge" not in out
+
+
+def test_an_idle_grok_that_was_not_woken_still_asks_for_a_nudge(monkeypatch, capsys) -> None:
+    resp = {"ok": True, "queued": True, "msg_id": "m1c", "delivers_on": "next-prompt", "idle": True,
+            "woke": {"woke": False, "reason": "grok not found"}}
+    assert _send(monkeypatch, resp) == 0
+    out = capsys.readouterr().out
+    assert "queued for grok-a: m1c; waiting" in out and "ask for a nudge" in out
 
 
 def test_an_idle_receipt_not_woken_says_it_will_not_wake(monkeypatch, capsys) -> None:

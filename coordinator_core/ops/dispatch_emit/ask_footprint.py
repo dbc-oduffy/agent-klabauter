@@ -7,8 +7,7 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
-from typing import Collection, Mapping, Optional, Sequence
+from typing import Mapping, Optional, Sequence
 
 from coordinator_core.ops.dispatch_emit.ledger_remaining_paths import _clean
 from coordinator_core.ops.dispatch_emit.sizing_fire import ARM_XS
@@ -87,31 +86,6 @@ def admit_created_dirs_js() -> str:
         "((d) => typeof d === 'string' && d.endsWith('/') && "
         f"new RegExp({json.dumps(ADMIT_WRITE_PATTERN)}).test(d.replace(/\\/+$/, '')))"
     )
-
-
-def expand_run_created_dirs(
-    repo_root: Path, dirs: Sequence[str], *, existing_at_start: Collection[str] = ()
-) -> list[str]:
-    """POSIX repo-relative files now under each directory in *dirs* that the run created.
-
-    A directory present in *existing_at_start* (the run-start snapshot, POSIX, no trailing slash) is
-    skipped: its files stay governed by the lexical admit rule. A directory failing the lexical rule,
-    absent on disk or resolving outside *repo_root* contributes nothing. Pathlib walk, sorted, deduplicated.
-    """
-    root = Path(repo_root).resolve()
-    start = {str(d).replace("\\", "/").strip("/") for d in existing_at_start}
-    found: dict[str, None] = {}
-    for entry in dirs:
-        rel = str(entry).replace("\\", "/").rstrip("/")
-        if not is_admitted_write(rel) or rel in start:
-            continue
-        base = (root / rel).resolve()
-        if not base.is_dir() or root not in base.parents:
-            continue
-        for path in sorted(base.rglob("*")):
-            if path.is_file() and not path.is_symlink():
-                found.setdefault(path.relative_to(root).as_posix(), None)
-    return list(found)
 
 
 _BATON_SECTIONS = frozenset({"what this covers", "specification", "acceptance criteria"})

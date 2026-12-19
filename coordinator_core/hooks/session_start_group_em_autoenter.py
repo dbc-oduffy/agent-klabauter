@@ -10,10 +10,8 @@ Never supersedes, never sends, never blocks; any failure degrades to silence.
 from __future__ import annotations
 
 import importlib.util
-import json
 import subprocess
 import sys
-import time
 from pathlib import Path
 from types import ModuleType
 from typing import Optional
@@ -33,7 +31,6 @@ _NOT_ENTERED_HEADS = {
     7: "engine refused",
     8: "human entry unproven",
 }
-_BOX_SPECS_RESPAWN_FLOOR_S = 600
 _ENGINE_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -90,43 +87,8 @@ def _load_bin_module(bin_dir: Path, filename: str, name: str) -> Optional[Module
     return module
 
 
-def _box_specs_block(bin_dir: Path, payload: dict) -> Optional[str]:
-    from datetime import datetime
-
-    specs = _load_bin_module(bin_dir, "group-em-box-specs.py", "_gem_autoenter_box_specs")
-    if specs is None:
-        return None
-    path = specs.cache_path()
-    cache = specs.read_cache(path)
-    try:
-        raw_peers = json.loads(path.read_text(encoding="utf-8")).get("peers")
-    except (OSError, ValueError, AttributeError):
-        raw_peers = None
-    peers = [p for p in raw_peers if isinstance(p, str)] if isinstance(raw_peers, list) else []
-    now = datetime.now().astimezone()
-    try:
-        age = time.time() - path.stat().st_mtime
-    except OSError:
-        age = None
-    names = peers or list(cache["boxes"])
-    if age is None:
-        stale = True
-    elif age < _BOX_SPECS_RESPAWN_FLOOR_S:
-        stale = False
-    else:
-        stale = age > specs.DEFAULT_MAX_AGE_S or specs.cache_needs_refresh(cache, names, now)
-    if stale:
-        refresher = bin_dir / "group-em-box-specs-refresh.py"
-        try:
-            if refresher.is_file():
-                _spawn_detached(refresher)
-        except Exception:  # noqa: BLE001
-            pass
-    return "Box specs: group-em-box-specs (cache refreshes in the background)."
-
-
-def _box_blocks(repo_root: str, session_id: str, entered: dict, bin_dir: Path) -> list:
-    """The owed box-notice sends and the box specs; each block fails open."""
+def _box_blocks(repo_root: str, session_id: str, entered: dict) -> list:
+    """The owed box-notice sends block; it fails open."""
     blocks: list = []
     try:
         notice_mod = _load_bin_module(_ENGINE_ROOT / "coordinator" / "bin", "group-em-box-notice.py", "_gem_autoenter_box_notice")
@@ -138,12 +100,6 @@ def _box_blocks(repo_root: str, session_id: str, entered: dict, bin_dir: Path) -
             )
             notice = notice_mod.build_notice("entered", repo_root, session_id, skip_session_ids=away)
             blocks.append(notice_mod.render_sends_pointer(notice))
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        specs_block = _box_specs_block(bin_dir, entered)
-        if specs_block:
-            blocks.append(specs_block)
     except Exception:  # noqa: BLE001
         pass
     return blocks
@@ -222,8 +178,7 @@ def compute_context(payload: dict, plugin_root: Optional[str] = None) -> Optiona
     code, entered, stderr = _enter(cwd, session_id)
     boxes: list = []
     if code == 0 and (entered.get("standing") or {}).get("claimed"):
-        bin_dir = Path(plugin_root) / "bin" if plugin_root else _ENGINE_ROOT / "coordinator" / "bin"
-        boxes = _box_blocks(cwd, session_id, entered, bin_dir)
+        boxes = _box_blocks(cwd, session_id, entered)
     context = render_entry_context(entered, code, stderr, boxes)
     if code in _NOT_ENTERED_HEADS or not entered:
         context = f"{context}\n\n{_TYPE_IT_HINT}"

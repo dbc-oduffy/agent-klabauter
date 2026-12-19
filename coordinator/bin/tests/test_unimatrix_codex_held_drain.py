@@ -1,9 +1,11 @@
 """Behavior pins for the Codex held-spool drain and its spool module."""
 import importlib.util
+import io
 import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -125,6 +127,25 @@ def test_row_lacking_peer_is_never_claimed(home):
     _hold(home, "nopeer", "pre-peer row", NOW - 5, peer=None)
     assert drain_mod.drain({"session_id": SID}) == ("", [])
     assert (spool.spool_dir(home) / "nopeer.json").exists()
+
+
+def test_a_claim_older_than_the_bound_is_released_and_redelivered(home):
+    _hold(home, "k1", "killed hook", NOW - 5)
+    spool.claim(home, thread_id=SID, peer="em-codex-1")
+    claimed = spool.spool_dir(home) / "k1.claimed"
+    old = time.time() - spool.CLAIM_STALE_S - 10
+    os.utime(claimed, (old, old))
+    text, ids = drain_mod.drain({"session_id": SID})
+    assert ids == ["k1"] and "killed hook" in text
+    assert (spool.spool_dir(home) / "k1.hooked").exists()
+
+
+def test_a_fresh_claim_is_not_released(home):
+    _hold(home, "k2", "in flight", NOW - 5)
+    spool.claim(home, thread_id=SID, peer="em-codex-1")
+    assert spool.release_stale(home) == []
+    assert drain_mod.drain({"session_id": SID}) == ("", [])
+    assert (spool.spool_dir(home) / "k2.claimed").exists()
 
 
 def test_the_spool_carries_no_age_bound():
@@ -271,3 +292,151 @@ def test_a_running_server_with_the_old_hook_body_still_keeps_parent_mail_from_a_
     assert spool.claim(home, thread_id=SID, peer="em-codex-1") == []
     monkeypatch.setenv("CODEX_THREAD_ID", SID)
     assert [r.msg_id for r in spool.claim(home, thread_id=SID, peer="em-codex-1")] == ["m1"]
+
+
+def _row_states(home, msg_id):
+    return sorted(p.suffix for p in spool.spool_dir(home).glob(f"{msg_id}.*"))
+
+
+def test_a_claim_is_not_a_delivery_until_it_settles(home):
+    _hold(home, "m1", "first", NOW - 30)
+    text, claim = drain_mod.drain_for_response({"session_id": SID})
+    assert "first" in text and claim.ids == ["m1"]
+    assert _row_states(home, "m1") == [".claimed"] and _journal(home) == []
+    assert drain_mod.drain_for_response({"session_id": SID}) == ("", None)
+    assert claim.settle() == ["m1"]
+    assert _row_states(home, "m1") == [".hooked"]
+    assert [(r["msg_id"], r["event"]) for r in _journal(home)] == [("m1", "delivered-hook")]
+    assert claim.settle() == [] and len(_journal(home)) == 1
+
+
+def test_a_released_claim_is_pending_again_and_journals_nothing(home):
+    _hold(home, "m1", "first", NOW - 30)
+    _text, claim = drain_mod.drain_for_response({"session_id": SID})
+    assert claim.release() == ["m1"]
+    assert _row_states(home, "m1") == [".json"] and _journal(home) == []
+    assert claim.settle() == [] and _row_states(home, "m1") == [".json"]
+    text, again = drain_mod.drain_for_response({"session_id": SID})
+    assert "first" in text and again.ids == ["m1"]
+
+
+def test_settle_skips_a_row_the_router_already_took_back(home):
+    _hold(home, "m1", "first", NOW - 30)
+    _text, claim = drain_mod.drain_for_response({"session_id": SID})
+    (spool.spool_dir(home) / "m1.claimed").unlink()
+    assert claim.settle() == [] and _journal(home) == []
+
+
+def test_script_does_not_settle_when_the_answer_cannot_be_written(home, monkeypatch):
+    _hold(home, "m1", "first", NOW - 30)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"session_id": SID})))
+
+    class Broken:
+        def write(self, _text):
+            raise BrokenPipeError
+
+        def flush(self):
+            raise BrokenPipeError
+
+    monkeypatch.setattr(sys, "stdout", Broken())
+    with pytest.raises(BrokenPipeError):
+        drain_mod.main()
+    assert _row_states(home, "m1") == [".json"] and _journal(home) == []
+
+
+def test_script_settles_only_after_the_answer_is_written(home, monkeypatch):
+    _hold(home, "m1", "first", NOW - 30)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"session_id": SID})))
+    seen = {}
+
+    class Out:
+        def write(self, text):
+            seen["states"] = _row_states(home, "m1")
+            seen["text"] = seen.get("text", "") + text
+
+        def flush(self):
+            pass
+
+    monkeypatch.setattr(sys, "stdout", Out())
+    drain_mod.main()
+    assert seen["states"] == [".claimed"] and "first" in seen["text"]
+    assert _row_states(home, "m1") == [".hooked"]
+
+
+def _call_request(thread=SID, tool="shell"):
+    return json.dumps({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {
+        "name": "hook", "_meta": {"threadId": thread}, "arguments": {
+            "event": {"hook_event_name": "PostToolUse", "session_id": SID, "tool_name": tool}}}}) + "\n"
+
+
+def test_mcp_server_settles_only_after_the_reply_is_written(home, monkeypatch):
+    monkeypatch.setenv("CODEX_THREAD_ID", SID)  # the server overlays this env var per call; setenv makes teardown undo it
+    _hold(home, "m1", "GO from group-em", NOW - 5)
+    server = _mcp_server()
+    seen = {}
+
+    class Out:
+        def write(self, text):
+            seen["states"] = _row_states(home, "m1")
+            seen["text"] = text
+
+        def flush(self):
+            pass
+
+    server.serve(io.StringIO(_call_request()), Out(), None)
+    assert seen["states"] == [".claimed"] and "GO from group-em" in seen["text"]
+    assert _row_states(home, "m1") == [".hooked"]
+    assert [(r["msg_id"], r["event"]) for r in _journal(home)] == [("m1", "delivered-hook")]
+
+
+def test_mcp_server_releases_the_claim_when_the_reply_cannot_be_written(home, monkeypatch):
+    monkeypatch.setenv("CODEX_THREAD_ID", SID)
+    _hold(home, "m1", "GO from group-em", NOW - 5)
+    server = _mcp_server()
+
+    class Broken:
+        def write(self, _text):
+            raise BrokenPipeError
+
+        def flush(self):
+            pass
+
+    with pytest.raises(BrokenPipeError):
+        server.serve(io.StringIO(_call_request()), Broken(), None)
+    assert _row_states(home, "m1") == [".json"] and _journal(home) == []
+
+
+def test_mcp_server_releases_the_claim_when_the_body_overruns_its_deadline(home, monkeypatch):
+    monkeypatch.setenv("CODEX_THREAD_ID", SID)
+    _hold(home, "m1", "GO from group-em", NOW - 5)
+    server = _mcp_server()
+    bridge = server._load("_coordinator_external_session", "coordinator-external-session.py")
+    gate = threading.Event()
+    monkeypatch.setattr(bridge, "_engine_root", lambda _args: Path("/engine"))
+    monkeypatch.setattr(bridge, "handle", lambda *_a: gate.wait(5) and ({}, []))
+    monkeypatch.setattr(server, "OTHER_DEADLINE_SECS", 0.2)
+    try:
+        out = server.answer_bounded({"hook_event_name": "PostToolUse", "session_id": SID, "tool_name": "close_agent"}, {"threadId": SID}, None)
+    finally:
+        gate.set()
+    assert "no answer within" in out["systemMessage"] and "GO from group-em" not in json.dumps(out)
+    assert _row_states(home, "m1") == [".json"] and server._UNSETTLED == [] and _journal(home) == []
+
+
+def test_the_handed_suffix_is_named_and_the_two_optional_row_fields_round_trip():
+    assert spool.HANDED_SUFFIX == ".handed"
+    plain = spool.HeldRecord(msg_id="m1", sender="s", text="t", thread_id=SID, peer="p", received=5.0)
+    assert "client_message_id" not in plain.to_row() and "reported_at" not in plain.to_row()  # an unset field is left out of the row
+    full = spool.HeldRecord(msg_id="m1", sender="s", text="t", thread_id=SID, peer="p", received=5.0,
+                            client_message_id="cid-1", reported_at=9.0)
+    row = full.to_row()
+    assert row["client_message_id"] == "cid-1" and row["reported_at"] == 9.0
+    assert spool.HeldRecord.from_row(row) == full
+
+
+def test_an_old_row_without_the_new_fields_still_loads_and_a_malformed_field_is_ignored():
+    old = {"id": "m1", "sender": "s", "text": "t", "thread_id": SID, "peer": "p", "received": 5.0}
+    loaded = spool.HeldRecord.from_row(old)
+    assert loaded.client_message_id is None and loaded.reported_at is None and loaded.text == "t"
+    bad = spool.HeldRecord.from_row({**old, "client_message_id": 7, "reported_at": "soon"})
+    assert bad.client_message_id is None and bad.reported_at is None

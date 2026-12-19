@@ -22,11 +22,9 @@ USAGE = (
 
 def _load_main() -> Callable[[list[str]], int]:
     import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
-    from cc_invoke import _resolve_engine_root
+    from cc_invoke import _resolve_engine_root, place_engine_root_on_path
 
-    root = _resolve_engine_root()
-    if root not in sys.path:
-        sys.path.insert(0, root)
+    place_engine_root_on_path(_resolve_engine_root())
     from coordinator_core.testing import validation_blob_export
 
     return validation_blob_export.main

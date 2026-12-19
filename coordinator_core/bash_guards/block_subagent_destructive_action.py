@@ -1847,6 +1847,9 @@ def _apply_worktree_refusal(seg: str, remaining: List[str]) -> Optional[str]:
     the root. No index, 3way, reject or unsafe-paths form; unparseable input refuses.
     """
     ctx = _SP_CTX.get()
+    scratch_dir = _apply_scratch_target(seg)
+    if scratch_dir is not None:
+        return _apply_scratch_refusal(remaining, scratch_dir, ctx)
     if ctx is None or ctx[2] or re.search(r"(?:^|\s)git\s+(?:\S+\s+)*?(?:-C|-c|--git-dir|--work-tree)\b", seg):
         return "worktree apply needs a resolvable cwd and no cd/-C/--git-dir"
     root = _repo_root_of(Path(ctx[0]))
@@ -1855,8 +1858,27 @@ def _apply_worktree_refusal(seg: str, remaining: List[str]) -> Optional[str]:
     if _APPLY_CHAIN_RE.search(_RAW_CMD.get()):
         return "chained command could rewrite the patch after it is inspected"
     real_root = os.path.realpath(str(root))
+    parsed = _apply_parse_operands(remaining)
+    if isinstance(parsed, str):
+        return parsed
+    strip, patches = parsed
+    for patch in patches:
+        full = os.path.realpath(patch if os.path.isabs(patch) else os.path.join(ctx[0], patch))
+        try:
+            inside = os.path.commonpath([full, real_root]) == real_root
+        except ValueError:
+            inside = False
+        if not inside:
+            return "patch file outside the repo root"
+        refusal = _apply_patch_text_refusal(full, strip)
+        if refusal:
+            return refusal
+    return None
+
+
+def _apply_parse_operands(remaining: List[str]) -> "Tuple[int, List[str]] | str":
+    """`(strip, patch operands)` for an apply argv made only of admitted flags, else the refusal reason."""
     strip = 1
-    prefix = ""
     patches: List[str] = []
     for tok in remaining:
         if tok.startswith("-") and tok != "-":
@@ -1873,30 +1895,176 @@ def _apply_worktree_refusal(seg: str, remaining: List[str]) -> Optional[str]:
         patches.append(tok)
     if not patches or "-" in patches:
         return "needs a patch file operand"
+    return strip, patches
+
+
+def _apply_patch_text_refusal(full: str, strip: int, *, links: bool = False) -> Optional[str]:
+    """Refusal reason for the patch file at `full` (size, readability, header names), else None.
+    `links` also refuses a symlink mode line."""
+    try:
+        if os.path.getsize(full) > _APPLY_PATCH_MAX_BYTES:
+            return "patch file too large to inspect"
+        text = Path(full).read_bytes().decode("utf-8", "replace")
+    except OSError:
+        return "patch file unreadable"
+    names = 0
+    for line in text.splitlines():
+        if links and re.match(r"^(?:new file mode|new mode|old mode|index \S+) ?(?:\S+ )?120000\b", line):
+            return "patch creates or changes a symlink"
+        m = _APPLY_NAME_LINE_RE.match(line)
+        if not m:
+            continue
+        names += 1
+        if _apply_name_escapes(m.group(1), strip):
+            return "patch names a path outside the repo root"
+    if not names:
+        return "patch has no recognizable file headers"
+    return None
+
+
+_APPLY_SCRATCH_CHAIN_RE = re.compile(r"[;|&\n`<>]|\$\(")
+_APPLY_UNRESOLVABLE_RE = re.compile(r"[$`~*?\[\]{}]")
+
+
+def _norm_cf(path: str) -> str:
+    return os.path.normcase(os.path.normpath(path)).casefold()
+
+
+def _strictly_under(path: str, base: str) -> bool:
+    p, b = _norm_cf(path), _norm_cf(base)
+    return p != b and p.startswith(b.rstrip(os.sep) + os.sep)
+
+
+def _under_scratch_root(real: str, session_id: str) -> bool:
+    """True when the resolved `real` lies strictly under the session scratchpad,
+    `paths.scratch_root` or a system temp root."""
+    from coordinator_core.bash_guards._write_bump_applicability import _all_temp_roots
+    from coordinator_core.bash_guards.destructive_rm_support import _resolves_under_machine_scratch_root
+
+    if _scratchpad_dir_of(real, session_id) or _resolves_under_machine_scratch_root(real):
+        return True
+    try:
+        return any(
+            os.path.dirname(os.path.realpath(str(root))) != os.path.realpath(str(root))
+            and _strictly_under(real, str(root))
+            for root in _all_temp_roots()
+        )
+    except (OSError, ValueError):
+        return False
+
+
+def _apply_scratch_repo_ok(real: str, session_id: str) -> bool:
+    """True when the repo `git` would find from `real` is absent or a standalone repo lying under
+    scratch: `.git` a real directory (not a linked-worktree file or a link), config naming no worktree."""
+    root = _repo_root_of(Path(real))
+    if root is None:
+        return True
+    real_root = os.path.realpath(str(root))
+    if not _under_scratch_root(real_root, session_id):
+        return False
+    gitdir = os.path.join(str(root), ".git")
+    if os.path.islink(gitdir) or not os.path.isdir(gitdir) or os.path.exists(os.path.join(gitdir, "commondir")):
+        return False
+    if not _strictly_under(os.path.realpath(gitdir), real_root):
+        return False
+    try:
+        cfg = Path(gitdir, "config")
+        text = cfg.read_text(encoding="utf-8", errors="replace") if cfg.exists() else ""
+    except OSError:
+        return False
+    return not re.search(r"(?im)^\s*(?:worktree|gitdir)\s*=", text)
+
+
+def _apply_scratch_target(seg: str) -> Optional[str]:
+    """The resolved scratch directory a `git apply` writes into, or None when its target is not
+    provably scratch (no cwd, a dynamic path, several re-points, the shared tree, a link or
+    linked worktree). None leaves the verdict to the shared-tree rules."""
+    ctx = _SP_CTX.get()
+    raw = _RAW_CMD.get()
+    if ctx is None or not raw or _exceeds_tokenizable_ceiling(seg):
+        return None
+    cwd, session_id, _repointed = ctx
+    if re.search(r"GIT_DIR|GIT_WORK_TREE|--git-dir|--work-tree", raw):
+        return None
+    rest = raw
+    cd_target: Optional[str] = None
+    m = _LEADING_CD_RE.match(raw)
+    if m:
+        cd_target = m.group(1)
+        rest = raw[m.end():]
+    if _APPLY_SCRATCH_CHAIN_RE.search(rest) or re.search(r"(?:^|[\s;&|(])cd\s", rest):
+        return None
+    try:
+        toks = shlex.split(seg.replace("\\", "/"))
+    except ValueError:
+        return None
+    if "apply" not in toks or toks[0] != "git":
+        return None
+    pre = toks[1 : toks.index("apply")]
+    dash_c: Optional[str] = None
+    if pre:
+        if len(pre) != 2 or pre[0] != "-C":
+            return None
+        dash_c = pre[1]
+    if "-C" in toks[toks.index("apply") + 1 :]:
+        return None
+    if cd_target is not None and dash_c is not None:
+        return None
+    target = cd_target if cd_target is not None else dash_c
+    if target is None:
+        target = "."
+    target = target.strip("\"'").replace("\\", "/")
+    if not target or _APPLY_UNRESOLVABLE_RE.search(target) or target.startswith("-"):
+        return None
+    target = _msys_to_drive(target, os.name == "nt")
+    if not os.path.isabs(target) and not cwd:
+        return None
+    full = target if os.path.isabs(target) else os.path.join(cwd, target)
+    real = os.path.realpath(full)
+    if not os.path.isdir(real) or not _under_scratch_root(real, session_id):
+        return None
+    shared = _repo_root_of(Path(cwd))
+    if shared is not None:
+        real_shared = os.path.realpath(str(shared))
+        if _norm_cf(real) == _norm_cf(real_shared) or _strictly_under(real, real_shared) or _strictly_under(real_shared, real):
+            return None
+    if not _apply_scratch_repo_ok(real, session_id):
+        return None
+    return real
+
+
+def _apply_scratch_refusal(remaining: List[str], target: str, ctx: Optional[tuple]) -> Optional[str]:
+    """None when every write of this apply lands in the scratch dir `target`, else the refusal reason.
+    Patch files are only read: they may sit in `target` or in the session's repo, reached through no link."""
+    parsed = _apply_parse_operands(remaining)
+    if isinstance(parsed, str):
+        return parsed
+    strip, patches = parsed
+    bases = [(target, target)]
+    shared = _repo_root_of(Path(ctx[0])) if ctx else None
+    if shared is not None:
+        bases += [(os.path.realpath(str(shared)), os.path.normpath(str(shared)))]
     for patch in patches:
-        full = os.path.realpath(patch if os.path.isabs(patch) else os.path.join(ctx[0], patch))
-        try:
-            inside = os.path.commonpath([full, real_root]) == real_root
-        except ValueError:
-            inside = False
-        if not inside:
-            return "patch file outside the repo root"
-        try:
-            if os.path.getsize(full) > _APPLY_PATCH_MAX_BYTES:
-                return "patch file too large to inspect"
-            text = Path(full).read_bytes().decode("utf-8", "replace")
-        except OSError:
-            return "patch file unreadable"
-        names = 0
-        for line in text.splitlines():
-            m = _APPLY_NAME_LINE_RE.match(line)
-            if not m:
+        lex = os.path.normpath(patch if os.path.isabs(patch) else os.path.join(target, patch))
+        for real_base, lex_base in bases:
+            if not _strictly_under(lex, lex_base) and not _strictly_under(lex, real_base):
                 continue
-            names += 1
-            if _apply_name_escapes(m.group(1), strip):
-                return "patch names a path outside the repo root"
-        if not names:
-            return "patch has no recognizable file headers"
+            anchor = real_base if _strictly_under(lex, real_base) else lex_base
+            tail = os.path.relpath(os.path.normcase(lex), os.path.normcase(anchor)).split(os.sep)
+            cur = anchor
+            for part in tail:
+                cur = os.path.join(cur, part)
+                if os.path.islink(cur):
+                    return "patch file path passes through a symlink"
+            full = os.path.realpath(lex)
+            if not _strictly_under(full, os.path.realpath(real_base)):
+                return "patch file outside the scratch target and the repo"
+            break
+        else:
+            return "patch file outside the scratch target and the repo"
+        refusal = _apply_patch_text_refusal(full, strip, links=True)
+        if refusal:
+            return refusal
     return None
 
 

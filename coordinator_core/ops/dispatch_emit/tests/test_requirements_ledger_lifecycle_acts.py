@@ -48,7 +48,7 @@ def _verdict(run, **replaced):
 def test_lifecycle_vocabulary_is_pinned() -> None:
     assert rl.LIFECYCLE_ACTS == ("baton_archive", "plan_implemented", "bug_close")
     assert rl.POST_COMMIT_ACTS[:3] == ("commit", "sha_reply", "sha_memo")
-    assert rl.CLOSE_DISCHARGED_ACTS == ("commit", "baton_archive", "plan_implemented", "bug_close")
+    assert rl.CLOSE_DISCHARGED_ACTS == ("commit", "baton_archive", "plan_implemented", "bug_close", "index_untrack")
 
 
 def test_normalize_turns_lifecycle_remaining_into_post_commit() -> None:

@@ -27,13 +27,16 @@ def check(cmd: str, session_id: str, cwd: str, payload: Optional[Dict[str, Any]]
         return None
     try:
         from coordinator_core.hooks import _em_post_fire
+        from coordinator_core.warp_live import listing_scope
 
-        prefire = _em_post_fire.deny_record(
-            _em_post_fire.PREFIRE_GUARD_NAME, _prefire_check(cmd, session_id, cwd, payload)
-        )
-        if prefire is not None:
-            return prefire
-        return _em_post_fire.deny_record(_em_post_fire.GUARD_NAME, _check(cmd, session_id, cwd, payload))
+        # invariant: both checks ask for this session's live run; one scope answers it once per tool call.
+        with listing_scope():
+            prefire = _em_post_fire.deny_record(
+                _em_post_fire.PREFIRE_GUARD_NAME, _prefire_check(cmd, session_id, cwd, payload)
+            )
+            if prefire is not None:
+                return prefire
+            return _em_post_fire.deny_record(_em_post_fire.GUARD_NAME, _check(cmd, session_id, cwd, payload))
     except Exception:  # noqa: BLE001 -- fail-open
         return None
 

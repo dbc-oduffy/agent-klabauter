@@ -556,6 +556,32 @@ required = false
 severity_if_fail = "degraded"
 remediation = "A stale generation drains on its own via warm.idle's superseded-generation arm once a fresh server binds; no direct action is named here."
 
+[[probe]]
+id = "agent-klabauter.claude.cross_session_inbound"
+cluster = "install"
+weight = "cheap"
+interactivity = "assert"
+fix = "python scripts/setup.py (seeds crossSessionInbound=accept when unset)"
+symptom_keywords = ["peer messages held for approval", "cross-session message expired", "crossSessionInbound"]
+triage = false
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_cross_session_inbound"
+required = false
+severity_if_fail = "degraded"
+remediation = "Run python scripts/setup.py, or set 'Messages from your other sessions' to accept in /config."
+
+[[probe]]
+id = "agent-klabauter.warm.http_refusal"
+cluster = "warm"
+weight = "cheap"
+interactivity = "assert"
+fix = "none (read-only diagnostic; the supervisor narrows a widened service directory itself at its next boot)"
+symptom_keywords = ["hooks run cold", "warm-http.json missing", "warm http listener refuses to serve", "service directory DACL", "codex sandbox grant"]
+triage = false
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_warm_http_refusal"
+required = false
+severity_if_fail = "degraded"
+remediation = "Fix the cause the detail names, then run `python -m coordinator_core.warm.supervisor` once in the foreground from the engine root."
+
 # agent-klabauter.warm.route_share -- TRANSLATES coordinator_core.telemetry.engine_report
 
 

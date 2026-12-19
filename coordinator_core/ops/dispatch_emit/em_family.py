@@ -111,7 +111,33 @@ def em_family(repo_root: Optional[Path]) -> Optional[str]:
     """Backend family of the invoking EM session, from the session and never from a caller parameter; None when no EM resolves.
 
     Order: an interactive Muse, Grok or Claude EM; a launcher-spawned headless EM whose grant binds
-    `COORDINATOR_SESSION_ID`; a registered native Codex thread EM."""
+    `COORDINATOR_SESSION_ID`; a registered native Codex thread EM. Inside `family_scope` one resolution per repo root is reused."""
+    memo = _FAMILY_MEMO.get()
+    if memo is None:
+        return _resolve_em_family(repo_root)
+    key = str(repo_root) if repo_root else ""
+    if key not in memo:
+        memo[key] = _resolve_em_family(repo_root)
+    return memo[key]
+
+
+_FAMILY_MEMO: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar("em_family_memo", default=None)
+
+
+@contextlib.contextmanager
+def family_scope() -> Generator[None, None, None]:
+    """Reuse one `em_family` resolution per repo root for the block (one emit or compose, whose caller does not change); nested scopes share the outer one."""
+    if _FAMILY_MEMO.get() is not None:
+        yield
+        return
+    token = _FAMILY_MEMO.set({})
+    try:
+        yield
+    finally:
+        _FAMILY_MEMO.reset(token)
+
+
+def _resolve_em_family(repo_root: Optional[Path]) -> Optional[str]:
     interactive = interactive_em_family(repo_root)
     if interactive is not None:
         return interactive[1]

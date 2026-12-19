@@ -267,7 +267,6 @@
   "check_multiprobe_banner_rewrite",
   "check_no_verify",
   "check_runaway_find",
-  "check_sed_range_read_advise",
   "check_stale_write",
   "check_validate_commit",
   "commit_tripwires",
@@ -349,7 +348,6 @@
   "block-illegal-filename": "bash_guards/block_illegal_filename.py",
   "find-exec-rewrite": "bash_guards/dispatch_checks.py",
   "grep-via-bash-rewrite": "bash_guards/dispatch_checks.py",
-  "sed-range-read-advise": "bash_guards/dispatch_checks.py",
   "cat-heredoc-write-advise": "bash_guards/dispatch_checks.py",
   "heredoc-repo-write-advise": "bash_guards/dispatch_checks.py",
   "trailing-background-ampersand": "bash_guards/guard_trailing_background_ampersand.py",
@@ -383,7 +381,6 @@
   "check_no_verify",
   "check_offer_git_c",
   "check_runaway_find",
-  "check_sed_range_read_advise",
   "check_stale_write",
   "check_validate_commit"
  ]

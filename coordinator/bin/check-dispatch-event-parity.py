@@ -2,14 +2,32 @@
 """check-dispatch-event-parity.py: do hook-run's hooks.dispatch_event and production hook-dispatch.py agree on one payload.
 
 Usage: check-dispatch-event-parity.py --event <Event> --fixture <json>
+       check-dispatch-event-parity.py --corpus
 
-Pipes the fixture (cwd rewritten to a fresh temp dir outside any git tree) to the production
-`hooks/scripts/hook-dispatch.py <Event>` of the coordinator plugin and to the settings-home
-`hook-run --stdin-hook hooks.dispatch_event`, then compares the parsed stdouts (empty == {}).
-Prints `parity: equal` and exits 0, else a unified diff and exit 1. Exit 2 is a typed refusal.
+Pipes the fixture to the production `hooks/scripts/hook-dispatch.py <Event>` of the coordinator
+plugin and to the settings-home `hook-run --stdin-hook hooks.dispatch_event`, each side with its
+own fresh session id and its own temp cwd outside any git tree, then compares the parsed stdouts
+(empty == {}) after replacing each side's cwd and session id with fixed tokens. `__HOME__` in a
+fixture expands to the running home directory. A native stderr that says it did not dispatch
+fails the check, so silence on both sides never reads as parity.
+Prints `parity: equal` and exits 0, `recorded: <leg>: <reason>` and exits 0 for a diff the ledger's
+RECORDED_DIVERGENCES explains, else a unified diff and exit 1. Exit 2 is a typed refusal.
+`--corpus` runs every payload in saved_corpus (event from hook_event_name), prints one line each and
+`corpus: <N> payloads, <M> unexplained`, and exits 1 when M is not 0.
 Production legs with no engine op (PRODUCTION_ONLY_LEGS) are named in the header with their
 PRODUCTION_LEG_LEDGER reason: a diff they could have caused is a recorded divergence, never a pass.
 A leg the ledger maps to a native op is not listed; a listed leg with no ledger entry fails the check.
+
+Usage: check-dispatch-event-parity.py --applicability
+Runs `hook-run --stdin-hook --when-applies=<leg> -- <python> <recorder>` for every reason-only ledger leg
+on every saved_corpus payload and every applicability_cases.json row. Only when the filter skipped, the
+real script runs from the plugin root on the same payload in an armed temp git repo: any stdout, or a
+file added or changed under the temp cwd (but a config-guard append to .coordinator-local/hook-friction.jsonl),
+is a wrong skip. A `control` row's script must answer (stdout or a file change). A case labelled `run`
+that was skipped, or `skip` that ran, is wrong. Legs with no script in the plugin, and the two legs whose
+scripts message or write outside the temp dir, are checked by label only. Prints one line per wrong case,
+then `applicability: <N> checks, <S> skipped, <W> wrong`; exit 1 when W is not 0, exit 2 when hook-run
+does not know the mode.
 """
 
 from __future__ import annotations
@@ -24,6 +42,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 
 _NO_CONSOLE = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -31,6 +50,11 @@ _DOOR_OP = "hooks.dispatch_event"
 _EXTRA_PRODUCTION_ONLY = {"Workflow": ("block-unharvested-canvas-dispatch.py",)}
 _ENGINE_AGGREGATOR_RE = re.compile(r"^preuse-[a-z]+-dispatch\.py$")
 _TIMEOUT_S = 120
+CORPUS_DIR = Path(__file__).resolve().parent / "tests" / "fixtures" / "dispatch_event_parity" / "saved_corpus"
+_HOME_TOKEN = "__HOME__"
+_NO_DISPATCH_MARKER = "no origin worktree resolvable"
+_CWD_TOKEN = "<CWD>"
+_SID_TOKEN = "<SESSION>"
 
 
 class Refusal(Exception):
@@ -65,8 +89,8 @@ def resolve_plugin_root(env=None) -> Path:
 _LEDGER_REL = ("coordinator_core", "hooks", "production_leg_ledger.py")
 
 
-def load_ledger() -> dict:
-    """PRODUCTION_LEG_LEDGER, loaded from its file (stdlib-only leaf) without importing the engine package."""
+def _ledger_module() -> object:
+    """The ledger file (stdlib-only leaf) loaded without importing the engine package."""
     path = Path(__file__).resolve().parents[2].joinpath(*_LEDGER_REL)
     if not path.is_file():
         raise Refusal(f"refused: PRODUCTION_LEG_LEDGER not found at {path}")
@@ -75,7 +99,17 @@ def load_ledger() -> dict:
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)
-    return dict(module.PRODUCTION_LEG_LEDGER)
+    return module
+
+
+def load_ledger() -> dict:
+    """PRODUCTION_LEG_LEDGER, loaded from its file."""
+    return dict(_ledger_module().PRODUCTION_LEG_LEDGER)
+
+
+def load_recorded_divergences() -> tuple:
+    """RECORDED_DIVERGENCES, loaded from the ledger file."""
+    return tuple(_ledger_module().RECORDED_DIVERGENCES)
 
 
 def _leg_key(script: str) -> str:
@@ -149,12 +183,68 @@ def make_foreign_cwd() -> Path:
     return tmp
 
 
-def _run(argv: list[str], payload: str, cwd: Path) -> str:
+def _run(argv: list[str], payload: str, cwd: Path, env: dict | None = None) -> tuple[str, str]:
+    extra = {} if env is None else {"env": env}
     done = subprocess.run(
         argv, input=payload, capture_output=True, text=True, cwd=str(cwd), timeout=_TIMEOUT_S,
-        creationflags=_NO_CONSOLE,
+        creationflags=_NO_CONSOLE, **extra,
     )
-    return done.stdout
+    return done.stdout or "", done.stderr or ""
+
+
+def _mask(text: str, cwd: Path, session_id: str) -> str:
+    """`text` with the side's cwd (plain and JSON-escaped) and session id replaced by fixed tokens."""
+    for raw in (str(cwd), json.dumps(str(cwd))[1:-1]):
+        text = text.replace(raw, _CWD_TOKEN)
+    return text.replace(session_id, _SID_TOKEN)
+
+
+def _expand_home(value: object) -> object:
+    """`value` with `__HOME__` in every string replaced by the running home directory."""
+    if isinstance(value, str):
+        return value.replace(_HOME_TOKEN, str(Path.home()))
+    if isinstance(value, list):
+        return [_expand_home(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _expand_home(item) for key, item in value.items()}
+    return value
+
+
+def _session_id(side: str) -> str:
+    """A fresh session id; `side` is four characters so both sides' ids have one length."""
+    return f"parity-{side}-{uuid.uuid4().hex[:16]}"
+
+
+def _run_side(argv: list[str], payload: dict, side: str) -> tuple[object, str]:
+    """(normalised masked stdout, stderr) of one side run with its own cwd and session id."""
+    cwd = make_foreign_cwd()
+    session_id = _session_id(side)
+    try:
+        body = json.dumps({**payload, "cwd": str(cwd), "session_id": session_id})
+        stdout, stderr = _run(argv, body, cwd)
+    finally:
+        shutil.rmtree(cwd, ignore_errors=True)
+    return normalise(_mask(stdout, cwd, session_id)), stderr
+
+
+def recorded_divergence(divergences: tuple, event: str, tool_name: str, production: object, native: object) -> object | None:
+    """The RECORDED_DIVERGENCES row that explains this diff, or None.
+
+    A row explains it only when the production answer holds its marker and the native answer is the
+    expected one: it holds `native_marker`, or is `{}` when `native_marker` is None.
+    """
+    production_text = json.dumps(production, ensure_ascii=False)
+    native_text = json.dumps(native, ensure_ascii=False)
+    for row in divergences:
+        if row.event != event or re.fullmatch(row.tool_regex, tool_name) is None:
+            continue
+        if row.marker not in production_text:
+            continue
+        if row.native_marker is None and native == {}:
+            return row
+        if row.native_marker is not None and row.native_marker in native_text:
+            return row
+    return None
 
 
 def normalise(stdout: str) -> object:
@@ -172,46 +262,252 @@ def render(value: object) -> list[str]:
     return json.dumps(value, indent=2, sort_keys=True).splitlines()
 
 
-def check(event: str, fixture: Path, plugin_root: Path) -> tuple[bool, str]:
-    payload = json.loads(fixture.read_text(encoding="utf-8"))
+def evaluate(event: str, payload: dict, plugin_root: Path) -> tuple[str, str, str]:
+    """(kind, report, summary) for one payload; kind is `equal`, `recorded` or `unexplained`.
+
+    `summary` is the one-line verdict the corpus mode prints: `equal`, `recorded: <leg>: <reason>`
+    or the first line of the failure.
+    """
+    payload = _expand_home(payload)
     tool_name = payload.get("tool_name") or ""
     ledger = load_ledger()
     legs = production_only_legs(plugin_root, event, tool_name, ledger)
     shown, missing = leg_descriptions(legs, ledger)
     header = f"event={event} tool={tool_name} plugin_root={plugin_root}\nPRODUCTION_ONLY_LEGS: {', '.join(shown) or '(none)'}"
     if missing:
-        return False, f"{header}\nno ledger reason for production-only leg(s): {', '.join(missing)}"
+        line = f"no ledger reason for production-only leg(s): {', '.join(missing)}"
+        return "unexplained", f"{header}\n{line}", line
     hook_run = hook_run_argv()
-    cwd = make_foreign_cwd()
-    try:
-        payload["cwd"] = str(cwd)
-        body = json.dumps(payload)
-        production = normalise(_run(
-            [sys.executable, str(plugin_root / "hooks" / "scripts" / "hook-dispatch.py"), event], body, cwd))
-        native = normalise(_run(hook_run, body, cwd))
-    finally:
-        shutil.rmtree(cwd, ignore_errors=True)
+    production, _ = _run_side(
+        [sys.executable, str(plugin_root / "hooks" / "scripts" / "hook-dispatch.py"), event], payload, "prod")
+    native, native_err = _run_side(hook_run, payload, "nati")
+    if _NO_DISPATCH_MARKER in native_err:
+        line = f"native did not dispatch: {native_err.strip().splitlines()[-1]}"
+        return "unexplained", f"{header}\n{line}", line
     if production == native:
-        return True, f"{header}\nparity: equal"
+        return "equal", f"{header}\nparity: equal", "equal"
+    row = recorded_divergence(load_recorded_divergences(), event, tool_name, production, native)
+    if row is not None:
+        line = f"recorded: {row.leg}: {row.reason}"
+        return "recorded", f"{header}\n{line}", line
     diff = "\n".join(difflib.unified_diff(
         render(production), render(native), fromfile="production hook-dispatch.py",
         tofile=f"hook-run {_DOOR_OP}", lineterm=""))
-    return False, f"{header}\n{diff}"
+    return "unexplained", f"{header}\n{diff}", "unexplained diff"
+
+
+def check(event: str, fixture: Path, plugin_root: Path) -> tuple[bool, str]:
+    """(passed, report) for one fixture; an equal or recorded verdict passes."""
+    payload = json.loads(fixture.read_text(encoding="utf-8"))
+    kind, report, _ = evaluate(event, payload, plugin_root)
+    return kind != "unexplained", report
+
+
+def check_corpus(plugin_root: Path, corpus_dir: Path | None = None) -> tuple[int, str]:
+    """(unexplained count, report) over every payload in the saved corpus."""
+    corpus_dir = CORPUS_DIR if corpus_dir is None else corpus_dir
+    files = sorted(corpus_dir.glob("*.json"))
+    if not files:
+        raise Refusal(f"refused: no saved payloads under {corpus_dir}")
+    lines: list[str] = []
+    unexplained = 0
+    for path in files:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        event = payload.get("hook_event_name")
+        if not event:
+            unexplained += 1
+            lines.append(f"{path.name}: unexplained: payload carries no hook_event_name")
+            continue
+        kind, report, summary = evaluate(event, payload, plugin_root)
+        lines.append(f"{path.name}: {summary}")
+        if kind == "unexplained":
+            unexplained += 1
+            lines.extend(f"    {row}" for row in report.splitlines())
+    lines.append(f"corpus: {len(files)} payloads, {unexplained} unexplained")
+    return unexplained, "\n".join(lines)
+
+
+CASES_PATH = Path(__file__).resolve().parent / "tests" / "fixtures" / "dispatch_event_parity" / "applicability_cases.json"
+_LABEL_ONLY_LEGS = ("postuse-sendmessage-unimatrix-route", "example_retrieval_repo_abort_banner")
+_RECORDER = "import sys\nsys.stdin.read()\nopen(sys.argv[1], 'w').close()\n"
+_DECLARATION = {
+    "v": 1, "domain": "parity", "bands": ["parityband"], "topic_terms": ["parityterm"],
+    "doc_hosts": ["docs.parity.example"], "remedy": "search the parity band",
+    "entry_point": "use the parity corpus first",
+}
+_ALLOWED_CHANGES = {"pretooluse-config-abs-path-guard": {".coordinator-local/hook-friction.jsonl"}}
+_CWD_PLACEHOLDER = "__CWD__"
+_APPLICABILITY_SESSION = "s1"
+
+
+def _git(args: list[str], cwd: Path) -> None:
+    subprocess.run(
+        ["git", "-c", "user.name=parity", "-c", "user.email=parity@example.invalid", *args],
+        cwd=str(cwd), capture_output=True, check=True, timeout=_TIMEOUT_S, creationflags=_NO_CONSOLE,
+    )
+
+
+def _arm(work: Path, plugin_root: Path) -> tuple[Path, dict]:
+    """(temp git repo, env) in which every real script can answer: a corpus declaration, a dirty tracked
+    file, the Perforce submit fence on, no EM-role variables, probe hubs inside the temp dir."""
+    repo = work / "repo"
+    (repo / ".claude").mkdir(parents=True)
+    (repo / ".claude" / "corpus-first.json").write_text(json.dumps(_DECLARATION), encoding="utf-8")
+    (repo / "tracked.txt").write_text("a\n", encoding="utf-8")
+    _git(["init", "-q"], repo)
+    _git(["add", "tracked.txt", ".claude/corpus-first.json"], repo)
+    _git(["commit", "-qm", "init"], repo)
+    (repo / "tracked.txt").write_text("b\n", encoding="utf-8")
+    home = work / "home"
+    (home / "machine-local").mkdir(parents=True)
+    (home / "machine-local" / "registry.toml").write_text("[policy]\np4_no_submit = true\n", encoding="utf-8")
+    (repo / ".em-probe-hubs").mkdir()
+    env = {k: v for k, v in os.environ.items() if k not in ("COORDINATOR_AGENT_ROLE", "COORDINATOR_AGENT_WORKER")}
+    env.update(
+        COORDINATOR_EM_PROBE_HUBS_DIR=str(repo / ".em-probe-hubs"), COORDINATOR_SETTINGS_HOME=str(home),
+        CLAUDE_PLUGIN_ROOT=str(plugin_root),
+    )
+    return repo, env
+
+
+def _snapshot(repo: Path) -> dict:
+    seen = {}
+    for path in repo.rglob("*"):
+        rel = path.relative_to(repo)
+        if rel.parts[0] == ".git" or not path.is_file():
+            continue
+        stat = path.stat()
+        seen[rel.as_posix()] = (stat.st_size, stat.st_mtime_ns)
+    return seen
+
+
+def _fill_cwd(value: object, repo: Path) -> object:
+    if isinstance(value, str):
+        return value.replace(_CWD_PLACEHOLDER, str(repo))
+    if isinstance(value, list):
+        return [_fill_cwd(item, repo) for item in value]
+    if isinstance(value, dict):
+        return {key: _fill_cwd(item, repo) for key, item in value.items()}
+    return value
+
+
+def _prepare(repo: Path, setup: dict) -> None:
+    """Resets the per-case file state, then builds `turn_state`, `submitted_marker` and `split_dir`."""
+    for name in (".coordinator-local", "docs"):
+        shutil.rmtree(repo / name, ignore_errors=True)
+    sessions = repo / ".coordinator-local" / "coordinator-sessions" / _APPLICABILITY_SESSION
+    if "turn_state" in setup:
+        sessions.mkdir(parents=True)
+        state = setup["turn_state"]
+        (sessions / "em-turn-state.json").write_text(
+            state if isinstance(state, str) else json.dumps(state), encoding="utf-8")
+    if "submitted_marker" in setup:
+        sessions.mkdir(parents=True, exist_ok=True)
+        (sessions / f"em-turn-submitted-{setup['submitted_marker']}").write_text("", encoding="utf-8")
+    if "split_dir" in setup:
+        (repo / "docs").mkdir(parents=True)
+        for name in setup["split_dir"]:
+            (repo / "docs" / name).write_text("", encoding="utf-8")
+
+
+def _applicability_cases(corpus_dir: Path, cases_path: Path) -> tuple[list[dict], list[Path]]:
+    rows = json.loads(cases_path.read_text(encoding="utf-8")) if cases_path.is_file() else []
+    cases = [dict(row, name=f"{row['leg']} {row.get('why', 'case')}") for row in rows]
+    files = sorted(corpus_dir.glob("*.json"))
+    if not files and not cases:
+        raise Refusal(f"refused: no saved payloads under {corpus_dir} and no cases in {cases_path}")
+    return cases, files
+
+
+def check_applicability(plugin_root: Path, corpus_dir: Path | None = None, cases_path: Path | None = None) -> tuple[int, str]:
+    """(wrong count, report): the filter against the real scripts, per the module docstring."""
+    corpus_dir = CORPUS_DIR if corpus_dir is None else corpus_dir
+    cases_path = CASES_PATH if cases_path is None else cases_path
+    legs = sorted(leg for leg, entry in load_ledger().items() if entry.reason)
+    hook_run = hook_run_argv()[:2]
+    rows, files = _applicability_cases(corpus_dir, cases_path)
+    work = Path(tempfile.mkdtemp(prefix="dispatch-applicability-")).resolve()
+    lines: list[str] = []
+    checks = skipped = wrong = 0
+    try:
+        repo, env = _arm(work, plugin_root)
+        recorder, marker = work / "recorder.py", work / "marker"
+        recorder.write_text(_RECORDER, encoding="utf-8")
+
+        def filter_runs(leg: str, body: str) -> bool:
+            marker.unlink(missing_ok=True)
+            _run([*hook_run, f"--when-applies={leg}", "--", sys.executable, str(recorder), str(marker)], body, repo, env)
+            return marker.exists()
+
+        if not filter_runs("no-such-leg", "{}"):
+            raise Refusal(f"refused: {hook_run[0]} does not know --when-applies (an unknown leg must start the command)")
+        work_items = [(row["leg"], row["name"], row["payload"], row.get("expect"), row.get("setup", {}),
+                       bool(row.get("control"))) for row in rows]
+        for path in files:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            work_items.extend((leg, path.name, payload, None, {}, False) for leg in legs)
+        for leg, name, payload, expect, setup, control in work_items:
+            _prepare(repo, setup)
+            body = json.dumps(_fill_cwd(_expand_home({
+                "cwd": str(repo), "session_id": _APPLICABILITY_SESSION, **payload}), repo))
+            script = plugin_root / "hooks" / "scripts" / f"{leg}.py"
+            real = leg not in _LABEL_ONLY_LEGS and script.is_file()
+            checks += 1
+            ran = filter_runs(leg, body)
+            if not ran:
+                skipped += 1
+            if expect == "run" and not ran:
+                wrong += 1
+                lines.append(f"wrong: {leg}: {name}: labelled run but the filter skipped it")
+            elif expect == "skip" and ran:
+                wrong += 1
+                lines.append(f"wrong: {leg}: {name}: labelled skip but the filter started it")
+            if not real or not (control or not ran):
+                continue
+            before = _snapshot(repo)
+            stdout, _ = _run([sys.executable, str(script)], body, repo, env)
+            changed = {rel for rel, stat in _snapshot(repo).items() if before.get(rel) != stat}
+            changed -= _ALLOWED_CHANGES.get(leg, set())
+            if control:
+                checks += 1
+                if not stdout.strip() and not changed:
+                    wrong += 1
+                    lines.append(f"wrong: {leg}: {name}: control stayed silent")
+            elif stdout.strip() or changed:
+                wrong += 1
+                what = "printed" if stdout.strip() else f"changed {sorted(changed)}"
+                lines.append(f"wrong: {leg}: {name}: filter skipped but the script {what}")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    lines.append(f"applicability: {checks} checks, {skipped} skipped, {wrong} wrong")
+    return wrong, "\n".join(lines)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--event", required=True)
-    parser.add_argument("--fixture", required=True, type=Path)
+    parser.add_argument("--corpus", action="store_true")
+    parser.add_argument("--applicability", action="store_true")
+    parser.add_argument("--event")
+    parser.add_argument("--fixture", type=Path)
     args = parser.parse_args(argv)
+    if not args.corpus and not args.applicability and not (args.event and args.fixture):
+        parser.error("give --corpus, --applicability, or --event and --fixture")
     try:
         plugin_root = resolve_plugin_root()
-        equal, report = check(args.event, args.fixture, plugin_root)
+        if args.applicability:
+            wrong, report = check_applicability(plugin_root)
+            print(report)
+            return 1 if wrong else 0
+        if args.corpus:
+            unexplained, report = check_corpus(plugin_root)
+            print(report)
+            return 1 if unexplained else 0
+        passed, report = check(args.event, args.fixture, plugin_root)
     except Refusal as refusal:
         print(refusal)
         return 2
     print(report)
-    return 0 if equal else 1
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":

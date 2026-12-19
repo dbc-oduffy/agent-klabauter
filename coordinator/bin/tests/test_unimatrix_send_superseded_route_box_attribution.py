@@ -1,4 +1,4 @@
-"""--list stamps a mirror row with the box its session runs on, lists a live session as <repo>-<shortid>-<box>, omits an ended session, and a send to a superseded route warns naming the live route."""
+"""--list stamps a mirror row with the box its session runs on, lists a live session as <repo>-<shortid>-<box>, omits an ended session, and a send to a superseded route goes once, by the live route, with a receipt that says so."""
 import importlib.util
 import os
 import subprocess
@@ -87,35 +87,86 @@ def test_an_ended_session_entry_is_not_a_live_entry(tmp_path, monkeypatch):
     assert us._session_entries() == []
 
 
-def test_a_send_to_a_superseded_route_warns_and_names_the_live_route():
+def test_a_superseded_route_resolves_to_the_live_route_name():
     entries = _far_entries()
-    mirror = us.superseded_route_warning("repo-a1.192-168-0-192", entries)
-    assert "superseded route" in mirror and "live route is repo-a1.machine-a-lan" in mirror
-    assert "live route is repo-a1.machine-a-lan" in us.superseded_route_warning("repo-a1.gipsy", entries)
+    assert us.superseded_live_route("repo-a1.192-168-0-192", entries) == "repo-a1.machine-a-lan"
+    assert us.superseded_live_route("repo-a1.gipsy", entries) == "repo-a1.machine-a-lan"
 
 
-def test_a_send_to_the_live_route_or_an_unknown_name_warns_nothing():
+def test_the_live_route_or_an_unknown_name_resolves_to_nothing():
     entries = _far_entries() + [_entry("repo-b2", LIVE_SID)]
-    assert us.superseded_route_warning("repo-a1.machine-a-lan", entries) == ""
-    assert us.superseded_route_warning("repo-b2", entries) == ""
-    assert us.superseded_route_warning("nobody", entries) == ""
+    assert us.superseded_live_route("repo-a1.machine-a-lan", entries) == ""
+    assert us.superseded_live_route("repo-b2", entries) == ""
+    assert us.superseded_live_route("nobody", entries) == ""
+    assert us.superseded_live_route("sid:" + FAR_SID, entries) == ""
 
 
-def test_the_send_path_prints_the_warning_before_the_router_call(monkeypatch, capsys):
+class _Router:
+    ROUTER_ENDPOINT_SEED = "seed"
+
+    def __init__(self, resp):
+        self.resp = resp
+        self.sends = []
+
+    def endpoint_path(self, seed, d=None):
+        return "ctl"
+
+    def request_line(self, ctl, req, *timeout):
+        if req.get("op") == "send":
+            self.sends.append(req)
+        return self.resp
+
+
+def _drive(monkeypatch, tmp_path, resp, to):
+    for key, sub in (("CLAUDE_CONFIG_DIR", "claude"), ("VIBE_HOME", "vibe"),
+                     ("COORDINATOR_SETTINGS_HOME", "settings"), ("XDG_DATA_HOME", "xdg")):
+        monkeypatch.setenv(key, str(tmp_path / "host" / sub))
+    (tmp_path / "host" / "settings" / "unimatrix").mkdir(parents=True)
+    (tmp_path / "host" / "settings" / "unimatrix" / "deliveries.jsonl").write_text("", encoding="utf-8")
+    monkeypatch.setattr(us, "RELAY_SETTLE_SECONDS", 0)
     monkeypatch.setattr(us, "_session_entries", lambda: _far_entries())
     monkeypatch.setattr(us, "own_target", lambda: "cli-target")
-    monkeypatch.setattr(us, "own_session_name", lambda: "")
+    monkeypatch.setattr(us, "own_session_name", lambda *a, **k: "")
     monkeypatch.setattr(us, "_vibe_route", lambda t: "")
     monkeypatch.setattr(us, "_muse_route", lambda t: "")
     monkeypatch.setattr(us, "_codex_route", lambda t: "")
+    watched = []
 
-    class _Router:
-        @staticmethod
-        def request_line(ctl, req):
-            return {"ok": False, "error": "stop here"}
+    def _outcome(mirror, started, reply):
+        watched.append(mirror)
+        return {"ok": True, "injected": True, "reached_session": mirror}
 
-    assert us._send_one_reply(_Router, "ctl", "repo-a1.192-168-0-192", "hi", []) == 1
-    assert "live route is repo-a1.machine-a-lan" in capsys.readouterr().err
+    monkeypatch.setattr(us, "relay_outcome", _outcome)
+    router = _Router(resp)
+    router.watched = watched
+    monkeypatch.setattr(us, "_router", lambda: router)
+    return router, us.main(["--to", to, "hi"])
+
+
+def test_a_send_to_a_superseded_name_goes_once_to_the_live_name_and_the_receipt_says_so(monkeypatch, tmp_path, capsys):
+    router, rc = _drive(monkeypatch, tmp_path, {"ok": True, "written": True, "msg_id": "m1"}, "repo-a1.192-168-0-192")
+    out = capsys.readouterr()
+    assert rc == 0 and [s["to"] for s in router.sends] == ["repo-a1.machine-a-lan"]
+    assert ("sent once, by the live route repo-a1.machine-a-lan; repo-a1.192-168-0-192 is a superseded route "
+            "to the same session, do not resend") in out.out.splitlines()
+    assert "warning" not in out.err
+    assert set(router.watched) <= {"repo-a1.machine-a-lan"}
+
+
+def test_a_refused_send_by_the_live_route_names_it_and_does_not_claim_sent_once(monkeypatch, tmp_path, capsys):
+    router, rc = _drive(monkeypatch, tmp_path, {"ok": False, "error": "stop here"}, "repo-a1.gipsy")
+    out = capsys.readouterr()
+    assert rc == 1 and [s["to"] for s in router.sends] == ["repo-a1.machine-a-lan"]
+    assert "sent once" not in out.out + out.err
+    assert "repo-a1.gipsy is superseded by repo-a1.machine-a-lan" in out.err
+
+
+def test_a_send_to_the_live_name_prints_no_superseded_line(monkeypatch, tmp_path, capsys):
+    router, rc = _drive(monkeypatch, tmp_path, {"ok": True, "written": True, "msg_id": "m1"}, "repo-a1.machine-a-lan")
+    out = capsys.readouterr()
+    assert rc == 0, out
+    assert [s["to"] for s in router.sends] == ["repo-a1.machine-a-lan"]
+    assert "sent once" not in out.out and "superseded" not in out.err
 
 
 def test_the_computed_folder_hex_name_beats_a_stored_name_minted_for_another_session():

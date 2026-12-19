@@ -1743,3 +1743,109 @@ class TestTargetedRunsInAWorkflow:
     def test_an_unscoped_pytest_from_a_workflow_test_runner_is_denied(self, workflow, touched, tmp_path, cmd):
         out = self._run(cmd, "coordinator:test-runner", workflow, tmp_path)
         assert _is_deny(out) and "scope leg" in _reason(out)
+
+
+_PLUGIN_BUILD = "scripts/build-plugin.ps1 -EngineVersion 5.8 -Plugins X"
+_PLUGIN_FORMS = [
+    "pwsh " + _PLUGIN_BUILD,
+    "pwsh -NoProfile -ExecutionPolicy Bypass " + _PLUGIN_BUILD,
+    "powershell " + _PLUGIN_BUILD,
+    "pwsh -File " + _PLUGIN_BUILD,
+    "bash -c 'pwsh " + _PLUGIN_BUILD + "'",
+    "bash -lc 'pwsh " + _PLUGIN_BUILD + "'",
+    "bash " + _PLUGIN_BUILD,
+    "Start-Process pwsh " + _PLUGIN_BUILD,
+    "Start-Process -FilePath pwsh -ArgumentList '-File','scripts/build-plugin.ps1'",
+    "timeout 600 pwsh " + _PLUGIN_BUILD,
+    "dotnet Engine/Binaries/DotNET/UnrealBuildTool/UnrealBuildTool.dll Foo Win64",
+    "UnrealBuildTool.exe Foo Win64",
+]
+_LISTED = ["coordinator:staff-eng", "example-game-repo-control:ue-infra-engineer"]
+_UNLISTED = ["coordinator:executor", "general-purpose"]
+
+
+class TestPluginBuildIsRefusedToEveryDispatchedAgent:
+    @pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
+    @pytest.mark.parametrize("agent_type", _LISTED + _UNLISTED)
+    @pytest.mark.parametrize("command", _PLUGIN_FORMS)
+    def test_every_form_is_refused(self, host, tool, agent_type, command):
+        out = _enveloped(guard.check)(_payload(command, agent_id="a1", agent_type=agent_type, tool=tool))
+        assert _is_deny(out) and "identity" in _reason(out)
+        assert host.ram_reads == 0
+
+    def test_the_exact_reported_command_is_denied_through_the_whole_chain(self, host, tmp_path):
+        from coordinator_core.bash_guards import dispatch
+
+        payload = _payload(
+            "pwsh scripts/build-plugin.ps1 -EngineVersion 5.8 -Plugins X",
+            agent_id="a0123456789abcdef", agent_type="coordinator:staff-eng", cwd=tmp_path,
+        )
+        out = dispatch.evaluate_payload_json(json.dumps(payload))
+        assert out is not None and out["hookSpecificOutput"]["permissionDecision"] == "deny"
+        payload.pop("agent_id")
+        payload.pop("agent_type")
+        out = dispatch.evaluate_payload_json(json.dumps(payload))
+        assert out is None or out["hookSpecificOutput"].get("permissionDecision") != "deny"
+
+    @pytest.mark.parametrize("command", _PLUGIN_FORMS)
+    def test_a_dispatched_caller_classifies_every_form_as_ue(self, command):
+        from coordinator_core.bash_guards._heavy_admission_contract import HeavyClass
+        from coordinator_core.bash_guards._heavy_command_class import classify
+
+        assert classify(command, None, None, dispatched=True).heavy_class is HeavyClass.UE
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "pwsh " + _PLUGIN_BUILD,
+            "pwsh -NoProfile -ExecutionPolicy Bypass " + _PLUGIN_BUILD,
+            "bash -lc 'pwsh " + _PLUGIN_BUILD + "'",
+            "Start-Process pwsh " + _PLUGIN_BUILD,
+            "timeout 600 pwsh " + _PLUGIN_BUILD,
+        ],
+    )
+    def test_the_main_thread_class_of_a_newly_recognised_form_stays_light(self, command):
+        from coordinator_core.bash_guards._heavy_command_class import classify
+
+        assert classify(command, None, None).heavy_class is None
+
+    def test_a_newly_recognised_form_gains_no_main_thread_leg(self, host, tmp_path):
+        host.avail = 1
+        assert _enveloped(guard.check)(_payload("pwsh " + _PLUGIN_BUILD)) is None
+        assert _lease_files(tmp_path) == []
+
+    def test_a_form_recognised_today_keeps_the_main_thread_legs(self, host):
+        host.avail = 1
+        out = _enveloped(guard.check)(_payload("pwsh -File " + _PLUGIN_BUILD))
+        assert out is not None and "ram-floor" in _reason(out)
+
+    @pytest.mark.parametrize("agent_type", _LISTED)
+    def test_a_listed_type_keeps_its_other_heavy_commands(self, host, agent_type):
+        assert _enveloped(guard.check)(_payload("tsc --noEmit", agent_id="a1", agent_type=agent_type)) is None
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "grep -n UnrealBuildTool foo.txt",
+            "git log -- scripts/build-plugin.ps1",
+            "cat scripts/build-plugin.ps1",
+            "Get-Content scripts/build-plugin.ps1",
+            "pwsh other.ps1 build-plugin.ps1",
+        ],
+    )
+    @pytest.mark.parametrize("agent_type", _LISTED + _UNLISTED)
+    def test_a_mention_stays_allowed(self, host, agent_type, command):
+        assert _enveloped(guard.check)(_payload(command, agent_id="a1", agent_type=agent_type)) is None
+
+    def test_the_operator_identity_override_still_applies_and_is_logged(self, host, tmp_path):
+        (tmp_path / ".git").mkdir()
+        key = OVERRIDE_KEYS["identity"]
+        out = _enveloped(guard.check)(
+            _payload(
+                "pwsh " + _PLUGIN_BUILD, agent_id="a1", agent_type="coordinator:staff-eng",
+                env={key: "1"}, cwd=tmp_path,
+            )
+        )
+        assert not _is_deny(out) or "identity" not in _reason(out)
+        logs = list(hub_for_common(tmp_path / ".git").rglob("overrides.log"))
+        assert key in "".join(p.read_text(encoding="utf-8") for p in logs)

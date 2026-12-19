@@ -56,6 +56,10 @@ Modes, read from SSH_ORIGINAL_COMMAND:
   keypin <box_id>   read {"box_id", "key_b64"} (one JSON line on stdin) and pin that key through
                     relayed_grant_peer.receive_key_pin; refused `no_peer` without the forced command's
                     `--peer`, `issuer_not_peer` unless box_id is that peer or the opaque id its member row binds.
+  roll-call-reply   read one roll-call reply (a JSON object on stdin) and hand it to the engine's
+                    groupem.roll_call_reply with `forwarded_by` set to the forced command's `--peer`
+                    (any `forwarded_by` or `origin_box` in the payload is dropped); refused `no_peer`
+                    without `--peer`, `bad_payload` for a non-object; prints the reply, exit 0 only when ok.
   freshness         print {"ok": true, "box_id", "result"}: this box's klabauter clone freshness from the
                     engine (fetching, and advancing the clone when the engine's freshness pass does);
                     {"ok": false, "reason"} and exit 1 when the engine cannot run.
@@ -153,7 +157,7 @@ def mark_stale(name, state, until, box):
 CAPABILITIES = ["send-mux-v1", "roster", "source", "specs", "capabilities", "send", "send-batch", "send-to", "send-named",
                 "send-session", "receipts", "inbox-mux", "inbox", "reply-inbox", "mirror-stale",
                 "membership", "grant", "revoke", "keypin", "roster-mirrors", "freshness", "reap-scratch", "inbox-pipe",
-                "admission-spool"]
+                "admission-spool", "roll-call-reply"]
 
 
 def parse_mode(original_command) -> "tuple | None":
@@ -175,6 +179,8 @@ def parse_mode(original_command) -> "tuple | None":
         return "freshness", None
     if cmd == ["reap-scratch"]:
         return "reap-scratch", None
+    if cmd == ["roll-call-reply"]:
+        return "roll-call-reply", None
     if len(cmd) == 2 and cmd[0] == "admission-spool" and cmd[1].isascii() and cmd[1].isdigit():
         return "admission-spool", int(cmd[1])
     if len(cmd) == 2 and cmd[0] == "send" and cmd[1].isdigit():
@@ -1788,16 +1794,35 @@ STALE_MARK = "unimatrixStale"  # external-constraint: unimatrix-roster.py STALE_
 class Mirror:
     """One registered inbox name: its bound socket and the registry files it owns."""
 
-    def __init__(self, srv, path, our_ino, entry_path, key_path, entry=None):
+    def __init__(self, srv, path, our_ino, entry_path, key_path, entry=None, key_payload=None, key_writer=None) -> None:
         self.srv, self.path, self.our_ino = srv, path, our_ino
         self.entry_path, self.key_path = entry_path, key_path
         self.entry = entry
+        self.key_payload, self.key_writer = key_payload, key_writer
+        self.released = False
+
+    def restore_key(self) -> bool:
+        """Rewrite the peer key from the registered payload when its file is gone; True when it wrote one.
+
+        invariant: a released mirror, or one whose entry file is gone too, never gets a key back."""
+        if (self.released or self.key_payload is None or self.key_writer is None
+                or os.path.exists(self.key_path) or not os.path.exists(self.entry_path)):
+            return False
+        try:
+            self.key_writer(self.key_path, self.key_payload)
+        except OSError as exc:
+            print(f"FACE-REKEY-FAILED {os.path.basename(self.key_path)} {exc}", file=sys.stderr, flush=True)
+            return False
+        name = (self.entry or {}).get("name") or os.path.basename(self.entry_path)
+        print(f"FACE-REKEYED {name}", file=sys.stderr, flush=True)
+        return True
 
     def refresh_far_liveness(self, now) -> None:
-        """Re-stamp the entry file by atomic replace when its stamp is older than LEASE_SECONDS / 2.
+        """Restore a missing key file, then re-stamp the entry file by atomic replace when its stamp is older than LEASE_SECONDS / 2.
 
         invariant: a `unimatrixStale` mark the roster wrote on disk is carried, never erased (erasing it
         made the roster re-mark and re-log every flagged face on every pass)."""
+        self.restore_key()
         field = _core_module("protocol").FAR_LIVE_AT_FIELD
         if self.entry is None or now - self.entry.get(field, 0) <= LEASE_SECONDS / 2:
             return
@@ -1821,7 +1846,8 @@ class Mirror:
             return
         self.entry = stamped
 
-    def release(self):
+    def release(self) -> None:
+        self.released = True
         release(self.path, self.our_ino, [self.entry_path, self.key_path])
 
     def retire(self):
@@ -1830,7 +1856,7 @@ class Mirror:
         self.srv.close()
 
 
-def register_name(name, raw, key_body, export_reply=False, mux=False, now=None, emit=None):
+def register_name(name, raw, key_body, export_reply=False, mux=False, now=None, emit=None) -> "Mirror":
     """Register mirror `name`: free-check, stale-marker clear, endpoint, registry entry and peer key.
 
     Both `inbox` (one name per process) and `inbox-mux` (many) run exactly this. `mux` names the
@@ -1896,8 +1922,9 @@ def register_name(name, raw, key_body, export_reply=False, mux=False, now=None, 
         key_path = os.path.join(base, key_name)
         with open(entry_path, "w", encoding="utf-8", newline="\n") as fh:
             json.dump(entry, fh)
-        helpers.write_peer_key(key_path, helpers.local_peer_key(
-            key_body, entry["procStart"], entry["pidDomain"], *(("win32",) if pipe else ())))
+        key_payload = helpers.local_peer_key(
+            key_body, entry["procStart"], entry["pidDomain"], *(("win32",) if pipe else ()))
+        helpers.write_peer_key(key_path, key_payload)
     except BaseException:
         srv.close()
         for leaked in (path, entry_path, key_path):
@@ -1907,7 +1934,7 @@ def register_name(name, raw, key_body, export_reply=False, mux=False, now=None, 
             except OSError:
                 pass
         raise
-    return Mirror(srv, path, our_ino, entry_path, key_path, entry)
+    return Mirror(srv, path, our_ino, entry_path, key_path, entry, key_payload, helpers.write_peer_key)
 
 
 def inbox(name, export_reply=False):
@@ -2130,12 +2157,13 @@ def admission_spool(offset, read=None) -> dict:
         return {"ok": False, "reason": f"admission_spool_failed:{type(exc).__name__}"}
 
 
-def freshness(run=None, box_id=None):
+def freshness(run=None, box_id=None) -> dict:
     """The `freshness` mode's reply: this box's klabauter clone freshness from the engine, resolved lazily.
 
     Runs ``run_freshness(do_fetch=True)``, whose ``apply_freshness`` may advance the clone: the verb
     widens the relay key past message delivery, like ``grant``/``revoke``/``keypin``, which also
-    mutate far state. Never raises; ``{"ok": False, "reason"}`` when the engine cannot run.
+    mutate far state. Never raises; ``{"ok": False, "reason"}`` when the engine cannot run, and
+    ``{"ok": False, "reason": "refresh_failed", "result"}`` when an installer failed or verify did.
     """
     try:
         if run is None:
@@ -2146,7 +2174,12 @@ def freshness(run=None, box_id=None):
     except ImportError:
         return {"ok": False, "reason": "engine_unavailable"}
     try:
-        return {"ok": True, "box_id": box_id, "result": run(do_fetch=True)}
+        result = run(do_fetch=True)
+        verify = result.get("verify") if isinstance(result, dict) else None
+        failed = bool(result.get("installer_errors")) if isinstance(result, dict) else False
+        if failed or (isinstance(verify, dict) and verify.get("ok") is False):
+            return {"ok": False, "reason": "refresh_failed", "result": result}
+        return {"ok": True, "box_id": box_id, "result": result}
     except Exception as exc:
         return {"ok": False, "reason": f"freshness_failed:{type(exc).__name__}"}
 
@@ -2357,6 +2390,34 @@ def keypin(args, line, peer=None, receive=None) -> dict:
     if claimed != fold_box_id(member) and claimed != fold_box_id(body["box_id"]):
         return {"ok": False, "reason": "argv_mismatch:box_id"}
     return (receive or receive_keypin())(member, body.get("key_b64"), member)
+
+
+def _receive_roll_call_reply() -> object:
+    """The engine's ``groupem.roll_call_reply`` handler taking the params dict; resolved lazily."""
+    try:
+        from coordinator_core.ops.group_em_roll_call import _groupem_roll_call_reply
+    except ImportError:
+        return lambda params: _receive_via_door(params, "groupem.roll_call_reply", wrap=False)
+    return _groupem_roll_call_reply
+
+
+def roll_call_reply(line, peer=None, receive=None) -> dict:
+    """Hand the roll-call reply object on `line` to the roll-call reply op; return its reply dict.
+
+    Never raises. `forwarded_by` is always the forced command's `peer`: a payload's own `forwarded_by`
+    and `origin_box` are dropped, so a member cannot route or sign the reply as another box."""
+    if peer is None:
+        return {"ok": False, "reason": "no_peer"}
+    params = _read_envelope(line)
+    if params is None:
+        return {"ok": False, "reason": "bad_payload"}
+    params = {k: v for k, v in params.items() if k not in ("forwarded_by", "origin_box")}
+    params["forwarded_by"] = peer
+    try:
+        reply = (receive or _receive_roll_call_reply())(params)
+    except Exception as exc:  # noqa: BLE001 -- contract: never raises
+        return {"ok": False, "reason": f"roll_call_reply_failed:{type(exc).__name__}"}
+    return reply if isinstance(reply, dict) else {"ok": False, "reason": "roll_call_reply_failed:bad_reply"}
 
 
 def grant(args, line, receive=None, peer=None):
@@ -3173,7 +3234,7 @@ def main() -> None:
     parsed = parse_mode(os.environ.get("SSH_ORIGINAL_COMMAND", ""))
     if parsed is None:
         sys.exit("usage: roster | capabilities | specs | send <pid> | send-batch <pid> | send-to <pid> <digest> | send-named <pid> <digest> <name-digest> | send-session <pid> <digest> <name-digest> <session-id> | receipts <session-id|name|ref|pid> <since> | inbox <name> | inbox-mux | reply-inbox <name> | source | "
-                 "grant <grantee> <note> <ttl> <repo> | revoke <grantee> | keypin <box_id> | freshness | reap-scratch | admission-spool <offset> | membership get | membership put; the verb comes from SSH_ORIGINAL_COMMAND")
+                 "grant <grantee> <note> <ttl> <repo> | revoke <grantee> | keypin <box_id> | roll-call-reply | freshness | reap-scratch | admission-spool <offset> | membership get | membership put; the verb comes from SSH_ORIGINAL_COMMAND")
     mode, arg = parsed
     _PEER["box"] = peer_arg(sys.argv[1:])
     if mode == "membership":
@@ -3201,6 +3262,10 @@ def main() -> None:
             reply = revoke(arg, line, peer=peer)
         else:
             reply = keypin(arg, line, peer=peer)
+        print(json.dumps(reply))
+        sys.exit(0 if reply.get("ok") is True else 1)
+    if mode == "roll-call-reply":
+        reply = roll_call_reply(sys.stdin.readline(), peer=peer_arg(sys.argv[1:]))
         print(json.dumps(reply))
         sys.exit(0 if reply.get("ok") is True else 1)
     if mode == "freshness":

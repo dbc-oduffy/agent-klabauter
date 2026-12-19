@@ -1196,7 +1196,7 @@ def _journal_intent(worktree_root: Path, params: dict, message: str) -> None:
     exact re-run and the message's `Attempt-Id:` trailer as the attribution key. A no-op for an
     unkeyed (cold) call, and for a call nested under another kind's record (a halted-record or
     landing commit), whose record this op never replaces."""
-    held = land_intent._held
+    held = land_intent.current()
     if held is not None and held[2].get("kind") != land_intent.KIND_SAFE_COMMIT:
         return
     land_intent.record(
@@ -1210,7 +1210,7 @@ def _journal_intent(worktree_root: Path, params: dict, message: str) -> None:
 
 def _holds_safe_commit_record() -> bool:
     """True when the record this process holds is a `safe_commit` one, so marking it is this op's to do."""
-    held = land_intent._held
+    held = land_intent.current()
     return held is not None and held[2].get("kind") == land_intent.KIND_SAFE_COMMIT
 
 

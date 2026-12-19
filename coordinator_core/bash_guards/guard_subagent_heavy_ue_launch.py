@@ -11,7 +11,9 @@ DETECTION IS COMMAND POSITION, NOT SUBSTRING. A heavy name run as the program is
 same name as a grep pattern, `cat` operand, `echo` text, `git log --` pathspec or comment is a
 mention and allows. The command splits into segments on unquoted `; && || | & ( )` and newlines,
 and each segment's head is peeled through launch wrappers (`&`, `.`, `call`, `start`, `env`,
-`cmd /c`, `pwsh -File|-Command`, `bash -c`, `dotnet`) to the program actually run. The local
+`cmd /c`, `pwsh <script>|-File|-Command`, `bash -c|-lc`, `timeout N`, `Start-Process` with
+-FilePath/-ArgumentList, `dotnet`) to the program actually run. `launches_heavy(wide=False)` is the
+narrower reading the admission classifier gives the main thread. The local
 tokenizer is cold's, kept byte-compatible apart from heredoc stripping (see `launches_heavy`).
 
 KNOWN GAPS (fail open): a program reached through a variable, `Invoke-Expression`, `eval`, an
@@ -73,6 +75,17 @@ _PY_LAUNCHERS = frozenset({"python", "python3", "pythonw", "py"})
 
 _PLAIN_INTERPRETERS = frozenset({"dotnet", "bash", "sh", "zsh", "cmd", "cmd.exe"})
 _PWSH_NAMES = frozenset({"pwsh", "powershell"})
+#: `pwsh` flags that take the next token as their value, so it is not the script.
+_PWSH_VALUE_FLAGS = frozenset({
+    "-executionpolicy", "-ep", "-workingdirectory", "-wd", "-configurationname", "-config",
+    "-inputformat", "-if", "-outputformat", "-of", "-windowstyle", "-w", "-psconsolefile",
+    "-version", "-v", "-settingsfile", "-custompipename",
+})
+#: `Start-Process` parameters that take a value (the program and argument list are read apart).
+_START_PROCESS_VALUE_FLAGS = frozenset({
+    "-workingdirectory", "-verb", "-windowstyle", "-redirectstandardinput",
+    "-redirectstandardoutput", "-redirectstandarderror", "-credential", "-environment",
+})
 _MAX_DEPTH = 4
 
 # No `See:` citation: the tripwire page lives only in coordinator-content-repo, a family B7 bans here.
@@ -191,7 +204,65 @@ def _first_positional(tokens: List[str]) -> Optional[str]:
     return None
 
 
-def _segment_launches_heavy(tokens: List[str], depth: int) -> bool:
+def _is_command_flag(tok: str) -> bool:
+    """`-c`, `/c`, `/k`, or a bundled short form such as `-lc`."""
+    low = tok.lower()
+    if low in ("-c", "/c", "/k"):
+        return True
+    return len(low) > 2 and low[0] == "-" and low[1:].isalpha() and low.endswith("c")
+
+
+def _timeout_target(rest: List[str]) -> List[str]:
+    """`timeout [flags] DURATION cmd...` -> `cmd...`."""
+    skip = False
+    seen_duration = False
+    for j, tok in enumerate(rest):
+        if skip:
+            skip = False
+        elif tok.startswith("-"):
+            skip = "=" not in tok and tok in ("-k", "-s", "--kill-after", "--signal")
+        elif not seen_duration:
+            seen_duration = True
+        else:
+            return rest[j:]
+    return []
+
+
+def _start_process_launches_heavy(tokens: List[str], depth: int) -> bool:
+    """`Start-Process` (or `start`) with the program and its argument list read from named or
+    positional parameters, then judged as the command line they spell."""
+    program: Optional[str] = None
+    args: Optional[str] = None
+    positional: List[str] = []
+    skip = False
+    j = 0
+    while j < len(tokens):
+        tok = tokens[j]
+        low = tok.lower()
+        j += 1
+        if skip:
+            skip = False
+        elif low in ("start-process", "start", "&"):
+            continue
+        elif low == "-filepath" and j < len(tokens):
+            program, j = tokens[j], j + 1
+        elif low in ("-argumentlist", "-args") and j < len(tokens):
+            args, j = tokens[j], j + 1
+        elif tok.startswith("-"):
+            skip = low in _START_PROCESS_VALUE_FLAGS
+        else:
+            positional.append(tok)
+    if program is None and positional:
+        program = positional.pop(0)
+    if args is None and positional:
+        args = positional[0]
+    if program is None:
+        return False
+    arg_tokens = [a for a in re.split(r"[,\s]+", args) if a] if args else []
+    return _segment_launches_heavy([program] + arg_tokens, depth + 1, True)
+
+
+def _segment_launches_heavy(tokens: List[str], depth: int, wide: bool = True) -> bool:
     i = 0
     while i < len(tokens) and (tokens[i].lower() in _PASS_THROUGH or _is_env_assign(tokens[i])):
         i += 1
@@ -205,26 +276,47 @@ def _segment_launches_heavy(tokens: List[str], depth: int) -> bool:
         return True
     if depth >= _MAX_DEPTH:
         return False
+    if wide and base == "timeout":
+        target = _timeout_target(rest)
+        return bool(target) and _segment_launches_heavy(target, depth + 1, wide)
     if base in _PWSH_NAMES:
+        if wide:
+            skip = False
+            for j, tok in enumerate(rest):
+                low = tok.lower()
+                if skip:
+                    skip = False
+                elif low in ("-file", "-f") and j + 1 < len(rest):
+                    return _is_heavy(rest[j + 1])
+                elif low in ("-command", "-c") and j + 1 < len(rest):
+                    return launches_heavy(" ".join(rest[j + 1:]), depth + 1, wide)
+                elif tok.startswith("-"):
+                    skip = ":" not in tok and low in _PWSH_VALUE_FLAGS
+                else:
+                    return _is_heavy(tok)
+            return False
         for j, tok in enumerate(rest):
             low = tok.lower()
             if low in ("-file", "-f") and j + 1 < len(rest):
                 return _is_heavy(rest[j + 1])
             if low in ("-command", "-c") and j + 1 < len(rest):
-                return launches_heavy(" ".join(rest[j + 1:]), depth + 1)
+                return launches_heavy(" ".join(rest[j + 1:]), depth + 1, wide)
         return False
     if base in _PLAIN_INTERPRETERS:
         for j, tok in enumerate(rest):
-            if tok.lower() in ("-c", "/c", "/k") and j + 1 < len(rest):
-                return launches_heavy(" ".join(rest[j + 1:]), depth + 1)
+            if (_is_command_flag(tok) if wide else tok.lower() in ("-c", "/c", "/k")) and j + 1 < len(rest):
+                return launches_heavy(" ".join(rest[j + 1:]), depth + 1, wide)
         target = _first_positional(rest)
         return target is not None and _is_heavy(target)
     return False
 
 
-def launches_heavy(cmd: str, depth: int = 0) -> bool:
+def launches_heavy(cmd: str, depth: int = 0, wide: bool = True) -> bool:
     """True when dispatch would deny a subagent `cmd`: the single forbidden-command list.
 
+    `wide` (the default) also reads a positional `pwsh` script, `bash -lc`, `timeout N` and
+    `Start-Process` argument lists; `wide=False` is the narrower reading the admission
+    classifier gives the main thread, whose verdicts never move.
     Spawn-free and I/O-free; a command naming none of `_PREFILTER` returns after one scan.
     """
     if depth == 0:
@@ -234,13 +326,15 @@ def launches_heavy(cmd: str, depth: int = 0) -> bool:
         # The cold copy's byte-compatibility does not cover heredocs: bodies are data here.
         cmd = _strip_heredocs(cmd)
     for tokens in _segments(cmd):
-        if _segment_launches_heavy(tokens, depth):
+        if _segment_launches_heavy(tokens, depth, wide):
             return True
         # Start-Process/start take the program as -FilePath or first positional.
         lowered = [t.lower() for t in tokens]
         if lowered and lowered[0] in ("start-process", "start") or (
             len(lowered) > 1 and lowered[0] == "&" and lowered[1] in ("start-process", "start")
         ):
+            if wide and depth < _MAX_DEPTH and _start_process_launches_heavy(tokens, depth):
+                return True
             for j, low in enumerate(lowered):
                 if low == "-filepath" and j + 1 < len(tokens) and _is_heavy(tokens[j + 1]):
                     return True

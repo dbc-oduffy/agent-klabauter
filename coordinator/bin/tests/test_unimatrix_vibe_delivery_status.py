@@ -21,6 +21,7 @@ if str(BIN) not in sys.path:
     sys.path.insert(0, str(BIN))
 
 from _unimatrix import observed_state  # noqa: E402
+from _unimatrix.adapters import vibe as vibe_adapter  # noqa: E402
 from _unimatrix.adapters.vibe import drain, journal_rows, message_status, spool_append, spool_path  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("unimatrix_send_status", BIN / "unimatrix-send.py")
@@ -583,3 +584,182 @@ def test_status_verb_refuses_to_combine_with_send_arguments(_home):
         send.main(["--status", "x", "--list"])
     with pytest.raises(SystemExit):
         send.main(["--status", "x", "--to", "peer", "hi"])
+
+
+def _journal_bytes_read(monkeypatch):
+    """Bytes read from `.drained.jsonl` files by the adapter's own open() calls."""
+    counter = {"bytes": 0, "opens": 0}
+    real_open = open
+
+    class Counting:
+        def __init__(self, handle):
+            self._handle = handle
+
+        def read(self, *args):
+            data = self._handle.read(*args)
+            counter["bytes"] += len(data)
+            return data
+
+        def __getattr__(self, name):
+            return getattr(self._handle, name)
+
+        def __enter__(self):
+            self._handle.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self._handle.__exit__(*exc)
+
+    def spying(path, *args, **kwargs):
+        handle = real_open(path, *args, **kwargs)
+        if str(path).endswith(".drained.jsonl"):
+            counter["opens"] += 1
+            return Counting(handle)
+        return handle
+
+    monkeypatch.setattr(vibe_adapter, "open", spying, raising=False)
+    return counter
+
+
+def _grow(home, count, tag):
+    ids = []
+    for i in range(count):
+        ids.append(spool_append(SID, f"{tag}-{i} " + "x" * 200, from_="p", settings_home=home)["msg_id"])
+    drain(SID, home)
+    return ids
+
+
+def test_a_status_poll_reads_only_the_appended_journal_bytes_as_history_grows(_home, monkeypatch):
+    old = _grow(_home, 200, "old")
+    journal = vibe_adapter.journal_path(SID, _home)
+    counter = _journal_bytes_read(monkeypatch)
+    assert message_status(old[0], _home)["state"] == "drained"
+    assert counter["bytes"] == journal.stat().st_size
+    store = vibe_adapter._leg_dir(_home) / vibe_adapter.RECEIPT_DB
+    before_store = store.read_bytes()
+    counter["bytes"] = 0
+    assert message_status(old[199], _home)["state"] == "drained"
+    assert counter["bytes"] <= vibe_adapter._TAIL_BYTES and store.read_bytes() == before_store
+    size = journal.stat().st_size
+    new = _grow(_home, 1, "new")
+    appended = journal.stat().st_size - size
+    counter["bytes"] = 0
+    assert message_status(new[0], _home)["state"] == "drained"
+    assert counter["bytes"] <= appended + 2 * vibe_adapter._TAIL_BYTES
+    assert message_status(old[0], _home)["drained_at"].endswith("Z")
+
+
+def test_a_fresh_reader_process_answers_old_and_new_ids_from_the_persisted_watermark(_home):
+    import subprocess
+    old = _grow(_home, 5, "old")
+    code = ("import sys, json; sys.path.insert(0, sys.argv[1]); from _unimatrix.adapters.vibe import message_status; "
+            "print(json.dumps([message_status(i)['state'] for i in sys.argv[2:]]))")
+    env = {**__import__("os").environ, "COORDINATOR_SETTINGS_HOME": str(_home)}
+
+    def ask(*ids):
+        out = subprocess.run([sys.executable, "-c", code, str(BIN), *ids], env=env, capture_output=True, text=True)
+        return json.loads(out.stdout)
+
+    assert ask(old[0], old[4]) == ["drained", "drained"]
+    new = _grow(_home, 1, "new")
+    assert ask(old[0], new[0], "missing") == ["drained", "drained", "not found"]
+
+
+def test_an_incomplete_tail_waits_for_its_newline(_home):
+    mid = "2d1f0e6d-0000-4000-8000-00000000aaaa"
+    journal = vibe_adapter.journal_path(SID, _home)
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    line = json.dumps({"id": mid, "text": "t", "drained_at": "2026-01-01T00:00:00Z"})
+    journal.write_bytes(line[:20].encode())
+    assert message_status(mid, _home) == {"state": "not found"}
+    journal.write_bytes((line + "\n").encode())
+    assert message_status(mid, _home)["state"] == "drained"
+
+
+def test_a_replaced_or_shrunk_journal_rebuilds_the_receipts(_home):
+    old = _grow(_home, 3, "old")
+    assert message_status(old[1], _home)["state"] == "drained"
+    journal = vibe_adapter.journal_path(SID, _home)
+    keep = journal.read_bytes().splitlines(keepends=True)[:1]
+    journal.write_bytes(b"".join(keep))
+    assert message_status(old[0], _home)["state"] == "drained"
+    assert message_status(old[1], _home) == {"state": "not found"}
+    replacement = journal.with_name("replacement.tmp")
+    fresh = json.dumps({"id": "fresh-id", "text": "t", "drained_at": "d"}) + "\n"
+    replacement.write_bytes(fresh.encode() * 4)
+    replacement.replace(journal)
+    assert message_status("fresh-id", _home)["state"] == "drained"
+    assert message_status(old[0], _home) == {"state": "not found"}
+
+
+def test_a_slower_reader_never_publishes_an_older_checkpoint_over_a_newer_one(_home, monkeypatch):
+    _grow(_home, 2, "a")
+    conn = vibe_adapter._receipt_conn(_home)
+    other = vibe_adapter._receipt_conn(_home)
+    marks = {}
+    vibe_adapter._journal_sync(conn, SID, marks, _home)
+    first = marks[SID][2]
+    _grow(_home, 1, "b")
+    real = vibe_adapter._journal_receipts
+    later = []
+
+    def interleaved(complete):
+        monkeypatch.setattr(vibe_adapter, "_journal_receipts", real)
+        later.extend(_grow(_home, 1, "c"))
+        vibe_adapter._journal_sync(other, SID, vibe_adapter._read_marks(other), _home)
+        return real(complete)
+
+    monkeypatch.setattr(vibe_adapter, "_journal_receipts", interleaved)
+    vibe_adapter._journal_sync(conn, SID, marks, _home)
+    newest = other.execute("SELECT off FROM watermark WHERE sid = ?", (SID,)).fetchone()[0]
+    assert newest == vibe_adapter.journal_path(SID, _home).stat().st_size > first
+    assert other.execute("SELECT count(*) FROM receipts").fetchone()[0] == 4
+
+
+def test_an_interrupted_commit_leaves_no_partial_checkpoint_and_the_next_read_recovers(_home, monkeypatch):
+    ids = _grow(_home, 3, "x")
+    conn = vibe_adapter._receipt_conn(_home)
+
+    def die(*args):
+        raise RuntimeError("killed before the watermark landed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(vibe_adapter, "_set_watermark", die)
+        with pytest.raises(RuntimeError):
+            vibe_adapter._journal_sync(conn, SID, {}, _home)
+    assert conn.execute("SELECT count(*) FROM receipts").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM watermark").fetchone()[0] == 0
+    conn.close()
+    assert [message_status(i, _home)["state"] for i in ids] == ["drained"] * 3
+
+
+def test_an_unusable_receipt_store_falls_back_to_the_journal_scan(_home):
+    ids = _grow(_home, 2, "x")
+    store = vibe_adapter._leg_dir(_home) / vibe_adapter.RECEIPT_DB
+    store.write_bytes(b"not a sqlite database" * 50)
+    assert message_status(ids[1], _home)["state"] == "drained"
+
+
+def _child_payload(event):
+    return json.dumps({"hook_event_name": event, "session_id": SID, "agent_id": "child-1"}).encode()
+
+
+def test_a_child_pre_agent_callback_leaves_the_spool_advisories_and_journal_untouched(_home, monkeypatch):
+    spool_append(SID, "for the parent", from_="p", settings_home=_home)
+    stash = vibe_adapter._paths.state_dir(_home) / "vibe-advisories" / SID
+    stash.mkdir(parents=True)
+    (stash / "1.txt").write_text("advisory", encoding="utf-8")
+    spool_before = spool_path(SID, _home).read_bytes()
+    monkeypatch.setattr(hook, "_adapter_mod", lambda: (_ for _ in ()).throw(AssertionError("adapter touched")))
+    assert hook.drain_for_payload(_child_payload("pre_agent")) is None
+    assert spool_path(SID, _home).read_bytes() == spool_before and (stash / "1.txt").is_file()
+    assert not vibe_adapter.journal_path(SID, _home).exists() and observed_state.seen_rows("x", _home) == []
+
+
+def test_a_child_post_tool_and_a_parent_pre_agent_still_deliver(_home):
+    spool_append(SID, "first", from_="p", settings_home=_home)
+    out = json.loads(hook.drain_for_payload(_payload()))
+    assert "first" in out["hook_specific_output"]["additional_context"]
+    spool_append(SID, "second", from_="p", settings_home=_home)
+    out = json.loads(hook.drain_for_payload(_child_payload("post_tool")))
+    assert "second" in out["hook_specific_output"]["additional_context"]

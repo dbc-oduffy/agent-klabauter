@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import datetime
 import json
+import os
 import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
@@ -420,6 +422,55 @@ def test_other_open_row_still_blocks_split_release(repo):
     assert out["halted"] == "criterion_not_met", out
     assert [row["id"] for row in out["open_rows"]] == ["R2"]
     assert "released_runs" not in out
+    assert out["committed"] is True and out["sha"] == sha
+    assert "R2" in out["fact"]
+
+
+def _cli(repo: Path, params: dict, cwd: Path) -> dict:
+    """The close through ``python -m coordinator_core.invoke`` from outside the repo; the stdout JSON."""
+    engine_root = Path(__file__).resolve().parents[3]
+    env = {**os.environ, "PYTHONPATH": str(engine_root)}
+    r = subprocess.run(
+        [sys.executable, "-m", "coordinator_core.invoke", "research.close", json.dumps(params),
+         "--repo", str(repo), "--allow-unstamped-dispatch"],
+        cwd=cwd, env=env, capture_output=True, text=True, creationflags=_NOWIN, timeout=300,
+    )
+    return json.loads(r.stdout)
+
+
+def _assert_names_commit_and_row(shown, sha):
+    assert shown["refused"] == "criterion_not_met" and shown["committed"] is True, shown
+    assert shown["sha"] == sha and len(sha) == 40
+    assert "R2" in shown["fact"]
+    assert "not written" not in json.dumps(shown) and "refusal-fact-missing" not in json.dumps(shown)
+
+
+def test_split_child_fresh_close_with_another_row_open_names_the_commit_and_the_row(repo, tmp_path):
+    _reserved_split(repo, extra_row=True)
+    _answer_scratch(tmp_path, _ASK)
+    out = _close(repo, tmp_path, _ASK, outputs=["synthesis.md", "final.md"])
+    assert out["halted"] == "criterion_not_met" and out["committed"] is True, out
+    assert out["sha"] == _git(repo, "rev-parse", "HEAD")
+    assert [row["id"] for row in out["open_rows"]] == ["R2"] and "R2" in out["fact"]
+
+
+def test_split_child_fresh_close_through_the_cli_names_the_commit_and_the_row(repo, tmp_path):
+    _reserved_split(repo, extra_row=True)
+    _answer_scratch(tmp_path, _ASK)
+    scratch = tmp_path / f"scratch-{_ASK}"
+    (scratch / "final.md").write_text("body\n")
+    shown = _cli(repo, {
+        "scratch_dir": str(scratch), "tier": "corpus", "run_id": _ASK, "topic_slug": f"topic-{_ASK}",
+        "outputs": ["synthesis.md", "final.md"], "sizing": _SIZING,
+    }, tmp_path)
+    _assert_names_commit_and_row(shown, _git(repo, "rev-parse", "HEAD"))
+
+
+def test_split_child_replay_through_the_cli_names_the_commit_and_the_row(repo, tmp_path):
+    _reserved_split(repo, extra_row=True)
+    sha, trail = _committed_trail(repo, producer=_ASK)
+    shown = _cli(repo, {"run_id": _ASK, "sizing": _SIZING, "evidence": {"sha": sha, "trail": trail}}, tmp_path)
+    _assert_names_commit_and_row(shown, sha)
 
 
 def test_reserved_run_cannot_close_with_an_unrelated_sizing(repo, tmp_path):

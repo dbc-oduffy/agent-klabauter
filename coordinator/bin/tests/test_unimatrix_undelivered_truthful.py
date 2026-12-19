@@ -1,4 +1,5 @@
 """A reported-undelivered id that lands late reconciles to delivered-late and is reported to its sender exactly once."""
+import asyncio
 import importlib.util
 from pathlib import Path
 
@@ -18,7 +19,7 @@ def _router(tmp_path):
 
 def _send(r):
     resp = {}
-    r._annotate_send({"op": "send", "as": "dc"}, resp)
+    asyncio.run(r._annotate_send({"op": "send", "as": "dc"}, resp))
     return resp
 
 

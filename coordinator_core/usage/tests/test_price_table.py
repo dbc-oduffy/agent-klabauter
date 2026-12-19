@@ -172,6 +172,48 @@ def test_astra_current_rates_and_complete_request_threshold(pt, tier, mult, prom
     assert _json_table()['models']['gpt-6.2-astra']['ultrafast_multiplier'] == 3
 
 
+@pytest.mark.parametrize('prompt,inp,out,cache,w30,w12', [
+    (272000, 8, 40, .4, 10, 20), (272001, 16, 60, .8, 20, 40)])
+@pytest.mark.parametrize('model', ['gpt-6.3-astra', 'gpt-6.3-astra-2026-12-19'])
+def test_gpt_63_astra_rates_by_component(pt, model, prompt, inp, out, cache, w30, w12):
+    assert pt.model_family(model) == 'gpt-6.3-astra'
+    base = prompt - 3000
+    usage = {'input_tokens': base, 'cache_read_input_tokens': 1000, 'cache_creation_input_tokens': 2000,
+             'output_tokens': 500}
+    short = (base * inp + 1000 * cache + 2000 * w30 + 500 * out) / 1e6
+    assert pt.estimate_usd(model, usage) == pytest.approx(short)
+    assert pt.estimate_usd(model, usage, 'fast') == pytest.approx(short * 2)
+    assert pt.estimate_usd(model, usage, 'priority') == pytest.approx(short * 2)
+    assert pt.estimate_usd(model, usage, 'batch') == pytest.approx(short * .5)
+    long_cache = dict(usage, ttl_12h_tokens=2000)
+    assert pt.estimate_usd(model, long_cache) == pytest.approx(
+        (base * inp + 1000 * cache + 2000 * w12 + 500 * out) / 1e6)
+    assert pt.estimate_usd(model, long_cache, 'fast') is None
+    mixed = dict(usage, ttl_12h_tokens=500)
+    assert pt.estimate_usd(model, mixed) == pytest.approx(
+        (base * inp + 1000 * cache + 1500 * w30 + 500 * w12 + 500 * out) / 1e6)
+
+
+def test_gpt_63_astra_unlisted_modes_and_models_stay_unpriced(pt):
+    usage = {'input_tokens': 1000, 'output_tokens': 1000}
+    for speed in ('ultrafast', 'flex', 'unknown'):
+        assert pt.estimate_usd('gpt-6.3-astra', usage, speed) is None
+    assert pt.model_family('gpt-6.3-astra-healthcare') is None
+    assert pt.estimate_usd('gpt-6.3-astra-healthcare', usage) is None
+    assert pt.estimate_usd('gpt-6.3-astra-mini', usage) is None
+
+
+def test_gpt_63_astra_provenance_and_json_twin(pt):
+    prov = pt.RATE_PROVENANCE['gpt-6.3-astra']
+    assert prov['source'] == 'https://developers.openai.com/api/docs/pricing'
+    assert prov['verified_at'] == '2026-12-19'
+    m = _json_table()['models']['gpt-6.3-astra']
+    assert m['provenance'] == prov
+    assert m['batch_multiplier'] == 0.5 and 'ultrafast_multiplier' not in m and 'flex_multiplier' not in m
+    assert m['cache_creation_12h_standard'] == 20.0
+    assert m['long_prompt_tier']['cache_creation_12h_standard'] == 40.0
+
+
 def test_gemini_4_family_prices_efforts_and_provenance(pt):
     u = {"input_tokens": 1_000_000, "output_tokens": 1_000_000}
     assert pt.estimate_usd("gemini-4-carbon", u) == pytest.approx(24.0)

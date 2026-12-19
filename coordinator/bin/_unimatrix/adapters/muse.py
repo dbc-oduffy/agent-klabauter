@@ -538,6 +538,20 @@ def enroll_launched(pid, parent_of=None) -> "str | None":
         return sid if _write_leg(sid, pid, birth, _native_record(sid)) else None
 
 
+def _drain_pending(sid) -> bool:
+    """False only when an enrolled leg has no queued bytes, so a drain-only event can skip ownership proof.
+
+    invariant: a True answer is re-proven under `_lock(sid)`; a message queued after a False answer drains on the next hook.
+    """
+    directory = _legs()
+    try:
+        if (directory / f"{sid}.queue").stat().st_size > 0:
+            return True
+    except OSError:
+        pass
+    return not (directory / f"{sid}.json").is_file()
+
+
 def handle_hook(payload, emit, identity=None) -> None:
     """Enroll, retire or drain the root named by a Muse hook payload; `emit` receives the hook output."""
     if not isinstance(payload, dict):
@@ -548,6 +562,8 @@ def handle_hook(payload, emit, identity=None) -> None:
     if (not canonical_session_uuid(sid) or (sid != hint and
             (sys.platform != "win32" or "MUSE_SESSION_ID" in os.environ or "MUSE_THREAD_ID" in os.environ))
             or event not in ("SessionStart", "SessionEnd", "UserPromptSubmit", "PostToolUse", "PreLLMCall")):
+        return
+    if event in ("PostToolUse", "PreLLMCall") and not _drain_pending(sid):
         return
     if not may_enroll("muse", payload):
         return

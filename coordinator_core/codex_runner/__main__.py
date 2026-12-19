@@ -11,11 +11,13 @@ import importlib
 import json
 import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
 from coordinator_core.codex_runner.contract import (
     STATUS_FAILED,
+    STATUS_OK,
     ModeRun,
     RunRequest,
     RunResult,
@@ -50,6 +52,7 @@ def run_worker(run_dir: Path) -> RunResult:
     run_id = run_dir.name
     codex_pids: List[int] = []
     req: Optional[RunRequest] = None
+    started_at = datetime.now(timezone.utc).isoformat()
     try:
         req = RunRequest.from_dict(json.loads((run_dir / REQUEST_FILENAME).read_text(encoding="utf-8")))
         request = req
@@ -77,8 +80,42 @@ def run_worker(run_dir: Path) -> RunResult:
                 roster.remove_record(pid)
             except OSError:
                 pass
+    if req is not None and req.mode == "named-review" and result.status == STATUS_OK and result.verdict:
+        _attest_named_review(req, run_id, result, started_at)
     _write_result(run_dir, result)
     return result
+
+
+def _review_body(result: RunResult) -> str:
+    lines = [f"Verdict: {result.verdict}"]
+    for finding in result.findings:
+        lines.append("- " + "; ".join(f"{k}: {v}" for k, v in finding.items()))
+    return "\n".join(lines)
+
+
+def _attest_named_review(req: RunRequest, run_id: str, result: RunResult, started_at: str) -> None:
+    """Write the close-gate receipt for a finished named review; a failure is logged, never the run's result.
+
+    The parent session is `req.parent_session_id`: no parent, no receipt.
+    """
+    if not req.parent_session_id:
+        return
+    try:
+        from coordinator_core.subagent_sandbox.dispatch_attestation import attest_dispatch
+
+        path = attest_dispatch(
+            req.repo_root,
+            session_id=req.parent_session_id,
+            agent_id=run_id,
+            agent_type=req.agent_type or "",
+            started_at=started_at,
+            finished_at=datetime.now(timezone.utc).isoformat(),
+            body=_review_body(result),
+        )
+        if path is None:
+            sys.stderr.write(f"codex_runner: no review receipt written for {run_id} ({req.agent_type})\n")
+    except Exception as exc:  # noqa: BLE001 -- attestation must never change the run's result
+        sys.stderr.write(f"codex_runner: review attestation failed for {run_id}: {type(exc).__name__}: {exc}\n")
 
 
 def main(argv: Optional[List[str]] = None) -> int:

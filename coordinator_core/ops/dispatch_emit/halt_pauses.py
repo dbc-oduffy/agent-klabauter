@@ -310,22 +310,20 @@ def _sizing_missing(root, sizing_rel: str) -> bool:
     base = os.fspath(root)
 
     def missing() -> bool:
-        if call_io_scope.scope_open():
-            names = call_io_scope.memo("halt-pauses-archived-sizings", base, lambda: _archived_sizing_names(base))
-            if names.get(sizing_rel.replace("\\", "/").rsplit("/", 1)[-1]) == 1:
-                return False
+        if _archived_in_month_folder(base, sizing_rel):
+            return False
         return rl.sizing_is_missing(Path(root), sizing_rel)
 
     return call_io_scope.memo("halt-pauses-sizing-missing", f"{base}\0{sizing_rel}", missing)
 
 
-def _archived_sizing_names(base: str) -> dict:
-    """`{file name: copies}` under the sizings archive, from one walk."""
-    found: dict = {}
-    for _dir, _subdirs, files in os.walk(os.path.join(base, "archive", "sizings")):
-        for name in files:
-            found[name] = found.get(name, 0) + 1
-    return found
+def _archived_in_month_folder(base: str, sizing_rel: str) -> bool:
+    """True when `archive/sizings/<YYYY-MM>/<file name>` is a file, the month taken from the name's date prefix: one stat."""
+    from coordinator_core.ops.fleet.archive_sizings import _derive_yyyy_mm
+
+    name = sizing_rel.replace("\\", "/").rsplit("/", 1)[-1]
+    month = _derive_yyyy_mm(name)
+    return month is not None and os.path.isfile(os.path.join(base, "archive", "sizings", month, name))
 
 
 def repair_hint_for(run_id: str) -> str:
@@ -643,6 +641,31 @@ def _stale_refires(base: Path, state) -> dict:
     return causes
 
 
+def _unclearable_retired(base: Path) -> dict:
+    """`{predecessor run id: cause}` for each recovery entry the drain retired as unclearable and never fired, keeping its ask visible
+    as undelivered work. A predecessor whose later recovery entry is still live is left out."""
+    from coordinator_core.ask_spool.notice import UNCLEARABLE_RETIRED
+
+    found: dict = {}
+    for run, entries in _recovery_rows(base).items():
+        retired = [
+            (mtime, header) for withdrawn, mtime, header in entries
+            if not withdrawn and not header.get("fired") and header.get("recovery_retired") in UNCLEARABLE_RETIRED
+        ]
+        if not retired or not safe_id(run):
+            continue
+        newest, header = max(retired, key=lambda row: row[0])
+        if any(
+            mtime > newest and not withdrawn and (live.get("fired") or not live.get("recovery_retired"))
+            for withdrawn, mtime, live in entries
+        ):
+            continue
+        found[run] = (
+            f"recovery-retired: {header['recovery_retired']}; run {header.get('run_id') or run} will not start from its queued recovery"
+        )
+    return found
+
+
 def _never_woken(base: Path, run_id: str, memo: dict) -> bool:
     """True when *run_id* is superseded (`supersession_reason`) or its run-stage reads landed/complete (its scope
     landed by owner commit): neither is offered for wake. Read only; an unreadable record is not closed."""
@@ -728,6 +751,15 @@ def _paused_runs(root) -> dict:
                 "run_id": run, "halted_at": "", "resume_command": resume_command_for(run),
                 **rows.get(run, {}), **details,
             }
+    for run, cause in _unclearable_retired(base).items():
+        if run in stale or _never_woken(base, run, closed):
+            continue
+        marker = record_dir(base, run) / halted_run.HALTED_FILE
+        rows[run] = {
+            "run_id": run, "halted_at": "", "resume_command": resume_command_for(run), "owner": "dispatch",
+            "evidence": (marker if marker.exists() else record_dir(base, run)).as_posix(),
+            **rows.get(run, {}), "cause": cause,
+        }
     for run, cause in stale.items():
         if run in inactive or _never_woken(base, run, closed):
             continue

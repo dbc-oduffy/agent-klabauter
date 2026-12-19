@@ -917,16 +917,13 @@ def _resend_holder(
         return stamped is None or stamped == ask_source
 
     if sizing_rel:
-        key = lambda r: isinstance(r.get("sizing_rel"), str) and run_token.normalize_sizing_rel(root, r["sizing_rel"]) == sizing_rel  # noqa: E731
+        records = run_token.held_records_for(root, sizing_rel=sizing_rel)
     elif isinstance(ask, str) and ask.strip():
         digest = ask_identity_hash(ask, brief)
-        key = lambda r: r.get("ask_sha256") == digest  # noqa: E731
+        records = run_token.held_records_for(root, ask_sha256=digest)
     else:
         return None
-    held = [
-        r for r in run_token.held_records(root)
-        if isinstance(r.get("run_id"), str) and r["run_id"] != exclude and key(r)
-    ]
+    held = [r for r in records if isinstance(r.get("run_id"), str) and r["run_id"] != exclude]
     if not held:
         return None
     dirs = warp_live._launch_dirs(None)
@@ -1734,6 +1731,7 @@ _UNTYPED_PARAM_KEYS = frozenset({
     "cloud_spawn", "cross_repo_approved", "reserved_run_id", "resume_run_id", "chatty", "max_rows", "skip_landed",
     "landed_rows", "owed_test_rows", "auto_split", "sibling", "local_only", "permanence", "audience", "out_path", "session_id", "repo_root",
     "_caller_cwd", "preminted_run_id", "chain_parent", "whole_set_probe", "takeover", "launcher_id",
+    "halted_resolved",
 })
 
 
@@ -2088,6 +2086,121 @@ def _cadence_rerun_emit(root: Path, segments: list, params: dict) -> Optional[di
     }
 
 
+def _requirement_notes(root: Path, sizing_rel: str) -> list[dict]:
+    """`carried_notes`-shaped revisions a research brief for `sizing_rel` must carry, retractions folded, oldest first.
+
+    The notes of the sizing's run (`_run_of_sizing`), those of every other run bound to the sizing (an ask
+    run's note is not lost once a research pipeline run exists), and the revisions file of the sizing's newest
+    pipeline run (a revision sent to a halted run lives only there). A text held twice is kept once by
+    `recorded_requirements`. Pure reads."""
+    from coordinator_core.ops.dispatch_emit import halted_run, pipeline_run
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as _ledger
+    from coordinator_core.ops.dispatch_emit.run_token import normalize_sizing_rel
+
+    run_params, no_run = _ledger._run_of_sizing({"sizing": sizing_rel}, root)
+    own = None if no_run else run_params["run_id"]
+    entries = _ledger.carried_notes(root, own) if own else []
+    for rid in halted_run.bound_runs(root, sizing_rel):
+        if rid != own:
+            entries += _ledger.carried_notes(root, rid)
+    newest = pipeline_run.newest_run_for_sizing(root, normalize_sizing_rel(root, sizing_rel))
+    if newest is not None:
+        entries += pipeline_run.revision_entries(root, newest)
+    return _ledger.fold_retractions(entries)
+
+
+def _derive_requirement_questions(root: Path, sizing_rel: str, sizing: dict) -> tuple[list, list]:
+    """`(questions, question_requirements)` for a sizing whose research block carries no question.
+
+    One question per distinct recorded-requirement text (the sizing's register plus its run's live revise
+    notes), each mapped to the requirement ids that share it; a requirement with no text is asked by its id.
+    `([], [])` when the sizing records no requirement. Pure reads; the caller keeps the sizing's own questions
+    when it has any."""
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as _ledger
+    from coordinator_core.ops.dispatch_emit import research_requirement_map as rmap
+
+    notes = _requirement_notes(root, sizing_rel)
+    questions: list = []
+    mapping: list = []
+    for row in rmap.recorded_requirements(sizing, notes):
+        text = row["text"] or f"Research requirement {row['id']}"
+        if text in questions:
+            mapping[questions.index(text)]["requirements"].append(row["id"])
+            continue
+        questions.append(text)
+        mapping.append({"question": len(questions), "requirements": [row["id"]]})
+    return questions, mapping
+
+
+def _questions_for_unowned_requirements(
+    root: Path, sizing_rel: str, sizing: dict, research: dict, questions: list
+) -> tuple[list, dict]:
+    """`(questions, research)` with a question for each recorded requirement that no question of the sizing owns.
+
+    Owned: named by `research.question_requirements`, or the one sizing-origin row of a sizing that
+    declares no mapping (it takes the first question, see `_requirement_coverage`). Each unowned row
+    gets its own question, at most `MAX_SCOUT_QUESTIONS` in all: the last free place takes every remaining
+    text, and with none free the texts join the last question. A derived question whose slug is empty
+    or taken is prefixed by its requirement id. `questions` and `sizing` are never mutated; `research`
+    gains the entries mapping the derived questions. Pure reads."""
+    from coordinator_core.ops import _research_contract as rc
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as _ledger
+    from coordinator_core.ops.dispatch_emit import research_emit
+    from coordinator_core.ops.dispatch_emit import research_requirement_map as rmap
+
+    notes = _requirement_notes(root, sizing_rel)
+    rows = rmap.recorded_requirements(sizing, notes)
+    sizing_declared = (sizing.get("research") or {}).get("question_requirements") or []
+    if any(
+        not isinstance(e, dict) or type(e.get("question")) is not int or not 1 <= e["question"] <= len(questions)
+        for e in sizing_declared
+    ):
+        return questions, research  # an invalid declared mapping is refused downstream, as before
+    owned = {rid for e in sizing_declared if isinstance(e, dict) for rid in e.get("requirements") or ()}
+    sizing_rows = [r for r in rows if r["origin"] == rmap.ORIGIN_SIZING]
+    if not sizing_declared and len(sizing_rows) == 1:
+        owned.add(sizing_rows[0]["id"])
+    unowned = [r for r in rows if r["id"] not in owned]
+    if not unowned or not questions:
+        return questions, research
+
+    def text_of(q: object) -> str:
+        return str(q.get("text") if isinstance(q, dict) else q or "")
+
+    taken = {research_emit._slug(text_of(q)) for q in questions}
+
+    def fresh(text: str, first_id: str) -> str:
+        slug = research_emit._slug(text)
+        if not slug or slug in taken:
+            text = f"{first_id}: {text}"
+            slug = research_emit._slug(text)
+        taken.add(slug)
+        return text
+
+    def text_for(row: dict) -> str:
+        return row["text"] or f"Research requirement {row['id']}"
+
+    out = list(questions)
+    entries: list = []
+    free = rc.MAX_SCOUT_QUESTIONS - len(out)
+    singles = unowned if len(unowned) <= free else unowned[:max(free - 1, 0)]
+    for row in singles:
+        out.append(fresh(text_for(row), row["id"]))
+        entries.append({"question": len(out), "requirements": [row["id"]]})
+    rest = unowned[len(singles):]
+    if rest:
+        ids = [r["id"] for r in rest]
+        joined = "; ".join(text_for(r) for r in rest)
+        if free > len(singles):
+            out.append(fresh(joined, ids[0]))
+        else:
+            last = out[-1]
+            joined = text_of(last) + "\n\n" + joined
+            out[-1] = {**last, "text": joined} if isinstance(last, dict) else joined
+        entries.append({"question": len(out), "requirements": ids})
+    return out, {**research, "question_requirements": [*(research.get("question_requirements") or ()), *entries]}
+
+
 def _requirement_coverage(
     root: Path,
     sizing_rel: str,
@@ -2106,8 +2219,7 @@ def _requirement_coverage(
     from coordinator_core.ops.dispatch_emit import requirements_ledger as _ledger
     from coordinator_core.ops.dispatch_emit import research_requirement_map as rmap
 
-    run_params, no_run = _ledger._run_of_sizing({"sizing": sizing_rel}, root)
-    notes = [] if no_run else _ledger.carried_notes(root, run_params["run_id"])
+    notes = _requirement_notes(root, sizing_rel)
     rows = rmap.recorded_requirements(sizing, notes)
     if not rows:
         return ""
@@ -2118,13 +2230,15 @@ def _requirement_coverage(
             f"research.question_requirements of {sizing_rel} indexes the sizing's questions, not the given list; "
             "drop lists.questions, or amend the sizing's questions and mapping together"
         ])
-    if not declared and len(rows) == 1 and rows[0]["origin"] == rmap.ORIGIN_SIZING:
+    sizing_rows = [r for r in rows if r["origin"] == rmap.ORIGIN_SIZING]
+    own = (sizing.get("research") or {}).get("questions") or ()
+    if not (sizing.get("research") or {}).get("question_requirements") and len(sizing_rows) == 1:
         # The sizing's one requirement is the ask every question was written from; nothing to disambiguate.
         emitted = {q["text"] for q in questions if isinstance(q, dict)}
-        texts = [raw.get("text") if isinstance(raw, dict) else raw for raw in raw_questions]
+        texts = [raw.get("text") if isinstance(raw, dict) else raw for raw in (raw_questions[:len(own)] if own else raw_questions)]
         first = next((n for n, text in enumerate(texts, 1) if text in emitted), None)
         if first is not None:
-            declared = [{"question": first, "requirements": [rows[0]["id"]]}]
+            declared = [*declared, {"question": first, "requirements": [sizing_rows[0]["id"]]}]
     try:
         mapping = rmap.map_requirements(rows, raw_questions, declared)
     except ValueError as exc:
@@ -2235,6 +2349,12 @@ def _research_route_setup(
         mode = _sizing_scout_mode(research, given_mode) or mode
         if not questions:
             questions = _sizing_scout_questions(research)
+            if questions:
+                questions, research = _questions_for_unowned_requirements(root, sizing_rel, loaded_sizing, research, questions)
+        if not questions:
+            questions, derived = _derive_requirement_questions(root, sizing_rel, loaded_sizing)
+            if derived:
+                research = {**research, "question_requirements": derived}
     else:
         given_root = repo_root or params.get("target_root")
         if not given_root:
@@ -2250,7 +2370,8 @@ def _research_route_setup(
     )
     raw_scout_questions = questions
     skipped_targets: list = []
-    questions = research_emit.normalize_scout_questions(root, questions, allowlist, skipped_targets)
+    explicit_needs: list[dict[str, str]] = []
+    questions = research_emit.normalize_scout_questions(root, questions, allowlist, skipped_targets, explicit_needs)
     shape = _shape_or_refuse(research)
     coverage = ""
     if from_sizing:
@@ -2391,6 +2512,10 @@ def _research_route_setup(
             lists={k: v for k, v in inputs.lists.items() if k != rc.PROBES_LIST or k in manifest.lists},
             flags={k: v for k, v in inputs.flags.items() if k != rc.LOCAL_PROBE_FLAG or k in manifest.flags},
         )
+        if pipeline == rc.SCOUTS_PIPELINE and inputs.lists.get(rc.PROBES_LIST):
+            inputs = replace(inputs, probe_checks=research_emit.probe_checks_for(
+                questions, explicit_needs, mode, research_emit.probe_commands(content_root), research_emit.host_os_key(),
+            ))
         defaults = research_emit.corpus_default_lists(
             pipeline, [q["text"] if isinstance(q, dict) else q for q in questions]
         )
@@ -3326,6 +3451,9 @@ def _dispatch_emit(
     with contextlib.ExitStack() as liveness:
         if premint and liveness_root:
             liveness.enter_context(minted_run.emit_scope(liveness_root, premint))
+        from coordinator_core.ops.dispatch_emit import plan_currency as _plan_currency
+
+        liveness.enter_context(_plan_currency.currency_memo())  # one currency verdict per stage tier of this emit
         stack_token = _EMIT_LIVENESS.set(liveness)
         from coordinator_core.ops.dispatch_emit import emit as _runner_emit
 
@@ -4042,12 +4170,15 @@ def _dispatch_emit_body(
             )
 
             preferred_ask = None
+            hook_found_none = params.get("halted_resolved") == "none" and not hinted and reserved_param is None
             if hinted:
                 preferred = reserved_param
+            elif hook_found_none:
+                preferred = None
             else:
                 preferred = preferred_halted_run(ask_root, sizing_rel, caller_session=_receipt_session_id(params) or None)
             if preferred is None:
-                halted_id = halted_run_for(ask_root, sizing_rel)
+                halted_id = None if hook_found_none else halted_run_for(ask_root, sizing_rel)
             else:
                 halted_id, preferred_ask = (preferred, None) if preferred.startswith("warp-") else (None, preferred)
             if chain_parent is not None and halted_id == chain_parent:
@@ -4069,7 +4200,7 @@ def _dispatch_emit_body(
                     record_dir(ask_root, halted_id)
                 )
             else:
-                resumes_ask = preferred_ask or halted_ask_run_for(ask_root, sizing_rel)
+                resumes_ask = preferred_ask or (None if hook_found_none else halted_ask_run_for(ask_root, sizing_rel))
                 if chain_parent is not None and resumes_ask == chain_parent:
                     resumes_ask = None
                 if resumes_ask and (
@@ -4175,10 +4306,9 @@ def _dispatch_emit_body(
         ask_ctx["dir_absent_at_entry"] = not record_dir(Path(ask_ctx["root"]), run_id).is_dir()
         if verified is not None:
             route_ledger.bind_verified_route(ask_root, run_id, verified)
+        persisted_key = (str(ask_ctx["root"]), run_id, ask_source, ask_ctx["prompt"] or ask_ctx["relayed_slice_text"])
         try:
-            persisted_ask = _write_ask_record(
-                Path(ask_ctx["root"]), run_id, ask_source, ask_ctx["prompt"] or ask_ctx["relayed_slice_text"]
-            )
+            persisted_ask = _write_ask_record(Path(persisted_key[0]), run_id, ask_source, persisted_key[3])
         except TimeoutError:
             if ask_ctx["dir_absent_at_entry"]:
                 import shutil
@@ -4739,10 +4869,11 @@ def _dispatch_emit_body(
                     else None
                 ),
             )
-            _write_ask_record(
-                Path(ask_ctx["root"]), ask_ctx["run_id"], ask_ctx["ask_source"],
-                ask_ctx["prompt"] or ask_ctx["relayed_slice_text"],
+            second_key = (
+                str(ask_ctx["root"]), ask_ctx["run_id"], ask_ctx["ask_source"], ask_ctx["prompt"] or ask_ctx["relayed_slice_text"],
             )
+            if persisted_ask is None or second_key != persisted_key:
+                _write_ask_record(Path(second_key[0]), *second_key[1:])
             if staged_prompts:
                 _asp.publish_bodies(
                     record_dir(Path(ask_ctx["root"]), ask_ctx["run_id"]) / PROMPTS_DIR, staged_prompts, _write_staged_prompt

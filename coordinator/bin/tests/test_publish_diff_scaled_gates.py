@@ -25,6 +25,7 @@ _BIN_DIR = Path(__file__).resolve().parent.parent
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _PAYLOAD = 40
 _NAME = "doe" + "-claude"
+_CODENAME = "project" + "_agent_klabauter"
 
 
 def _load_publish_module():
@@ -184,7 +185,7 @@ def test_an_unwaived_repo_key_hit_leaves_the_row_unstamped(tmp_path, monkeypatch
 def test_a_scoped_round_keeps_stored_residuals_and_counts_a_changed_files_own(tmp_path, monkeypatch, capsys):
     row = _Row(tmp_path, monkeypatch, name="agent-klabauter-row")
     monkeypatch.setattr(publish._load_repo_key_literals(), "CODENAME_RESIDUAL_BASELINE", 10)
-    row.write("f2.py", 'X = "agent_klabauter"\n')
+    row.write("f2.py", f'X = "{_CODENAME}"\n')
     row.commit()
     row.repo_key(None, capsys)
     publish._codename_residual_commit(row.target)
@@ -197,7 +198,7 @@ def test_a_scoped_round_keeps_stored_residuals_and_counts_a_changed_files_own(tm
     assert "codename_files=1" in out
     assert _residual_count_text(out) == 1  # f2.py's stored residual survives an unrelated diff
 
-    row.write("f7.py", 'Y = "agent_klabauter"\n')
+    row.write("f7.py", f'Y = "{_CODENAME}"\n')
     row.write("f2.py", "X = 1\n")
     row.commit()
     publish.dispatch_end_of_run_repo_key_literal_gate(
@@ -215,7 +216,7 @@ def _residual_count_text(out: str) -> int:
 def test_a_residual_record_written_by_an_unpublished_round_is_never_read(tmp_path, monkeypatch, capsys):
     row = _Row(tmp_path, monkeypatch, name="agent-klabauter-row")
     monkeypatch.setattr(publish._load_repo_key_literals(), "CODENAME_RESIDUAL_BASELINE", 10)
-    row.write("f2.py", 'X = "agent_klabauter"\n')
+    row.write("f2.py", f'X = "{_CODENAME}"\n')
     row.commit()
     row.repo_key(None, capsys)  # gate ran, the round never landed: no commit call
     capsys.readouterr()

@@ -709,6 +709,42 @@ def test_an_archived_sizing_is_not_missing(repo: Path) -> None:
     assert _listed(repo)[RUN].resume_command == halt_pauses.resume_command_for(RUN)
 
 
+def test_an_archived_sizing_is_found_by_its_month_folder_without_a_walk(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    from coordinator_core.git import call_io_scope
+
+    archived = repo / "archive" / "sizings" / Path(REL).name[:7] / Path(REL).name
+    archived.parent.mkdir(parents=True)
+    (repo / REL).replace(archived)
+
+    def refuse(*_a, **_k):
+        raise AssertionError("the archive was walked")
+
+    monkeypatch.setattr(os, "walk", refuse)
+    monkeypatch.setattr(Path, "rglob", refuse)
+    with call_io_scope.call_io_scope():
+        assert halt_pauses._sizing_missing(repo, REL) is False
+
+
+def test_a_sizing_absent_everywhere_is_missing_and_one_filed_under_another_month_is_not_a_hit(repo: Path) -> None:
+    from coordinator_core.git import call_io_scope
+
+    name = Path(REL).name
+    (repo / REL).unlink()
+    with call_io_scope.call_io_scope():
+        assert halt_pauses._archived_in_month_folder(str(repo), REL) is False
+        assert halt_pauses._sizing_missing(repo, REL) is True
+    wrong = repo / "archive" / "sizings" / "1999-01" / name
+    wrong.parent.mkdir(parents=True)
+    wrong.write_text("x", encoding="utf-8")
+    assert halt_pauses._archived_in_month_folder(str(repo), REL) is False
+    right = repo / "archive" / "sizings" / name[:7] / name
+    right.parent.mkdir(parents=True)
+    right.write_text("x", encoding="utf-8")
+    assert halt_pauses._archived_in_month_folder(str(repo), REL) is True
+
+
 def test_a_fire_or_worker_that_does_not_match_the_halt_record_is_refused_by_name(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rd = _halt(repo)
     _stage(rd, stage="halted", fire_id="a" * 32, session_id="worker-1")

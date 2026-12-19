@@ -185,9 +185,9 @@ CODEX_HOOK_MCP_END = f"# <<< coordinator-managed mcp_servers.{CODEX_HOOK_MCP_SER
 DOCTRINE_SEED_SCRIPT = "unimatrix-doctrine-seed.py"
 PLUGIN_GEN_SCRIPT = "unimatrix-plugin-gen.py"
 AGY_PLUGIN_TREE_DIR = "agy-plugin"
-# trap: Codex wraps every hook in `pwsh -NoProfile -Command` (~0.5s CPU each); a ".*" tool matcher paid that on every tool call box-wide (2026-12-15).
+# trap: Codex wraps every command hook in `pwsh -NoProfile -Command` (~0.5s CPU each); a ".*" tool matcher on a command hook paid that on every tool call box-wide (2026-12-15). PostToolUse is an mcp_tool handler, so ".*" is affordable there only.
 CODEX_SHELL_MATCHER = "Bash|shell|exec_command|apply_patch|Edit|Write|spawn_agent|Agent"
-CODEX_POST_TOOL_MATCHER = "close_agent|multi_agent_v1close_agent|mcp__project[-_]rag__.*"
+CODEX_POST_TOOL_MATCHER = ".*"
 GROK_TOOL_MATCHER = ("Bash|bash|shell|run_command|run_shell_command|"
                      "Edit|Write|MultiEdit|NotebookEdit|edit_file|write_file|"
                      "run_terminal_command|run_terminal_cmd|Shell|search_replace|hashline_edit|"
@@ -5048,6 +5048,7 @@ def _skills_only_runtime(label, host, engine_root, check, dest_dir, out, plugin_
         return 7
     selected, skills_root = str(source.root), source.skills
     try:
+        seed_hooks(root, dest, None, True)
         interpreter = _hook_interpreter(check)
         status, notes = apply_host(root, interpreter, dest, skills_root, True)
         print(f"{label} runtime: settings={status}", file=out)
@@ -5098,7 +5099,7 @@ def enroll_muse_runtime(engine_root, *, consent=False, check=False, dest_dir=Non
         return res.mcp, res.notes
 
     def seed_hooks(root, dest, interpreter, probe) -> str:
-        return seed_muse_hooks(muse_settings_path(), dest, interpreter=interpreter)
+        return seed_muse_hooks(muse_settings_path(), dest, interpreter=interpreter, check=probe)
 
     return _skills_only_runtime("Muse", "muse", engine_root, check, dest_dir, out, plugin_root, apply_host, seed_hooks)
 
@@ -5119,7 +5120,7 @@ def enroll_vibe_runtime(engine_root, *, consent=False, check=False, dest_dir=Non
         return res.mcp, res.notes
 
     def seed_hooks(root, dest, interpreter, probe) -> str:
-        return seed_vibe_receive_plugin(dest, engine_root=root, interpreter=interpreter)
+        return seed_vibe_receive_plugin(dest, engine_root=root, interpreter=interpreter, check=probe)
 
     return _skills_only_runtime("Vibe", "mistral", engine_root, check, dest_dir, out, plugin_root, apply_host, seed_hooks)
 
@@ -5436,7 +5437,9 @@ def _reproject_apply(plan, fail_after, out) -> None:
         raise _InjectedReprojectFailure(f"simulated failure after {len(written)} name(s) written")
     _put_engine_on_path(resolve_engine_root()[0])
     slots = _doctrine_slots()
-    with tempfile.TemporaryDirectory(prefix="unimatrix-reproject-") as scratch:
+    from coordinator_core.temp_layout import managed_tempdir
+
+    with tempfile.TemporaryDirectory(prefix="unimatrix-reproject-", dir=managed_tempdir()) as scratch:
         slots.refresh_live_copy(plan["doctrine_root"] / "global-doctrine", scratch)
         res = slots.apply_slots([CODEX_HOST], scratch, paths={CODEX_HOST: plan["rules"]})[0]
     if res.status in ("refused", "error", "half-marker", "no-live-copy"):

@@ -62,7 +62,7 @@ def _suffix(directive: dict[str, Any], prefix: str) -> str:
 
 
 def _plan_facts(root: Path, plan_rel: Optional[str], cache: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """`{review_stamp: bool, status: str}` read from the plan's frontmatter; empty when unreadable."""
+    """`{review_stamp: bool, status: str, deliverable_id: str}` read from the plan's frontmatter; empty when unreadable."""
     if not plan_rel:
         return {}
     if plan_rel in cache:
@@ -76,7 +76,11 @@ def _plan_facts(root: Path, plan_rel: Optional[str], cache: dict[str, dict[str, 
         split = split_frontmatter(text)
         fm = (yaml.safe_load(split.fm_text) or {}) if split is not None else {}
         if isinstance(fm, dict):
-            facts = {"review_stamp": bool(fm.get("review_stamp")), "status": str(fm.get("status") or "")}
+            facts = {
+                "review_stamp": bool(fm.get("review_stamp")),
+                "status": str(fm.get("status") or ""),
+                "deliverable_id": str(fm.get("deliverable_id") or ""),
+            }
     except Exception:  # noqa: BLE001 - an unreadable plan proves nothing
         facts = {}
     cache[plan_rel] = facts
@@ -131,11 +135,19 @@ def compute_run_close_gate(
     *,
     governing_plan_rel: Optional[str],
     since: Optional[float],
+    workstream_scoped: bool = False,
+    deliverable_id: str = "",
 ) -> dict[str, Any]:
     """Stamp ``discharged_by`` on every directive and return the ``gates.run_close`` payload.
 
     The closes are the session's close-job records plus its run-less completion entry
     (oldest first, so a plan-run close outranks the entry for ``completion-entry``).
+
+    ``workstream_scoped`` keeps only the closes of this workstream: plan_rel equal to
+    ``governing_plan_rel``, or a plan at plan_rel declaring ``deliverable_id``. Other closes with a
+    plan_rel are out of workstream; one with none (the run-less entry included) is unattributed.
+    Only own closes discharge; the payload then also carries ``own_runs``,
+    ``out_of_workstream_runs`` and ``unattributed_runs`` (run_id lists).
     """
     from coordinator_core.ops.dispatch_emit import run_close
 
@@ -147,6 +159,21 @@ def compute_run_close_gate(
         )
 
     plan_cache: dict[str, dict[str, Any]] = {}
+    out_runs: list[str] = []
+    unattributed_runs: list[str] = []
+    if workstream_scoped:
+        own_closes: list[Any] = []
+        for close in closes:
+            if not close.plan_rel:
+                unattributed_runs.append(close.run_id)
+            elif close.plan_rel == governing_plan_rel or (
+                deliverable_id
+                and _plan_facts(root, close.plan_rel, plan_cache).get("deliverable_id") == deliverable_id
+            ):
+                own_closes.append(close)
+            else:
+                out_runs.append(close.run_id)
+        closes = own_closes
     delivered_cache: dict[str, set[str]] = {}
     ship_directives = [d for d in directives if str(d.get("id") or "").startswith(_SHIP_PREFIX)]
 
@@ -194,7 +221,12 @@ def compute_run_close_gate(
             return _suffix(directive, prefix) == posixpath.basename(close.source_memo)
         return True
 
-    return run_close.discharge(directives, leg_of, closes, eligible, unreadable)
+    payload = run_close.discharge(directives, leg_of, closes, eligible, unreadable)
+    if workstream_scoped:
+        payload["own_runs"] = [c.run_id for c in closes]
+        payload["out_of_workstream_runs"] = out_runs
+        payload["unattributed_runs"] = unattributed_runs
+    return payload
 
 
 def undischarged(directives: list[dict[str, Any]]) -> list[dict[str, Any]]:

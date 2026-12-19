@@ -39,6 +39,47 @@ CAUSE_LOG_MAX_BYTES = 256_000
 _UNREACHABLE_TYPES = frozenset({"FileNotFoundError", "ConnectionError", "ConnectionRefusedError",
                                 "ConnectionResetError", "ConnectionAbortedError", "BrokenPipeError"})
 _STUCK: list = []  # the one worker that outlived its deadline; serve() stays sequential while it runs
+_UNSETTLED: list = []  # held-message claims whose answer serve() has yet to write; serve() settles or releases them
+
+
+class _ClaimBox(list):
+    """The held-message claims one hook body took; once close()d (the body overran its deadline) a later claim is released at once."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._lock = threading.Lock()
+        self._closed = False
+
+    def append(self, claim) -> None:
+        with self._lock:
+            if not self._closed:
+                super().append(claim)
+                return
+        _call_claim(claim, "release")
+
+    def close(self) -> None:
+        """Release every claim taken so far and refuse to keep later ones."""
+        with self._lock:
+            self._closed = True
+            taken = list(self)
+            del self[:]
+        for claim in taken:
+            _call_claim(claim, "release")
+
+
+def _call_claim(claim, method: str) -> None:
+    with contextlib.suppress(Exception):
+        getattr(claim, method)()
+
+
+def _finish_unsettled(written: bool) -> None:
+    """Settle the claims behind the answer serve() just wrote (`written`), or release them when no answer reached Codex."""
+    taken = list(_UNSETTLED)
+    del _UNSETTLED[:]
+    for claim in taken:
+        _call_claim(claim, "settle" if written else "release")
+
+
 TOOL = "hook"
 SERVER_NAME = "coordinator-hooks"
 PROTOCOL_VERSION = "2025-06-18"
@@ -186,8 +227,10 @@ def _capture_guard_degrades(guard) -> list:
     return captured
 
 
-def answer(event: dict, meta: dict | None, engine_root: str | None, notes: list | None = None) -> dict:
-    """The hook body for one call; a fallback to allow appends (cause, detail) to `notes` so the caller can log it."""
+def answer(event: dict, meta: dict | None, engine_root: str | None, notes: list | None = None, claims: list | None = None) -> dict:
+    """The hook body for one call; a fallback to allow appends (cause, detail) to `notes` so the caller can log it.
+
+    A held-message claim is appended to `claims` for the caller to settle once its answer is written; with `claims` None the held rows settle before this returns."""
     payload, thread = thread_payload(event, meta)
     if thread:
         # invariant: one request at a time (serve() is sequential), so the per-call env overlay cannot race.
@@ -216,7 +259,7 @@ def answer(event: dict, meta: dict | None, engine_root: str | None, notes: list 
     bridge = _load("_coordinator_external_session", "coordinator-external-session.py")
     held = ""
     if name == "PostToolUse":
-        held = bridge.held_drain(payload)
+        held = bridge.held_drain(payload, claims)
         # Legacy payloads omitted tool_name; preserve their lifecycle path.
         tool = payload.get("tool_name")
         if tool is not None and not _POST_TOOL_ENGINE_CONSUMERS.fullmatch(str(tool)):
@@ -238,10 +281,11 @@ def answer_bounded(event: dict, meta: dict | None, engine_root: str | None) -> d
     deadline = PRETOOL_DEADLINE_SECS if name == "PreToolUse" else OTHER_DEADLINE_SECS
     box: dict = {}
     notes: list = []
+    claims = _ClaimBox()
 
     def work() -> None:
         try:
-            box["out"] = answer(event, meta, engine_root, notes)
+            box["out"] = answer(event, meta, engine_root, notes, claims)
         except BaseException as exc:  # noqa: BLE001 -- SystemExit from a hook body must not kill the server
             box["exc"] = exc
 
@@ -256,6 +300,7 @@ def answer_bounded(event: dict, meta: dict | None, engine_root: str | None) -> d
     elapsed = time.perf_counter() - started
     event_name = name if isinstance(name, str) else None
     if worker.is_alive():
+        claims.close()
         detail = f"no answer within {deadline}s"
         _STUCK[:] = [worker]
         record_cause("timeout", detail, event_name, elapsed)
@@ -264,13 +309,16 @@ def answer_bounded(event: dict, meta: dict | None, engine_root: str | None) -> d
     if exc is None and notes:
         record_cause(notes[-1][0], notes[-1][1], event_name, elapsed)
     if exc is not None:
+        claims.close()
         cause, detail = classify_exception(exc), f"{type(exc).__name__}: {exc}"
         record_cause(cause, detail, event_name, elapsed)
         return advisory(cause, detail)
     out = box.get("out")
     if not isinstance(out, dict):
+        claims.close()
         record_cause("exception", f"body returned {type(out).__name__}", event_name, elapsed)
         return advisory("exception", "body returned no object")
+    _UNSETTLED.extend(claims)
     return out
 
 
@@ -330,9 +378,17 @@ def serve(stdin, stdout, engine_root: str | None) -> None:
             msg_id = message.get("id")
             reply = None if msg_id is None else {"jsonrpc": "2.0", "id": msg_id,
                                                  "error": {"code": -32603, "message": type(exc).__name__}}
-        if reply is not None:
+            _finish_unsettled(False)
+        if reply is None:
+            _finish_unsettled(False)
+            continue
+        try:
             stdout.write(json.dumps(reply) + "\n")
             stdout.flush()
+        except BaseException:
+            _finish_unsettled(False)
+            raise
+        _finish_unsettled("result" in reply)
 
 
 def main(argv=None) -> int:

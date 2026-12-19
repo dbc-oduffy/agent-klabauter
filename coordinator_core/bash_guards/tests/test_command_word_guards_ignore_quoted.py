@@ -258,7 +258,6 @@ GUARD_CASES = [
     GuardCase("dc_find_exec_rewrite", lambda c, e: _fired(_dc_rewrites.check_find_exec_rewrite(c, "s")), "find . -name x -exec grep foo {} \\;", "C1"),
     GuardCase("dc_multiprobe_banner", lambda c, e: _fired(_dc_rewrites.check_multiprobe_banner_rewrite(c, "s")), _BANNER, "C1"),
     GuardCase("dc_runaway_find", lambda c, e: _fired(_dc_rewrites.check_runaway_find(c, "s")), "find / -name x", "C1"),
-    GuardCase("dc_sed_range_read", lambda c, e: _fired(_dc_rewrites.check_sed_range_read_advise(c, "s")), "sed -n 1,50p f.py", "C1"),
     GuardCase("dc_grep_via_bash", lambda c, e: _fired(_dc_rewrites.check_grep_via_bash_rewrite(c, "s")), "grep -rn foo src", "C1"),
     GuardCase("perforce_submit", _armed_perforce, "p4 submit -d x", "C2"),
     GuardCase("background_publish", _payload_guard(guard_background_publish.check_background_publish), "python percolate-round.py --dest x", "C2"),

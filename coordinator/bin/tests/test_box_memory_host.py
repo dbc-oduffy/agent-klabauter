@@ -24,6 +24,8 @@ GIB = host.GIB
 
 @pytest.mark.parametrize("matching", [True, False])
 def test_standalone_require_psutil_checks_engine_site_stamp(tmp_path, matching):
+    if matching and not (Path(__file__).resolve().parents[3] / "pyproject.toml").is_file():
+        pytest.skip("external-constraint: a mirror copies coordinator/bin without agent-klabauter's pyproject.toml, so the standalone host finds no psutil")
     site = tmp_path / "engine-site"
     site.mkdir()
     (site / "psutil.py").touch()
@@ -397,8 +399,8 @@ def test_admit_and_register_subtracts_live_reservation(tmp_path: Path) -> None:
     adm = tmp_path / "admission.jsonl"
     host.register_command(adm, "other", 5, 4.0)
     status = host.MemoryStatus(10 * host.GIB, 64 * host.GIB, 0, 100 * host.GIB)
-    kw = dict(rss_fn=lambda p: 0.0, alive_fn=lambda p: True, image_fn=lambda p: "python.exe")
-    # 10 - 4 reserved = 6 available; 4.8 needs 6.0 and admits, 4.9 needs 6.125 and holds.
+    kw = dict(rss_fn=lambda p: 4 * 1024.0, alive_fn=lambda p: True, image_fn=lambda p: "python.exe")
+    # 4 GiB measured RSS is reserved; 4.8 needs 6.0 of the remaining 6 and admits, 4.9 needs 6.125 and holds.
     verdict, reserved = host.admit_and_register(adm, "k", 6, 4.8, status, **kw)
     assert reserved == 4 * host.GIB and verdict.admit
     adm2 = tmp_path / "admission2.jsonl"
@@ -419,7 +421,7 @@ def test_register_and_release_drive_reserved(tmp_path: Path) -> None:
     adm = tmp_path / "admission.jsonl"
     host.register_command(adm, "k", 5, 4.0)
     kw = dict(rss_fn=lambda p: 1024.0, alive_fn=lambda p: True, image_fn=lambda p: "python.exe")
-    assert host.reserved_bytes(adm, **kw) == 3 * host.GIB
+    assert host.reserved_bytes(adm, **kw) == 1 * host.GIB
     host.release_command(adm, "k", 5)
     assert host.reserved_bytes(adm, **kw) == 0
 
@@ -427,7 +429,8 @@ def test_register_and_release_drive_reserved(tmp_path: Path) -> None:
 def _kw(**extra):
     extra.setdefault("image_fn", lambda p: "python.exe")
     extra.setdefault("now_fn", lambda: 1000.0)
-    return dict(rss_fn=lambda p: 0.0, alive_fn=lambda p: True, **extra)
+    extra.setdefault("rss_fn", lambda p: 4096.0)
+    return dict(alive_fn=lambda p: True, **extra)
 
 
 def _ledger(tmp_path, *rows):
@@ -507,8 +510,9 @@ def test_top_holders_names_session_run_pid_image_largest_first(tmp_path: Path) -
         _start("small", pid=1, create_time=10.0, declared_peak_mb=1024),
         _start("big", pid=2, create_time=10.0, declared_peak_mb=8192),
     )
-    rows = host.top_holders(adm, limit=1, create_time_fn=lambda p: 10.0, **_kw(image_fn=lambda p: "python.exe"))
-    assert rows == [{"session_id": "s", "run": "big", "pid": 2, "image": "python.exe", "bytes": 8 * host.GIB}]
+    rss = {1: 256.0, 2: 3 * 1024.0}
+    rows = host.top_holders(adm, limit=1, create_time_fn=lambda p: 10.0, **_kw(image_fn=lambda p: "python.exe", rss_fn=rss.__getitem__))
+    assert rows == [{"session_id": "s", "run": "big", "pid": 2, "image": "python.exe", "bytes": 3 * host.GIB}]
 
 
 def test_compaction_drops_dead_and_recycled_and_closed_and_backfills_legacy(tmp_path: Path) -> None:
@@ -573,7 +577,7 @@ def test_concurrent_admits_serialize_check_and_reserve(tmp_path: Path) -> None:
         barrier.wait()
         verdict, _ = host.admit_and_register(
             adm, "k", pid, 4.0, status, cushion_pct=0.0,
-            rss_fn=lambda p: 0.0, alive_fn=lambda p: True, image_fn=lambda p: "python.exe",
+            rss_fn=lambda p: 4 * 1024.0, alive_fn=lambda p: True, image_fn=lambda p: "python.exe",
         )
         results.append(verdict.admit)
 
@@ -635,7 +639,7 @@ def test_registered_start_and_its_grant_count_once(tmp_path: Path) -> None:
     }) + "\n", encoding="utf-8")
     kw = dict(rss_fn=lambda p: 4 * 1024.0, alive_fn=lambda p: True, create_time_fn=lambda p: 10.0,
               image_fn=lambda p: "python.exe", now_fn=lambda: 1000.0)
-    assert host.reserved_bytes(adm, **kw) == 15 * GIB
+    assert host.reserved_bytes(adm, **kw) == 4 * GIB
     with adm.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps({"phase": "END", "session_id": "g", "run": "reseal", "pids": []}) + "\n")
     assert host.reserved_bytes(adm, **kw) == 0
@@ -650,7 +654,7 @@ def test_grant_is_added_to_other_registered_reservation(tmp_path: Path) -> None:
         "phase": "START", "session_id": "other", "run": "x", "pids": [5],
         "declared_peak_mb": 2048, "create_time": 10.0,
     }) + "\n", encoding="utf-8")
-    kw = dict(rss_fn=lambda p: 0.0, alive_fn=lambda p: True, create_time_fn=lambda p: 10.0,
+    kw = dict(rss_fn=lambda p: 2048.0, alive_fn=lambda p: True, create_time_fn=lambda p: 10.0,
               image_fn=lambda p: "python.exe", now_fn=lambda: 1000.0)
     assert host.reserved_bytes(adm, **kw) == 21 * GIB
 
@@ -727,7 +731,7 @@ def test_default_issuer_check_reads_box_holder_once_and_drops_only_a_verified_no
     assert host.reserved_bytes(adm, now_fn=lambda: 1000.0, **fns) == 38 * GIB
 
 
-def test_live_pid_counts_declared_peak_net_of_tree_rss(tmp_path: Path) -> None:
+def test_live_pid_reserves_measured_rss(tmp_path: Path) -> None:
     import json
 
     adm = tmp_path / "admission.jsonl"
@@ -736,8 +740,8 @@ def test_live_pid_counts_declared_peak_net_of_tree_rss(tmp_path: Path) -> None:
         "declared_peak_mb": 19 * 1024, "create_time": 10.0,
     }) + "\n", encoding="utf-8")
     kw = dict(alive_fn=lambda p: True, create_time_fn=lambda p: 10.0, image_fn=lambda p: "python.exe", now_fn=lambda: 1000.0)
-    assert host.reserved_bytes(adm, rss_fn=lambda p: 4 * 1024.0, **kw) == 15 * GIB
-    assert host.reserved_bytes(adm, rss_fn=lambda p: 30 * 1024.0, **kw) == 0
+    assert host.reserved_bytes(adm, rss_fn=lambda p: 4 * 1024.0, **kw) == 4 * GIB
+    assert host.reserved_bytes(adm, rss_fn=lambda p: 30 * 1024.0, **kw) == 30 * GIB
 
 
 def _start_with(tmp_path: Path, **extra) -> Path:
@@ -758,10 +762,10 @@ _PIDS_KW = dict(alive_fn=lambda p: True, create_time_fn=lambda p: 10.0, image_fn
 def test_start_with_wrapper_and_rebound_main_pid_is_netted_once(tmp_path: Path) -> None:
     adm = _start_with(tmp_path, pids=[922945, 922963])
     rss = {922945: 1 * 1024.0, 922963: 30 * 1024.0}
-    assert host.reserved_bytes(adm, rss_fn=rss.__getitem__, **_PIDS_KW) == 9 * GIB
-    assert host.decision_reserved_bytes(adm, rss_fn=rss.__getitem__, **_PIDS_KW) == 9 * GIB
+    assert host.reserved_bytes(adm, rss_fn=rss.__getitem__, **_PIDS_KW) == 31 * GIB
+    assert host.decision_reserved_bytes(adm, rss_fn=rss.__getitem__, **_PIDS_KW) == 31 * GIB
     rows = host.top_holders(adm, rss_fn=rss.__getitem__, **_PIDS_KW)
-    assert sorted(r["bytes"] for r in rows) == [0, 9 * GIB]
+    assert sorted(r["bytes"] for r in rows) == [0, 31 * GIB]
 
 
 def test_delegated_cgroup_memory_covers_the_wrapper_reservation_once(tmp_path: Path) -> None:
@@ -773,15 +777,14 @@ def test_delegated_cgroup_memory_covers_the_wrapper_reservation_once(tmp_path: P
         return 36 * 1024.0
 
     kw = dict(rss_fn=lambda p: 1 * 1024.0, cgroup_rss_fn=cgroup_rss, **_PIDS_KW)
-    assert host.reserved_bytes(adm, **kw) == 3 * GIB
-    assert host.decision_reserved_bytes(adm, **kw) == 3 * GIB
+    assert host.reserved_bytes(adm, **kw) == 37 * GIB
+    assert host.decision_reserved_bytes(adm, **kw) == 37 * GIB
     assert asked and set(asked) == {"user.slice/user-1000.slice/run-extract.service"}
-    # without the cgroup credit the wrapper's tree alone leaves the full remainder reserved
     big = dict(kw, cgroup_rss_fn=lambda c: 90 * 1024.0)
-    assert host.reserved_bytes(adm, **big) == 0  # a cgroup larger than the peak never goes negative
+    assert host.reserved_bytes(adm, **big) == 91 * GIB
     bare = tmp_path / "bare"
     bare.mkdir()
-    assert host.reserved_bytes(_start_with(bare, pids=[922945]), rss_fn=lambda p: 1 * 1024.0, **_PIDS_KW) == 39 * GIB
+    assert host.reserved_bytes(_start_with(bare, pids=[922945]), rss_fn=lambda p: 1 * 1024.0, **_PIDS_KW) == 1 * GIB
 
 
 def test_unreadable_cgroup_keeps_the_reservation_and_a_dead_holder_drops_it(tmp_path: Path) -> None:
@@ -790,7 +793,7 @@ def test_unreadable_cgroup_keeps_the_reservation_and_a_dead_holder_drops_it(tmp_
     def boom(_cgroup: str) -> float:
         raise OSError("no cgroup")
 
-    assert host.reserved_bytes(adm, rss_fn=lambda p: 1 * 1024.0, cgroup_rss_fn=boom, **_PIDS_KW) == 39 * GIB
+    assert host.reserved_bytes(adm, rss_fn=lambda p: 1 * 1024.0, cgroup_rss_fn=boom, **_PIDS_KW) == 1 * GIB
     dead = dict(_PIDS_KW, alive_fn=lambda p: False)
     assert host.reserved_bytes(adm, rss_fn=lambda p: 1 * 1024.0, cgroup_rss_fn=lambda c: 5.0, **dead) == 0
 
@@ -874,21 +877,20 @@ def test_delegated_cgroup_credit_is_once_and_lets_a_disjoint_batch_admit(tmp_pat
 
     kw = dict(rss_fn=rss.__getitem__, cgroup_pids_fn=cgroup_pids, **_PIDS_KW)
     reserved = host.decision_reserved_bytes(adm, **kw)
-    assert reserved == 9 * GIB  # the cgroup MainPID (not a descendant) counted once, not twice
+    assert reserved == 31 * GIB  # the cgroup MainPID (not a descendant) counted once, not twice
     rows = host.top_holders(adm, **kw)
-    assert [r["pid"] for r in rows] == [922945] and sum(r["bytes"] for r in rows) == 9 * GIB
+    assert [r["pid"] for r in rows] == [922945] and sum(r["bytes"] for r in rows) == 31 * GIB
     verdict = host.admit_net_of_reserved(22 * GIB, _status(avail=64 * GIB), reserved)
-    assert verdict.admit and verdict.reserved_bytes == 9 * GIB
-    # a second START that holds the cgroup's MainPID is not credited it again (fail-closed full remainder)
+    assert verdict.admit and verdict.reserved_bytes == 31 * GIB
+    # a second START that holds the cgroup's MainPID adds no second copy of that RSS
     import json
     with adm.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps({"phase": "START", "session_id": "s2", "run": "r2", "pids": [922963],
                              "declared_peak_mb": 10 * 1024, "create_time": 10.0}) + "\n")
-    assert host.decision_reserved_bytes(adm, **kw) == 9 * GIB + 10 * GIB
-    # the second START alone, with the cgroup claimed by nobody, is netted by its own pid
+    assert host.decision_reserved_bytes(adm, **kw) == 31 * GIB
     alone = tmp_path / "alone"
     alone.mkdir()
-    assert host.decision_reserved_bytes(_start_with(alone, pids=[922963]), **kw) == 10 * GIB
+    assert host.decision_reserved_bytes(_start_with(alone, pids=[922963]), **kw) == 30 * GIB
 
 
 def test_verdict_keeps_measured_available_reserved_and_commit_distinct(tmp_path: Path) -> None:
@@ -968,14 +970,17 @@ def _lineage_ledger(adm: Path, rows: list[dict]) -> None:
                    encoding="utf-8")
 
 
-def test_started_grantee_pid_nets_its_reservation_against_resident_rss(tmp_path: Path) -> None:
+def test_started_grantee_pid_reserves_its_measured_rss(tmp_path: Path) -> None:
     adm = _grant(tmp_path, run="f3s-lineage-job", peak_mb=56 * 1024)
     _lineage_ledger(adm, [{"session_id": "g", "run": "f3s-lineage-job", "pids": [301], "declared_peak_mb": 56 * 1024}])
     kw = dict(rss_fn=lambda p: 55.0 * 1024, **_PIDS_KW)
-    assert host.decision_reserved_bytes(adm, **dict(kw, **_LIVE)) == 1 * GIB  # not 56 GiB: resident RSS is netted
+    measured = host.decision_reserved_bytes(adm, **dict(kw, **_LIVE))
+    assert measured == 55 * GIB
+    held = host.admit_net_of_reserved(int(1.2 * GIB), _status(avail=55 * GIB), measured)
+    assert not held.admit
     gone = dict(kw, rss_fn=lambda p: 0.0)
-    assert host.decision_reserved_bytes(adm, **dict(gone, **_LIVE)) == 56 * GIB  # a not-yet-resident grantee still holds its peak
-    verdict = host.admit_net_of_reserved(int(1.2 * GIB), _status(avail=55 * GIB), 1 * GIB)
+    assert host.decision_reserved_bytes(adm, **dict(gone, **_LIVE)) == 0
+    verdict = host.admit_net_of_reserved(int(1.2 * GIB), _status(avail=55 * GIB), 0)
     assert verdict.admit
 
 
@@ -1000,13 +1005,13 @@ def test_start_slot_binding_never_double_credits_and_requires_same_grantee_and_s
         {"session_id": "stranger", "run": "r1-label", "pids": [711], "declared_peak_mb": 2048, "slot_id": "slot-a"},
         {"session_id": "g", "run": "r2-label", "pids": [712], "declared_peak_mb": 2048, "slot_id": "slot-b"},
     ])
-    assert host.decision_reserved_bytes(adm, **kw) == 1024 * _MIB + 2 * (2048 - 312) * _MIB
+    assert host.decision_reserved_bytes(adm, **kw) == 1024 * _MIB + 2 * 312 * _MIB
     # two STARTs sharing one pid: it is credited once, to the grant
     _lineage_ledger(adm, [
         {"session_id": "g", "run": "r1-label", "pids": [721], "declared_peak_mb": 2048, "slot_id": "slot-a"},
         {"session_id": "g", "run": "r2-label", "pids": [721], "declared_peak_mb": 2048},
     ])
-    assert host.decision_reserved_bytes(adm, **kw) == (1024 - 312) * _MIB + (2048 - 1024) * _MIB + 2048 * _MIB
+    assert host.decision_reserved_bytes(adm, **kw) == (1024 - 312) * _MIB + (2048 - 1024) * _MIB
 
 
 def test_bound_start_peak_beyond_the_grant_peak_charges_only_the_excess(tmp_path: Path) -> None:
@@ -1032,7 +1037,8 @@ def test_later_phase_of_a_run_is_credited_its_own_live_hold(tmp_path: Path) -> N
         {"session_id": "g", "run": run, "pids": [401], "declared_peak_mb": int(1.2 * 1024)},
         {"session_id": "other", "run": "big", "pids": [402], "declared_peak_mb": 40 * 1024},
     ])
-    kw = dict(rss_fn=lambda p: 0.0, **_PIDS_KW, **_LIVE)
+    rss = {401: 1.2 * 1024, 402: 40 * 1024.0}
+    kw = dict(rss_fn=lambda p: rss[p], **_PIDS_KW, **_LIVE)
     status = _status(avail=int(41.7 * GIB))
     mine = host.grant_fit(adm, 1.2 * 1024, status, session_id="g", run=run, **kw)
     assert mine.admit  # the earlier phase's own hold is not charged against its next phase
@@ -1044,7 +1050,7 @@ def test_lineage_start_credit_is_capped_at_the_ask(tmp_path: Path) -> None:
     run = "player-preview-cap"
     adm = tmp_path / "state" / "group-em" / "box" / "admission.jsonl"
     _lineage_ledger(adm, [{"session_id": "g", "run": run, "pids": [601], "declared_peak_mb": 40 * 1024}])
-    kw = dict(rss_fn=lambda p: 0.0, **_PIDS_KW, **_LIVE)
+    kw = dict(rss_fn=lambda p: 40 * 1024.0, **_PIDS_KW, **_LIVE)
     report: dict = {}
     host.grant_fit(adm, 1.2 * 1024, _status(avail=50 * GIB), session_id="g", run=run, report=report, **kw)
     assert report["credited_bytes"] == int(1.2 * GIB)  # clamped to the ask, not the 40 GiB START hold
@@ -1055,7 +1061,7 @@ def test_placement_under_a_larger_grant_reserves_only_the_actual_worker_envelope
     run = "player-preview-envelope"
     adm = _grant(tmp_path, run=run, peak_mb=6 * 1024)
     grant = {"grantee_session_id": "g", "run": run, "declared_peak_mb": 6 * 1024, "issuer_session_id": None}
-    kw = dict(rss_fn=lambda p: 0.0, **_PIDS_KW, **_LIVE)
+    kw = dict(rss_fn=lambda p: 1.2 * 1024, **_PIDS_KW, **_LIVE)
     verdict, _, info = host.admit_selected_reservation(
         adm, 1.2, _status(avail=50 * GIB), lambda: {"kind": "own-grant", "session_id": "g", "run": run, "grant": grant},
         key=run, pid=501, cushion_pct=0.0, **kw)
@@ -1318,7 +1324,7 @@ def test_register_command_create_time_override_is_stamped(tmp_path) -> None:
 
 
 def _aged_kw(age_s: float, base: float = 1000.0):
-    return dict(rss_fn=lambda p: 0.0, alive_fn=lambda p: True, image_fn=lambda p: "python.exe",
+    return dict(rss_fn=lambda p: 60 * 1024.0, alive_fn=lambda p: True, image_fn=lambda p: "python.exe",
                 create_time_fn=lambda p: base - 10.0, now_fn=lambda: base + age_s)
 
 
@@ -1382,7 +1388,7 @@ def test_start_row_counts_after_grace_and_grant_does_not(tmp_path: Path) -> None
     now = 500.0 + 3600 + 60
     kw = dict(rss_fn=lambda p: 4 * 1024.0, alive_fn=lambda p: True, create_time_fn=lambda p: 10.0,
               image_fn=lambda p: "python.exe", now_fn=lambda: now, **_LIVE)
-    assert host.decision_reserved_bytes(adm, **kw) == 15 * GIB
+    assert host.decision_reserved_bytes(adm, **kw) == 4 * GIB
 
 
 def test_credit_own_path_ignores_aged_foreign_reservation(tmp_path: Path) -> None:
@@ -1404,10 +1410,11 @@ def test_parent_pool_credit_is_zero_when_parent_row_aged_out(tmp_path: Path) -> 
     status = host.MemoryStatus(60 * GIB, 128 * GIB, 0, 400 * GIB)
     sel = lambda: {"kind": "parent-pool", "session_id": "c", "run": "cc", "pool_session_id": "p",  # noqa: E731
                    "pool_run": "pp", "validate_parent_peak": lambda capacity: None}
-    _, reserved, info = host.admit_selected_reservation(adm, 4.0, status, sel, **_aged_kw(3600.0))
+    rss = lambda p: 1024.0 if p == 500 else 10 * 1024.0
+    _, reserved, info = host.admit_selected_reservation(adm, 4.0, status, sel, **dict(_aged_kw(3600.0), rss_fn=rss))
     assert info["credited_bytes"] == 0 and reserved == 10 * GIB
-    _, young_reserved, young = host.admit_selected_reservation(adm, 4.0, status, sel, **_aged_kw(60.0))
-    assert young["credited_bytes"] == 4 * GIB and young_reserved == 14 * GIB
+    _, young_reserved, young = host.admit_selected_reservation(adm, 4.0, status, sel, **dict(_aged_kw(60.0), rss_fn=rss))
+    assert young["credited_bytes"] == 4 * GIB and young_reserved == 7 * GIB
 
 
 def test_selected_reservation_aged_live_row_does_not_zero_admission(tmp_path: Path) -> None:
@@ -1424,15 +1431,16 @@ def test_selected_reservation_aged_live_row_does_not_zero_admission(tmp_path: Pa
     assert young_reserved == 60 * GIB and not young.admit
 
 
-def test_start_reserves_declared_peak_never_the_kill_line(tmp_path: Path) -> None:
+def test_start_reserves_measured_rss_never_the_kill_line(tmp_path: Path) -> None:
     adm = _ledger(
         tmp_path,
         _start("a", create_time=10.0, declared_peak_mb=16 * 1024, kill_gib=40, kill_mb=40 * 1024, declared_peak_gib=16),
     )
     ct = lambda p: 10.0
-    assert host.reserved_bytes(adm, create_time_fn=ct, **_kw()) == 16 * host.GIB
-    held = host.top_holders(adm, create_time_fn=ct, **_kw())
-    assert [r["bytes"] for r in held] == [16 * host.GIB]
+    rss = _kw(rss_fn=lambda p: 2 * 1024.0)
+    assert host.reserved_bytes(adm, create_time_fn=ct, **rss) == 2 * host.GIB
+    held = host.top_holders(adm, create_time_fn=ct, **rss)
+    assert [r["bytes"] for r in held] == [2 * host.GIB]
 
 
 @pytest.mark.parametrize("kill", [{"kill_gib": 40}, {"kill_mb": 40 * 1024}, {"kill_gib": 40, "kill_mb": 40 * 1024}])

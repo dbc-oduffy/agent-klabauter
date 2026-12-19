@@ -13,8 +13,6 @@ import sys
 import traceback
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
 VERSION_ENV_KEYS = ("CODEX_CLI_VERSION", "CODEX_VERSION")
 
 
@@ -118,6 +116,7 @@ def _parse(argv: list) -> tuple | None:
 
 
 def main(argv: list) -> int:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     parsed = _parse(argv)
     if parsed is None:
         print("unimatrix-hook-run: usage: --event E --source S -- BODY [ARGS...]", file=sys.stderr)

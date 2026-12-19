@@ -4,6 +4,29 @@
   "cache_read_mult": 0.1,
   "cache_write_mult": 1.25,
   "models": {
+    "gpt-6.3-astra": {
+      "input": 8.0,
+      "output": 40.0,
+      "cache_read": 0.4,
+      "cache_creation": 10.0,
+      "fast_multiplier": 2.0,
+      "batch_multiplier": 0.5,
+      "long_prompt_tier": {
+        "prompt_tokens_over": 272000,
+        "input": 16.0,
+        "output": 60.0,
+        "cache_read": 0.8,
+        "cache_creation": 20.0,
+        "cache_creation_12h_standard": 40.0
+      },
+      "provenance": {
+        "source": "https://developers.openai.com/api/docs/pricing",
+        "verified_at": "2026-12-19",
+        "basis": "API-equivalent estimate; Standard, Fast and Batch; not an invoice",
+        "effective_from": null
+      },
+      "cache_creation_12h_standard": 20.0
+    },
     "gpt-6.2-astra": {
       "input": 8.0,
       "output": 40.0,

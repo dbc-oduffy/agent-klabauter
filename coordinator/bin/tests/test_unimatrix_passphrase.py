@@ -89,7 +89,12 @@ def home(tmp_path, monkeypatch):
 
 def test_test_extra_declares_bcrypt_for_openssh_key_encryption():
     import tomllib
-    cfg = tomllib.loads((Path(__file__).resolve().parents[3] / "pyproject.toml").read_text(encoding="utf-8"))
+    pyproject = Path(__file__).resolve().parents[3] / "pyproject.toml"
+    if not pyproject.is_file():
+        pytest.skip("external-constraint: a mirror copies coordinator/bin without agent-klabauter's pyproject.toml")
+    cfg = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    if cfg.get("project", {}).get("name") != "coordinator_core":
+        pytest.skip("external-constraint: the pyproject.toml above this copy is not agent-klabauter's")
     assert "bcrypt>=3.1.5" in cfg["project"]["optional-dependencies"]["test"]
 
 

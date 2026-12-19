@@ -29,11 +29,8 @@ Usage: structural-index-refresh.py [--root DIR] [--timeout SECONDS] [--flag-only
 from __future__ import annotations
 
 import argparse
-import ctypes
-import ctypes.util
 import json
 import os
-import platform
 import subprocess
 import sys
 import tempfile
@@ -257,55 +254,8 @@ def post_start(verdict: object, pid: int) -> None:
         pass
 
 
-def _platform() -> str:
-    return sys.platform
-
-
-def _libc():
-    return ctypes.CDLL(ctypes.util.find_library("c") or None, use_errno=True)
-
-
-# Linux ioprio_set(2): syscall numbers by machine; IOPRIO_WHO_PROCESS=1, IOPRIO_CLASS_IDLE=3.
-_IOPRIO_SYSCALL = {"x86_64": 251, "aarch64": 30, "arm64": 30, "i386": 289, "i686": 289}
-_IOPRIO_WHO_PROCESS = 1
-_IOPRIO_CLASS_IDLE = 3
-_IOPRIO_CLASS_SHIFT = 13
-# macOS setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_PROCESS, IOPOL_THROTTLE).
-_IOPOL_TYPE_DISK = 1
-_IOPOL_SCOPE_PROCESS = 0
-_IOPOL_THROTTLE = 3
-
-
-def lower_io_priority_self() -> None:
-    """Best-effort low disk I/O priority for the calling process (Linux idle class, macOS throttle).
-
-    Runs in the forked child before exec. Any failure or missing API is skipped silently.
-    """
-    try:
-        plat = _platform()
-        if plat.startswith("linux"):
-            number = _IOPRIO_SYSCALL.get(platform.machine().lower())
-            if number is not None:
-                _libc().syscall(number, _IOPRIO_WHO_PROCESS, 0, _IOPRIO_CLASS_IDLE << _IOPRIO_CLASS_SHIFT)
-        elif plat == "darwin":
-            _libc().setiopolicy_np(_IOPOL_TYPE_DISK, _IOPOL_SCOPE_PROCESS, _IOPOL_THROTTLE)
-    except Exception:
-        pass
-
-
-def lower_io_priority_pid(pid: int) -> None:
-    """Best-effort very-low I/O priority for a spawned Windows child via psutil; skipped without psutil."""
-    try:
-        import psutil
-
-        psutil.Process(pid).ionice(psutil.IOPRIO_VERYLOW)
-    except Exception:
-        pass
-
-
 def _child_preexec() -> None:
     os.nice(POSIX_NICE)
-    lower_io_priority_self()
 
 
 def spawn_ensure(rag: Path, root: Path) -> "Optional[subprocess.Popen]":
@@ -313,7 +263,7 @@ def spawn_ensure(rag: Path, root: Path) -> "Optional[subprocess.Popen]":
     outlives us; the wrapper runs `ensure` and records the outcome.
 
     Returns None, spawning nothing, when admission defers; the deferral lands in refresh-last.json.
-    The wrapper starts at below-normal CPU priority and low I/O priority; `ensure` inherits both.
+    The wrapper starts at below-normal CPU priority (CPU only); `ensure` inherits it.
     The START notice posts only after a successful Popen, carrying the child's PID; a failed
     Popen propagates and posts nothing.
     stdout/stderr go to DEVNULL: an inherited pipe would tie the child's life to ours.
@@ -341,8 +291,6 @@ def spawn_ensure(rag: Path, root: Path) -> "Optional[subprocess.Popen]":
         kwargs["start_new_session"] = True
         kwargs["preexec_fn"] = _child_preexec
     proc = subprocess.Popen(cmd, **kwargs)
-    if os.name == "nt":
-        lower_io_priority_pid(proc.pid)
     post_start(verdict, proc.pid)
     return proc
 

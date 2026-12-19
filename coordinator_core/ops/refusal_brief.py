@@ -1,4 +1,4 @@
-"""Project an engine refusal or halt reply to `{refused, fact, next, record}` under `CEILING_BYTES`.
+"""Project an engine refusal or halt reply to `{refused, fact, next, record}` (plus `committed`, `sha` when it landed) under `CEILING_BYTES`.
 
 Pure and read-only: the full reply stays with the engine-internal consumers; this is the reader-facing cut.
 """
@@ -14,6 +14,7 @@ from coordinator_core.session import record_homes
 CEILING_BYTES = 400
 _FACT_KEYS = ("fact", "reason", "detail", "error")
 _NEXT_BUDGET = 200
+_FACT_FLOOR = 90  # invariant: a long next step never squeezes the fact out
 _RECORD_BUDGET = 90
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s")
 
@@ -88,7 +89,7 @@ def _fact(reply: dict) -> str:
     for text in (_str(reply.get("fire_error")), _str(fired.get("reason")) if isinstance(fired, dict) else None):
         if text is not None:
             return _first_line(text)
-    return ""
+    return f"halted {_refused(reply)}; the reply gave no reason" if _refused(reply) else ""
 
 
 def _next(reply: dict) -> Optional[str]:
@@ -106,7 +107,7 @@ def _next(reply: dict) -> Optional[str]:
     for source in (reply, halted_by if isinstance(halted_by, dict) else {}):
         action = source.get("next_action")
         if isinstance(action, dict):
-            if (call := _str(action.get("call"))) is not None:
+            if (call := _str(action.get("call")) or _str(action.get("fire"))) is not None:
                 return _first_line(call)
         elif (text := _str(action)) is not None:
             return _first_sentence(text)
@@ -128,17 +129,27 @@ def brief(reply: dict, record: str | None = None) -> dict | None:
     """`{refused, fact, next, record}` for a refusal or halt `reply`, else None.
 
     A reply is a refusal when `refused`, `halted`, `halted_by.halted` or `fire.refused` is a non-empty string, or
-    `fire_error` is non-empty; a list-valued `refused` (batch ops) is a result and yields None. The result serialises to at most `CEILING_BYTES`.
+    `fire_error` is non-empty; a list-valued `refused` (batch ops) is a result and yields None, and so does an
+    `ok: true` `workflow.cancel` reply, whose `halted` names what the caller asked for. The result serialises to at most `CEILING_BYTES`.
+    `fact` is never empty. A reply that landed a commit before it halted also carries `committed` and `sha`.
     """
     if not isinstance(reply, dict) or (refused := _refused(reply)) is None:
+        return None
+    if reply.get("ok") is True and refused == "cancelled" and "already_cancelled" in reply:
         return None
     nxt = _next(reply)
     path = _record(reply, record)
     out = {
         "refused": _fit(refused, 60),
         "fact": "",
-        "next": _fit(nxt, _NEXT_BUDGET) if nxt is not None else None,
+        "next": None,
         "record": _fit(path, _RECORD_BUDGET) if path is not None else None,
     }
+    if reply.get("committed") is True:
+        out["committed"] = True
+        if (sha := _str(reply.get("sha"))) is not None:
+            out["sha"] = _fit(sha, 40)
+    if nxt is not None:
+        out["next"] = _fit(nxt, min(_NEXT_BUDGET, CEILING_BYTES - size(out) - _FACT_FLOOR))
     out["fact"] = _fit(_fact(reply), CEILING_BYTES - size(out))
     return out

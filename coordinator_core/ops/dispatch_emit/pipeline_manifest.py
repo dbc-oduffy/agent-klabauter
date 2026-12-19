@@ -8,7 +8,10 @@ stages name are the only reads.
 Constructs beyond the vendored schema: stage `halts_unless_nonempty: <array field>` and
 `halts_unless_count: {fields: [..], equals: inputs.<list>}` (agent-klabauter-side, both need an inline
 object schema on an un-fanned stage); stage `requires_output: <stage id>` (agent-klabauter-side, names an
-un-fanned dependency whose output file must exist before this stage dispatches);
+un-fanned dependency whose output file must exist before this stage dispatches); stage
+`fire_check: true` (agent-klabauter-side: the one un-fanned, unconditional, non-optional `halts_unless` stage in
+the pre scope, alone in its level and ahead of every fan-out and scout stage; only its template may use
+`{{fire_backend}}`, which the emitted script fills with the fire's backend);
 `${CLAUDE_PLUGIN_ROOT}` in a template is bound to the
 content root at load.
 """
@@ -27,7 +30,7 @@ import yaml
 
 from coordinator_core.ops._path_guard import contained_path
 from coordinator_core.ops.dispatch_emit.pipeline_contract import (
-    FAN_OUT_NONE, FAN_OUT_OVER, FAN_OUT_PER_SUBJECT, MANIFEST_SUFFIX, PIPELINES_DIR,
+    FAN_OUT_NONE, FAN_OUT_OVER, FAN_OUT_PER_SUBJECT, FIRE_BACKEND_TOKEN, MANIFEST_SUFFIX, PIPELINES_DIR,
     PLACEHOLDER_RE, SCHEMA_VERSION, SCOPE_POST, SCOPE_PRE,
     SCOPE_SUBJECT, SUBJECTS_MODE_SEQUENTIAL, WHEN_FLAG, WHEN_NONEMPTY, WHEN_RETURN, FanOut,
     FlagSpec, HaltCount, Manifest, PipelineEmitRefused, PipelineInputs, Schedule, Stage, VALIDATOR_TOKEN, When,
@@ -72,7 +75,7 @@ _LIST_KINDS = ("strings", "roster")
 _MODELS = ("haiku", "sonnet", "opus", "fable", "mythos")
 _EFFORTS = ("low", "medium", "high")
 _WHEN_KEYS = {"flag", "return", "nonempty", "equals"}
-_AGENT_KLABAUTER_STAGE_KEYS = {"halts_unless_nonempty", "halts_unless_count", "requires_output"}
+_AGENT_KLABAUTER_STAGE_KEYS = {"halts_unless_nonempty", "halts_unless_count", "requires_output", "fire_check"}
 _STAGE_KEYS = set(_SCHEMA["$defs"]["stage"]["properties"]) | _AGENT_KLABAUTER_STAGE_KEYS
 _PLUGIN_ROOT_TOKEN = "${CLAUDE_PLUGIN_ROOT}"
 #: invariant: a template's `<plugin-root>` binds to the same root as the manifest, never to a root the worker resolves at run time.
@@ -137,6 +140,7 @@ def load_manifest(content_root: Path, pipeline: str) -> Manifest:
             stages.append(stage)
 
     _check_graph_shape(stages, schemas, flags, lists, reasons)
+    _check_fire_check(stages, templates, reasons)
     if reasons:
         raise PipelineEmitRefused(reasons)
     return LoadedManifest(
@@ -311,6 +315,10 @@ def _load_stage(
     if requires_output is not None and not (isinstance(requires_output, str) and _STAGE_ID_RE.match(requires_output)):
         reasons.append(f"{label}: requires_output must be a stage id matching ^[a-z0-9][a-z0-9_-]*$")
         requires_output = None
+    fire_check = raw.get("fire_check", False)
+    if not isinstance(fire_check, bool):
+        reasons.append(f"{label}: fire_check must be true or false")
+        fire_check = False
     when = _load_when(raw["when"], label, reasons) if "when" in raw else None
 
     depends = raw.get("depends_on") or []
@@ -363,6 +371,7 @@ def _load_stage(
         effort=raw.get("effort"), max_concurrent=max_concurrent, when=when, optional=optional,
         produces_brief=produces_brief, halts_unless=halts_unless,
         halts_unless_nonempty=halts_nonempty, halts_unless_count=halts_count, requires_output=requires_output,
+        fire_check=fire_check,
     )
 
 
@@ -448,6 +457,32 @@ def _check_halts_unless(stage: Stage, schemas: dict[str, dict], reasons: list[st
         and isinstance(remedy.get("items"), dict) and remedy["items"].get("type") == "string"
     ):
         reasons.append(f"stage {stage.id!r}: halts_unless needs a remedy property typed array of string")
+
+
+def _tokens(stage: Stage, templates: Mapping[str, str], *, template: bool = True) -> set[str]:
+    texts = ((templates.get(stage.template, ""),) if template else ()) + (stage.output,)
+    return {tok for text in texts for tok in PLACEHOLDER_RE.findall(text)}
+
+
+def _check_fire_check(stages: list[Stage], templates: Mapping[str, str], reasons: list[str]) -> None:
+    """Refuse a fire_check stage that could be skipped or run twice, and `{{fire_backend}}` anywhere else."""
+    marked = [s for s in stages if s.fire_check]
+    for extra in marked[1:]:
+        reasons.append(f"stage {extra.id!r}: fire_check is legal on one stage only; {marked[0].id!r} already carries it")
+    for stage in stages:
+        if FIRE_BACKEND_TOKEN in _tokens(stage, templates, template=False):
+            reasons.append(f"stage {stage.id!r} output: {{{{{FIRE_BACKEND_TOKEN}}}}} is legal only in the template of the fire_check stage")
+        if not stage.fire_check and FIRE_BACKEND_TOKEN in _tokens(stage, templates):
+            reasons.append(f"stage {stage.id!r} template: {{{{{FIRE_BACKEND_TOKEN}}}}} is legal only in the template of the fire_check stage")
+    for stage in marked:
+        if stage.halts_unless is None:
+            reasons.append(f"stage {stage.id!r}: fire_check needs halts_unless")
+        for key, present in (
+            ("a fan_out", stage.fan_out.kind != FAN_OUT_NONE), ("a when", stage.when is not None),
+            ("optional", stage.optional), (f"{{{{{VALIDATOR_TOKEN}}}}} in its template or output", VALIDATOR_TOKEN in _tokens(stage, templates)),
+        ):
+            if present:
+                reasons.append(f"stage {stage.id!r}: fire_check is not legal with {key}; it could skip the check")
 
 
 def _inline_halt_schema(stage: Stage, what: str, schemas: dict[str, dict], reasons: list[str]) -> dict | None:
@@ -606,12 +641,35 @@ def validate(manifest: Manifest, inputs: PipelineInputs) -> Schedule:
         _check_stage_tokens(stage, manifest, inputs, scope.get(stage.id), closure.get(stage.id), by_id, reasons)
 
     levels = _levels([sid for sid in order if sid not in skipped], effective, scope, by_id)
+    _check_fire_check_placement(manifest, scope, levels, reasons)
     if reasons:
         raise PipelineEmitRefused(reasons)
     schedule = Schedule(scope=scope, levels=levels, skipped=frozenset(skipped))
     for line in subjectless_advisories(manifest, inputs, schedule):
         print(f"emit-dispatch-workflow: advisory: {line}", file=sys.stderr)
     return schedule
+
+
+def _check_fire_check_placement(
+    manifest: Manifest, scope: dict[str, str], levels: dict[str, tuple[tuple[str, ...], ...]], reasons: list[str],
+) -> None:
+    """Levels are awaited in order, so a fire_check stage alone in a pre-scope level with no fan-out or scout level before it runs ahead of every scout."""
+    by_id = {s.id: s for s in manifest.stages}
+    for stage in manifest.stages:
+        if not stage.fire_check or stage.id not in scope:
+            continue
+        if scope[stage.id] != SCOPE_PRE:
+            reasons.append(f"stage {stage.id!r}: fire_check must run in the pre scope, not {scope[stage.id]!r}")
+            continue
+        pre = levels.get(SCOPE_PRE, ())
+        at = next(i for i, level in enumerate(pre) if stage.id in level)
+        for other in pre[at]:
+            if other != stage.id:
+                reasons.append(f"stage {stage.id!r}: fire_check must be alone in its level; it shares one with {other!r}")
+        for level in pre[:at]:
+            for earlier in level:
+                if by_id[earlier].fan_out.kind != FAN_OUT_NONE or "scout" in earlier:
+                    reasons.append(f"stage {stage.id!r}: fire_check must run before {earlier!r}, a fan-out or scout stage in an earlier level")
 
 
 def _coerce_flag(spec: FlagSpec, raw: object) -> object:
@@ -887,6 +945,8 @@ def _check_stage_tokens(
 
     def check(text: str, where: str) -> None:
         for token in PLACEHOLDER_RE.findall(text):
+            if token == FIRE_BACKEND_TOKEN:
+                continue
             problem = _token_problem(token, manifest, inputs, scope, own, by_id, stage.fan_out)
             if problem:
                 reasons.append(f"stage {stage.id!r} {where}: {{{{{token}}}}} {problem}")

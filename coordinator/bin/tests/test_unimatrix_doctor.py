@@ -526,7 +526,7 @@ def test_member_whose_live_pair_is_recorded_under_the_link_key_is_alive_not_dead
     snap = box.adopt("me", "Machine-a")
     box.net.peer_snapshot = {"kim@Machine-a.local": peer_blob(box, snap)}
     box.seed_live("kim@Machine-a.local")
-    assert (box.sdir / "autolink-kim_at_machine_a.json").is_file()
+    assert (box.sdir / "autolink-kim_at_machine-a.json").is_file()
     rc, out = box.main()
     problems = [l for l in out.splitlines() if l.startswith("problem:") and "supervisor" in l]
     assert not problems

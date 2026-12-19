@@ -677,36 +677,22 @@ def _run_json(root: Path, run_id: str) -> Optional[dict]:
     return None
 
 
+_RUN_STAMP_LEN = len("20261219T040240-e4617b")
+
+
 def _same_sizing_runs(run_dir: Path, root: Path, sizing: str, cap: int) -> list[str]:
-    """Other run ids whose `run.json` `sizing_rel` equals this run's (else `sizing`), newest first, at most `cap`."""
+    """Other run ids bound to this run's sizing (its `run.json` `sizing_rel`, else `sizing`), newest stamp first, at most `cap`.
+    invariant: read from the bound-run index (`halted_run.bound_runs`), never by listing or statting the run homes.
+    Trap: the index holds `state/warp` runs with a stamped id on a dated sizing; its first call per sizing back-fills once."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+
     own = _run_json(root, run_dir.name) or {}
     want = _rel(own.get("sizing_rel") or sizing, root)
     if not want:
         return []
-    hits: list[tuple[float, str]] = []
-    for base in (record_homes.home_rel("warp"), "scratch/warp"):
-        try:
-            with scandir(root / base) as entries:
-                names = [e.name for e in entries if e.name != run_dir.name and e.is_dir(follow_symlinks=False)]
-        except OSError:
-            continue
-        for name in names:
-            if not safe_id(name):
-                continue
-            path = root / base / name / "run.json"
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-                stamp = path.stat().st_mtime
-            except (OSError, ValueError):
-                continue
-            if isinstance(data, dict) and isinstance(data.get("sizing_rel"), str) and _rel(data["sizing_rel"], root) == want:
-                hits.append((stamp, name))
-    hits.sort(reverse=True)
-    out: list[str] = []
-    for _, name in hits:
-        if name not in out:
-            out.append(name)
-    return out[:cap]
+    names = [n for n in halted_run.bound_runs(root, want) if n != run_dir.name and safe_id(n)]
+    names.sort(key=lambda n: (n[-_RUN_STAMP_LEN:], n), reverse=True)
+    return names[:cap]
 
 
 def _lineage_runs(run_dir: Path, root: Path, sizing: str = "") -> list[str]:
@@ -1323,10 +1309,45 @@ def _answer_doc(raw: Optional[bytes], ids: Optional[tuple[str, ...]]) -> Optiona
     return doc if valid else None
 
 
+def _descendant_runs(run_dir: Path, root: Path) -> list[str]:
+    """Run ids that continue this run, nearest first, found by following each run's forward pointers (its `run.json`
+    `successor_runs` / `continued_by`, its `halted.json` `superseded_by` and `superseded_evidence.successor`) from `run_dir`;
+    reads only the chain's own records, cycle-safe and capped."""
+    cap = _lineage_cap()
+    seen = [run_dir.name]
+    queue = [run_dir.name]
+    while queue and len(seen) <= cap:
+        for child in _forward_pointers(root, queue.pop(0)):
+            if child not in seen and len(seen) <= cap:
+                seen.append(child)
+                queue.append(child)
+    return seen[1:]
+
+
+def _forward_pointers(root: Path, run_id: str) -> list[str]:
+    """Run ids `run_id`'s own records name as its successors."""
+    found: list[Any] = []
+    for base in (record_homes.home_rel("warp"), "scratch/warp"):
+        for name, pick in (
+            ("run.json", lambda d: [d.get("continued_by"), *(d["successor_runs"] if isinstance(d.get("successor_runs"), list) else [])]),
+            ("halted.json", lambda d: [d.get("superseded_by"), (d.get("superseded_evidence") or {}).get("successor")
+                                       if isinstance(d.get("superseded_evidence"), dict) else None]),
+        ):
+            try:
+                data = json.loads((root / base / run_id / name).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(data, dict):
+                found.extend(pick(data))
+    return [r for r in dict.fromkeys(found) if isinstance(r, str) and safe_id(r)]
+
+
 def _answer_dirs(run_dir: Path, root: Path, sizing: str) -> list[Path]:
-    """This run's answers dir, then each lineage or same-sizing run's, nearest first."""
+    """This run's answers dir, then each lineage or same-sizing run's nearest first, then each descendant run's (a refire that resolves back to its parent still sees what the child answered)."""
     dirs = [run_dir / ANSWERS_DIR]
-    for prev in _lineage_runs(run_dir, root, sizing):
+    runs = _lineage_runs(run_dir, root, sizing)
+    runs += [r for r in _descendant_runs(run_dir, root) if r not in runs]
+    for prev in runs:
         dirs.extend(root / top / prev / ANSWERS_DIR for top in (record_homes.home_rel("warp"), "scratch/warp"))
     return dirs
 

@@ -90,11 +90,18 @@ def _gate_repo(tmp_path):
     return tmp_path
 
 
-def _gate_record(root, run_id, writes, base="state/warp", row_id="X1"):
-    d = root / base / run_id
+def _gate_record(root, run_id, writes, row_id="X1", sizing_rel=_GATE_REL):
+    """A run record as production leaves it: `manifest.json` and a `run.json` written through the ledger writer, which
+    registers the run in the bound-run index."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    d = root / "state/warp" / run_id
     d.mkdir(parents=True)
     rows = [{"id": row_id, "agent_type": "x", "model": "m", "brief_path": "b", "writes": writes, "wave": 0}]
     (d / "manifest.json").write_text(json.dumps({"rows": rows}), encoding="utf-8")
+    if sizing_rel is not None:
+        requirements_ledger._replace_run(d, {"sizing_rel": sizing_rel})
+        halted_run.flush_deferred(5.0)
 
 
 def test_sizing_xs_mint_newest_recorded_x1_writes_win(tmp_path):
@@ -102,13 +109,12 @@ def test_sizing_xs_mint_newest_recorded_x1_writes_win(tmp_path):
 
     root = _gate_repo(tmp_path)
     _gate_record(root, "warp-2026-10-15-xs-refire-20261015T010101-aaaaaa", ["old.py"])
-    _gate_record(root, "warp-2026-10-15-xs-refire-20261015T020202-bbbbbb", ["new.py"], base="scratch/warp")
+    _gate_record(root, "warp-2026-10-15-xs-refire-20261015T020202-bbbbbb", ["new.py"])
     assert recorded_xs_writes(root, _GATE_REL) == ["new.py"]
 
 
 def _ask_record(root, run_id, writes, sizing_rel=_GATE_REL):
-    _gate_record(root, run_id, writes)
-    (root / "state/warp" / run_id / "run.json").write_text(json.dumps({"sizing_rel": sizing_rel}), encoding="utf-8")
+    _gate_record(root, run_id, writes, sizing_rel=sizing_rel)
 
 
 def test_halted_ask_run_manifest_supplies_the_refire_footprint(tmp_path):

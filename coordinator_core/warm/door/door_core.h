@@ -463,6 +463,13 @@ int door_payload_is_irreversible(const char *payload, size_t plen);
  * command's own tokens, no spawn, no file read. */
 int door_native_guard_verdict(const char *payload, size_t plen, char *reason, size_t rcap);
 
+/* 0 when no leg named in `legs` (a comma list of production-only leg names) could act on `payload`
+ * (rows: `door_leg_rules` in door_core.c); 1 otherwise, and on any doubt: an empty, truncated or
+ * non-object payload, a payload over DOOR_STDIN_MAX_BYTES, a missing or non-string event, tool or
+ * judged field, an unknown leg, no memory. Reads env and, for the EM and split-directory probes, a few
+ * files; spawns nothing and never touches an engine. */
+int door_when_applies(const char *legs, const char *payload, size_t len);
+
 /* Same match as door_payload_is_irreversible; on a match `dst` (when `cap` > 0) receives the
  * command with control characters as spaces, cut with a trailing "..." when it does not fit.
  * `dst` is "" on no match. */

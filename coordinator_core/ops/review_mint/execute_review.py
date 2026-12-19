@@ -140,6 +140,17 @@ def _schema_literal(name: str, stage_schemas: Dict[str, dict]) -> str:
     return json.dumps(resolved, sort_keys=True)
 
 
+def _with_changed_declared(schema_literal: str) -> str:
+    """The prep reply schema with the optional ``changed_declared`` array (declared paths that differ
+    from base) added, so the prep relay keeps it and the no-op guard can name it."""
+    schema = json.loads(schema_literal)
+    schema.setdefault("properties", {})["changed_declared"] = {
+        "type": "array",
+        "items": {"type": "string", "maxLength": 300},
+    }
+    return json.dumps(schema, sort_keys=True)
+
+
 _REQUIREMENT_ID_DESCRIPTION = (
     "The requirement register or ledger id of the item (e.g. `R1`), in place of copying its text."
 )
@@ -1001,6 +1012,9 @@ _PREP_GUARDS_JS = (
     "' closed, no product file changed', "
     "reason: 'the run committed ' + _closedN + (_closedN === 1 ? ' row closure' : ' row closures') + "
     "' and changed no product file; nothing to review' } : {}), "
+    "...(Array.isArray(_reviewPrep.changed_declared) && _reviewPrep.changed_declared.length ? "
+    "{ halted: 'partial-delivery', reason: 'partial delivery: declared files changed on disk and not landed: ' + "
+    "_reviewPrep.changed_declared.join(', '), files: _reviewPrep.changed_declared } : {}), "
     "prep: _reviewPrep, wave: null, integration: null }; } }\n"
     # Rows landed but changed no product file (a verification-only row):
     # the clean empty-diff prep is the one case with nothing to review.
@@ -1106,7 +1120,7 @@ _EMPTY_PREP_REFUSAL = (
 #: Follows the prep binding. `_reviewPrep` is a const, so a re-ask replaces its fields in place.
 _PREP_EMPTY_RETRY_JS = (
     "  const _prepEmptyNullError = (p) => !!(p && p.error == null && Array.isArray(p.slices) && !p.slices.length && "
-    "p.verdict !== 'single-reviewer-ok' && (p.product_files ?? 0) > 0);\n"
+    "p.verdict !== 'single-reviewer-ok' && !p.review_skip && (p.product_files ?? 0) > 0);\n"
     "  let _prepEmptyAttempts = 1;\n"
     "  const _prepIncomplete = (p) => !!(p && typeof p === 'object' && p.error == null && !p.verdict && "
     "!(Array.isArray(p.slices) && p.slices.length) && !_prepEmptyNullError(p));\n"
@@ -1409,6 +1423,7 @@ def _wave_schema_literal(schema_literal: str) -> str:
     return (
         '{ "type": "object", "properties": { "prep": { "type": "object", "properties": { '
         '"slices": { "type": "array", "items": { "type": "object" } }, '
+        '"changed_declared": { "type": "array", "items": { "type": "string" } }, '
         '"error": { "type": ["string", "null"] } } }, '
         f'"review": {schema_literal} }}, "required": ["prep"] }}'
     )
@@ -2345,7 +2360,7 @@ def compose_execute_review(
         schema=True,
         as_arrow=False,
         agent_opts=_agent_opts_for(review.prep, emitted_agent_type=prep_type),
-        schema_literal=_schema_literal(review.prep.schema, stage_schemas),
+        schema_literal=_with_changed_declared(_schema_literal(review.prep.schema, stage_schemas)),
     )
     if declared_paths_js:
         prep_prefix = f"agent({_prompt_literal(prep_prompt)}, "

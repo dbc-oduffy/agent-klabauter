@@ -1,0 +1,1 @@
+{"hook_event_name": "PreToolUse", "session_id": "c1-parity", "cwd": "/placeholder-rewritten-by-the-check", "tool_name": "TaskOutput", "tool_input": {"task_id": "1"}, "transcript_path": "/nonexistent"}

@@ -562,6 +562,7 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.ops.session_resolve_address", 'registers "session.resolve_address"'),
     ("coordinator_core.ops.session_whoami_live", 'registers "session.whoami_live"'),
     ("coordinator_core.ops.session_peer_roster", 'registers "session.peer_roster"'),
+    ("coordinator_core.ops.addressing_suggest", 'registers "addressing.suggest"'),
     ("coordinator_core.ops.codex_runner", 'registers "codex_runner.start", "codex_runner.result"'),
     ("coordinator_core.ops.agent_pipe", 'registers "agent_pipe.start", "agent_pipe.send", "agent_pipe.list_live"'),
     ("coordinator_core.ops.apm_consult", 'registers "apm.consult"'),

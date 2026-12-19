@@ -241,6 +241,8 @@ def hook(tmp_path, monkeypatch):
                 },
             },
         }, None)
+        # serve() settles the claims once the reply is on the wire; this helper stands in for that write.
+        server._finish_unsettled("result" in response)
         return json.loads(response["result"]["content"][0]["text"])
 
     return call, bridge, spool.spool_dir(tmp_path)
@@ -270,13 +272,14 @@ def test_engine_consumers_still_run_after_claim(hook, monkeypatch, tmp_path, too
 
     def handle(root, event, payload, _env):
         assert (root, event, payload["tool_name"]) == (tmp_path, "PostToolUse", tool)
-        assert (directory / "held.hooked").exists()
+        assert (directory / "held.claimed").exists() and not (directory / "held.hooked").exists()
         return {"hookSpecificOutput": {"additionalContext": "engine context"}}, []
 
     monkeypatch.setattr(bridge, "handle", handle)
     context = call(tool)["hookSpecificOutput"]["additionalContext"]
     assert context.startswith("engine context\n\n")
     assert MESSAGE in context
+    assert (directory / "held.hooked").exists() and not (directory / "held.claimed").exists()
 
 
 @pytest.mark.complete

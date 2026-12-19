@@ -572,3 +572,16 @@ What survives as a rule: **the shared core is shared.** An edit to
 `door_core.c` changes both doors, so it needs both platforms' consequences
 thought through, and `door_core_selftest` is the gate that catches a break in
 either. Run it first, on any box, before trusting anything downstream.
+
+## `--when-applies`: start a production-only hook script only when its payload could apply
+
+```
+hook-run --stdin-hook --when-applies=<leg>[,<leg>] -- <command> [args]
+```
+
+The door reads the payload (up to `DOOR_STDIN_MAX_BYTES`), asks `door_when_applies`, and either exits 0 with
+empty stdout or starts the command with the original stdin bytes, its stdout, stderr and exit code unchanged
+(a signal death gives 128 plus the signal). It runs before any engine lookup: no engine root, no socket, no
+engine start. Any doubt starts the command. No `--` or no command: one stderr line, exit 1 (never 2). A
+command that cannot start gets the door's "guard did not run" answer, exit 0.
+Pinned by `tests/test_when_applies.py`.

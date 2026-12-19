@@ -3,8 +3,9 @@
 Params: ``{run_id, manifest_sha?}``; ``manifest_sha`` is a hex prefix (4 to 64 chars) and defaults to the
 manifest sha256 the run's stage receipt pins. Source order: the ancestry retained under
 ``<record>/stage-ancestry/`` (`stage_ancestry.find`: manifest, run-stage and receipt restored byte-identically),
-then the content-addressed stores a stage leaves behind (reader script, spill file, staged twin), where only the
-manifest is recovered and only while the current receipt pins it; the run-stage is then re-stamped ``staged``
+then the content-addressed stores a stage leaves behind (reader script, spill file, staged twin, each read by the
+exact name of the receipt's full sha256), where only the manifest is recovered and only while the current receipt
+pins it (checked before any store is read); the run-stage is then re-stamped ``staged``
 through `ask_contract.write_run_stage_at`. Manifest bytes are always sha256-verified and never fabricated; a
 missing source refuses naming the sha. Reply: ``{ok, run_id, manifest_sha256, manifest_path, source,
 run_stage, receipt_matches_manifest}`` (``run_stage`` is ``restored`` or ``rebuilt``) or ``{ok: False, refusal}``.
@@ -26,6 +27,7 @@ from coordinator_core.ops.dispatch_emit import ask_stage_receipt, nested_run_con
 
 OP_RESTORE_STAGE_ANCESTRY = "dispatch.restore_stage_ancestry"
 _HEX_PREFIX = re.compile(r"[0-9a-f]{4,64}")
+_FULL_SHA = re.compile(r"[0-9a-f]{64}")
 _STAGED_INLINE = re.compile(r"^const _STAGED_INLINE = (?:_unpackStaged\()?", re.MULTILINE)
 _READER_PREFIX = reply_sidecar.READER_META + "return "
 
@@ -41,76 +43,56 @@ def _sha(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _reader_candidates(root: Path, prefix: str) -> list[bytes]:
-    """Manifest bytes carried by each stage reader script whose file name starts with `prefix`."""
-    out: list[bytes] = []
-    folder = root / reply_sidecar.READER_ROOT
+def _reader_candidates(root: Path, sha: str) -> list[bytes]:
+    """Manifest bytes carried by the stage reader script named for the full `sha`, when it exists."""
+    path = root / reply_sidecar.reader_rel(sha)
     try:
-        paths = sorted(folder.glob(f"{prefix}*.js"))
-    except OSError:
-        return out
-    for path in paths:
-        try:
-            script = path.read_text(encoding="ascii")
-            if not script.startswith(_READER_PREFIX) or not script.rstrip().endswith(";"):
-                continue
-            literal = script[len(_READER_PREFIX):].rstrip()[:-1]
-            out.append(json.loads(literal).encode("ascii"))
-        except (OSError, ValueError, UnicodeError):
-            continue
-    return out
+        script = path.read_text(encoding="ascii")
+        if not script.startswith(_READER_PREFIX) or not script.rstrip().endswith(";"):
+            return []
+        literal = script[len(_READER_PREFIX):].rstrip()[:-1]
+        return [json.loads(literal).encode("ascii")]
+    except (OSError, ValueError, UnicodeError):
+        return []
 
 
-def _spill_candidates(root: Path, run_id: str, prefix: str) -> list[bytes]:
-    out: list[bytes] = []
+def _spill_candidates(root: Path, run_id: str, sha: str) -> list[bytes]:
     try:
-        paths = sorted((root / "scratch" / "warp").glob(f"{run_id}.staged-{prefix}*.spill.json"))
+        return [(root / nested_run_contract.staged_spill_rel(run_id, sha)).read_bytes()]
     except OSError:
-        return out
-    for path in paths:
-        try:
-            out.append(path.read_bytes())
-        except OSError:
-            continue
-    return out
+        return []
 
 
-def _twin_candidates(root: Path, run_id: str, prefix: str) -> list[bytes]:
-    """Manifest bytes inlined (plain or packed) in each staged twin of the run whose sha starts with `prefix`."""
-    out: list[bytes] = []
+def _twin_candidates(root: Path, run_id: str, sha: str) -> list[bytes]:
+    """Manifest bytes inlined (plain or packed) in the run's staged twin named for the full `sha`, when it exists."""
+    path = root / nested_run_contract.staged_twin_rel(run_id, sha)
     try:
-        paths = sorted((root / "scratch" / "warp").glob(f"{run_id}.staged-{prefix}*.workflow.mjs"))
-    except OSError:
-        return out
-    for path in paths:
-        try:
-            script = path.read_text(encoding="utf-8")
-            found = _STAGED_INLINE.search(script)
-            if found is None:
-                continue
-            payload, _ = json.JSONDecoder().raw_decode(script, found.end())
-            text = payload["text"]
-            pack = payload.get(nested_run_contract.STAGED_PACK_KEY)
-            if pack:
-                parts = text.split(pack["m"])
-                for i in range(1, len(parts), 2):
-                    parts[i] = pack["t"][int(parts[i], 36)]
-                text = "".join(parts)
-            out.append(text.encode("ascii"))
-        except (OSError, ValueError, KeyError, IndexError, TypeError, UnicodeError):
-            continue
-    return out
+        script = path.read_text(encoding="utf-8")
+        found = _STAGED_INLINE.search(script)
+        if found is None:
+            return []
+        payload, _ = json.JSONDecoder().raw_decode(script, found.end())
+        text = payload["text"]
+        pack = payload.get(nested_run_contract.STAGED_PACK_KEY)
+        if pack:
+            parts = text.split(pack["m"])
+            for i in range(1, len(parts), 2):
+                parts[i] = pack["t"][int(parts[i], 36)]
+            text = "".join(parts)
+        return [text.encode("ascii")]
+    except (OSError, ValueError, KeyError, IndexError, TypeError, UnicodeError):
+        return []
 
 
-def _store_manifest(root: Path, run_id: str, prefix: str) -> tuple[Optional[bytes], Optional[str]]:
-    """The sha-verified manifest bytes a stage store holds for `prefix`, and the store's name."""
+def _store_manifest(root: Path, run_id: str, sha: str) -> tuple[Optional[bytes], Optional[str]]:
+    """The manifest bytes a stage store holds under the receipt-pinned full `sha` (sha-verified), and the store's name."""
     for name, candidates in (
-        ("reader", lambda: _reader_candidates(root, prefix)),
-        ("spill", lambda: _spill_candidates(root, run_id, prefix)),
-        ("twin", lambda: _twin_candidates(root, run_id, prefix)),
+        ("reader", lambda: _reader_candidates(root, sha)),
+        ("spill", lambda: _spill_candidates(root, run_id, sha)),
+        ("twin", lambda: _twin_candidates(root, run_id, sha)),
     ):
         for raw in candidates():
-            if _sha(raw).startswith(prefix):
+            if _sha(raw) == sha:
                 return raw, name
     return None, None
 
@@ -160,17 +142,17 @@ def restore_ancestry(root: Path, params: dict) -> dict:
             else:
                 run_stage = "restored"
         else:
-            manifest_raw, source = _store_manifest(root, run_id, prefix)
+            pinned = _receipt_pin(record)
+            if pinned is None or not _FULL_SHA.fullmatch(pinned) or not pinned.startswith(prefix):
+                return _refuse(
+                    f"the run's stage receipt does not pin a manifest with sha256 prefix {prefix!r} "
+                    f"(receipt pins {pinned!r}); no store was read and nothing was changed", run_id,
+                )
+            manifest_raw, source = _store_manifest(root, run_id, pinned)
             if manifest_raw is None:
                 return _refuse(
                     f"no retained ancestry, stage reader, spill or staged twin holds a manifest with sha256 prefix "
                     f"{prefix!r}; nothing was changed", run_id,
-                )
-            pinned = _receipt_pin(record)
-            if pinned is None or not pinned.startswith(prefix):
-                return _refuse(
-                    f"manifest sha256 prefix {prefix!r} was found in the {source} store but the run's stage receipt "
-                    f"does not pin it (receipt pins {pinned!r}); nothing was changed", run_id,
                 )
             atomic_write_bytes(record / ask_stage_receipt.MANIFEST_NAME, manifest_raw, preserve_mode=False)
             _rebuild_run_stage(record)

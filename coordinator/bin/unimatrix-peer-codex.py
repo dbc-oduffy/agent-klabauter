@@ -23,11 +23,13 @@ import sys
 import tempfile
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from types import ModuleType
 
 ENDPOINT_PROBE_SECONDS = 15
@@ -559,9 +561,9 @@ async def _submit_native(ws, thread_id, text) -> str:
 
 
 async def enqueue_native(endpoint, thread_id, text) -> str | None:
-    """Return the confirmed client message ID, or None for legacy CLI submission."""
-    if sys.platform == "win32":
-        return None
+    """Return the confirmed client message ID, or None for legacy CLI submission (an unreachable control socket included)."""
+    if sys.platform == "win32" and endpoint == socket_path():
+        endpoint = str(codex_home() / CONTROL_SOCKET)
     try:
         if str(uuid.UUID(thread_id)) != thread_id:
             return None
@@ -649,6 +651,111 @@ async def reconcile_native(endpoint, thread_id) -> dict:
         ws.writer.close()
 
 
+ROLLOUT_CHUNK_BYTES = 64 * 1024
+ROLLOUT_TAIL_BYTES = 256 * 1024
+WITHDRAW_SKEW_S = 2.0
+WITHDRAW_ERRORS = (OSError, EOFError, ValueError, RuntimeError, KeyError, TypeError, asyncio.TimeoutError)
+
+
+def _rollout_row_time(row) -> float | None:
+    stamp = row.get("timestamp") if isinstance(row, dict) else None
+    if not isinstance(stamp, str):
+        return None
+    try:
+        return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def rollout_rows_since(path, since) -> "Iterator[dict]":
+    """Parsed rollout rows from the end of `path` backwards, read in chunks.
+
+    invariant: the read stops after the first row stamped more than WITHDRAW_SKEW_S before `since` (epoch seconds) and covers
+    the whole file when `since` is None; a fixed-size tail could miss an old echo and read it as absent, which duplicates the text."""
+    if path is None:
+        return
+    with open(path, "rb") as stream:
+        pos = stream.seek(0, os.SEEK_END)
+        carry = b""
+        while pos > 0:
+            start = max(0, pos - ROLLOUT_CHUNK_BYTES)
+            stream.seek(start)
+            lines = (stream.read(pos - start) + carry).split(b"\n")
+            pos = start
+            carry, lines = (lines[0], lines[1:]) if pos > 0 else (b"", lines)
+            for line in reversed(lines):
+                try:
+                    row = json.loads(line.decode("utf-8"))
+                except (UnicodeDecodeError, ValueError):
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                yield row
+                stamped = _rollout_row_time(row)
+                if since is not None and stamped is not None and stamped < since - WITHDRAW_SKEW_S:
+                    return
+
+
+def rollout_delivered_since(path, thread_id, since) -> set[str]:
+    """clientUserMessageIds the rollout at `path` shows consumed, from rows no older than `since` (see rollout_rows_since)."""
+    out: set[str] = set()
+    for row in rollout_rows_since(path, since):
+        out |= delivered_client_ids([row], thread_id)
+    return out
+
+
+def rollout_user_texts_since(thread_id, since) -> list[str]:
+    """The text of every user row of the thread's rollout stamped no earlier than `since`; a coalesced queue item is one row holding several messages."""
+    texts = []
+    for row in rollout_rows_since(rollout_path(thread_id), since):
+        payload = row.get("payload") or {}
+        if row.get("type") == "response_item" and payload.get("role") == "user":
+            texts += [c.get("text") for c in payload.get("content") or [] if isinstance(c, dict) and isinstance(c.get("text"), str)]
+    return texts
+
+
+async def withdraw_native(endpoint, thread_id, client_message_ids, since=None, timeout=1.0) -> dict:
+    """Take the queued native copy of each client message id off `thread_id`'s queue; `{id: result}`.
+
+    `delivered`: the rollout shows the id. `withdrawn`: thread/queue/delete reported deleted. `absent`: the id is in neither the
+    queue nor the rollout, the rollout read after the queue listing. `unknown`: any error or timeout, or a delete that did not
+    report deleted; the native copy may still run. One connection and one listing serve every id, and the whole call is bound by
+    `timeout` seconds. `since` (epoch seconds of the oldest message) bounds the rollout read.
+    The server is the one queue_turn enqueued on (the control socket), not the TUI's own server."""
+    ids = list(dict.fromkeys(i for i in client_message_ids if isinstance(i, str) and i))
+    out = {i: "unknown" for i in ids}
+    if not ids:
+        return out
+    if sys.platform == "win32" and endpoint == socket_path():
+        endpoint = str(codex_home() / CONTROL_SOCKET)
+    ws = None
+    try:
+        async with asyncio.timeout(timeout):
+            ws = await WsClient.connect(endpoint, path="/rpc")
+            await _initialize_native(ws)
+            queued = {sub.get("clientUserMessageId"): sub for sub in await _queued_submissions(ws, thread_id) if sub.get("id")}
+            delivered = await asyncio.to_thread(lambda: rollout_delivered_since(rollout_path(thread_id), thread_id, since))
+            for client_id in ids:
+                sub = queued.get(client_id)
+                if client_id in delivered:
+                    out[client_id] = "delivered"
+                elif sub is None:
+                    out[client_id] = "absent"
+                else:
+                    try:
+                        result = await ws.call("thread/queue/delete", {"threadId": thread_id, "queuedSubmissionId": sub["id"]})
+                    except WITHDRAW_ERRORS:
+                        continue
+                    if isinstance(result, dict) and result.get("deleted"):
+                        out[client_id] = "withdrawn"
+    except WITHDRAW_ERRORS:
+        pass
+    finally:
+        if ws is not None:
+            ws.writer.close()
+    return out
+
+
 async def _running_turn_id(ws, thread_id) -> str | None:
     result = await asyncio.wait_for(ws.call("thread/turns/list", {
         "threadId": thread_id, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded",
@@ -658,38 +765,125 @@ async def _running_turn_id(ws, thread_id) -> str | None:
     return latest.get("id") if latest.get("status") == "inProgress" and latest.get("id") else None
 
 
-async def steer_native(endpoint, thread_id, text) -> str | None:
+async def steer_native(endpoint, thread_id, text, outcome=None) -> str | None:
     """Append `text` to the thread's running turn via turn/steer; return the steered turn id.
 
     None means steer is unavailable or refused (no socket, no running turn, turn changed under us,
     method not found); the caller falls back to holding the message. Never raises on a refusal.
+    A dict `outcome` gets `reason` (no-endpoint, connect-failed, no-running-turn or steer-refused) on None, and `sent` true
+    once turn/steer left, since a lost reply after that may still have delivered.
     """
+    def skip(reason) -> None:
+        if outcome is not None:
+            outcome["reason"] = reason
+        return None
+
+    if not endpoint:
+        return skip("no-endpoint")
     if sys.platform == "win32" and endpoint == socket_path():
         endpoint = str(codex_home() / CONTROL_SOCKET)
     try:
         if str(uuid.UUID(thread_id)) != thread_id:
-            return None
+            return skip("no-endpoint")
     except (AttributeError, ValueError):
-        return None
+        return skip("no-endpoint")
     ws = None
     try:
-        ws = await asyncio.wait_for(WsClient.connect(endpoint, path="/rpc"), 2)
-        await _initialize_native(ws)
-        turn_id = await _running_turn_id(ws, thread_id)
+        try:
+            ws = await asyncio.wait_for(WsClient.connect(endpoint, path="/rpc"), 2)
+            await _initialize_native(ws)
+            turn_id = await _running_turn_id(ws, thread_id)
+        except WITHDRAW_ERRORS:
+            return skip("connect-failed")
         if not turn_id:
-            return None
-        result = await asyncio.wait_for(ws.call("turn/steer", {
-            "threadId": thread_id, "expectedTurnId": turn_id,
-            "input": [{"type": "text", "text": text, "text_elements": []}],
-            "clientUserMessageId": str(uuid.uuid4()),
-        }), 5)
+            return skip("no-running-turn")
+        if outcome is not None:
+            outcome["sent"] = True
+        try:
+            result = await asyncio.wait_for(ws.call("turn/steer", {
+                "threadId": thread_id, "expectedTurnId": turn_id,
+                "input": [{"type": "text", "text": text, "text_elements": []}],
+                "clientUserMessageId": str(uuid.uuid4()),
+            }), 5)
+        except WITHDRAW_ERRORS:
+            return skip("steer-refused")
         steered = result.get("turnId") if isinstance(result, dict) else None
-        return steered if isinstance(steered, str) and steered else None
-    except (OSError, EOFError, ValueError, RuntimeError, KeyError, TypeError, asyncio.TimeoutError):
-        return None
+        return steered if isinstance(steered, str) and steered else skip("steer-refused")
     finally:
         if ws is not None:
             ws.writer.close()
+
+
+async def steer_thread(endpoints, thread_id, text, outcome=None) -> str | None:
+    """`steer_native` against each of `endpoints` in order; the first steered turn id, else None.
+
+    invariant: the next endpoint is tried only while no turn/steer has been sent (`outcome["sent"]`), so a lost steer reply never
+    steers twice. `outcome["reason"]` is the first endpoint's skip reason, `no-endpoint` when none was given."""
+    outcome = outcome if outcome is not None else {}
+    outcome.pop("reason", None)
+    first = None
+    for endpoint in endpoints:
+        turn_id = await steer_native(endpoint, thread_id, text, outcome)
+        if turn_id:
+            return turn_id
+        first = first or outcome.get("reason")
+        if outcome.get("sent"):
+            break
+    outcome["reason"] = first or "no-endpoint"
+    return None
+
+
+async def turn_running(endpoint, thread_id, private=None, timeout=1.0) -> bool | None:
+    """True when `thread_id` has a running turn, False when it has none, None when that cannot be told.
+
+    Asks `private` (the TUI's own server) first, then the control socket `endpoint`; the first server that answers decides. When
+    neither knows the thread, a bounded rollout tail answers: task_started with no later turn boundary is True, a boundary last False."""
+    try:
+        async with asyncio.timeout(timeout):
+            for server in (private, endpoint):
+                if not server:
+                    continue
+                if sys.platform == "win32" and server == socket_path():
+                    server = str(codex_home() / CONTROL_SOCKET)
+                ws = None
+                try:
+                    ws = await WsClient.connect(server, path="/rpc")
+                    await _initialize_native(ws)
+                    return bool(await _running_turn_id(ws, thread_id))
+                except WITHDRAW_ERRORS:
+                    continue
+                finally:
+                    if ws is not None:
+                        ws.writer.close()
+    except WITHDRAW_ERRORS:
+        return None
+    return await asyncio.to_thread(_rollout_turn_running, thread_id)
+
+
+def _rollout_turn_running(thread_id) -> bool | None:
+    path = rollout_path(thread_id)
+    if path is None:
+        return None
+    try:
+        with open(path, "rb") as stream:
+            size = stream.seek(0, os.SEEK_END)
+            stream.seek(max(0, size - ROLLOUT_TAIL_BYTES))
+            lines = stream.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return None
+    running = None
+    for line in (lines[1:] if size > ROLLOUT_TAIL_BYTES else lines):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        if row.get("type") == "event_msg" and (row.get("payload") or {}).get("type") == "task_started":
+            running = True
+        elif is_turn_boundary(row):
+            running = False
+    return running
 
 
 def _fleet_sender_label(text) -> str | None:
@@ -1197,14 +1391,12 @@ def _session_server_module() -> "ModuleType | None":
     try:
         from coordinator_core.codex_status import session_server
     except ImportError:
-        from _unimatrix.hook_roots import HookRootsError, hook_engine_root
+        from _unimatrix.hook_roots import HookRootsError, hook_engine_root, place_engine_root_on_path
 
         try:
-            root = str(hook_engine_root(__file__))
+            place_engine_root_on_path(hook_engine_root(__file__))
         except HookRootsError:
             return None
-        if root not in sys.path:
-            sys.path.insert(0, root)
         from coordinator_core.codex_status import session_server
     return session_server
 

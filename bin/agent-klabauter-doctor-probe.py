@@ -2326,6 +2326,17 @@ def _run_probe_launch_chain() -> _ProbeResult:
             fix = (f"Obtain {tmpl_name} from the DoE content owner and supply its installed path "
                    f"with --template when running {fix}.")
 
+    if not shim.is_file() and tmpl is None:
+        return _ProbeResult(
+            probe=_LAUNCH_CHAIN_PROBE,
+            status=_INFO,
+            detail=f"no shim and no {tmpl_name} under any content root: a released install ships neither",
+            remediation="—",
+            required=False,
+            skipped=True,
+            data=data,
+        )
+
     if not shim.is_file():
         return _ProbeResult(
             probe=_LAUNCH_CHAIN_PROBE,
@@ -5218,6 +5229,56 @@ def _run_probe_warm_generation(agent_klabauter_root: Path | None) -> _ProbeResul
         )
 
 
+_WARM_HTTP_REFUSAL_PROBE = "agent-klabauter.warm.http_refusal"
+
+
+def _run_probe_warm_http_refusal(agent_klabauter_root: Path | None) -> _ProbeResult:
+    """Report why the warm HTTP listener last refused to boot, when no listener has started since.
+
+    While it refuses, every hook on the box runs cold. Reads two small files; starts nothing.
+    """
+    def _cannot_tell(detail: str, remediation: str) -> _ProbeResult:
+        return _ProbeResult(
+            probe=_WARM_HTTP_REFUSAL_PROBE, status=_INFO, detail=detail, remediation=remediation,
+            required=False, skipped=True,
+        )
+
+    if agent_klabauter_root is None:
+        return _cannot_tell(
+            "Cannot check the warm HTTP listener: COORDINATOR_ENGINE_ROOT unresolved.",
+            "Resolve COORDINATOR_ENGINE_ROOT first (see agent-klabauter.root.resolve probe).",
+        )
+    try:
+        from coordinator_core.warm import breadcrumb, supervisor
+
+        path = breadcrumb.svc_dir(agent_klabauter_root) / supervisor.LAST_REFUSAL_FILENAME
+        try:
+            refusal = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            refusal = None
+        try:
+            started_since = refusal is not None and supervisor.discovery_path(agent_klabauter_root).stat().st_mtime > refusal["at"]
+        except FileNotFoundError:
+            started_since = False
+        if refusal is None or started_since or refusal["reason"] not in ("credential", "engine_root_divergence"):
+            return _ProbeResult(
+                probe=_WARM_HTTP_REFUSAL_PROBE, status=_PASS,
+                detail="The warm HTTP listener is not refusing to start.", remediation="—",
+                required=False, data={"last_refusal": refusal, "started_since": started_since},
+            )
+        return _ProbeResult(
+            probe=_WARM_HTTP_REFUSAL_PROBE, status=_DEGRADED,
+            detail=f"The warm HTTP listener refuses to start, so every hook runs cold: {refusal['detail']}",
+            remediation=f"Fix the named cause, then run: {sys.executable} -m coordinator_core.warm.supervisor",
+            required=False, data={"last_refusal": refusal, "started_since": started_since},
+        )
+    except Exception as exc:  # noqa: BLE001 -- a probe reports, it never crashes the doctor
+        return _cannot_tell(
+            _skipped_probe_detail(exc, "the warm HTTP listener check"),
+            "Verify coordinator_core/ is present in COORDINATOR_ENGINE_ROOT (see agent-klabauter.core.import probe).",
+        )
+
+
 _WARM_ROUTE_SHARE_PROBE = "agent-klabauter.warm.route_share"
 _MACHINE_PROFILE_PROBE = "agent-klabauter.registry.machine_profile"
 
@@ -6035,6 +6096,7 @@ def run_probes(
     _add(_CROSS_SESSION_INBOUND_PROBE, _run_probe_cross_session_inbound)
     _add(_WARM_RESIDENCY_PROBE, _run_probe_warm_residency, agent_klabauter_root)
     _add(_WARM_GENERATION_PROBE, _run_probe_warm_generation, agent_klabauter_root)
+    _add(_WARM_HTTP_REFUSAL_PROBE, _run_probe_warm_http_refusal, agent_klabauter_root)
     _add(_WARM_ROUTE_SHARE_PROBE, _run_probe_warm_route_share, agent_klabauter_root)
     _add(_WARM_ROUNDTRIP_PROBE, _run_probe_warm_roundtrip, agent_klabauter_root, include_live_roundtrip)
 

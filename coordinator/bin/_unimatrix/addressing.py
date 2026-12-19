@@ -157,6 +157,41 @@ def nearest(name, names, limit=5) -> list:
 
 
 NEAR_MISS_MIN_LEN = 4
+SUGGEST_MIN_RATIO = 0.85
+
+
+def _is_close(typed, cand) -> bool:
+    """A casefolded name is close to `typed` at similarity >= `SUGGEST_MIN_RATIO`, or when one is the other's
+    leading part ending at a `-` or `.` boundary (a dropped suffix), the shorter side >= `NEAR_MISS_MIN_LEN`."""
+    short, long_ = sorted((typed, cand), key=len)
+    if len(short) >= NEAR_MISS_MIN_LEN and long_.startswith(short) and long_[len(short):len(short) + 1] in ("-", "."):
+        return True
+    return _ratio(typed, cand) >= SUGGEST_MIN_RATIO
+
+
+def suggest(name, rows, limit=5) -> list:
+    """Up to `limit` distinct names from `rows` close to the mistyped `name`, closest first, ties broken by name.
+
+    `rows` are dicts `{name, same_box, live, stale}`; only a row with `same_box` and `live` true and `stale`
+    not true counts, and a malformed row is skipped. Close is case-insensitive: a transposed or wrong letter
+    (similarity >= `SUGGEST_MIN_RATIO`) or a dropped suffix. A name equal to `name` is not a suggestion.
+    Empty or non-str `name`, `limit` <= 0 or no close row gives []. Pure; `nearest` is the unscored sibling.
+    """
+    if not isinstance(name, str) or not name or not isinstance(limit, int) or limit <= 0:
+        return []
+    typed = name.casefold()
+    scored = []
+    for row in rows if isinstance(rows, (list, tuple)) else ():
+        if not isinstance(row, dict):
+            continue
+        candidate = row.get("name")
+        if (not isinstance(candidate, str) or not candidate or candidate == name
+                or row.get("same_box") is not True or row.get("live") is not True or row.get("stale") is True):
+            continue
+        cand = candidate.casefold()
+        if _is_close(typed, cand):
+            scored.append((-_ratio(typed, cand), candidate))
+    return [candidate for _score, candidate in sorted(set(scored))[:limit]]
 
 
 def _tokens_truncate_to_match(typed, registered) -> bool:

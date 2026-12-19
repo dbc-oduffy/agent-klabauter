@@ -37,6 +37,7 @@ _SOURCE = 'KEY = "repos.x"\n'
 
 
 _KROW = "agent-klabauter-row"
+_CODENAME = "project" + "_agent_klabauter"
 
 
 def _run(tmp_path: Path, section: dict) -> bool:
@@ -78,14 +79,14 @@ def test_other_dotted_key_rename_still_fails_gate(tmp_path: Path, capsys: pytest
 
 
 def test_bare_quoted_codename_in_export_fails_and_prints_count(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    (tmp_path / "mod.py").write_text('X = "agent_klabauter"\n', encoding="utf-8")
+    (tmp_path / "mod.py").write_text(f'X = "{_CODENAME}"\n', encoding="utf-8")
     target = SimpleNamespace(name=_KROW, source_dir=tmp_path)
     ctx = SimpleNamespace(engine_agent_klabauter=object())
     assert publish.dispatch_end_of_run_repo_key_literal_gate(ctx, [(target, {"hooks": []})]) is False
     captured = capsys.readouterr()
     assert "codename residuals for agent-klabauter-row: 1 (baseline 0 at 268caaf9c2)" in captured.out
     assert "codename residual gate FAILED" in captured.err
-    assert "mod.py: \"agent_klabauter\"" in captured.err
+    assert f'mod.py: "{_CODENAME}"' in captured.err
 
 
 def test_a_non_klabauter_row_carries_codenames_by_design(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -238,7 +239,7 @@ def test_waiver_with_other_count_still_fails(tmp_path: Path, monkeypatch: pytest
 
 def _allowlisted_run(tmp_path: Path, allowlist: str) -> bool:
     (tmp_path / "pub.py").write_text("X = 1\n", encoding="utf-8")
-    (tmp_path / "held.py").write_text('X = "agent_klabauter"\n', encoding="utf-8")
+    (tmp_path / "held.py").write_text(f'X = "{_CODENAME}"\n', encoding="utf-8")
     target = SimpleNamespace(name=_KROW, source_dir=tmp_path, allowlist=allowlist)
     ctx = SimpleNamespace(engine_agent_klabauter=object())
     return publish.dispatch_end_of_run_repo_key_literal_gate(ctx, [(target, {"hooks": []})])

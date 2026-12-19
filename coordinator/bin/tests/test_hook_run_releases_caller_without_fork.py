@@ -34,6 +34,7 @@ def hook_run(monkeypatch):
     mod = _load()
     monkeypatch.delattr(os, "fork", raising=False)
     monkeypatch.delenv("COORDINATOR_EXECUTION_ROUTE", raising=False)
+    monkeypatch.setattr(mod, "_engine_is_live", lambda: False)
     return mod
 
 
@@ -107,6 +108,99 @@ def test_the_detached_mode_asks_the_engine_and_neither_reads_stdin_nor_writes_st
     assert capfd.readouterr().out == ""
 
 
+def _probe_world(monkeypatch, *, record, token="tok", answers=True):
+    """Stub the breadcrumb record, this build's engine token and the ping; return the pings sent."""
+    from coordinator_core.warm import breadcrumb, client
+
+    pings: list = []
+
+    def answered(endpoint, tok, **kwargs):
+        pings.append((endpoint, tok, kwargs))
+        return answers
+
+    monkeypatch.setattr(breadcrumb, "read_breadcrumb", lambda *a, **k: record)
+    monkeypatch.setattr(breadcrumb, "endpoint_answers_request", answered)
+    monkeypatch.setattr(breadcrumb, "_pipe_is_alive", lambda *a, **k: pytest.fail("a liveness probe is not an answer"))
+    monkeypatch.setattr(client, "engine_token", lambda: token)
+    return pings
+
+
+@pytest.fixture()
+def live(monkeypatch):
+    """The real `_engine_is_live`, unstubbed, with the process-entry flag set."""
+    mod = _load()
+    monkeypatch.delenv("COORDINATOR_EXECUTION_ROUTE", raising=False)
+    mod._AS_PROCESS_ENTRY = True
+    return mod
+
+
+_ENDPOINT = "/run/svc/tok.sock"
+
+
+@pytest.mark.parametrize("has_fork", [False, True], ids=["detached-branch", "fork-branch"])
+def test_a_live_engine_starts_no_child_on_either_branch(live, spawns, asks, monkeypatch, has_fork):
+    pings = _probe_world(monkeypatch, record={"pipe": _ENDPOINT})
+    forks: list = []
+    if has_fork:
+        monkeypatch.setattr(os, "fork", lambda: forks.append(1) or 0, raising=False)
+    else:
+        monkeypatch.delattr(os, "fork", raising=False)
+    live._ask_for_the_engine_back()
+    assert spawns == [] and asks == [] and forks == []
+    assert len(pings) == 1
+    endpoint, token, kwargs = pings[0]
+    assert (endpoint, token) == (_ENDPOINT, "tok")
+    assert kwargs["deadline_secs"] <= 0.25
+
+
+@pytest.mark.parametrize(
+    "world",
+    [
+        {"record": None},
+        {"record": {}},
+        {"record": {"pipe": _ENDPOINT}, "answers": False},
+        {"record": {"pipe": _ENDPOINT}, "token": "another-build"},
+    ],
+    ids=["absent", "no-endpoint", "wedged", "foreign-token"],
+)
+def test_an_absent_wedged_or_foreign_engine_keeps_the_detached_ask(live, spawns, asks, monkeypatch, world):
+    pings = _probe_world(monkeypatch, **world)
+    monkeypatch.delattr(os, "fork", raising=False)
+    live._ask_for_the_engine_back()
+    assert asks == [] and len(spawns) == 1
+    if world.get("token"):
+        assert pings == [], "a ping under a foreign token would evict the server"
+
+
+@pytest.mark.parametrize("world", [{"record": None}, {"record": {"pipe": _ENDPOINT}, "answers": False}], ids=["absent", "wedged"])
+def test_an_absent_or_wedged_engine_keeps_the_fork_branch(live, spawns, asks, monkeypatch, world):
+    _probe_world(monkeypatch, **world)
+    forks: list = []
+
+    class _ParentExit(Exception):
+        pass
+
+    def parent_exit(code):
+        forks.append(("exit", code))
+        raise _ParentExit
+
+    monkeypatch.setattr(os, "fork", lambda: forks.append("fork") or 1, raising=False)
+    monkeypatch.setattr(os, "_exit", parent_exit)
+    with pytest.raises(_ParentExit):
+        live._ask_for_the_engine_back()
+    assert forks == ["fork", ("exit", 0)] and spawns == []
+
+
+def test_a_probe_that_raises_is_not_live(live, monkeypatch):
+    from coordinator_core.warm import breadcrumb
+
+    def boom(*_a, **_k):
+        raise RuntimeError("probe broke")
+
+    monkeypatch.setattr(breadcrumb, "read_breadcrumb", boom)
+    assert live._engine_is_live() is False
+
+
 _DRIVER = textwrap.dedent(
     """
     import importlib.util, os, sys
@@ -115,6 +209,7 @@ _DRIVER = textwrap.dedent(
     sys.path.insert(0, sys.argv[2])
     spec.loader.exec_module(mod)
     del os.fork
+    mod._engine_is_live = lambda: False
     mod._AS_PROCESS_ENTRY = True
     mod.__file__ = sys.argv[3]
     sys.stdout.write("{}\\n")

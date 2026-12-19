@@ -439,12 +439,13 @@ def test_spawn_is_low_priority():
     calls = []
     import os as _os
     if _os.name != "nt":
-        orig = _os.setpriority
+        orig, orig_get = _os.setpriority, _os.getpriority
         try:
             _os.setpriority = lambda which, who, prio: calls.append((which, who, prio))
+            _os.getpriority = lambda which, who: 0
             rf.lower_child_priority(4242)
         finally:
-            _os.setpriority = orig
+            _os.setpriority, _os.getpriority = orig, orig_get
         assert calls == [(_os.PRIO_PROCESS, 4242, rf.REMEDY_NICE)]
 
 
@@ -489,3 +490,87 @@ def test_hold_skips_spawn_and_logs_advisory(tmp_path, monkeypatch, capsys):
         str(tmp_path), verdict_fn=_verdict("stale"), spawn_fn=lambda a, c: calls.append(a), marker_root=tmp_path / "m"
     )
     assert calls == [] and "Unreal build running" in out["message"]
+
+
+def _set_window(monkeypatch, tmp_path, minutes):
+    import json as _json
+    from datetime import datetime, timedelta, timezone
+
+    from coordinator_core import machine_resolver, quiet_window
+    from coordinator_core.testing.registry_sandbox import sandbox_registry_dir
+
+    sandbox_registry_dir(monkeypatch, tmp_path / "reg")
+    expires = (datetime.now(timezone.utc) + timedelta(minutes=minutes)).replace(microsecond=0).isoformat()
+    machine_resolver.registry_set(quiet_window.KEY, _json.dumps({"owner": "bench", "reason": "timing", "expires_at": expires}))
+
+
+def test_open_window_holds_remedy_naming_its_key(tmp_path, monkeypatch, capsys):
+    from coordinator_core import quiet_window
+
+    _set_window(monkeypatch, tmp_path, 10)
+    calls = []
+    assert rf.queue_refresh(str(tmp_path), ["rag", "x"], spawn_fn=lambda a, c: calls.append(a), marker_root=tmp_path / "m") is False
+    assert calls == []
+    assert quiet_window.KEY in capsys.readouterr().err
+    out = rf.freshness_precondition(
+        str(tmp_path), verdict_fn=_verdict("stale"), spawn_fn=lambda a, c: calls.append(a), marker_root=tmp_path / "m"
+    )
+    assert calls == [] and quiet_window.KEY in out["message"] and "bench" in out["message"]
+
+
+def test_expired_window_holds_nothing(tmp_path, monkeypatch):
+    _set_window(monkeypatch, tmp_path, -5)
+    calls = []
+    assert rf.hold_reason() is None
+    assert rf.queue_refresh(str(tmp_path), ["rag", "x"], spawn_fn=lambda a, c: calls.append(a), marker_root=tmp_path / "m") is True
+    assert calls == [["rag", "x"]]
+
+
+def test_hold_key_alone_names_itself_over_an_open_window(tmp_path, monkeypatch):
+    from coordinator_core import machine_resolver
+
+    _set_window(monkeypatch, tmp_path, 10)
+    machine_resolver.registry_set(rf.HOLD_KEY, "Unreal build running")
+    assert rf.hold_key() == rf.HOLD_KEY and rf.hold_reason() == "Unreal build running"
+
+
+def test_open_window_skips_verdict_worker_and_reads_unknown(tmp_path, monkeypatch):
+    _rag(monkeypatch)
+    _set_window(monkeypatch, tmp_path, 10)
+    out = rf.freshness_precondition(
+        str(tmp_path), verdict_spawn_fn=lambda a, c: pytest.fail("verdict worker spawned"), marker_root=tmp_path / "m", now=1000.0
+    )
+    assert out["state"] == "unknown" and out["refresh_queued"] is False
+
+
+def test_expired_window_still_starts_verdict_worker(tmp_path, monkeypatch):
+    _rag(monkeypatch)
+    _set_window(monkeypatch, tmp_path, -5)
+    spawns = []
+    rf.freshness_precondition(
+        str(tmp_path), verdict_spawn_fn=lambda a, c: spawns.append(a), marker_root=tmp_path / "m", now=1000.0
+    )
+    assert len(spawns) == 1
+
+
+def test_rag_freshness_hold_alone_still_starts_verdict_worker(tmp_path, monkeypatch):
+    from coordinator_core import machine_resolver
+    from coordinator_core.testing.registry_sandbox import sandbox_registry_dir
+
+    _rag(monkeypatch)
+    sandbox_registry_dir(monkeypatch, tmp_path / "reg")
+    machine_resolver.registry_set(rf.HOLD_KEY, "Unreal build running")
+    spawns = []
+    rf.freshness_precondition(
+        str(tmp_path), verdict_spawn_fn=lambda a, c: spawns.append(a), marker_root=tmp_path / "m", now=1000.0
+    )
+    assert len(spawns) == 1
+
+
+def test_default_verdict_spawn_lowers_child_priority(monkeypatch, tmp_path):
+    events, seen, lowered = [], {}, []
+    _fake_capacity(monkeypatch, events)
+    _popen(monkeypatch, events, seen)
+    monkeypatch.setattr(rf, "lower_child_priority", lowered.append)
+    rf.default_verdict_spawn_fn(rf._worker_argv(str(tmp_path)), str(tmp_path))
+    assert len(lowered) == 1

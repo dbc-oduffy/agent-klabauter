@@ -721,6 +721,116 @@ def rebuild_door_for_mirror(
     return True
 
 
+def _load_mirror_build(build_py: Path) -> object:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("_mirror_door_build", build_py)
+    if spec is None or spec.loader is None:
+        raise MirrorDoorRebuildError(f"door rebuild: cannot load {build_py}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _restamped_provenance(
+    mirror_build, image: Path, expected: dict, engine_stamp: str
+) -> Optional[dict]:
+    """The image's committed provenance with only `engine_stamp` replaced, or
+    None when any compile input or the image bytes differ from `expected`."""
+    prov_path = image.parent / (image.name + mirror_build._PROVENANCE_SUFFIX)
+    try:
+        recorded = json.loads(prov_path.read_text(encoding="utf-8"))
+        image_sha = hashlib.sha256(image.read_bytes()).hexdigest()
+    except (OSError, ValueError):
+        return None
+    if not isinstance(recorded, dict) or recorded.get("image_sha256") != image_sha:
+        return None
+    for key, value in expected.items():
+        if key not in recorded or recorded[key] != value:
+            return None
+    if "engine_stamp" not in recorded:
+        return None
+    updated = dict(recorded)
+    updated["engine_stamp"] = engine_stamp
+    return updated
+
+
+def _write_json_replacing(path: Path, record: dict) -> None:
+    """Atomic rewrite through a sibling temp file; `os.replace` gives `path` a
+    new inode, so a hardlink to the old one is never written through."""
+    tmp = path.parent / (path.name + f".restamp-{os.getpid()}.tmp")
+    try:
+        tmp.write_text(
+            json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n"
+        )
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+def restamp_mirror_door(
+    mirror_root: Path,
+    engine_root: Path,
+    *,
+    engine_stamp: str,
+    python_bin: Optional[Path] = None,
+    compiler: Optional[str] = None,
+) -> bool:
+    """Rewrites only `engine_stamp` in the provenance of the mirror's committed
+    `door.exe` and `door-w.exe` when a fresh build would differ in nothing else.
+
+    Precondition: HEAD's committed door files are already in the mirror tree.
+    Returns True only after both provenance files carry `engine_stamp`. Returns
+    False, writing nothing, on a non-win32 platform, an `engine_root` without
+    `coordinator_core/_engine_stamp`, a missing compiler, a missing or
+    unreadable image or provenance, an image whose sha256 is not its recorded
+    `image_sha256`, or any recorded `sources`, `door_c_sha256`,
+    `rendered_source_sha256`, `compile_flags`, `compiler`, `compiler_version`,
+    `python_bin` or `require_warm` that differs from what a build would record
+    now. `built_at` and the build attribution are left as committed."""
+    if sys.platform != "win32" or not isinstance(engine_stamp, str) or not engine_stamp:
+        return False
+    if not (Path(engine_root) / "coordinator_core" / "_engine_stamp").exists():
+        return False
+    door_dir = Path(mirror_root) / "coordinator_core" / "warm" / "door"
+    build_py = door_dir / "build.py"
+    if not (door_dir / "door.c").exists() or not build_py.exists():
+        return False
+    try:
+        mirror_build = _load_mirror_build(build_py)
+        kind, compiler_path = mirror_build._find_compiler(compiler)
+        rendered = mirror_build._render(
+            mirror_build._SOURCE.read_text(encoding="utf-8"), Path(engine_root)
+        )
+        common = {
+            "require_warm": False,
+            "python_bin": mirror_build.portable_python_bin(Path(python_bin or sys.executable)),
+            "rendered_source_sha256": hashlib.sha256(rendered.encode("utf-8")).hexdigest(),
+            "door_c_sha256": mirror_build.source_sha256(mirror_build._SOURCE),
+            "sources": {p.name: mirror_build.source_sha256(p) for p in mirror_build.SOURCES},
+            "compiler": kind,
+            "compiler_version": mirror_build._compiler_version(kind, compiler_path),
+        }
+        targets = []
+        for name, gui in (("door.exe", False), (WINDOWLESS_IMAGE_NAME, True)):
+            expected = dict(common)
+            expected["compile_flags"] = [
+                mirror_build._portable_flag(flag)
+                for flag in mirror_build._compile_flags(kind, gui)
+            ]
+            image = door_dir / name
+            updated = _restamped_provenance(mirror_build, image, expected, engine_stamp)
+            if updated is None:
+                return False
+            targets.append((door_dir / (name + mirror_build._PROVENANCE_SUFFIX), updated))
+    except (SystemExit, OSError, ValueError, AttributeError, ImportError, SyntaxError, MirrorDoorRebuildError):
+        return False
+    for path, updated in targets:
+        _write_json_replacing(path, updated)
+    return True
+
+
 def _reference_image_bytes(bin_dst: Path) -> bytes:
     """The image every argv[0] slot in `bin_dst` is supposed to be: the door
     THIS install landed at `DOOR_INSTALLED_NAME`.

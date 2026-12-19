@@ -29,11 +29,9 @@ def _engine() -> "ModuleType | None":
     except ImportError:
         pass
     try:
-        from _unimatrix.hook_roots import hook_engine_root
+        from _unimatrix.hook_roots import hook_engine_root, place_engine_root_on_path
 
-        root = str(hook_engine_root(__file__))
-        if root not in sys.path:
-            sys.path.insert(0, root)
+        place_engine_root_on_path(hook_engine_root(__file__))
         return importlib.import_module(module)
     except Exception:
         return None

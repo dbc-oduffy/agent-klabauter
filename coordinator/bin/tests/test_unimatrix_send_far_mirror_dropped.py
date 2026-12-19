@@ -21,7 +21,7 @@ class _Router:
     def endpoint_path(self, seed, d=None) -> str:
         return "ctl"
 
-    def request_line(self, ctl, req):
+    def request_line(self, ctl, req, *timeout):
         if req.get("op") == "list":
             return {"ok": True, "peers": [], "reachable": [], "agents": []}
         return self.reply

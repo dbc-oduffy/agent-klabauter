@@ -76,6 +76,7 @@ GUARD_DENY_CLASS: Dict[str, str] = {
     #: Native ports of production Bash legs, denied in production today: a grep storm wedges the box's file
     #: cache; a clone into a work tree or session scratchpad fills the disk with full checkouts.
     "guard-recursive-grep-repo-root": BOX_DEGRADING,
+    "guard-grep-tool-scope": BOX_DEGRADING,
     "guard-self-clone-into-repo": BOX_DEGRADING,
     #: win32 only: a ps/pgrep wait that passes at once runs the next stage early over a live runner; a codex
     #: exec without the unelevated override raises a UAC prompt per exec on the PM's desktop.
@@ -281,7 +282,6 @@ ADVISORY_BY_RULING: Dict[str, str] = {
     "plumbing-and-loops": "shell hygiene or routing rule; recoverable",
     "powershell-via-bash-guard": "shell hygiene or routing rule; recoverable",
     "reap-stale-git-lock": "lock reaper; removing a stale lock is recoverable",
-    "sed-range-read-advise": "nudge; no side effect",
     "stash-apply-verification-advisory": "nudge; no side effect",
     "trailing-background-ampersand": "shell hygiene or routing rule; recoverable",
     "validate-frontmatter-schema-advisory": "nudge; no side effect",

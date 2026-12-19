@@ -118,7 +118,7 @@ def test_met_by_wired_landing_queues_review_stamp_and_closes_without_refusal(tmp
 
     job = _job(root)
     assert "review-stamp" in job["legs"] and job["settled"] == {}
-    assert job["inputs"] == {"ledger_met": "met: R1", "ledger_judged": ["R1"]}
+    assert job["inputs"] == {"ledger_met": "met: R1", "ledger_judged": ["R1"], "landed_shas": [sha]}
     assert "review-stamp" in reply["close"]["queued"]
 
     outcomes = _run_legs(root)

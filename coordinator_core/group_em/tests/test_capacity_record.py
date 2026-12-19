@@ -297,8 +297,10 @@ def test_saturated_boxes_counts_a_roster_only_box(tmp_path: Path, monkeypatch) -
 
     home = tmp_path / "local"
     local = box_registry.ensure_identity(home)
-    (home / "state").mkdir(parents=True, exist_ok=True)
-    (home / "state" / "box-specs.json").write_text(json.dumps({"peers": ["zzmini"]}), encoding="utf-8")
+    from coordinator_core.group_em import member_box
+
+    monkeypatch.setattr(member_box, "member_roster",
+                        lambda home=None, run=None: [{"box_id": "zzmini", "names": ["zzmini"]}])
     monkeypatch.setattr(fleet_live, "read_live_snapshot",
                         lambda *a, **k: [dict(MAC_ROW, box="zzmini", alias="zzmini")])
     got = capacity_record.saturated_boxes(home, local, now=1000.0)

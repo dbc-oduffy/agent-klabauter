@@ -158,6 +158,62 @@ def test_run_with_no_token_still_reads_finished(tmp_path: Path, monkeypatch: pyt
     assert "runner unproven" not in out["note"]
 
 
+def _stamp_stage(root, **fields) -> None:
+    import json
+    from datetime import datetime, timezone
+
+    stage_path = record_dir(root, RUN) / "run-stage.json"
+    stage = json.loads(stage_path.read_text(encoding="utf-8"))
+    stage.update({"stage": "plan", "plan_started_at": "2026-12-19T10:00:00Z", "session_id": "sess-owner",
+                  "last_activity_at": datetime.now(timezone.utc).isoformat(), **fields})
+    stage_path.write_text(json.dumps(stage), encoding="utf-8")
+
+
+def _live_owner(monkeypatch, live: bool = True) -> None:
+    from coordinator_core.warm import live_runs
+
+    monkeypatch.setattr(live_runs, "owner_live", lambda session_id, memo=None: live and session_id == "sess-owner")
+    monkeypatch.setattr(live_runs, "_owner_live", lambda session_id, memo=None: live and session_id == "sess-owner")
+
+
+def test_a_token_less_run_with_a_fresh_stage_and_a_live_owner_is_live(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _repo(tmp_path)
+    _tokens(monkeypatch, own=False, sibling=False)
+    monkeypatch.setattr(warp_live, "runner_unproven", lambda _r, _id: False)
+    _stamp_stage(root)
+    _live_owner(monkeypatch)
+    out = _revise(root)
+    assert out["run_live"] is True
+    assert "run finished" not in out.get("note", "") and "refire" not in str(out.get("next"))
+    assert not (record_dir(root, RUN) / "halted.json").exists()
+
+
+def test_a_token_less_run_with_a_stale_stage_or_a_dead_owner_or_a_halt_marker_is_not_live(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _repo(tmp_path)
+    _tokens(monkeypatch, own=False, sibling=False)
+    monkeypatch.setattr(warp_live, "runner_unproven", lambda _r, _id: False)
+    _stamp_stage(root, last_activity_at="2026-12-19T00:00:00+00:00")
+    _live_owner(monkeypatch)
+    assert _revise(root)["run_live"] is False
+    _stamp_stage(root)
+    _live_owner(monkeypatch, live=False)
+    assert _revise(root)["run_live"] is False
+    _live_owner(monkeypatch)
+    halted_run.write_halt_marker(record_dir(root, RUN), halted="stalled", sizing_rel=REL)
+    assert _revise(root)["run_live"] is False
+
+
+def test_a_token_less_live_stage_with_no_runner_proof_is_not_live(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _repo(tmp_path)
+    _tokens(monkeypatch, own=False, sibling=False)
+    monkeypatch.setattr(warp_live, "runner_unproven", lambda _r, _id: True)
+    _stamp_stage(root)
+    _live_owner(monkeypatch)
+    assert _revise(root)["run_live"] is False
+
+
 def test_a_read_failure_keeps_the_token_live(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _repo(tmp_path)
     _tokens(monkeypatch, own=True, sibling=False)

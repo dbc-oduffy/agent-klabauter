@@ -323,6 +323,7 @@ _INSTALL_PREFIX = "coordinator_core/install/"
 #: ============================================================================
 
 _DISPOSITIONS: Dict[str, Tuple[str, str]] = {
+    'coordinator_core/ops/untrack_restore.py': ('in-repo-non-state', 'an untracked file a merge deleted is put back exclusively (open xb) at its own path, a tree sync not a state ledger'),
     'coordinator_core/canvas_harvest/lift.py': ('outside-repo', "inline artifact frames staged (O_CREAT 0o600 tmp + os.replace) under the system temp dir's claude/canvas-harvest-inline tree, never the repo; the export reads are O_RDONLY: _stage_inline, _exported_file"),
     'coordinator_core/canvas_harvest/reader.py': ('in-repo-non-state', "os.fdopen wraps an O_RDONLY descriptor on the reader transcript's .meta.json; the scan hit is read-only: named_reader"),
     'coordinator_core/canvas_harvest/record.py': ('in-repo-non-state', 'os.fdopen wraps an O_RDONLY export descriptor; the scan hit is read-only: bounded_bytes'),
@@ -681,7 +682,6 @@ _DISPOSITIONS: Dict[str, Tuple[str, str]] = {
     'coordinator_core/bash_guards/block_subagent_commit.py': ('in-repo-non-state', 'raw-write site(s), no state/-component signal: <module-level>, _open_call_is_read_only'),
     'coordinator_core/bash_guards/block_subagent_destructive_action.py': ('outside-repo', 'C6-migrated: _log_fail_open now routes through session/claimed_write.py::append_claimed_line (entry wrapped at bash_guards/dispatch.py::main); residual raw-write site(s) near tempdir/home/settings-home construct: _rotate_fail_open_log_if_oversized'),
     'coordinator_core/bash_guards/block_subagent_plan_body_bash_write.py': ('in-repo-non-state', 'raw-write site(s), no state/-component signal: _write_block_log'),
-    'coordinator_core/bash_guards/chain_arrival_ledger.py': ('to-fix', 'raw-write site(s): <module-level>, _rotate_if_oversize, record_chain_arrival; runtime observed=yes (n=1462), sample=/tmp/pytest-of-root/pytest-705/test_deny_grant_allow_consumed0/isolated-settings-home/state/chain-arrival-ledger/em-grant-e2e-f3ffc92aee9c/chain-arrival-ledger.jsonl'),
     'coordinator_core/bash_guards/commit_tripwires.py': ('in-repo-non-state', 'raw-write site(s), no state/-component signal: _log_pathspec_divergence_override'),
     'coordinator_core/bash_guards/_dc_git_probe.py': ('in-repo-non-state', 'raw-write site(s), no state/-component signal: _persist_probe_fail_open'),
     'coordinator_core/bash_guards/_dc_commit.py': ('claims-explicitly', 'claim token in check_validate_commit'),
@@ -1010,7 +1010,6 @@ _DISPOSITIONS: Dict[str, Tuple[str, str]] = {
 _TO_FIX_CEILING: FrozenSet[str] = frozenset({
     'coordinator_core/bash_guards/_dialect.py',
     'coordinator_core/bash_guards/_write_bump_stand_down.py',
-    'coordinator_core/bash_guards/chain_arrival_ledger.py',
     'coordinator_core/gem_inbox_apply.py',
     'coordinator_core/hooks/context_pressure_precompact.py',
     'coordinator_core/hooks/nudge_unrouted_sizing.py',
@@ -1357,10 +1356,10 @@ def test_at_close_out_the_ceiling_is_empty():
     write to the category their real write target names (53 to 35 -- see
     the register's C7 comment block for the full per-module breakdown); retiring the
     backlog-history shard deleted one to-fix module outright (35 to 34); deleting generator_scan_cache.py took it 34 to 33; the bug-sweep atomic-write pass left
-    runtime_tripwire_em_check.py with no raw token (33 to 32); mechanical_close lost its claim, 31 to 32; gem_inbox_apply landed undispositioned, 32 to 33), so
+    runtime_tripwire_em_check.py with no raw token (33 to 32); mechanical_close lost its claim, 31 to 32; gem_inbox_apply landed undispositioned, 32 to 33; chain_arrival_ledger.py deleted, 33 to 32), so
     a reader of this file at this commit does not mistake a non-empty
     ceiling for a defect."""
-    assert len(_TO_FIX_CEILING) == 33
+    assert len(_TO_FIX_CEILING) == 32
 
 
 @pytest.mark.parametrize(

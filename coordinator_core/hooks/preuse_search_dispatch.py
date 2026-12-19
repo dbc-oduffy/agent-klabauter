@@ -2,7 +2,10 @@
 door: the pre-fire survey deny, then advisories steering structural questions
 to example-retrieval-repo where it answers.
 
-First leg: `guard_em_prefire_survey.evaluate` may return a deny envelope for
+Grep scope leg: `guard_grep_tool_scope.evaluate` denies a Grep whose target is not scoped; it runs
+right after the tool-name check, before the session-id checks, and any failure is silence.
+
+Prefire leg: `guard_em_prefire_survey.evaluate` may return a deny envelope for
 any of Read/Grep/Glob; it runs before the advisories so a denied call spends
 none of them, and any failure in it is silence. Read gets no example-retrieval-repo
 advice, only the turn-budget advisory.
@@ -47,7 +50,7 @@ from typing import Callable, List, Optional, Tuple
 
 from coordinator_core._hook_envelope import context_only, no_advisory, payload_of
 from coordinator_core.bash_guards.leg_attribution import leg
-from coordinator_core.hooks import guard_em_prefire_survey, nudge_em_turn_budget
+from coordinator_core.hooks import guard_em_prefire_survey, guard_grep_tool_scope, nudge_em_turn_budget
 from coordinator_core.hooks._preuse_phases import check_deadline, run_phased
 from coordinator_core.hooks.example_retrieval_repo_detect import find_example_retrieval_repo_dir
 from coordinator_core.hooks.support.git_common_dir import resolve_git_common_dir
@@ -267,6 +270,14 @@ def _prefire_deny(params: dict) -> Optional[dict]:
         return None
 
 
+def _grep_scope_deny(params: dict) -> Optional[dict]:
+    """Grep scope deny envelope, else None; any failure is None (fail open)."""
+    try:
+        return guard_grep_tool_scope.evaluate(params)
+    except Exception:
+        return None
+
+
 @register_op("hooks.preuse_search_dispatch")
 def _handler(params: dict, repo_root=None) -> dict:
     params = payload_of(params)
@@ -280,6 +291,11 @@ def _chain(params: dict) -> dict:
     tool_name = params.get("tool_name")
     if tool_name not in _SEARCH_TOOLS:
         return no_advisory()
+    check_deadline("grep_tool_scope")
+    with leg("grep_tool_scope"):
+        scope_denied = _grep_scope_deny(params)
+    if scope_denied:
+        return scope_denied
     agent_id = params.get("agent_id")
     if tool_name == "Read" and isinstance(agent_id, str) and agent_id:
         return no_advisory()

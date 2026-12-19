@@ -129,11 +129,20 @@ def abandoned_successor_original(root: Path, sizing_rel: str) -> Optional[tuple[
     try:
         # trap: reading every run dir's records costs seconds at ~9k runs and starves the submit hook's budget;
         # a run bound to this sizing is named for its stem or its 6-hex token, the filter run_lineage_ids uses.
-        names = sorted(
-            p.name
-            for p in (Path(root) / RECORD_DIR_ROOT).iterdir()
-            if safe_id(p.name) and any(t in p.name for t in tokens) and p.is_dir()
-        )
+        from coordinator_core.ops.dispatch_emit import halted_run as hr
+
+        earlier = hr.earlier_runs(Path(root), want, tokens)
+        if earlier is None:
+            names = sorted(
+                p.name
+                for p in (Path(root) / RECORD_DIR_ROOT).iterdir()
+                if safe_id(p.name) and any(t in p.name for t in tokens) and p.is_dir()
+            )
+        else:
+            names = sorted(
+                n for n in {*hr.bound_runs(Path(root), want), *earlier}
+                if safe_id(n) and any(t in n for t in tokens) and (Path(root) / RECORD_DIR_ROOT / n).is_dir()
+            )
         resumable: list[str] = []
         abandoned: list[str] = []
         for name in names:

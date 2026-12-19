@@ -1031,17 +1031,18 @@ def _ladder_merge_message(worktree_root: Path, subject: str, trigger_sha: str) -
 
 _PUBLISHED_WITHOUT_WORKTREE = "published-without-worktree:"
 
+#: read-tree's refusals over uncommitted work: an untracked file in the way, an unstaged edit, a staged edit.
+_UNCOMMITTED_WORK_REFUSALS = ("untracked working tree file", "not uptodate", "would be overwritten by merge")
+
 
 def _aside_dead_session_dirt(
-    worktree_root: Path, old_sha: str, new_sha: str, refused: str
-) -> Tuple[Optional[Tuple[int, str]], Optional[str]]:
+    worktree_root: Path, old_sha: str, new_sha: str
+) -> Tuple[Optional[str], Optional[str]]:
     """Set aside the tracked dirt that blocks the merge when every holder is provably dead.
 
-    Returns `(decline, record_id)`. `decline` is a ready `(exit_code, reason)` when a
-    live or unattributed holder (or a failed set-aside) means the sweep must decline
-    with nothing touched; `(None, None)` when no blocking path was found (the caller
-    declines as before); `(None, record_id)` when the dirt is recorded and restored
-    to `old_sha`.
+    Returns `(kept, record_id)`. `kept` names the edits left in place: a live or
+    unattributed holder, or a failed set-aside. `(None, None)` when no blocking path
+    was found; `(None, record_id)` when the dirt is recorded and reset to `old_sha`.
     """
     paths = dirt_aside.blocking_dirty_paths(worktree_root, old_sha, new_sha)
     if not paths:
@@ -1058,24 +1059,24 @@ def _aside_dead_session_dirt(
         else:
             live[path] = list(holding["holders"])
     if live or unattributed:
-        parts = [f"merge recovery declined, nothing touched: {refused}"]
+        parts = []
         if live:
             held = ", ".join(f"{path}: {','.join(sids)}" for path, sids in live.items())
             parts.append(
                 f"held by live session(s) {held}; next step: the holder commits or "
-                f"releases {', '.join(live)}, then the next sweep merges"
+                f"releases {', '.join(live)}, then this checkout can take the merge"
             )
         if unattributed:
             parts.append(
                 f"{', '.join(unattributed)} held by {dirt_aside.UNATTRIBUTED}; "
                 "next step: commit or discard by hand"
             )
-        return (1, "; ".join(parts)), None
+        return "; ".join(parts), None
     holders = {path: list(holdings[path]["holders"]) for path in paths}
     try:
         return None, dirt_aside.set_aside(worktree_root, paths, old_sha, holders)
     except RuntimeError as exc:
-        return (1, f"merge recovery declined, nothing touched: {refused}; dirt-aside failed: {exc}"), None
+        return f"dirt-aside failed: {exc}", None
 
 
 def _restore_dirt_aside_after_merge(worktree_root: Path, record_id: str, branch: str) -> str:
@@ -1111,10 +1112,10 @@ def _rebase_onto_fetched_ref(
          into index/worktree. Only paths that differ between the two trees
          are touched; a path that differs AND is locally modified, staged, or
          shadowed by an untracked file makes git refuse the whole operation
-         and write nothing. A live or unattributed holder's tracked edit
-         declines; a provably dead holder's edit is set aside as a dirt-aside
-         record, then restored or named -- never overwritten, never a
-         `git stash`.
+         and write nothing. A provably dead holder's tracked edit is set aside
+         as a dirt-aside record, then restored or named -- never overwritten,
+         never a `git stash`. Any other uncommitted edit stays in place and
+         only the merge commit is published (see the return contract).
       4. `git update-ref -m ... <branch-ref> <new> <old>` -- CAS against the
          tip step 1 merged, so a peer committing in the gap makes git refuse
          rather than silently discard that commit.
@@ -1193,6 +1194,7 @@ def _rebase_onto_fetched_ref(
 
     held: "dict[str, Optional[bytes]]" = {}
     aside_record: Optional[str] = None
+    kept: Optional[str] = None
     aside_note = ""
     branch_moved = False
     try:
@@ -1203,29 +1205,24 @@ def _rebase_onto_fetched_ref(
             held = _hold_engine_warp_records_the_merge_changes(worktree_root, old_sha, new_sha)
             read_tree_result = git_native.read_tree_merge_update(worktree_root, old_sha, new_sha)
         if not read_tree_result.ok and "not uptodate" in read_tree_result.stderr.lower():
-            refused = condense_git_diagnostic(read_tree_result.stderr) or "read-tree refused"
-            decline, aside_record = _aside_dead_session_dirt(worktree_root, old_sha, new_sha, refused)
-            if decline:
-                return decline
+            kept, aside_record = _aside_dead_session_dirt(worktree_root, old_sha, new_sha)
             if aside_record:
                 read_tree_result = git_native.read_tree_merge_update(worktree_root, old_sha, new_sha)
                 if not read_tree_result.ok:
-                    retry_refused = condense_git_diagnostic(read_tree_result.stderr) or "read-tree refused"
                     _restore_dirt_aside_after_merge(worktree_root, aside_record, branch)
-                    return read_tree_result.returncode or 1, (
-                        f"merge recovery declined, nothing touched: {retry_refused}; "
-                        f"dirt-aside {aside_record} restored the edit and stays on record"
-                    )
+                    kept = f"dirt-aside {aside_record} restored the edit and stays on record"
         if not read_tree_result.ok:
             refused = condense_git_diagnostic(read_tree_result.stderr) or "read-tree refused"
-            if "untracked working tree file" not in read_tree_result.stderr.lower():
+            if kept:
+                refused = f"{refused}; {kept}"
+            refusal_text = read_tree_result.stderr.lower()
+            if not any(shape in refusal_text for shape in _UNCOMMITTED_WORK_REFUSALS):
                 return read_tree_result.returncode or 1, (
                     f"merge recovery declined, nothing touched: {refused}"
                 )
-            # Only untracked collisions: the merge commit already exists as
-            # objects, so publish it without touching index, worktree or the
-            # local branch ref. A live or unattributed holder's tracked edit
-            # declines above; a dead holder's is set aside, then restored or named.
+            # Only uncommitted work is in the way and the histories merged cleanly: the
+            # merge commit already exists as objects, so publish it without touching
+            # the index, the worktree or the local branch ref.
             publish = git_native.push_refspec(
                 worktree_root, upstream_ref[: -(len(branch) + 1)], new_sha, branch_ref
             )
@@ -1266,6 +1263,10 @@ def _rebase_onto_fetched_ref(
                 )
             return update_result.returncode or 1, f"git update-ref: {reason}"
         branch_moved = True
+        # read-tree -m -u fires no hook: write back the files an untrack commit removed from the index.
+        from coordinator_core.ops import untrack_restore
+
+        untrack_restore.restore_between(worktree_root, old_sha, new_sha)
     finally:
         write_back_failure = _write_back_held_records(worktree_root, held)
         if aside_record and branch_moved:

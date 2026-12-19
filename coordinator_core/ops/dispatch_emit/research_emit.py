@@ -28,6 +28,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import time
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
@@ -37,12 +38,13 @@ from coordinator_core.bounded_io import READ_DEADLINE_SECS as RUN_ID_SCAN_DEADLI
 from coordinator_core.ops import _research_contract as rc
 from coordinator_core.ops import _research_trail
 from coordinator_core.ops._path_guard import safe_id
+from coordinator_core.ops.dispatch_emit import live_host_ask as _live_host
 from coordinator_core.ops.dispatch_emit import ue_research_route as _ue_route
 from coordinator_core.ops.dispatch_emit.pipeline_contract import (
-    FAN_OUT_OVER, FanOut, HaltCount, Manifest, PipelineEmitRefused, PipelineInputs,
+    FAN_OUT_OVER, FanOut, HaltCount, Manifest, PipelineEmitRefused, PipelineInputs, ProbeCheck,
 )
 
-__all__ = ["bind_seed_briefs", "REPO_PIPELINE", "REPO_COMPARE_PIPELINE", "bind_repo_targets", "compare_output", "ASK_FILE", "BRIEF_FILE", "CORPUS_DEFAULT_LISTS", "LIST_KEY_SHAPES", "corpus_default_lists", "list_key_refusals", "MAX_SLUG_LEN", "multi_ask_preamble", "normalize_scout_questions", "notebook_slot_map", "notebooks_roster", "probe_allowlist", "ask_digest", "run_id_for", "WEBSEARCH_BUDGET", "live_research_runs", "websearch_budget_warning", "bind_context", "bind_output_paths", "claims_output", "gate_notebooklm", "halt_legs", "scout_slugs", "segments_for", "write_ask", "research_block"]
+__all__ = ["bind_seed_briefs", "REPO_PIPELINE", "REPO_COMPARE_PIPELINE", "bind_repo_targets", "compare_output", "ASK_FILE", "BRIEF_FILE", "CORPUS_DEFAULT_LISTS", "LIST_KEY_SHAPES", "corpus_default_lists", "list_key_refusals", "MAX_SLUG_LEN", "multi_ask_preamble", "normalize_scout_questions", "notebook_slot_map", "notebooks_roster", "probe_allowlist", "probe_commands", "probe_checks_for", "host_os_key", "ask_digest", "run_id_for", "WEBSEARCH_BUDGET", "live_research_runs", "websearch_budget_warning", "bind_context", "bind_output_paths", "claims_output", "gate_notebooklm", "halt_legs", "scout_slugs", "segments_for", "write_ask", "research_block"]
 
 ASK_FILE = "ask.md"
 BRIEF_FILE = "brief.md"
@@ -325,6 +327,66 @@ def probe_allowlist(content_root: Path) -> dict[str, "bool | tuple[str, ...]"]:
         raise PipelineEmitRefused([f"{path.as_posix()} has no readable {rc.PROBE_ALLOWLIST_KEY} ({detail})"]) from err
 
 
+def probe_commands(content_root: Path) -> dict[str, Mapping[str, str]]:
+    """`{probe id: {host OS key: command text}}` from the allowlist file; `{}` when it cannot be read (`probe_allowlist` refuses that). Runs nothing."""
+    path = Path(content_root) / rc.SCOUTS_ASK_FRAGMENT
+    try:
+        entries = json.loads(path.read_text(encoding="utf-8"))[rc.PROBE_ALLOWLIST_KEY]
+        return {e["id"]: dict(e.get(rc.PROBE_COMMANDS_KEY) or {}) for e in entries}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def host_os_key(platform: str | None = None) -> str:
+    """The allowlist's OS key (`macOS`, `Windows`, `Linux`) for a `sys.platform` value, this host's by default."""
+    return rc.HOST_OS_KEYS.get(sys.platform if platform is None else platform, rc.HOST_OS_DEFAULT)
+
+
+def _probe_command(commands: Mapping[str, Mapping[str, str]], ref: str, os_key: str) -> str:
+    """The allowlist command text for local `ref` (`<probe>[:<arg>]`) under `os_key`, `{ref}` filled; a note when none is listed. Text only."""
+    probe, _, arg = ref.partition(rc.TARGET_ENTRY_SEP)
+    text = (commands.get(probe) or {}).get(os_key)
+    return text.replace(rc.PROBE_REF_TOKEN, arg) if text else f"(no {os_key} command listed for probe {probe})"
+
+
+def probe_checks_for(
+    questions: Sequence[rc.ScoutQuestion],
+    explicit_needs: Sequence[Mapping[str, str]],
+    mode: str,
+    commands: Mapping[str, Mapping[str, str]],
+    os_key: str,
+) -> tuple[ProbeCheck, ...]:
+    """One `ProbeCheck` per item of the scouts `probes` list, in `segments_for`'s order.
+
+    A local ref is required when its entry said `need: required`, optional when it said `optional`; with
+    no `need`, required when the question has no target but local ones (nothing else can answer it). Combine
+    mode has one check for every local question: required when any of its refs is.
+    """
+    slugs = scout_slugs(questions) if questions else []
+    local: list[tuple[str, rc.ScoutQuestion, list[tuple[str, str]]]] = []
+    for slug, question, given in zip(slugs, questions, explicit_needs, strict=True):
+        refs = [t["ref"] for t in question["targets"] if t["target"] == "local"]
+        if not refs:
+            continue
+        alone = all(t["target"] == "local" for t in question["targets"])
+        local.append((slug, question, [(r, given.get(r) or ("required" if alone else "optional")) for r in refs]))
+
+    def check(slug: str, group: list[tuple[rc.ScoutQuestion, list[tuple[str, str]]]]) -> ProbeCheck:
+        pairs = [p for _, refs in group for p in refs]
+        refs = tuple(dict.fromkeys(r for r, _ in pairs))
+        return ProbeCheck(
+            slug=slug,
+            need="required" if any(n == "required" for _, n in pairs) else "optional",
+            refs=refs,
+            commands=tuple(_probe_command(commands, r, os_key) for r in refs),
+            questions=tuple(q["text"].strip() for q, _ in group),
+        )
+
+    if mode == "combine":
+        return (check(rc.COMBINED_SCOUT_ITEM, [(q, refs) for _, q, refs in local]),) if local else ()
+    return tuple(check(slug, [(q, refs)]) for slug, q, refs in local)
+
+
 def ue_route_for(root: Path) -> Optional[dict]:
     """The ue-addon `{agent_type, source}` route when `root` is a UE-declared repo, else None.
 
@@ -420,8 +482,14 @@ def normalize_scout_questions(
     questions: Sequence[str | Mapping],
     allowlist: Mapping[str, bool] | None = None,
     skipped: list[rc.SkippedTarget] | None = None,
+    explicit_needs: list[dict[str, str]] | None = None,
 ) -> list[rc.ScoutQuestion]:
     """Each question as a `ScoutQuestion`: a str is one web target; a mapping is validated.
+
+    Given `explicit_needs`, one dict per returned question is appended to it: each local ref of that question
+    whose entry named a `need` maps to it (see `probe_checks_for`).
+
+    A live-host question (`live_host_ask.is_live_host_text`) never gets the UE target and keeps only its valid local targets; with none it is skipped (target `live-host`) and, when no question remains, the call refuses naming the build-route remedy.
 
     In a UE repo a bare question's default target is the UE target when its text is an Unreal topic or empty; an explicit web target stays and the UE target is placed ahead of it.
 
@@ -429,7 +497,7 @@ def normalize_scout_questions(
     explicit `unreal` one) is dropped and appended to `skipped` (question number, target, reason, remedy),
     a question left with no target going whole; the call refuses when a UE target has `need: required`
     or no routable target remains. A local target the allowlist rejects (unknown probe, disallowed verb or
-    arg, missing arg) is dropped the same way with its own remedy; `need: required` refuses. A target's `need` is validated and never kept in the result.
+    arg, missing arg) is dropped the same way with its own remedy; `need: required` refuses. A target's `need` is validated and never kept in the result (a local one is reported through `explicit_needs`).
 
     A mapping carries `text` and either the single `target`/`ref` or a `targets` list (not both),
     each entry `web | repo:<ref> | local:<probe>[:<arg>]` or `{target, ref}`. A repo ref must exist
@@ -446,13 +514,18 @@ def normalize_scout_questions(
         label = f"scout question {index + 1}"
         qtext = raw if isinstance(raw, str) else raw.get("text") if isinstance(raw, Mapping) else None
         qstr = qtext if isinstance(qtext, str) else ""
-        ue_q = not qstr.strip() or _ue_route.topic_is_ue(qstr)
+        live = _live_host.is_live_host_text(qstr)
+        ue_q = not live and (not qstr.strip() or _ue_route.topic_is_ue(qstr))
         default_target = rc.UE_SOURCE if (ue or unroutable) and ue_q else rc.DEFAULT_SCOUT_TARGET
         if isinstance(raw, str):
-            if unroutable and ue_q:
+            if live:
+                pending.append(_skipped(index, _live_host.LIVE_HOST_TARGET, _live_host.LIVE_HOST_REASON, _live_host.LIVE_HOST_REMEDY))
+            elif unroutable and ue_q:
                 pending.append(_skipped(index, rc.UE_SOURCE, unroutable))
             else:
                 out.append({"text": raw, "targets": [{"target": default_target, "ref": ""}]})
+                if explicit_needs is not None:
+                    explicit_needs.append({})
             continue
         if not isinstance(raw, Mapping):
             reasons.append(f"{label} must be a string or a mapping")
@@ -472,6 +545,7 @@ def normalize_scout_questions(
             continue
         targets: list[rc.ScoutTarget] = []
         needs: list[object] = []
+        local_needs: dict[str, str] = {}
         bad = False
         dropped = False
         for entry in entries:
@@ -497,6 +571,8 @@ def normalize_scout_questions(
             else:
                 targets.append(normal)
                 needs.append(need)
+                if normal["target"] == "local" and need is not None:
+                    local_needs[normal["ref"]] = need
         if bad:
             continue
         if (ue or unroutable) and ue_q and targets and not any(t["target"] == rc.UE_SOURCE for t in targets) and any(
@@ -505,6 +581,11 @@ def normalize_scout_questions(
             targets.insert(0, {"target": rc.UE_SOURCE, "ref": ""})
         if dropped and not targets:
             continue
+        if live:
+            targets = [t for t in targets if t["target"] == "local"]
+            if not targets:
+                pending.append(_skipped(index, _live_host.LIVE_HOST_TARGET, _live_host.LIVE_HOST_REASON, _live_host.LIVE_HOST_REMEDY))
+                continue
         if unroutable and any(t["target"] == rc.UE_SOURCE for t in targets):
             if any(t["target"] == rc.UE_SOURCE and n == "required" for t, n in zip(targets, needs)):
                 reasons.append(f"{label} requires the UE target: {_unroutable_text(unroutable)}")
@@ -514,9 +595,12 @@ def normalize_scout_questions(
             if not targets:
                 continue
         out.append({"text": text, "targets": targets})
+        if explicit_needs is not None:
+            explicit_needs.append(local_needs)
     if not reasons and not out:
         if unroutable:
             reasons.append(_unroutable_text(unroutable))
+            reasons.extend(f"scout question {p['question']} {p['reason']}; {p['remedy']}" for p in pending if p["target"] == _live_host.LIVE_HOST_TARGET)
         elif pending:
             reasons.extend(f"scout question {p['question']} {p['reason']}; {p['remedy']}" for p in pending)
     if reasons:
@@ -536,7 +620,7 @@ def not_researched_block(skipped: Sequence[rc.SkippedTarget], questions: Sequenc
     for item in skipped:
         raw = questions[item["question"] - 1]
         text = (raw if isinstance(raw, str) else str(raw.get("text") or "")).strip()
-        leg = "UE leg" if item["target"] == rc.UE_SOURCE else "local probe"
+        leg = {rc.UE_SOURCE: "UE leg", _live_host.LIVE_HOST_TARGET: "live host"}.get(item["target"], "local probe")
         lines.append(f"- {text} (not researched: {leg} skipped: {item['reason']})")
     return "## Not researched\n\n" + "\n".join(lines) + "\n" if lines else ""
 
@@ -720,7 +804,9 @@ def bind_coverage(root: Path, scratch_rel: str, brief_rel: str, coverage: str) -
     return rel
 
 
-def bind_output_paths(root: Path, scratch_rel: str, brief_rel: str, coverage: bool = False) -> str:
+def bind_output_paths(
+    root: Path, scratch_rel: str, brief_rel: str, coverage: bool = False, nested: Sequence[str] = (),
+) -> str:
     """State this run's `output_path` and `advisory_path` in the brief members read; return its path.
 
     With `coverage`, the section also tells the synthesis to close each `## Requirement coverage`
@@ -732,6 +818,10 @@ def bind_output_paths(root: Path, scratch_rel: str, brief_rel: str, coverage: bo
     any other gets `<scratch>/synthesis.md` and `<scratch>/outputs/advisory.md`. An ask or brief
     file under `scratch_rel` gains the section in place; any other brief (a sizing) is never
     edited: `<scratch>/brief.md` points at it and carries the section.
+
+    Each `nested` segment (a mixed run's web half, written under `<scratch>/<name>/`) is given its own
+    `<scratch>/<name>/synthesis.md` and `<scratch>/<name>/outputs/advisory.md`, so it never overwrites
+    the root segment's report.
     """
     base = scratch_rel.rstrip("/")
     section = ""
@@ -740,6 +830,12 @@ def bind_output_paths(root: Path, scratch_rel: str, brief_rel: str, coverage: bo
             f"{_OUTPUT_PREFIX} Unless this request names another output path, the run writes its final "
             f"document to `{base}/synthesis.md` and its advisory to `{base}/outputs/advisory.md`.\n"
         )
+    if section:
+        for name in nested:
+            section += (
+                f"The `{name}` segment writes its own final document to `{base}/{name}/synthesis.md` and its "
+                f"advisory to `{base}/{name}/outputs/advisory.md`, never to the root `{base}/synthesis.md`.\n"
+            )
     if coverage:
         section += COVERAGE_BINDING + "\n"
     if not section:

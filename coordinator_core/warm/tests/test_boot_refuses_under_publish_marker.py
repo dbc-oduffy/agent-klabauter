@@ -161,3 +161,24 @@ def test_holder_env_is_empty_for_a_non_holder_and_carries_the_token_for_the_hold
             env = breadcrumb.publish_holder_env(root)
             assert list(env) == [breadcrumb.PUBLISH_HOLDER_TOKEN_ENV] and env[breadcrumb.PUBLISH_HOLDER_TOKEN_ENV]
     assert breadcrumb.publish_holder_env(root) == {}
+
+
+def test_a_refused_supervisor_boot_records_why(root, monkeypatch: pytest.MonkeyPatch) -> None:
+    _reached, boot = _arm_supervisor(root, monkeypatch)
+    _foreign_marker(root)
+    assert boot() == 0
+    record = json.loads((breadcrumb.svc_dir(root) / supervisor.LAST_REFUSAL_FILENAME).read_text(encoding="utf-8"))
+    assert record["reason"] == "publish_marker"
+    assert record["pid"] == os.getpid()
+
+
+def test_a_supervisor_that_loses_the_election_records_the_endpoint(root, monkeypatch: pytest.MonkeyPatch) -> None:
+    _reached, boot = _arm_supervisor(root, monkeypatch)
+
+    def lose(r):
+        raise supervisor.election.ElectionLost("http.ep")
+
+    monkeypatch.setattr(supervisor, "_elect_supervisor_slot", lose)
+    assert boot() == 0
+    record = json.loads((breadcrumb.svc_dir(root) / supervisor.LAST_REFUSAL_FILENAME).read_text(encoding="utf-8"))
+    assert (record["reason"], record["detail"]) == ("election_lost", "http.ep")

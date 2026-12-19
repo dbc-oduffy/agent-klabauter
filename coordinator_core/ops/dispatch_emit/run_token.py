@@ -39,6 +39,10 @@ receipt is removed otherwise. Admitting readers stop honouring a receipt at `TTL
 `readmit_reviewed`'s spent guard and `ask_gate`'s `token_retired` / `reservation_spent` test presence only:
 a swept receipt reads as never fired, so a run id re-used past `RETENTION_SECONDS` is the residual.
 `live_records` / `held_records` (non-recursive) never list a receipt.
+
+Pointers: every write of a live, claimed or spent record puts its `run_pointers` entry first, and every removal drops
+it after the unlink; `live_records`, `held_records` and `session_records` read the pointer file, never a directory
+(`strict=True` still lists). A pointer is a hint: the record read by its exact path is the truth.
 """
 
 from __future__ import annotations
@@ -57,6 +61,7 @@ import time
 from pathlib import Path
 from typing import Iterator, Optional
 
+from coordinator_core.ops.dispatch_emit import run_pointers
 from coordinator_core.ops.dispatch_emit.engine_record_home import engine_record_dir, legacy_record_dir
 from coordinator_core.ops.dispatch_emit.halt_resume_record import bounded_read
 
@@ -214,8 +219,56 @@ def _record_home(repo_root: Path) -> Optional[Path]:
         if home is not None:
             if len(_HOME_MEMO) > 256:
                 _HOME_MEMO.clear()
+                _ROOT_BY_DIR.clear()
             _HOME_MEMO[key] = home
+    if home is not None:
+        _ROOT_BY_DIR[str(home / _DIR)] = repo_root
     return home
+
+
+#: Token directory -> the `repo_root` its records were last resolved for; `_publish_record` takes only a path.
+_ROOT_BY_DIR: dict = {}
+#: `(root, claimed, run_id)` of records only the legacy home holds, found at the last reconcile.
+_LEGACY_ONLY: set = set()
+
+
+def _ptr_fields(record: object) -> dict:
+    return {k: record.get(k) for k in run_pointers.FIELDS} if isinstance(record, dict) else {}
+
+
+def _ptr_put(repo_root: Optional[Path], run_id: str, state: str, record: object) -> None:
+    """Pointer for `run_id` in `state`, before its record is written. Never raises: a failed put leaves the dirty marker."""
+    if repo_root is None or not isinstance(run_id, str):
+        return
+    try:
+        run_pointers.put(repo_root, run_id, state, _ptr_fields(record))
+    except Exception:  # noqa: BLE001 -- a pointer is a hint
+        pass
+
+
+def _ptr_drop(repo_root: Optional[Path], run_id: str, state: str) -> None:
+    """Drop the pointer after the record is unlinked. Never raises."""
+    if repo_root is None or not isinstance(run_id, str):
+        return
+    try:
+        run_pointers.drop(repo_root, run_id, state)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _ptr_drop_if_absent(repo_root: Path, run_id: str, state: str, path: Optional[Path]) -> None:
+    """Drop a pointer put for a write that did not land, unless a record is there after all."""
+    if path is not None and not path.exists():
+        _ptr_drop(repo_root, run_id, state)
+
+
+def _kind_state(kind: dict) -> Optional[str]:
+    """Pointer state of a record kind flag set; None for halted, escrow and retired records, which have no pointer."""
+    if kind.get("spent"):
+        return "spent"
+    if kind.get("halted") or kind.get("escrow") or kind.get("retired"):
+        return None
+    return "claimed" if kind.get("claimed") else "live"
 
 
 def _under(base: Path, run_id: str, claimed: bool, spent: bool, halted: bool, escrow: bool, retired: bool) -> Path:
@@ -291,6 +344,9 @@ def _unlink_both(repo_root: Path, run_id: str, **kind: bool) -> None:
     if path is not None:
         path.unlink(missing_ok=True)
     _drop_legacy(repo_root, run_id, **kind)
+    state = _kind_state(kind)
+    if state is not None:
+        _ptr_drop(repo_root, run_id, state)
 
 
 def _bounded_glob(directory: Path, deadline_ms: float, *, reap: bool = False, strict: bool = False) -> list[Path]:
@@ -399,16 +455,17 @@ def read_cached(path: Optional[Path]) -> Optional[dict]:
     return None if record is None else dict(record)
 
 
-def _cached_records(directory: Path, *, strict: bool = False) -> list[tuple[str, dict]]:
-    """`directory`'s `*.json` records, sorted by name. One listing; a file is opened only when its
-    (mtime, size) from the listing differs from the cached read, so an unchanged token dir opens nothing.
-    A write replaces the file (new mtime/size) and so invalidates its own entry."""
-    records: list[tuple[str, dict]] = []
+def _scan_signed(directory: Path, *, strict: bool = False) -> tuple[list[tuple[str, tuple, dict]], bool]:
+    """`directory`'s `*.json` records as `(stem, (mtime_ns, size), record)` sorted by name, and whether an
+    entry could not be statted or parsed (always False under `strict`, which raises instead). One listing;
+    a file is opened only when its (mtime, size) differs from the cached read."""
+    records: list[tuple[str, tuple, dict]] = []
+    failed = False
     try:
         try:
             scan = os.scandir(directory)
         except FileNotFoundError:
-            return []
+            return [], False
         with scan as it:
             entries = sorted((e for e in it if e.name.endswith(".json")), key=lambda e: e.name)
             signed = []
@@ -418,6 +475,7 @@ def _cached_records(directory: Path, *, strict: bool = False) -> list[tuple[str,
                 except OSError:
                     if strict:
                         raise
+                    failed = True
                     continue
                 signed.append((entry, (st.st_mtime_ns, st.st_size)))
             misses = [e.path for e, sig in signed if (_RECORD_CACHE.get(e.path) or (None,))[0] != sig]
@@ -425,14 +483,24 @@ def _cached_records(directory: Path, *, strict: bool = False) -> list[tuple[str,
             for entry, sig in signed:
                 record = _read_signed(entry.path, sig, fetched)
                 if record is not None:
-                    records.append((entry.name[:-5], dict(record)))
+                    records.append((entry.name[:-5], sig, record))
                 elif strict:
                     raise OSError(f"cannot read token record {entry.path}")
+                else:
+                    failed = True
     except OSError:
         if strict:
             raise
-        return []
-    return records
+        return [], True
+    return records, failed
+
+
+def _cached_records(directory: Path, *, strict: bool = False) -> list[tuple[str, dict]]:
+    """`directory`'s `*.json` records, sorted by name. One listing; a file is opened only when its
+    (mtime, size) from the listing differs from the cached read, so an unchanged token dir opens nothing.
+    A write replaces the file (new mtime/size) and so invalidates its own entry."""
+    records, _failed = _scan_signed(directory, strict=strict)
+    return [(stem, dict(record)) for stem, _sig, record in records]
 
 
 def _read_batch(keys: list) -> dict:
@@ -689,6 +757,7 @@ def _publish_record(path: Path, text: str, *, issued_deadline: object = None) ->
             issued_deadline.remaining_ns()
         if gate is not None and not gate.commit(path.stem):
             raise RecordWriteCancelled(path.stem)
+        _put_pointer_for(path, text)
         _replace_with_retry(tmp, str(path))
     except BaseException:
         try:
@@ -696,6 +765,21 @@ def _publish_record(path: Path, text: str, *, issued_deadline: object = None) ->
         except OSError:
             pass
         raise
+
+
+def _put_pointer_for(path: Path, text: str) -> None:
+    """The pointer of the live, claimed or spent record about to be published at `path`; the one seam for every
+    publisher (`mint`, `minted_run._restore_token`). Skips a path whose token directory no `_record_path` resolved."""
+    base = path.parent if path.parent.name == _DIR else path.parent.parent
+    state = {_DIR: "live", _CLAIMED: "claimed", _SPENT: "spent"}.get(path.parent.name)
+    root = _ROOT_BY_DIR.get(str(base))
+    if state is None or root is None or base.name != _DIR:
+        return
+    try:
+        record = json.loads(text)
+    except ValueError:
+        return
+    _ptr_put(root, path.stem, state, record)
 
 
 def _frame_path(frame: object) -> str:
@@ -895,31 +979,36 @@ def sweep_expired_escrows(repo_root: Path, now: Optional[float] = None) -> int:
 def sweep_expired_receipts(repo_root: Path, now: Optional[float] = None) -> int:
     """Unlink `spent/`, `halted/` and `retired/` receipts whose mtime is older than `RETENTION_SECONDS`;
     return the count. Age is the file mtime, the settle time: `minted_at` alone would sweep a run that
-    settles long after minting on arrival. Never touches live or claimed records, escrow or the live-run
-    index. Never raises; one listing per subdir, no spawn."""
+    settles long after minting on arrival. Also unlinks live records whose mtime is older than `TTL_SECONDS`
+    (expired, admitting nothing) and drops the pointers of what it removes. Never touches claimed records,
+    escrow or the live-run index. Never raises; one listing per subdir, no spawn."""
     home = engine_record_dir(repo_root)
     if home is None:
         return 0
-    cutoff = (time.time() if now is None else now) - RETENTION_SECONDS
+    stamp = time.time() if now is None else now
     removed = 0
-    for sub in (_SPENT, _HALTED, _RETIRED):
-        aged: list[str] = []
+    for sub, limit, state in ((_SPENT, RETENTION_SECONDS, "spent"), (_HALTED, RETENTION_SECONDS, None),
+                              (_RETIRED, RETENTION_SECONDS, None), (None, TTL_SECONDS, "live")):
+        cutoff = stamp - limit
+        aged: list[tuple[str, str]] = []
         try:
-            with os.scandir(home / _DIR / sub) as entries:
+            with os.scandir(home / _DIR / sub if sub else home / _DIR) as entries:
                 for e in entries:
                     try:
-                        if e.name.endswith(".json") and e.stat().st_mtime < cutoff:
-                            aged.append(e.path)
+                        if e.name.endswith(".json") and e.is_file() and e.stat().st_mtime < cutoff:
+                            aged.append((e.path, e.name[:-5]))
                     except OSError:
                         continue
         except OSError:
             continue
-        for path in aged:
+        for path, run_id in aged:
             try:
                 os.unlink(path)
                 removed += 1
             except OSError:
                 continue
+            if state is not None:
+                _ptr_drop(repo_root, run_id, state)
     return removed
 
 
@@ -1130,10 +1219,12 @@ def readmit_reviewed(repo_root: Path, run_id: object, token: object, script_path
         return False
     record = {k: receipt.get(k) for k in _RECEIPT_KEYS if receipt.get(k) is not None}
     record["readmitted_at"] = time.time()
+    _ptr_put(repo_root, run_id, "live", record)
     try:
         live.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(live, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
     except OSError:
+        _ptr_drop_if_absent(repo_root, run_id, "live", live)
         return False
     with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
         json.dump(record, fh, sort_keys=True)
@@ -1175,14 +1266,17 @@ def redeem_claim(
         if aside is not None:
             aside.unlink(missing_ok=True)
         return identity
+    _ptr_put(repo_root, str(run_id), "claimed", record)
     try:
         claimed.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(claimed, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
     except PermissionError:
+        _ptr_drop_if_absent(repo_root, str(run_id), "claimed", claimed)
         if report_denial:
             raise
         return None
     except OSError:
+        _ptr_drop_if_absent(repo_root, str(run_id), "claimed", claimed)
         return None
     identity = _write_claim(fd, record, budget_secs)
     for _ in range(50):
@@ -1191,6 +1285,7 @@ def redeem_claim(
             break
         except PermissionError:  # a racing reader holds the live record open (Windows)
             time.sleep(0.005)
+    _ptr_drop(repo_root, str(run_id), "live")
     _drop_legacy(repo_root, run_id)
     _drop_staged_twins(repo_root, run_id)
     return identity
@@ -1298,9 +1393,11 @@ def _adopt_expired_claim(
         os.replace(claimed, aside)
     except OSError:
         return None, None
+    _ptr_put(repo_root, str(run_id), "claimed", record)
     try:
         fd = os.open(claimed, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
     except OSError:
+        _ptr_drop_if_absent(repo_root, str(run_id), "claimed", claimed)
         return None, aside
     unclaimed = {k: v for k, v in record.items() if k not in (*_IDENTITY_KEYS, "deadline")}
     identity = _write_claim(fd, unclaimed, budget_secs)
@@ -1329,12 +1426,16 @@ def release(repo_root: Path, run_id: object, token: object, script_path: object)
     claimed = _record_path(repo_root, run_id, claimed=True)
     if live is None or claimed is None:
         return False
-    if not _matches(_read_rec(repo_root, run_id, claimed=True), run_id, token, script_path, repo_root) or live.exists():
+    held = _read_rec(repo_root, run_id, claimed=True)
+    if not _matches(held, run_id, token, script_path, repo_root) or live.exists():
         return False
+    _ptr_put(repo_root, run_id, "live", held)
     try:
         os.replace(claimed, live)
     except OSError:
+        _ptr_drop_if_absent(repo_root, run_id, "live", live)
         return False
+    _ptr_drop(repo_root, run_id, "claimed")
     return True
 
 
@@ -1374,29 +1475,79 @@ def _listed(repo_root: Path, *, claimed: bool) -> list[dict]:
 
 
 def _list_records(repo_root: Path, *, claimed: bool, strict: bool = False) -> list[dict]:
+    """The new root's records sorted by file name, then those only the legacy home holds. Non-strict reads the
+    pointer file and each record by its exact path (no directory listing after the root's first read); `strict`
+    lists both directories and raises on an incomplete scan."""
     home = _record_home(repo_root)
     if home is None:
         return []
+    if not strict:
+        return _pointed_records(repo_root, home, claimed, None)
     sub = (_CLAIMED,) if claimed else ()
     new_dir = (home / _DIR).joinpath(*sub)
-    listed = _cached_records(new_dir, strict=True) if strict else _cached_records(new_dir)
+    listed = _cached_records(new_dir, strict=True)
     records = [r for _stem, r in listed]
     seen = {stem for stem, _r in listed}
     common = legacy_record_dir(repo_root)
     if common is not None:
         legacy_dir = (common / _DIR).joinpath(*sub)
-        paths = (
-            _bounded_glob(legacy_dir, LEGACY_READ_DEADLINE_MS, strict=True)
-            if strict else _bounded_glob(legacy_dir, LEGACY_READ_DEADLINE_MS, reap=not claimed)
-        )
-        for path in paths:
+        for path in _bounded_glob(legacy_dir, LEGACY_READ_DEADLINE_MS, strict=True):
             if path.stem not in seen:
                 legacy = _read_legacy(repo_root, path.stem, claimed=claimed)
                 if legacy is not None:
                     records.append(legacy)
-                elif strict:
+                else:
                     raise OSError(f"cannot read legacy token record {path}")
     return records
+
+
+def _pointer_lister(root: Path) -> list[tuple]:
+    """Every live, claimed and spent record on disk as `(state, run_id, fields)`: the one listing a root's pointer
+    file is rebuilt from, legacy-home records included (those are noted in `_LEGACY_ONLY`, and expired unclaimed
+    legacy files are reaped)."""
+    home = _record_home(root)
+    if home is None:
+        return []
+    out: list[tuple] = []
+    for state, sub in (("live", ()), ("claimed", (_CLAIMED,)), ("spent", (_SPENT,))):
+        claimed = state == "claimed"
+        listed, _failed = _scan_signed((home / _DIR).joinpath(*sub))
+        seen = set()
+        for stem, _sig, record in listed:
+            seen.add(stem)
+            out.append((state, stem, _ptr_fields(record)))
+        common = legacy_record_dir(root) if state != "spent" else None
+        if common is None:
+            continue
+        for path in _bounded_glob((common / _DIR).joinpath(*sub), LEGACY_READ_DEADLINE_MS, reap=state == "live"):
+            if path.stem in seen:
+                continue
+            legacy = _read_legacy(root, path.stem, claimed=claimed)
+            if legacy is not None:
+                _LEGACY_ONLY.add((str(root), claimed, path.stem))
+                out.append((state, path.stem, _ptr_fields(legacy)))
+    return out
+
+
+def _pointed_records(repo_root: Path, home: Path, claimed: bool, session_id: Optional[str]) -> list[dict]:
+    """The records the pointer file names in the live (or claimed) state, each read by its exact path and
+    skipped when absent: new-root records in file-name order, then legacy-only ones. `session_id` keeps the
+    pointers naming that session."""
+    pointers = run_pointers.held(repo_root, ("claimed",) if claimed else ("live",), lister=_pointer_lister)
+    new: list[dict] = []
+    legacy: list[dict] = []
+    for pointer in sorted(pointers, key=lambda p: f"{p['run_id']}.json"):
+        if session_id is not None and pointer.get("session_id") != session_id:
+            continue
+        run_id = pointer["run_id"]
+        record = read_cached(_record_path(repo_root, run_id, claimed=claimed, home=home))
+        if record is not None:
+            new.append(record)
+        elif (str(repo_root), claimed, run_id) in _LEGACY_ONLY:
+            held = _read_legacy(repo_root, run_id, claimed=claimed)
+            if held is not None:
+                legacy.append(held)
+    return new + legacy
 
 
 _LISTING_SNAPSHOT: "contextvars.ContextVar[Optional[dict]]" = contextvars.ContextVar("run_token_listing_snapshot", default=None)
@@ -1434,6 +1585,23 @@ def live_records(repo_root: Path) -> Iterator[dict]:
             yield record
 
 
+def session_records(repo_root: Path, session_id: str) -> list[dict]:
+    """The rows of `live_records(repo_root)` whose record names `session_id`, in the same order.
+
+    Taken from the pointers naming `session_id`, each record read by its exact path: no directory is listed
+    after the root's first read, and a mint between two calls costs none. Freshness is read at call time.
+    Inside a `listing_snapshot` the snapshot's listing is filtered instead."""
+    if _LISTING_SNAPSHOT.get() is not None:
+        return [r for r in live_records(repo_root) if r.get("session_id") == session_id]
+    home = _record_home(repo_root)
+    if home is None:
+        return []
+    return [
+        r for r in _pointed_records(repo_root, home, False, session_id)
+        if r.get("session_id") == session_id and isinstance(r.get("run_id"), str) and _fresh(r)
+    ]
+
+
 def _halted_status() -> str:
     from coordinator_core.ops.dispatch_emit import halted_run
 
@@ -1465,7 +1633,7 @@ def _predates_halt(repo_root: Path, record: dict, statuses: Optional[tuple] = No
 
 def held_records(repo_root: Path, *, strict: bool = False) -> list[dict]:
     """Every record a run still holds: each fresh unclaimed one (`live_records`) plus every
-    claimed one (a run mid terminal-commit). One directory listing each; no spawn. A claimed
+    claimed one (a run mid terminal-commit). Read from the pointer file: no listing after the root's first read; no spawn. A claimed
     record is not freshness-checked here. An unclaimed record its run minted before halting
     (`_predates_halt`) is not listed: a halted run holds nothing.
     `strict=True` bypasses snapshots and raises OSError on an incomplete scan."""
@@ -1479,6 +1647,36 @@ def held_records(repo_root: Path, *, strict: bool = False) -> list[dict]:
     records = [r for r in live_records(repo_root) if not _predates_halt(repo_root, r)]
     records.extend(r for r in _listed(repo_root, claimed=True) if isinstance(r.get("run_id"), str))
     return records
+
+
+def held_records_for(repo_root: Path, *, ask_sha256: Optional[str] = None, sizing_rel: Optional[str] = None) -> list[dict]:
+    """The rows of `held_records(repo_root)` whose pointer carries `ask_sha256` and, when given, the same normalized
+    `sizing_rel`; each is read by its exact path, so a submit reads the records of its key and no others. Same freshness
+    and halt filters, same order (live, then claimed)."""
+    home = _record_home(repo_root)
+    if home is None:
+        return []
+    want = normalize_sizing_rel(repo_root, sizing_rel) if sizing_rel else None
+    out: list[dict] = []
+    for state in ("live", "claimed"):
+        claimed = state == "claimed"
+        for pointer in sorted(run_pointers.held(repo_root, (state,), lister=_pointer_lister), key=lambda p: f"{p['run_id']}.json"):
+            if ask_sha256 is not None and pointer.get("ask_sha256") != ask_sha256:
+                continue
+            if want is not None and not (
+                isinstance(pointer.get("sizing_rel"), str) and normalize_sizing_rel(repo_root, pointer["sizing_rel"]) == want
+            ):
+                continue
+            run_id = pointer["run_id"]
+            record = read_cached(_record_path(repo_root, run_id, claimed=claimed, home=home))
+            if record is None and (str(repo_root), claimed, run_id) in _LEGACY_ONLY:
+                record = _read_legacy(repo_root, run_id, claimed=claimed)
+            if record is None or not isinstance(record.get("run_id"), str):
+                continue
+            if not claimed and not (_fresh(record) and not _predates_halt(repo_root, record)):
+                continue
+            out.append(record)
+    return out
 
 
 def spent_receipt(repo_root: Path, run_id: object, token: object, script_path: object) -> Optional[dict]:
@@ -1584,6 +1782,7 @@ def consume(
 
             receipt = {k: record.get(k) for k in _RECEIPT_KEYS if record.get(k) is not None}
             receipt["landed"] = landed
+            _ptr_put(repo_root, run_id, "spent", record)
             try:
                 spent.parent.mkdir(parents=True, exist_ok=True)
                 atomic_write_bytes(spent, json.dumps(receipt, sort_keys=True).encode("utf-8"), preserve_mode=False)
@@ -1961,6 +2160,7 @@ def bind_sizing(repo_root: Path, run_id: str, sizing_rel: str) -> bool:
 
     record["sizing_rel"] = sizing_rel
     record["sizing_stamp"] = stamp
+    _ptr_put(repo_root, run_id, "live", record)
     atomic_write_bytes(path, json.dumps(record, sort_keys=True).encode("utf-8"), preserve_mode=False)
     return True
 

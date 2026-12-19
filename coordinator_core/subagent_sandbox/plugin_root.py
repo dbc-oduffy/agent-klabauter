@@ -17,6 +17,34 @@ from coordinator_core._settings_home import claude_config_dir
 __all__ = ["resolve_plugin_root"]
 
 
+#: path -> ((mtime_ns, size), parsed `plugins` mapping). Callers only read the mapping. Only the parse is
+#: held; the resolved root is re-derived each call because it depends on env and the on-disk tree.
+_ENTRIES_MEMO: dict = {}
+
+
+def _installed_plugin_entries(path: Path) -> dict:
+    """The `plugins` mapping of `installed_plugins.json`, re-parsed only when its stat signature changed."""
+    key = str(path)
+    try:
+        st = os.stat(path)
+    except OSError:
+        _ENTRIES_MEMO.pop(key, None)
+        return {}
+    stamp = (st.st_mtime_ns, st.st_size)
+    held = _ENTRIES_MEMO.get(key)
+    if held is not None and held[0] == stamp:
+        return held[1]
+    try:
+        registry = json.loads(path.read_text(encoding="utf-8"))
+        entries = registry.get("plugins", {}) if isinstance(registry, dict) else {}
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(entries, dict):
+        entries = {}
+    _ENTRIES_MEMO[key] = (stamp, entries)
+    return entries
+
+
 def resolve_plugin_root(
     *,
     config_dir: Callable[[], Path] = claude_config_dir,
@@ -43,13 +71,7 @@ def resolve_plugin_root(
 
     # The harness's own install registry: a cloud or marketplace install records the plugin's
     # real `installPath`, which need not sit under `plugins/coordinator-claude` at all.
-    try:
-        registry = json.loads(
-            (config_dir() / "plugins" / "installed_plugins.json").read_text(encoding="utf-8")
-        )
-        entries = registry.get("plugins", {}) if isinstance(registry, dict) else {}
-    except (OSError, ValueError):
-        entries = {}
+    entries = _installed_plugin_entries(config_dir() / "plugins" / "installed_plugins.json")
     for key, installs in entries.items():
         if not key.startswith("coordinator@") or not isinstance(installs, list):
             continue

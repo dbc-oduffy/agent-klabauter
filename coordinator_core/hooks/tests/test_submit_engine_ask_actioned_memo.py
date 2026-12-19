@@ -1,4 +1,4 @@
-"""A submission whose context names an actioned or closed cross-repo memo proceeds with an advisory; it is never denied."""
+"""A submission whose context names a cross-repo memo, open or actioned, proceeds with no memo advice; the hook never opens it."""
 
 from __future__ import annotations
 
@@ -40,52 +40,46 @@ def repo(tmp_path):
     return tmp_path
 
 
-@pytest.mark.parametrize("status", ["actioned", "closed"])
-def test_resolved_memo_is_advised_not_denied(repo, status):
-    rel = _memo(repo, "inbox", "m1.md", status, "actioned_commit: abc1234def\n")
+@pytest.mark.parametrize("folder, status", [("inbox", "open"), ("inbox", "actioned"), ("inbox", "closed"), ("archive", "closed")])
+def test_a_context_memo_submits_with_no_memo_advice(repo, folder, status):
+    rel = _memo(repo, folder, "m1.md", status, "actioned_commit: abc1234def\n")
     env = mod.evaluate(_payload(repo, {"ask": "do it", "source": "relayed", "context": rel}), emit=_emit)
     assert env["hookSpecificOutput"]["permissionDecision"] == "allow"
-    assert f"m1.md is {status} (commit abc1234def)" in _text(env)
+    assert "Advisory: context memo" not in _text(env) and "m1.md is" not in _text(env)
 
 
-def test_commit_is_read_from_the_actioned_note(repo):
-    rel = _memo(repo, "inbox", "n.md", "actioned", "actioned_note: 'landed at commit 05b60b15b; done'\n")
-    env = mod.evaluate(_payload(repo, {"ask": "x", "source": "relayed", "context": rel}), emit=_emit)
-    assert env["hookSpecificOutput"]["permissionDecision"] == "allow"
-    assert "n.md is actioned (commit 05b60b15b)" in _text(env)
-
-
-def test_resolved_memo_without_a_commit_says_so(repo):
-    rel = _memo(repo, "inbox", "bare.md", "closed")
-    env = mod.evaluate(_payload(repo, {"ask": "x", "source": "relayed", "context": rel}), emit=_emit)
-    assert env["hookSpecificOutput"]["permissionDecision"] == "allow"
-    assert "bare.md is closed (no commit recorded)" in _text(env)
-
-
-def test_one_element_asks_item_is_advised_not_denied(repo):
+def test_a_one_element_asks_item_with_an_actioned_memo_submits_with_no_memo_advice(repo):
     done = _memo(repo, "inbox", "done.md", "actioned")
     env = mod.evaluate(_payload(repo, {"asks": [{"ask": "b", "context": done}], "source": "relayed"}), emit=_emit)
     assert env["hookSpecificOutput"]["permissionDecision"] == "allow"
-    assert "done.md is actioned" in _text(env)
+    assert "done.md is" not in _text(env) and "Advisory: context memo" not in _text(env)
 
 
-def test_archived_memo_is_advised_not_denied(repo):
-    rel = _memo(repo, "archive", "old.md", "closed")
-    env = mod.evaluate(_payload(repo, {"ask": "x", "source": "relayed", "context": [rel]}), emit=_emit)
-    assert env["hookSpecificOutput"]["permissionDecision"] == "allow"
-    assert "old.md is closed" in _text(env)
+def test_the_hook_does_not_open_a_context_memo(repo, monkeypatch):
+    rel = _memo(repo, "inbox", "closed.md", "closed")
+    memo = (repo / rel).resolve()
+    opened: list[str] = []
+    real_open = open
 
+    def watching_open(file, *a, **k):
+        if Path(str(file)).resolve() == memo:
+            opened.append(str(file))
+        return real_open(file, *a, **k)
 
-def test_open_memo_carries_no_advisory(repo):
-    rel = _memo(repo, "inbox", "live.md", "open")
+    monkeypatch.setattr("builtins.open", watching_open)
+    real_read_text = Path.read_text
+
+    def watching_read_text(self, *a, **k):
+        if self.resolve() == memo:
+            opened.append(str(self))
+        return real_read_text(self, *a, **k)
+
+    monkeypatch.setattr(Path, "read_text", watching_read_text)
     env = mod.evaluate(_payload(repo, {"ask": "x", "source": "relayed", "context": rel}), emit=_emit)
     assert env["hookSpecificOutput"]["permissionDecision"] == "allow"
-    assert "Advisory: context memo" not in _text(env)
+    assert opened == []
 
 
-def test_actioned_status_outside_a_memo_folder_carries_no_advisory(repo):
-    (repo / "docs").mkdir()
-    (repo / "docs" / "n.md").write_text("---\nstatus: actioned\n---\n", encoding="utf-8")
-    env = mod.evaluate(_payload(repo, {"ask": "x", "source": "relayed", "context": "docs/n.md"}), emit=_emit)
-    assert env["hookSpecificOutput"]["permissionDecision"] == "allow"
-    assert "Advisory: context memo" not in _text(env)
+@pytest.mark.parametrize("symbol", ["_resolved_memos", "_memo_commit", "_existing_research", "_slug_terms"])
+def test_the_deleted_advice_helpers_stay_deleted(symbol):
+    assert not hasattr(mod, symbol)

@@ -154,10 +154,36 @@ def ensure_context_window(home, argv: list[str], environ=None) -> bool:
         return False
 
 
-def interactive_argv(binary: str, extra: list[str]) -> list[str]:
-    """TUI launch. No -p and no -r. Extra args are the caller's."""
+ARMING_PROMPT = "Unimatrix mail link check. Reply with the single word ready."
+_RESUME_OPTIONS = {"-r", "--resume", "-c", "--continue"}
+
+
+def _caller_owns_prompt(extra: list[str], options: dict[str, str | None]) -> bool:
+    """True when `extra` carries a positional (a prompt or subcommand), a resume, or a continue."""
+    if options.keys() & _RESUME_OPTIONS or any(a[:2] in _RESUME_OPTIONS for a in extra if a[:1] == "-" and a[:2] != "--"):
+        return True
+    skip = False
+    for arg in extra:
+        if skip:
+            skip = False
+        elif arg == "--" or not arg.startswith("-"):
+            return True
+        else:
+            name, equals, _ = arg.partition("=")
+            skip = not equals and name in _VALUE_OPTIONS
+    return False
+
+
+def interactive_argv(binary: str, extra: list[str], *, enroll: bool = False, tty: bool = False) -> list[str]:
+    """TUI launch. No -p and no -r. Extra args are the caller's.
+
+    An enrolled launch on a terminal with no caller prompt, subcommand or resume ends with ARMING_PROMPT:
+    its first Stop is what asks the session to start the mail watcher."""
     _, options = _launch_options(extra)
-    return [binary, *_launch_defaults(options), *extra]
+    argv = [binary, *_launch_defaults(options), *extra]
+    if enroll and tty and not _caller_owns_prompt(extra, options):
+        argv.append(ARMING_PROMPT)
+    return argv
 
 
 def _launch_defaults(options: dict[str, str | None]) -> list[str]:
@@ -248,7 +274,7 @@ def _console_python() -> str:
 
 
 def ensure_stop_hook(home, command: str | None = None) -> Path:
-    """Write the Stop hook grok loads from `<grok home>/hooks`. Same bytes stay put.
+    """Write the Stop and PostToolUse hooks grok loads from `<grok home>/hooks`. Same bytes stay put.
 
     Trap: Grok on Windows runs a hook command through PowerShell, which opens a bare `.py` with its
     file-type app and refuses it. A path-only `.cmd` beside the hook file runs the console python
@@ -264,9 +290,8 @@ def ensure_stop_hook(home, command: str | None = None) -> Path:
             command = str(wrapper)
         else:
             command = str(script)
-    body = json.dumps({
-        "hooks": {"Stop": [{"hooks": [{"type": "command", "command": command, "timeout": 5}]}]},
-    }, indent=2) + "\n"
+    entry = [{"hooks": [{"type": "command", "command": command, "timeout": 5}]}]
+    body = json.dumps({"hooks": {"Stop": entry, "PostToolUse": entry}}, indent=2) + "\n"
     path = hooks / "unimatrix-agent-mail.json"
     _write_if_changed(path, body)
     return path
@@ -290,7 +315,7 @@ def register_host_binding(session_id: str) -> bool:
 def _hold_inbox(mod, child_pid: int, stop: threading.Event) -> None:
     """Bind the child's host row, then listen until it exits.
 
-    Mail waits on the shown spool; the live root is never marked resumable.
+    Mail waits in `pending/` until a turn carrying it starts; the live root is never marked resumable.
     """
     home = mod.grok_home()
     registry = home / "active_sessions.json"
@@ -305,11 +330,7 @@ def _hold_inbox(mod, child_pid: int, stop: threading.Event) -> None:
             session_id = row["session_id"]
             register_host_binding(session_id)
 
-            def _on_text(text, sid=session_id) -> None:
-                mod.append_shown(home, sid, mod.shown_line(text))
-
             inbox = mod.AgentInbox(home, session_id, on_line=None)
-            inbox.on_text = _on_text
             inbox.start()
             stop.wait()
             inbox.stop()
@@ -409,7 +430,8 @@ def run_interactive(extra: list[str]) -> int:
     enroll = not mod.coordinator_worker()
     if enroll:
         ensure_stop_hook(mod.grok_home())
-    argv = interactive_argv(grok_binary(), extra)
+    tty = all(s is not None and s.isatty() for s in (sys.__stdin__, sys.__stdout__))
+    argv = interactive_argv(grok_binary(), extra, enroll=enroll, tty=tty)
     ensure_context_window(mod.grok_home(), argv[1:])
     try:
         return _run_interactive(mod, argv, enroll)

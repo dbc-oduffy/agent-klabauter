@@ -59,6 +59,36 @@ def test_repeat_revise_returns_the_same_successor(repo) -> None:
     assert again["successor"] == first
 
 
+def test_the_parked_successor_is_found_from_the_staged_runs_pointers_without_listing_a_folder(repo, monkeypatch) -> None:
+    first = _revise_staged(repo)["successor"]
+    run = rl.read_run(rl.run_dir(repo, "run-one"))
+    assert first in run[rl.SUCCESSORS_FIELD]
+
+    def refuse(*_a, **_k):
+        raise AssertionError("a run folder was listed")
+
+    for name in ("glob", "rglob", "iterdir"):
+        monkeypatch.setattr(Path, name, refuse)
+    assert rl._parked_successor_of(repo, "run-one", run) == first
+
+
+def test_a_lookalike_run_the_staged_run_does_not_record_is_not_taken_for_its_successor(repo) -> None:
+    first = _revise_staged(repo)["successor"]
+    run = rl.read_run(rl.run_dir(repo, "run-one"))
+    stray = first[:-1] + ("a" if first[-1] != "a" else "b")
+    rl.start(repo, stray, resumed_from="run-one")
+    ac.write_stop_after_marker(rl.run_dir(repo, stray), "plan", "em-1")
+    other = {**run, rl.SUCCESSORS_FIELD: [], rl.CONTINUED_BY_FIELD: None}
+    assert rl._parked_successor_of(repo, "run-one", other) is None
+    assert rl._parked_successor_of(repo, "run-one", run) == first
+
+
+def test_a_successor_that_staged_is_not_returned_again(repo) -> None:
+    first = _revise_staged(repo)["successor"]
+    (rl.run_dir(repo, first) / "manifest.json").write_text("{}", encoding="utf-8")
+    assert rl._parked_successor_of(repo, "run-one", rl.read_run(rl.run_dir(repo, "run-one"))) is None
+
+
 def test_staged_run_itself_is_not_parked_by_the_revise(repo) -> None:
     _revise_staged(repo)
     assert not ac.stop_after_plan_live(ac.record_dir(repo, "run-one"))

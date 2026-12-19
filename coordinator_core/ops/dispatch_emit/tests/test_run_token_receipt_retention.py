@@ -34,16 +34,18 @@ def test_default_twin_sweep_unlinks_only_receipts_past_retention(tmp_path: Path)
     young = {k: _write(run_token._record_path(repo, f"young-{k}", **{k: True}), 2 * _DAY, now)
              for k in ("spent", "halted", "retired")}
     live = _write(run_token._record_path(repo, "live-1"), 30 * _DAY, now)
+    fresh_live = _write(run_token._record_path(repo, "live-2"), 0, now)
     claimed = _write(run_token._record_path(repo, "claimed-1", claimed=True), 30 * _DAY, now)
     escrow = _write(run_token._record_path(repo, "esc-1", escrow=True), 0, now)
-    index = live.parent / "coordinator-warp-live-run-index.json"
+    index = live.parent.parent / "coordinator-warp-live-run-index.json"
     _write(index, 30 * _DAY, now)
 
     launcher_staged_twin.sweep_expired_twins(repo)
 
     assert not any(p.exists() for p in old.values())
     assert all(p.exists() for p in young.values())
-    assert live.exists() and claimed.exists() and escrow.exists() and index.exists()
+    assert not live.exists()  # an expired live record admits nothing and is swept with the receipts
+    assert fresh_live.exists() and claimed.exists() and escrow.exists() and index.exists()
 
 
 def test_receipt_age_is_mtime_not_minted_at(tmp_path: Path) -> None:

@@ -144,7 +144,6 @@ ADVISORY_REWRITE_NAMES = [
     "block-illegal-filename",
     "find-exec-rewrite",
     "grep-via-bash-rewrite",
-    "sed-range-read-advise",
     "cat-heredoc-write-advise",
     "heredoc-repo-write-advise",
     "trailing-background-ampersand",
@@ -348,7 +347,6 @@ def test_inprocess_search_precedes_every_rewrite_and_advise_entry():
     must_follow = [
         "find-exec-rewrite",
         "grep-via-bash-rewrite",
-        "sed-range-read-advise",
         "cat-heredoc-write-advise",
         "git-commit-safe-commit-advise",
         "multiprobe-banner-rewrite",

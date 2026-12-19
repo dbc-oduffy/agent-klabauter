@@ -135,7 +135,7 @@ def test_an_unfired_run_past_the_window_is_not_resent_and_mints_afresh(repo, ses
 
 def test_the_sizing_is_the_key_when_present(repo, monkeypatch):
     rec = {"run_id": "warp-live-1", "sizing_rel": "state/sizings/x.yaml", "minted_at": 1.0, "ask_sha256": "other"}
-    monkeypatch.setattr(run_token, "held_records", lambda root: [rec])
+    monkeypatch.setattr(run_token, "held_records_for", lambda root, **_k: [rec])
     monkeypatch.setattr(warp_live, "live_run_for_sizing", lambda root, rel, **_k: "warp-live-1")
     monkeypatch.setattr(warp_live, "run_for_ask", lambda *_a, **_k: pytest.fail("a sizing keys by sizing"))
 

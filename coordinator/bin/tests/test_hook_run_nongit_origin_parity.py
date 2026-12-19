@@ -12,7 +12,8 @@ from pathlib import Path
 import pytest
 
 _BIN = Path(__file__).resolve().parents[1]
-_OP = "hooks.dispatch_event"
+_OP = "hooks.agent_postuse_dispatch"
+_NONE_SCOPED_OP = "hooks.dispatch_event"
 
 
 @pytest.fixture
@@ -84,6 +85,26 @@ def test_read_from_a_non_git_cwd_emits_empty_and_never_dispatches(hook_run, monk
     assert json.loads(out) == {}
     assert "called" not in seen
     assert "unreachable" not in out and "hookSpecificOutput" not in out
+
+
+def test_none_scoped_op_dispatches_from_a_cwd_with_no_git_worktree_and_no_project_dir(hook_run, monkeypatch, tmp_path):
+    mod, seen = hook_run
+    nongit = _isolated_non_git(tmp_path)
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    monkeypatch.chdir(nongit)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(_event(cwd=str(nongit)))))
+    monkeypatch.setattr(sys, "stdout", io.StringIO())
+    assert mod.main(["hook-run", _NONE_SCOPED_OP]) == 0
+    assert seen["called"] is True
+    assert seen["origin"] is None
+
+
+def test_dispatch_event_is_none_scoped_and_the_gated_op_stays_common_dir():
+    from coordinator_core.op_scopes import OP_KEY_SCOPE, WORKTREE_SCOPED_OPS
+
+    assert OP_KEY_SCOPE[_NONE_SCOPED_OP] == "none"
+    assert _NONE_SCOPED_OP not in WORKTREE_SCOPED_OPS
+    assert _OP in WORKTREE_SCOPED_OPS
 
 
 def test_non_git_origin_never_resolves_to_the_door_repo(hook_run, monkeypatch, tmp_path):

@@ -161,23 +161,94 @@ def _sizing(tmp_path, route: str) -> str:
     return rel
 
 
-def test_a_plan_route_sizing_composes_hoisted_on_its_one_attempt(tmp_path, monkeypatch):
+def test_a_plan_route_sizing_composes_hoisted_in_its_one_emit(tmp_path, monkeypatch):
     from coordinator_core.hooks import submit_engine_ask as hook
 
     seen = _recording_emit(monkeypatch, [{"run_id": "r", "path": "p"}])
-    out = hook._emit_hoist_retry({"sizing_path": _sizing(tmp_path, "plan")}, tmp_path)
+    out = hook._emit_once({"sizing_path": _sizing(tmp_path, "plan")}, tmp_path)
     assert out["path"] == "p"
     assert seen == [True]
+    assert prompt_fragments.HOIST_ENABLED is False  # the suite default, restored on exit
 
 
-def test_a_dispatch_route_sizing_still_tries_unhoisted_first_and_retries_hoisted_only_over_cap(tmp_path, monkeypatch):
+def test_a_dispatch_route_sizing_emits_once_unhoisted_and_never_reruns_over_the_cap(tmp_path, monkeypatch):
     from coordinator_core.hooks import submit_engine_ask as hook
 
     seen = _recording_emit(monkeypatch, [{"run_id": "r", "path": "p"}])
-    hook._emit_hoist_retry({"sizing_path": _sizing(tmp_path, "dispatch")}, tmp_path)
+    hook._emit_once({"sizing_path": _sizing(tmp_path, "dispatch")}, tmp_path)
     assert seen == [False]
 
-    seen = _recording_emit(monkeypatch, [{"error": "composed ask script is over the Workflow runner's 524288-byte cap: 600000 bytes"}, {"run_id": "r", "path": "p"}])
-    out = hook._emit_hoist_retry({"sizing_path": _sizing(tmp_path, "dispatch")}, tmp_path)
-    assert out["path"] == "p"
+    over = {"error": "composed ask script is over the Workflow runner's 524288-byte cap: 600000 bytes"}
+    seen = _recording_emit(monkeypatch, [over, {"run_id": "r", "path": "p"}])
+    out = hook._emit_once({"sizing_path": _sizing(tmp_path, "dispatch")}, tmp_path)
+    assert out == over
+    assert seen == [False]
+
+
+def _finish_args() -> tuple:
+    return (["  const _x = 1;", "  return { ok: true };"], "state/m.json", "d", ["Phase"])
+
+
+def test_the_compose_size_check_hoists_inside_its_one_compose_when_over_the_runner_cap(monkeypatch):
+    """Over the cap unhoisted: the pass reruns from the same body lines hoisted, restores the flag, and returns that script."""
+    seen: list = []
+
+    def fake_pass(*args, **kwargs):
+        seen.append(prompt_fragments.HOIST_ENABLED)
+        if not prompt_fragments.HOIST_ENABLED:
+            raise ask_compose._OverCap("over the 100-byte cap")
+        return "HOISTED", 90
+
+    monkeypatch.setattr(prompt_fragments, "HOIST_ENABLED", False)
+    monkeypatch.setattr(emit, "runner_byte_cap", lambda: 100)
+    monkeypatch.setattr(ask_compose, "_finish_script_pass", fake_pass)
+    assert ask_compose._finish_script(*_finish_args()) == "HOISTED"
     assert seen == [False, True]
+    assert prompt_fragments.HOIST_ENABLED is False
+
+
+def test_a_script_that_binding_would_grow_past_the_cap_is_hoisted_not_refused(monkeypatch):
+    """Both sides: within the bind margin of the cap hoists; below it composes unhoisted, one pass."""
+    seen: list = []
+
+    def fake_pass(*args, **kwargs):
+        seen.append(prompt_fragments.HOIST_ENABLED)
+        return ("HOISTED", 60_000) if prompt_fragments.HOIST_ENABLED else ("PLAIN", 99_000)
+
+    monkeypatch.setattr(prompt_fragments, "HOIST_ENABLED", False)
+    monkeypatch.setattr(emit, "runner_byte_cap", lambda: 100_000)
+    monkeypatch.setattr(ask_compose, "_finish_script_pass", fake_pass)
+    assert ask_compose._finish_script(*_finish_args()) == "HOISTED"
+    assert seen == [False, True]
+
+    seen.clear()
+    monkeypatch.setattr(emit, "runner_byte_cap", lambda: 1_000_000)
+    assert ask_compose._finish_script(*_finish_args()) == "PLAIN"
+    assert seen == [False]
+
+
+def test_a_script_over_the_cap_even_hoisted_is_still_refused_and_restores_the_flag(monkeypatch):
+    def fake_pass(*args, **kwargs):
+        raise ask_compose._OverCap("over the 100-byte cap")
+
+    monkeypatch.setattr(prompt_fragments, "HOIST_ENABLED", False)
+    monkeypatch.setattr(emit, "runner_byte_cap", lambda: 100)
+    monkeypatch.setattr(ask_compose, "_finish_script_pass", fake_pass)
+    with pytest.raises(ask_compose.AskComposeRefused):
+        ask_compose._finish_script(*_finish_args())
+    assert prompt_fragments.HOIST_ENABLED is False
+
+
+def test_a_preferred_size_overflow_is_left_to_the_stage_tiers_unhoisted(monkeypatch):
+    seen: list = []
+
+    def fake_pass(*args, **kwargs):
+        seen.append(prompt_fragments.HOIST_ENABLED)
+        raise ask_compose._OverCap("over the preferred size", (50, "S"), "S")
+
+    monkeypatch.setattr(prompt_fragments, "HOIST_ENABLED", False)
+    monkeypatch.setattr(emit, "runner_byte_cap", lambda: 100)
+    monkeypatch.setattr(ask_compose, "_finish_script_pass", fake_pass)
+    with pytest.raises(ask_compose._OverCap):
+        ask_compose._finish_script(*_finish_args())
+    assert seen == [False]

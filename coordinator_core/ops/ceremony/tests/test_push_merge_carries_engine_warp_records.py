@@ -84,15 +84,15 @@ def test_dirty_warp_record_the_merge_changes_is_carried(tmp_path: Path) -> None:
     assert _git(["rev-parse", "HEAD^2"], repo).strip() == upstream
 
 
-def test_dirty_non_warp_path_still_declines(tmp_path: Path) -> None:
+def test_dirty_non_warp_path_is_published_without_the_worktree(tmp_path: Path) -> None:
     repo = _setup(tmp_path, (_NOTE,))
     (repo / _NOTE).write_text("local edit", encoding="utf-8")
     head_before = _git(["rev-parse", "HEAD"], repo).strip()
 
     code, reason = _merge(repo)
 
-    assert code != 0
-    assert reason.startswith("merge recovery declined, nothing touched: ")
+    assert code == 0, reason
+    assert reason.startswith(push_mod._PUBLISHED_WITHOUT_WORKTREE)
     assert _git(["rev-parse", "HEAD"], repo).strip() == head_before
     assert (repo / _NOTE).read_text(encoding="utf-8") == "local edit"
 
@@ -117,7 +117,7 @@ def test_update_ref_failure_restores_local_record_bytes(
     assert (repo / _RECORD).read_text(encoding="utf-8") == "local rewrite"
 
 
-def test_warp_record_bytes_survive_a_decline_on_another_dirty_path(tmp_path: Path) -> None:
+def test_warp_record_bytes_survive_another_dirty_path(tmp_path: Path) -> None:
     repo = _setup(tmp_path, (_RECORD, _NOTE))
     (repo / _RECORD).write_text("local rewrite", encoding="utf-8")
     (repo / _NOTE).write_text("local edit", encoding="utf-8")
@@ -125,8 +125,8 @@ def test_warp_record_bytes_survive_a_decline_on_another_dirty_path(tmp_path: Pat
 
     code, reason = _merge(repo)
 
-    assert code != 0
-    assert reason.startswith("merge recovery declined, nothing touched: ")
+    assert code == 0, reason
+    assert reason.startswith(push_mod._PUBLISHED_WITHOUT_WORKTREE)
     assert _git(["rev-parse", "HEAD"], repo).strip() == head_before
     assert (repo / _RECORD).read_text(encoding="utf-8") == "local rewrite"
     assert (repo / _NOTE).read_text(encoding="utf-8") == "local edit"
@@ -159,8 +159,8 @@ def test_requirements_bytes_survive_refusal_on_other_dirty_path(
 
     code, reason = _merge(repo)
 
-    assert code != 0
-    assert reason.startswith("merge recovery declined, nothing touched: ")
+    assert code == 0, reason
+    assert reason.startswith(push_mod._PUBLISHED_WITHOUT_WORKTREE)
     assert blocked_path in reason
     assert _git(["rev-parse", "HEAD"], repo).strip() == head_before
     assert (repo / _REQUIREMENTS).read_bytes() == _LOCAL_REQUIREMENTS
@@ -185,7 +185,8 @@ def test_unreadable_requirements_is_never_reset(
         patch.setattr(Path, "read_bytes", deny_record_read)
         code, reason = _merge(repo)
 
-    assert code != 0
+    assert code == 0, reason
+    assert reason.startswith(push_mod._PUBLISHED_WITHOUT_WORKTREE)
     assert _REQUIREMENTS in reason and "not uptodate" in reason
     assert _git(["rev-parse", "HEAD"], repo).strip() == head_before
     assert record.read_bytes() == _LOCAL_REQUIREMENTS
@@ -210,3 +211,19 @@ def test_requirements_write_back_failure_is_reported(
     assert code != 0
     assert _REQUIREMENTS in reason
     assert f"could not restore local run record {_REQUIREMENTS}" in capsys.readouterr().err
+
+
+def test_merging_an_upstream_untrack_commit_keeps_the_file_on_disk(tmp_path: Path) -> None:
+    repo = _setup(tmp_path)
+    other = tmp_path / "other"
+    before = (repo / _NOTE).read_bytes()
+    _git(["rm", "-q", "--cached", "--", _NOTE], other)
+    _git(["commit", "-q", "-m", f"untrack the note\n\nUntracks: {_NOTE}"], other)
+    _git(["push", "-q", "origin", "work/x"], other)
+    _git(["fetch", "-q", "origin"], repo)
+
+    code, reason = _merge(repo)
+
+    assert code == 0, reason
+    assert _git(["ls-files", "--", _NOTE], repo).strip() == ""
+    assert (repo / _NOTE).read_bytes() == before

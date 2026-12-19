@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -310,17 +311,46 @@ def mark_gate_evaluation(out: dict) -> dict:
     return out
 
 
+_UUID_V7 = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}")
+_UTC_OFFSET_QUARTERS = range(-12 * 4, 14 * 4 + 1)  # quarter-hour UTC offsets, -12:00 to +14:00
+
+
+def _rollout_names(session_id: str) -> list[str]:
+    """Candidate `YYYY/MM/DD/rollout-<YYYY-MM-DDTHH-MM-SS>-<id>.jsonl` names for a UUIDv7 `session_id`, this process's local offset first.
+
+    The id's first 48 bits are its start time in ms; the stamp in the name is local time, taken from seconds -1 to +2 of it."""
+    start = int(session_id.replace("-", "")[:12], 16) // 1000
+    names: list[str] = []
+    for offset_s in [None, *(q * 900 for q in _UTC_OFFSET_QUARTERS)]:
+        for delta in (0, 1, -1, 2):
+            moment = start + delta
+            if offset_s is None:
+                stamp = datetime.fromtimestamp(moment)
+            else:
+                stamp = datetime.fromtimestamp(moment + offset_s, tz=timezone.utc)
+            name = f"{stamp:%Y/%m/%d}/rollout-{stamp:%Y-%m-%dT%H-%M-%S}-{session_id}.jsonl"
+            if name not in names:
+                names.append(name)
+    return names
+
+
 def _codex_session_file(session_id: str) -> Optional[Path]:
-    """The one `rollout-*-<session_id>.jsonl` under `$CODEX_HOME/sessions` (else `~/.codex/sessions`); None when absent or ambiguous."""
-    if Path(session_id).name != session_id or any(c in session_id for c in "*?[]"):
+    """The one rollout file of `session_id` under `$CODEX_HOME/sessions` (else `~/.codex/sessions`), found by name; None when absent or ambiguous.
+
+    A session id that is not a version 7 UUID (every Claude session) returns None with no file access."""
+    if not _UUID_V7.fullmatch(session_id):
         return None
     base = os.environ.get("CODEX_HOME")
     root = (Path(base) if base else Path.home() / ".codex") / "sessions"
-    try:
-        hits = list(root.glob(f"*/*/*/rollout-*-{session_id}.jsonl"))
-    except OSError:
-        return None
-    return hits[0] if len(hits) == 1 and hits[0].is_file() else None
+    hits = []
+    for name in _rollout_names(session_id):
+        path = root / name
+        try:
+            if path.is_file():
+                hits.append(path)
+        except OSError:
+            continue
+    return hits[0] if len(hits) == 1 else None
 
 
 def caller_store(session_id: str) -> dict:

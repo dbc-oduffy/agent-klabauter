@@ -284,7 +284,7 @@ def test_stale_listener_socket_failure_keeps_the_file_and_returns_queued(tmp_pat
     assert saved["text"] == "survives a dead socket" and saved["role"] == "agent"
 
 
-def test_queued_file_drains_to_on_line_at_the_next_listener_start_and_is_never_deleted_before(tmp_path: Path) -> None:
+def test_queued_file_replays_to_on_line_at_the_next_listener_start_and_stays_pending(tmp_path: Path) -> None:
     queued = pg.post_agent_mail(tmp_path, SID, "queued while bare")
     path = Path(queued["custody"])
     assert pg.post_agent_mail(tmp_path, SID, "second")["queued"] is True and path.is_file()
@@ -293,25 +293,12 @@ def test_queued_file_drains_to_on_line_at_the_next_listener_start_and_is_never_d
     inbox.start()
     try:
         assert sorted(seen) == sorted(["UNIMATRIX-AGENT-MAIL queued while bare", "UNIMATRIX-AGENT-MAIL second"])
-        assert list((pg.inbox_root(tmp_path, SID) / "pending").glob("*.json")) == []
+        assert len(list((pg.inbox_root(tmp_path, SID) / "pending").glob("*.json"))) == 2
         assert pg.post_agent_mail(tmp_path, SID, "live")["written"] is True
     finally:
         inbox.stop()
     assert seen[-1] == "UNIMATRIX-AGENT-MAIL live"
-
-
-def test_queued_file_drains_to_on_text_at_the_next_listener_start(tmp_path: Path) -> None:
-    import threading
-    pg.post_agent_mail(tmp_path, SID, "queued for a turn")
-    got, seen = threading.Event(), []
-    inbox = pg.AgentInbox(tmp_path, SID)
-    inbox.on_text = lambda text: (seen.append(text), got.set())
-    inbox.start()
-    try:
-        assert got.wait(20)
-    finally:
-        inbox.stop()
-    assert seen == ["queued for a turn"]
+    assert len(list((pg.inbox_root(tmp_path, SID) / "pending").glob("*.json"))) == 3
 
 
 def test_post_agent_mail_has_no_unlink_on_any_failure_path(tmp_path: Path, monkeypatch) -> None:
@@ -350,7 +337,7 @@ def test_delivery_keeps_legacy_timeout_keyword_and_positional_slots(tmp_path: Pa
     monkeypatch.setenv("GROK_HOME", str(tmp_path / "default-home"))
     posted = []
 
-    def post(home, session_id, text):
+    def post(home, session_id, text, sender=None):
         posted.append((home, session_id, text))
         return "received"
 
@@ -385,31 +372,20 @@ def test_listening_session_receives_agent_mail_without_a_user_turn(tmp_path: Pat
         inbox.stop()
     assert result["written"] is True and result["channel"] == "agent-inbox"
     assert seen == ["UNIMATRIX-AGENT-MAIL [example-game-workbench-repo-fe] ping"]
-    assert list((home / "unimatrix-inbox" / SID / "pending").glob("*.json")) == []
+    assert len(list((home / "unimatrix-inbox" / SID / "pending").glob("*.json"))) == 1
 
 
-def test_cli_returns_delivery_receipt_while_the_agent_turn_is_pending(tmp_path, monkeypatch, capsys):
+def test_cli_returns_the_delivery_receipt_and_leaves_the_mail_pending(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("GROK_HOME", str(tmp_path))
-    turn_started = threading.Event()
-    release_turn = threading.Event()
-    turn_finished = threading.Event()
-
-    def handle(_):
-        turn_started.set()
-        release_turn.wait(2)
-        turn_finished.set()
-
     inbox = pg.AgentInbox(tmp_path, SID)
-    inbox.on_text = handle
     inbox.start()
     try:
         assert pg.main([SID, str(tmp_path), "peer request"]) == 0
         assert json.loads(capsys.readouterr().out)["written"] is True
-        assert turn_started.wait(2)
-        assert not turn_finished.is_set()
     finally:
-        release_turn.set()
         inbox.stop()
+    assert len(list((pg.inbox_root(tmp_path, SID) / "pending").glob("*.json"))) == 1
+    assert not (pg.inbox_root(tmp_path, SID) / "shown.jsonl").exists()
 
 
 @pytest.mark.parametrize("platform", ["linux", "win32"])
@@ -441,17 +417,18 @@ def test_shown_line_cuts_only_the_appended_trailer() -> None:
 
 def test_stop_hook_blocks_only_a_finished_turn(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("GROK_SESSION_ID", raising=False)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     import importlib.util
     path = Path(__file__).resolve().parents[1] / "unimatrix-grok-stop.py"
     spec = importlib.util.spec_from_file_location("unimatrix_grok_stop", path)
     stop = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(stop)
-    pg.append_shown(tmp_path, SID, "UNIMATRIX-AGENT-MAIL [example-game-repo] ping")
+    pg.post_agent_mail(tmp_path, SID, "[example-game-repo] ping")
     assert stop.decide({"promptId": "p1", "session_id": SID}, home=tmp_path)["decision"] == "block"
-    assert stop.decide({"promptId": "p2", "session_id": SID}, home=tmp_path) is None
-    pg.append_shown(tmp_path, SID, "UNIMATRIX-AGENT-MAIL kept")
+    assert stop.decide({"promptId": "p1", "stopHookActive": True, "session_id": SID}, home=tmp_path) is None
+    pg.post_agent_mail(tmp_path, SID, "kept")
     assert stop.decide({"session_id": SID}, home=tmp_path) is None
-    assert pg.take_shown(tmp_path, SID) == "UNIMATRIX-AGENT-MAIL kept"
+    assert stop.decide({"promptId": "p2", "session_id": SID}, home=tmp_path)["reason"].endswith("kept")
 
 
 def test_interleaved_held_mail_replies_to_each_origin_after_reconnect(tmp_path, monkeypatch):
@@ -460,6 +437,7 @@ def test_interleaved_held_mail_replies_to_each_origin_after_reconnect(tmp_path, 
     stop = load_script("unimatrix-grok-stop.py")
     home = registry(tmp_path, [{"session_id": SID, "pid": os.getpid(), "cwd": str(tmp_path)}])
     monkeypatch.setenv("GROK_HOME", str(home))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     monkeypatch.delenv("GROK_SESSION_ID", raising=False)
     monkeypatch.setattr(sender, "_session_entries", lambda: [])
     origins = {
@@ -496,7 +474,7 @@ def test_interleaved_held_mail_replies_to_each_origin_after_reconnect(tmp_path, 
             argv = ["--endpoint-dir", str(endpoint_dir), "--to", destination, text]
             return await asyncio.to_thread(sender.main, argv)
 
-        inbox = pg.AgentInbox(home, SID, on_line=lambda line: pg.append_shown(home, SID, line))
+        inbox = pg.AgentInbox(home, SID)
         first = await connect(endpoints / "a")
         inbox.start()
         try:
@@ -520,7 +498,7 @@ def test_interleaved_held_mail_replies_to_each_origin_after_reconnect(tmp_path, 
                 match = re.fullmatch(r"UNIMATRIX-AGENT-MAIL \[(agent-klabauter-codex-test-[12])\] challenge (agent-klabauter-codex-test-[12])", line)
                 assert match and match[1] == match[2], line
                 assert await send_as(endpoints / "b", {"GROK_SESSION_ID": SID}, match[1], f"reply {match[2]}") == 0
-            assert stop.decide({"promptId": "next", "session_id": SID}, home=home) is None
+            assert stop.decide({"promptId": "later", "stopHookActive": True, "session_id": SID}, home=home) is None
         finally:
             second.close()
             reconnected.stop()
@@ -541,46 +519,24 @@ def test_record_launch_marks_the_session_the_stdout_names(tmp_path: Path) -> Non
 
 
 
-def test_mail_is_acked_before_its_turn_runs_and_turns_run_one_at_a_time(tmp_path):
-    import threading
-    release, done, running, seen = threading.Event(), threading.Event(), [], []
-
-    def turn(text):
-        running.append(text)
-        assert len(running) == 1
-        release.wait(20)
-        seen.append(running.pop())
-        if len(seen) == 2:
-            done.set()
-
+def test_mail_is_acked_and_stays_pending_in_arrival_order(tmp_path):
     inbox = pg.AgentInbox(tmp_path, SID)
-    inbox.on_text = turn
     inbox.start()
     try:
         assert pg.post_agent_mail(tmp_path, SID, "one")["written"] is True
         assert pg.post_agent_mail(tmp_path, SID, "two")["written"] is True
-        assert seen == []
-        release.set()
-        assert done.wait(20)
     finally:
-        release.set()
         inbox.stop()
-    assert seen == ["one", "two"]
-    assert list((pg.inbox_root(tmp_path, SID) / "pending").iterdir()) == []
+    assert inbox.lines == ["UNIMATRIX-AGENT-MAIL one", "UNIMATRIX-AGENT-MAIL two"]
+    assert len(list((pg.inbox_root(tmp_path, SID) / "pending").iterdir())) == 2
 
 
-def test_accepted_mail_left_by_a_stopped_listener_runs_at_the_next_start(tmp_path):
-    import threading
+def test_accepted_mail_left_by_a_stopped_listener_is_still_pending_at_the_next_start(tmp_path):
     pending = pg.inbox_root(tmp_path, SID) / "pending"
     pending.mkdir(parents=True)
-    (pending / f"{'a' * 32}.json").write_text(json.dumps({"role": "agent", "text": "left over"}), encoding="utf-8")
-    got = threading.Event()
-    seen = []
+    path = pending / f"{'a' * 32}.json"
+    path.write_text(json.dumps({"role": "agent", "text": "left over"}), encoding="utf-8")
     inbox = pg.AgentInbox(tmp_path, SID)
-    inbox.on_text = lambda text: (seen.append(text), got.set())
     inbox.start()
-    try:
-        assert got.wait(20)
-    finally:
-        inbox.stop()
-    assert seen == ["left over"]
+    inbox.stop()
+    assert inbox.lines == ["UNIMATRIX-AGENT-MAIL left over"] and path.is_file()

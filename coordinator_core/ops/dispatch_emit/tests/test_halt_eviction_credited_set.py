@@ -61,6 +61,29 @@ def test_uncredited_peer_path_is_never_recorded_and_the_tree_keeps_both(tmp_path
     assert set(index) == {"own.py"}
 
 
+def test_the_journaled_status_call_has_a_timeout_and_a_timeout_names_no_path(tmp_path, monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit.halted_record_eviction import _dirty_journaled
+
+    root = _world(tmp_path, monkeypatch)
+    seen: dict = {}
+
+    def fake_run(argv, **kwargs):
+        seen.update(kwargs)
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert _dirty_journaled(root, frozenset({"own.py"}), set()) == set()
+    assert seen["timeout"] == 60
+
+
+def test_the_journaled_status_call_still_names_a_dirty_journaled_path(tmp_path, monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit.halted_record_eviction import _dirty_journaled
+
+    root = _world(tmp_path, monkeypatch)
+    assert _dirty_journaled(root, frozenset({"own.py"}), set()) == {"own.py"}
+    assert _dirty_journaled(root, frozenset({"own.py"}), {"own.py"}) == set()
+
+
 def test_nothing_credited_parks_nothing(tmp_path, monkeypatch) -> None:
     root = _world(tmp_path, monkeypatch)
     assert _plan(root, credited=set()) is None

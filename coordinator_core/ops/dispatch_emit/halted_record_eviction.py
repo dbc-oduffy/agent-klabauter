@@ -437,7 +437,7 @@ def _dirty_journaled(root: Path, journaled: frozenset, changed: set) -> set:
     try:
         out = subprocess.run(
             ["git", "status", "--porcelain", "-z", "--untracked-files=all", "--", *rest],
-            cwd=str(root), capture_output=True, text=True, check=True, **no_console_creationflags(),
+            cwd=str(root), capture_output=True, text=True, check=True, timeout=60, **no_console_creationflags(),
         ).stdout
     except (OSError, subprocess.SubprocessError):
         return set()

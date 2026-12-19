@@ -66,7 +66,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "hooks.track_dispatched_agents":         "common_dir",
     "hooks.agent_postuse_dispatch":          "common_dir",
     "hooks.postuse_agent_dispatch":          "common_dir",
-    "hooks.dispatch_event":                  "common_dir",
+    "hooks.dispatch_event":                  "none",
     "hooks.subagent_zero_tool_use":          "common_dir",
     "hooks.subagent_zero_tool_use_surface":  "common_dir",
     "hooks.subagent_zero_tool_use_resolve":  "common_dir",
@@ -78,6 +78,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "hooks.postuse_declaration_gate":        "none",
     "hooks.subagent_start_unreal_training_notice": "none",
     "hooks.guard_family_stage_prompt_preamble": "none",
+    "hooks.preuse_bash_bulk_cpu_priority": "none",
     "hooks.example_retrieval_repo_detect":              "common_dir",
     "hooks.session_start_group_em_autoenter": "common_dir",
     "hooks.session_start_thread_caps":       "none",
@@ -657,6 +658,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "session.resolve_address":                "none",
     "session.whoami_live":                    "none",
     "session.peer_roster":                    "none",
+    "addressing.suggest":                     "none",
     # codex_runner.start / .result -- repo_root is a wire param and runs live under the
     # machine-global settings home, never keyed off the engine-injected repo_root.
     "codex_runner.start":                     "none",

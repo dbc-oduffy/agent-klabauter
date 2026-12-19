@@ -1,6 +1,7 @@
 """Auto-compaction threshold derivation, shared by the status line and the imminent-compaction hook.
 
-The harness compacts at `min(window - 13000, window * pct / 100)`, where `window` is
+The harness compacts at `min(window - 33000, window * pct / 100)` (367K for a 400K window, 967K
+for 1M; 33000 is `min(maxOutputTokens, 20000) + 13000`), where `window` is
 `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (env), else the top-level `autoCompactWindow` user setting,
 clamped to the model window, and `pct` is `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` when an operator sets
 it. No percentage default is written. The statusline payload carries no threshold field, so
@@ -23,7 +24,7 @@ DEFAULT_AUTOCOMPACT_WINDOW = 400000
 PCT_ENV = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"
 WINDOW_ENV = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
 WINDOW_KEY = "autoCompactWindow"
-BUFFER_TOKENS = 13000
+BUFFER_TOKENS = 33000
 QUESTION_TIMEOUT_KEY = "askUserQuestionTimeout"
 DEFAULT_QUESTION_TIMEOUT = "10m"
 _INSTALL_DEFAULTS = (

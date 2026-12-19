@@ -204,3 +204,35 @@ def test_without_the_off_switch_a_failing_gate_still_fails(tmp_path):
     ok, _, err = _run(gate)
     assert ok is False
     assert "exit 1" in err
+
+
+def _guard_containing(fn, call_name):
+    """The `if` statements in `fn` whose body holds a call to `call_name`."""
+    return [
+        n for n in ast.walk(fn)
+        if isinstance(n, ast.If)
+        and any(isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id == call_name
+                for stmt in n.body for c in ast.walk(stmt))
+    ]
+
+
+def test_run_round_starts_the_gate_before_the_first_row_is_staged_and_only_on_a_real_run():
+    fn = _run_round_tree()
+    start = _first_call_line(fn, "start_end_of_run_unimatrix_inbound_gate")
+    assert start < _first_call_line(fn, "process_target")
+    guards = _guard_containing(fn, "start_end_of_run_unimatrix_inbound_gate")
+    assert any(ast.unparse(g.test) == "not args.dry_run" for g in guards)
+
+
+def test_a_gate_that_exited_before_its_timer_fired_is_not_reported_killed(tmp_path):
+    gate = _stub_gate(tmp_path, "print('mini: arrived')\n")
+    handle = publish.start_end_of_run_unimatrix_inbound_gate(gate_path=gate, timeout_s=0.3)
+    try:
+        handle.proc.wait(timeout=30)
+        import time
+        time.sleep(0.8)
+        err = io.StringIO()
+        assert publish.join_end_of_run_unimatrix_inbound_gate(handle, out=io.StringIO(), err=err) is True
+        assert err.getvalue() == ""
+    finally:
+        publish.abort_end_of_run_unimatrix_inbound_gate(handle)

@@ -493,6 +493,53 @@ def test_the_kept_failing_marker_blocks_removal(tmp_path: Path) -> None:
     assert bt.exists()
 
 
+def test_declared_pin_is_the_spawned_interpreter(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, _no_run_root) -> None:
+    pinned = tmp_path / "pinned-python"
+    pinned.write_text("#!/bin/sh\n")
+    pinned.chmod(0o755)
+    (tmp_path / "coordinator.local.md").write_text("---\ntargeted_test_python: %s\n---\n" % pinned)
+    argv = _spawned_argv(monkeypatch, tmp_path, ["test_a.py"])
+    assert argv[0] == str(pinned) and argv[0] != sys.executable
+    assert argv[1:3] == ["-m", "pytest"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the pinned interpreter is a POSIX shell wrapper")
+@pytest.mark.parametrize("pinned, code", [(True, 0), (False, 2)])
+def test_a_package_only_the_pin_has_is_importable_in_a_real_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pinned: bool, code: int
+) -> None:
+    site = tmp_path / "pin-site"
+    site.mkdir()
+    (site / "only_in_the_pin.py").write_text("VALUE = 7\n")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "test_needs_pin.py").write_text(
+        "import only_in_the_pin\n\n\ndef test_it():\n    assert only_in_the_pin.VALUE == 7\n")
+    python = tmp_path / "pinned-python"
+    python.write_text('#!/bin/sh\nPYTHONPATH="%s:$PYTHONPATH" exec "%s" "$@"\n' % (site, sys.executable))
+    python.chmod(0o755)
+    if pinned:
+        (repo / "coordinator.local.md").write_text("---\ntargeted_test_python: %s\n---\n" % python)
+    monkeypatch.chdir(repo)
+    host, _ = _host(avail_gib=99)
+    argv = ["--allow", "test_needs_pin.py", "--", "test_needs_pin.py", "-q", "--basetemp", str(tmp_path / "bt")]
+    assert sp.main(argv, host=host) == code
+
+
+def test_no_pin_keeps_the_launcher_python(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, _no_run_root) -> None:
+    assert _spawned_argv(monkeypatch, tmp_path, ["test_a.py"])[0] == sys.executable
+
+
+def test_unresolved_pin_exits_78_without_spawn(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (tmp_path / "coordinator.local.md").write_text("---\ntargeted_test_python: %s\n---\n" % (tmp_path / "missing-python"))
+    monkeypatch.chdir(tmp_path)
+    _no_spawn(monkeypatch)
+    host, _ = _host(avail_gib=99)
+    assert sp.main(["--allow", "test_a.py", "--", "test_a.py"], host=host) == sp.EXIT_INTERPRETER_REFUSED
+    err = capsys.readouterr().err
+    assert "interpreter error" in err and "missing-python" in err
+
+
 def test_only_a_minted_basetemp_is_identified_for_removal() -> None:
     assert sp.minted_basetemp(["x.py", "--basetemp", "/r/1-abc"]) == Path("/r/1-abc")
     assert sp.minted_basetemp(["x.py"]) is None

@@ -8,10 +8,14 @@ import sys
 from pathlib import Path
 
 BIN_DIR = Path(__file__).resolve().parent
-if str(BIN_DIR) not in sys.path:
-    sys.path.insert(0, str(BIN_DIR))
 
-from _unimatrix import status_bar_line  # noqa: E402
+
+def _status_bar_line():
+    """The sibling `_unimatrix.status_bar_line` module; the bin dir joins sys.path here, never at import."""
+    if str(BIN_DIR) not in sys.path:
+        sys.path.insert(0, str(BIN_DIR))
+    from _unimatrix import status_bar_line
+    return status_bar_line
 
 
 def session_lines(pids: set[int] | None = None, session_id: str | None = None) -> list[str]:
@@ -20,6 +24,7 @@ def session_lines(pids: set[int] | None = None, session_id: str | None = None) -
     `session_id` selects one thread by a birth-verified row read; an unknown or ended id yields no lines.
     An unreadable registry yields no lines.
     """
+    status_bar_line = _status_bar_line()
     try:
         registry = status_bar_line._registry()
         if session_id is not None:

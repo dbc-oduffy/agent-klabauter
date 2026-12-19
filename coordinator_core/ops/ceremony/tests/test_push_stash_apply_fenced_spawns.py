@@ -63,7 +63,7 @@ def _assert_no_stash(repo: Path) -> None:
 
 @pytest.mark.spawns_process
 @pytest.mark.cadence
-def test_dirty_tree_refusal_leaves_every_file_and_mtime_untouched(tmp_path):
+def test_dirty_tree_publish_leaves_every_file_and_mtime_untouched(tmp_path):
     repo = _diverged_repo(tmp_path, "docs/note.md")
     dirty = ["docs/note.md", "peer_wip_a.txt", "peer_wip_b.txt"]
     for rel in dirty:
@@ -74,8 +74,8 @@ def test_dirty_tree_refusal_leaves_every_file_and_mtime_untouched(tmp_path):
 
     code, reason = push_mod._rebase_onto_fetched_ref(repo, "origin/work/x", "work/x")
 
-    assert code != 0
-    assert reason.startswith("merge recovery declined, nothing touched: ")
+    assert code == 0, reason
+    assert reason.startswith(push_mod._PUBLISHED_WITHOUT_WORKTREE)
     assert _git(["rev-parse", "HEAD"], repo).strip() == head_before
     assert _snapshot(repo, dirty) == before
     _assert_no_stash(repo)

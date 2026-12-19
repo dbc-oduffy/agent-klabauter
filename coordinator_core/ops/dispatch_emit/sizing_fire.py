@@ -839,11 +839,10 @@ def own_records_run(root: Path, sizing_rel: str) -> str | None:
     prefix = f"warp-{PurePosixPath(norm).stem}-"
     base = Path(root) / RECORD_DIR_ROOT
     try:
-        with os.scandir(base) as it:
-            names = sorted(
-                (e.name for e in it if e.name.startswith(prefix) and halted_run._STAMP.fullmatch(e.name[len(prefix):]) and e.is_dir()),
-                reverse=True,
-            )
+        names = sorted(
+            (n for n in halted_run.bound_runs(Path(root), norm) if n.startswith(prefix) and halted_run._STAMP.fullmatch(n[len(prefix):])),
+            reverse=True,
+        )
     except OSError:
         return None
     for name in names:

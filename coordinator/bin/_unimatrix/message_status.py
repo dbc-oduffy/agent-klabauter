@@ -11,7 +11,9 @@ import time
 from pathlib import Path
 
 from _unimatrix import delivery_reason, journal, observed_state, paths
-from _unimatrix.adapters import vibe
+from _unimatrix.adapters import grok, vibe
+
+GROK_MSG_ID_LEN = 32  # a Grok pending file is named `<uuid4 hex>.json`
 
 CODEX_OUTCOMES = "codex-outcomes.jsonl"
 DELIVERIES = "deliveries.jsonl"
@@ -89,11 +91,12 @@ def enqueue_state(outcome) -> str:
 
     No row, a failed row flagged unconfirmed (the ssh leg broke after the write may have happened), or a
     failed row whose far router found no native receipt in the leg's reply (the leg may have taken it), is
-    `unknown`; any other failed row is a refusal or a pre-write failure, so `not_handed`."""
+    `unknown`; any other failed row is a refusal or a pre-write failure, so `not_handed`. An ok row
+    marked unconfirmed (a mirror-socket write, which no far relay acked) is `unknown` too."""
     if outcome is None:
         return "unknown"
     if outcome.get("ok"):
-        return "handed"
+        return "unknown" if outcome.get("unconfirmed") is True else "handed"
     error = str(outcome.get("error", ""))
     if NO_NATIVE_RECEIPT in error or delivery_reason.delivery_unconfirmed(
         error, marked=bool(outcome.get("unconfirmed")), legacy_relay=True,
@@ -135,6 +138,34 @@ def _vibe_candidates(key, home) -> list:
     return []
 
 
+def _grok_candidates(key, home) -> list:
+    """A Grok message still in `<grok home>/unimatrix-inbox/*/pending/<id>.json` is `queued`: no turn has carried it yet.
+
+    Only a 32-hex id is looked up. invariant: the pending file is deleted once a turn carrying it has started, and the
+    seen.jsonl row outranks a leftover file, so this never reads a proven message as pending."""
+    if len(key) != GROK_MSG_ID_LEN or any(char not in "0123456789abcdef" for char in key):
+        return []
+    found = []
+    for path in sorted((grok.grok_home() / "unimatrix-inbox").glob(f"*/pending/{key}.json")):
+        record = grok._read_json(path)
+        if not isinstance(record, dict) or record.get("role") != "agent":
+            continue
+        queued = record.get("queued_at")
+        detail = {"msg_id": key, "session_id": path.parent.parent.name, "sender": record.get("sender"),
+                  "queued_at": None if isinstance(queued, bool) or not isinstance(queued, (int, float)) else queued}
+        found.append(("queued", "grok", f"{path} (pending)", detail))
+    return found
+
+
+def _age_words(seconds) -> str:
+    seconds = max(0, int(seconds))
+    if seconds < 120:
+        return f"{seconds}s"
+    if seconds < 7200:
+        return f"{seconds // 60}m"
+    return f"{seconds // 3600}h"
+
+
 def _seen_candidates(key, home) -> list:
     path = observed_state.seen_path(home)
     return [("seen", str(row.get("family") or "unknown"), f"{path} (seen)", row)
@@ -145,6 +176,8 @@ def _relay_state(row) -> tuple:
     """invariant: a relay or bridge row is never above `queued`; a `seen` or `replied` in its `observed` key is ignored and the row is inferred from ok/side."""
     if row.get("ok") is False and row.get("unconfirmed") is True:
         return "unknown", "failed"
+    if row.get("ok") is True and row.get("unconfirmed") is True:
+        return "unknown", "unconfirmed"
     observed = row.get("observed")
     if observed in ("handed", "queued", "not_handed", "unknown"):
         return observed, "observed"
@@ -333,13 +366,16 @@ def describe(result) -> str:
     if result.get("route") == "far-confirm":
         box = detail.get("box") or "the far box"
         if detail.get("outcome") == "confirmed":
-            return f"confirmed: the far relay on {box} enqueued it (receipt matches wire digest {detail.get('wire_digest')})"
+            return (f"handed to {box}: the far relay enqueued it (receipt matches wire digest {detail.get('wire_digest')}); "
+                    "no app receipt, seen not observable from this box")
         if detail.get("outcome") == "failed":
             return (f"failed: not enqueued on {box}: no far receipt matched wire digest {detail.get('wire_digest')} "
                     f"within {detail.get('deadline')}s of the send")
         return f"delivery unconfirmed: no far receipt from {box} yet for wire digest {detail.get('wire_digest')}"
     if state == "handed" and result.get("far_box"):
-        return f"handed to {result['far_box']}, seen not observable from this box"
+        return f"handed to {result['far_box']}, seen not observable from this box, no app receipt"
+    if state == "unknown" and detail.get("unconfirmed") is True:
+        return "delivery unconfirmed"
     if result.get("remote_outcome"):
         if state == "not_handed":
             return "undelivered"
@@ -361,6 +397,15 @@ def describe(result) -> str:
         return "handed to a session on this box, seen not observable"
     if state == "queued" and result.get("route") == "router-log" and detail.get("event") in ROUTER_DELIVERED_EVENTS:
         return f"delivered to {detail.get('peer') or 'the target'} by the router ({detail['event']}), seen not observable from this box"
+    if state == "queued" and result.get("route") == "grok":
+        queued = detail.get("queued_at")
+        age = time.time() - queued if isinstance(queued, (int, float)) else 0
+        if age < grok.SHOWN_BOUND_S:
+            return "waiting, not shown yet"
+        return (f"waiting: no turn has carried it in {_age_words(age)}; "
+                "still pending, tried again at the session's next turn")
+    if state == "seen" and result.get("route") == "grok":
+        return "shown: a turn carried it to the session"
     base = observed_state.render(state, result.get("route"))
     stage = codex_stage(result.get("detail")) if state in ("queued", "not_handed") and result.get("route") == "codex" else None
     client_id = detail.get("client_message_id") if result.get("route") == "codex" else None
@@ -392,7 +437,7 @@ def lookup(key, settings_home=None) -> dict:
     best = None
     local_acceptance = None
     far_attempts = {}
-    for source in (_seen_candidates, _vibe_candidates, _relay_candidates, _far_confirm_candidates, _codex_candidates, _muse_candidates, _after_ack_candidates, _router_log_candidates):
+    for source in (_seen_candidates, _vibe_candidates, _grok_candidates, _relay_candidates, _far_confirm_candidates, _codex_candidates, _muse_candidates, _after_ack_candidates, _router_log_candidates):
         try:
             candidates = source(key, home)
         except OSError:
@@ -414,8 +459,9 @@ def lookup(key, settings_home=None) -> dict:
                       and (known_box or ssh_failure)
                       and (detail.get("observed") in ("handed", "queued", "not_handed", "unknown")
                            or detail.get("unconfirmed") is True))
+            unconfirmed_ok = state == "unknown" and detail.get("ok") is True and detail.get("unconfirmed") is True
             if (route == "relay" and detail.get("msg_id") == key and (mirror or bridge)
-                    and detail.get("ok") is (state in ("handed", "queued"))):
+                    and (unconfirmed_ok or detail.get("ok") is (state in ("handed", "queued")))):
                 attempt_id = detail.get("attempt_id")
                 attempt_key = attempt_id if isinstance(attempt_id, str) and attempt_id else len(far_attempts)
                 far_attempts[attempt_key] = (

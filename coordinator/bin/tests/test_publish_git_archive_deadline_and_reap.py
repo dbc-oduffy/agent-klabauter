@@ -186,7 +186,6 @@ def test_reap_spawns_nothing(managed, monkeypatch):
 
 def test_main_reaps_before_the_round_body(monkeypatch):
     order = []
-    monkeypatch.setattr(publish, "lower_process_priority_self", lambda: None)
     monkeypatch.setattr(publish, "_reap_dead_publish_temps", lambda: order.append("reap"))
     monkeypatch.setattr(publish, "_main", lambda argv=None: order.append("main") or 0)
     assert publish.main([]) == 0

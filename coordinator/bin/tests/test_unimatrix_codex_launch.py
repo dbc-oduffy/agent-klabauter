@@ -821,6 +821,15 @@ def test_ws_daemon_is_started_once_then_reused_by_the_next_launch(tmp_path):
     assert popens == [["codex", "app-server", "-c", f"{CAP}=8", "--listen", "ws://127.0.0.1:5555"]]
 
 
+def test_ws_daemon_keeps_a_hidden_console_for_the_processes_it_starts(tmp_path, monkeypatch):
+    for name, value in (("DETACHED_PROCESS", 0x8), ("CREATE_NEW_PROCESS_GROUP", 0x200), ("CREATE_NO_WINDOW", 0x08000000)):
+        monkeypatch.setattr(launch.subprocess, name, value, raising=False)
+    flags = []
+    launch.ensure_ws_daemon("codex", tmp_path / "ws-port", popen=lambda argv, **kw: flags.append(kw["creationflags"]),
+                            live=lambda p: bool(flags), sleep=lambda s: None, alloc=lambda: 5555)
+    assert flags == [0x08000200]
+
+
 def test_dead_recorded_port_gets_a_fresh_daemon_and_an_unready_one_raises(tmp_path):
     pf = tmp_path / "ws-port"
     pf.write_text("5555")

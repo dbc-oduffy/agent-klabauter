@@ -111,3 +111,19 @@ def test_oversize_returns_json_is_refused_though_a_cross_box_record():
     size = p.STATE_BLOB_MAX_BYTES + 1
     got = p.state_blob_violations([rel], lambda q: b"x" * size, head_size=lambda q: None)
     assert got == [f"{rel}: {size} bytes > STATE_BLOB_MAX_BYTES"]
+
+
+def test_reference_text_has_its_own_limit_and_stays_text_only():
+    blobs = {
+        "state/reference/docs/page.md": b"x" * p.STATE_REFERENCE_BLOB_MAX_BYTES,
+        "state/reference/docs/huge.md": b"x" * (p.STATE_REFERENCE_BLOB_MAX_BYTES + 1),
+        "state/reference/docs/pic.png": b"\x89P\x00",
+        "state/reference/../warp/r/big.txt": b"x" * (p.STATE_BLOB_MAX_BYTES + 1),
+        "state/referenced.md": b"x" * (p.STATE_BLOB_MAX_BYTES + 1),
+    }
+    assert p.state_blob_violations(list(blobs), lambda q: blobs[q]) == [
+        f"state/reference/docs/huge.md: {p.STATE_REFERENCE_BLOB_MAX_BYTES + 1} bytes > STATE_REFERENCE_BLOB_MAX_BYTES",
+        "state/reference/docs/pic.png: binary",
+        f"state/reference/../warp/r/big.txt: {p.STATE_BLOB_MAX_BYTES + 1} bytes > STATE_BLOB_MAX_BYTES",
+        f"state/referenced.md: {p.STATE_BLOB_MAX_BYTES + 1} bytes > STATE_BLOB_MAX_BYTES",
+    ]

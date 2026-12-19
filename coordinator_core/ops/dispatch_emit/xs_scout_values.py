@@ -66,22 +66,32 @@ def _line_count(path: Path) -> Optional[int]:
 
 
 def _adjacent_tests(root: Path, sources: list[str]) -> list[str]:
-    """Test files named for each source's stem beside it or in a `tests`/`test` directory of its package chain; no git spawn."""
+    """Tracked test files named for each source's stem beside it or under a `tests`/`test` directory of its package chain.
+
+    One in-process read of the git index, no spawn and no directory walk; an untracked test is not found, and an
+    unreadable index returns [], which leaves the size agent to run.
+    """
+    from coordinator_core.git import git_state
+
+    try:
+        tracked = git_state.read_index_paths(root)
+    except (OSError, ValueError):
+        return []
+    named = sorted(p for p in tracked if "test" in p.rsplit("/", 1)[-1] or ".spec." in p.rsplit("/", 1)[-1])
     found: list[str] = []
     for src in sources:
         rel = Path(src)
-        stem = rel.stem
-        names = (f"test_{stem}*.py", f"{stem}_test.py", f"{stem}.test.*", f"{stem}.spec.*")
-        scans = [(root / rel.parent, False)]
-        for anc in (rel.parent, *rel.parent.parents):
-            scans += [(root / anc / sub, True) for sub in ("tests", "test")]
-        for base, deep in scans:
-            if not base.is_dir():
-                continue
-            for pat in names:
-                for hit in islice(base.rglob(pat) if deep else base.glob(pat), MAX_ADJACENT_SCAN):
-                    if hit.is_file():
-                        found.append(hit.relative_to(root).as_posix())
+        stem = re.escape(rel.stem)
+        name_re = re.compile(rf"test_{stem}.*\.py|{stem}_test\.py|{stem}\.test\..*|{stem}\.spec\..*", re.DOTALL)
+        here = "" if rel.parent == Path(".") else rel.parent.as_posix()
+        homes = [f"{anc.as_posix()}/{sub}/" if anc != Path(".") else f"{sub}/"
+                 for anc in (rel.parent, *rel.parent.parents) for sub in ("tests", "test")]
+        hits = (
+            p for p in named
+            if name_re.fullmatch(p.rsplit("/", 1)[-1])
+            and (p.rpartition("/")[0] == here or p.startswith(tuple(homes)))
+        )
+        found.extend(p for p in islice(hits, MAX_ADJACENT_SCAN) if (root / p).is_file())
     return list(dict.fromkeys(found))
 
 

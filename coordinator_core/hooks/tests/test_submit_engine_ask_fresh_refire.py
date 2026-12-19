@@ -101,7 +101,7 @@ def test_fresh_true_closes_the_run_even_on_the_same_stamp(tmp_path, monkeypatch)
     assert (envelope, result) == (None, None)
     assert retired == [RUN]
     assert _marker(root)["superseded_evidence"]["kind"] == SUPERSEDED_BY_REFIRE
-    assert "fresh" not in params
+    assert params["fresh"] is True
 
 
 @pytest.mark.parametrize("running", [NEW, None])
@@ -136,7 +136,7 @@ def test_fresh_on_a_cancelled_run_closes_it_and_mints(tmp_path, monkeypatch):
     marker = _marker(root)
     assert marker["status"] == "superseded"
     assert marker["superseded_evidence"]["kind"] == SUPERSEDED_BY_REFIRE
-    assert "fresh" not in params
+    assert params["fresh"] is True
 
 
 def test_a_cancelled_run_without_fresh_is_not_minted_over(tmp_path, monkeypatch):

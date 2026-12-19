@@ -126,3 +126,89 @@ def test_main_usage_error() -> None:
 def test_request_roundtrip_matches_contract() -> None:
     req = RunRequest(mode="review", repo_root="/r", artifact="a")
     assert RunRequest.from_dict(req.to_dict()) == req
+
+
+SID = "3b0e7c2a-6f1d-4a57-9c1e-0d4b7a9e5f21"
+
+
+def _named(run_dir, **kw) -> Path:
+    repo = run_dir.parent.parent / "repo"
+    repo.mkdir(exist_ok=True)
+    req = {"mode": "named-review", "repo_root": str(repo), "agent_type": "coordinator:code-reviewer",
+           "provider": "codex", "model": "m", "brief": "b", "parent_session_id": SID, **kw}
+    (run_dir / "request.json").write_text(json.dumps(req), encoding="utf-8")
+    return repo
+
+
+def _share(repo: Path) -> Path:
+    return repo / ".coordinator-local" / "subagent-share" / SID
+
+
+def _stub(monkeypatch, result: RunResult) -> None:
+    monkeypatch.setattr(worker, "_mode_run", lambda mode: lambda req, d, on_spawn: result)
+
+
+def test_a_finished_named_review_leaves_a_receipt_before_the_result(run_dir, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = _named(run_dir)
+    _stub(monkeypatch, RunResult(run_id="r", status=STATUS_OK, verdict="Ready", findings=[{"severity": "minor"}]))
+    seen = {}
+    real_write = worker._write_result
+    monkeypatch.setattr(
+        worker, "_write_result",
+        lambda d, r: (seen.setdefault("receipts", list(_share(repo).glob("*.md"))), real_write(d, r)),
+    )
+    worker.run_worker(run_dir)
+    assert len(seen["receipts"]) == 1
+    text = seen["receipts"][0].read_text(encoding="utf-8")
+    assert "review_receipt:" in text and "review_completion:" in text and "Verdict: Ready" in text
+    assert json.loads((run_dir / "result.json").read_text(encoding="utf-8"))["status"] == STATUS_OK
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        RunResult(run_id="r", status="failed", verdict="FAILED", error="x"),
+        RunResult(run_id="r", status=STATUS_OK, verdict=None),
+        RunResult(run_id="r", status="limit_exhausted", verdict="Ready"),
+    ],
+)
+def test_a_named_review_that_did_not_finish_with_a_verdict_leaves_no_receipt(run_dir, monkeypatch, result) -> None:
+    repo = _named(run_dir)
+    _stub(monkeypatch, result)
+    worker.run_worker(run_dir)
+    assert not _share(repo).exists()
+
+
+def test_a_named_review_with_no_parent_session_leaves_no_receipt(run_dir, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = _named(run_dir, parent_session_id=None)
+    _stub(monkeypatch, RunResult(run_id="r", status=STATUS_OK, verdict="Ready"))
+    worker.run_worker(run_dir)
+    assert not (repo / ".coordinator-local").exists()
+
+
+def test_a_named_review_by_an_unproven_reviewer_type_leaves_no_receipt(run_dir, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = _named(run_dir, agent_type="coordinator:executor")
+    _stub(monkeypatch, RunResult(run_id="r", status=STATUS_OK, verdict="Ready"))
+    worker.run_worker(run_dir)
+    assert not (repo / ".coordinator-local").exists()
+
+
+def test_review_mode_leaves_no_receipt_even_with_a_parent_and_a_verdict(run_dir, monkeypatch: pytest.MonkeyPatch) -> None:
+    _write_request(run_dir, parent_session_id=SID)
+    _stub(monkeypatch, RunResult(run_id="r", status=STATUS_OK, verdict="Ready"))
+    worker.run_worker(run_dir)
+    assert not (run_dir.parent / ".coordinator-local").exists()
+
+
+def test_an_attestation_failure_never_changes_the_runs_result(run_dir, monkeypatch: pytest.MonkeyPatch) -> None:
+    _named(run_dir)
+    _stub(monkeypatch, RunResult(run_id="r", status=STATUS_OK, verdict="Ready"))
+    from coordinator_core.subagent_sandbox import dispatch_attestation
+
+    def boom(*a, **k):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(dispatch_attestation, "attest_dispatch", boom)
+    result = worker.run_worker(run_dir)
+    assert result.status == STATUS_OK and result.verdict == "Ready"
+    assert json.loads((run_dir / "result.json").read_text(encoding="utf-8"))["status"] == STATUS_OK

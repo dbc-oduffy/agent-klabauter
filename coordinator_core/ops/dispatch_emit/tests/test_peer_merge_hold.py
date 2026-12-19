@@ -329,3 +329,67 @@ def test_an_unlinked_owner_beside_an_ancestor_successor_pointer_still_holds(root
     _write_run_json(root, SIZING_OWNER, {"successor_runs": [SIZING_SUCCESSOR]})
     _open_merge(root, sibling)
     assert pmh.peer_merge_open(root, SIZING_SUCCESSOR) == sibling
+
+
+def _checkout(tmp_path, name):
+    path = tmp_path / name
+    (path / ".git").mkdir(parents=True)
+    return path
+
+
+def _plant_old_record(checkout, run_id):
+    """A deferral record written before the pointer directory existed."""
+    path = checkout / RECORD_DIR_ROOT / run_id / pmh.DEFERRAL_NAME
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"schema": 1, "run_id": run_id, "params": {"run_id": run_id}}), encoding="utf-8")
+
+
+def _list_spy(monkeypatch, base):
+    seen = []
+    real = os.listdir
+
+    def spy(path=".", *a, **k):
+        if isinstance(path, (str, os.PathLike)) and Path(path) == base:
+            seen.append(str(path))
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(os, "listdir", spy)
+    return seen
+
+
+def test_a_pointer_without_its_record_is_skipped(tmp_path):
+    repo = _checkout(tmp_path, "repo")
+    pmh.write_deferral(repo, RUN, {"run_id": RUN})
+    (repo / RECORD_DIR_ROOT / RUN / pmh.DEFERRAL_NAME).unlink()
+    assert pmh.has_deferral(repo) is True
+    assert pmh.pending_deferrals(repo) == []
+
+
+def test_removal_drops_the_record_then_the_pointer(tmp_path):
+    repo = _checkout(tmp_path, "repo")
+    pmh.write_deferral(repo, RUN, {"run_id": RUN})
+    pointers = pmh._pointer_dir(repo)
+    assert (pointers / RUN).is_file()
+    assert pmh.clear_deferral(repo, RUN) is True
+    assert not (repo / RECORD_DIR_ROOT / RUN / pmh.DEFERRAL_NAME).exists() and not (pointers / RUN).exists()
+    assert pmh.has_deferral(repo) is False
+
+
+def test_an_old_record_with_no_pointer_is_found_and_the_second_read_lists_nothing(tmp_path, monkeypatch):
+    repo = _checkout(tmp_path, "repo")
+    _plant_old_record(repo, RUN)
+    seen = _list_spy(monkeypatch, repo / RECORD_DIR_ROOT)
+    assert pmh.has_deferral(repo) is True
+    assert len(seen) == 1
+    assert [r for r, _ in pmh.pending_deferrals(repo)] == [RUN]
+    assert pmh.has_deferral(repo) is True
+    assert len(seen) == 1
+
+
+def test_adopting_a_linked_checkout_first_does_not_hide_an_old_record_of_the_main_one(tmp_path):
+    main, linked = _checkout(tmp_path, "main"), _checkout(tmp_path, "linked")
+    (linked / ".git").rmdir()
+    (linked / ".git").write_text(f"gitdir: {main / '.git'}\n", encoding="utf-8")
+    _plant_old_record(main, RUN)
+    assert pmh.pending_deferrals(linked) == []
+    assert [r for r, _ in pmh.pending_deferrals(main)] == [RUN]

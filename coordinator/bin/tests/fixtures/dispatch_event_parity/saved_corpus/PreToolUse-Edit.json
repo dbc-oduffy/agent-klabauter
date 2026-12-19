@@ -1,0 +1,1 @@
+{"hook_event_name": "PreToolUse", "session_id": "c1-parity", "cwd": "/placeholder-rewritten-by-the-check", "tool_name": "Edit", "tool_input": {"file_path": "__HOME__/x.txt", "old_string": "a", "new_string": "b"}, "transcript_path": "/nonexistent"}

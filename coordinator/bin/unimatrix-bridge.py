@@ -373,7 +373,11 @@ def delivery_status(limit=10) -> list:
         ts = _format_delivery_ts(r)
         who = r.get("ref") or r.get("target") or r.get("name") or "?"
         err = "" if ok else f": {r.get('error') or 'failed'}"
-        lines.append(f"{('queued, not seen' if r.get('queued') is True else 'handed to') if ok else 'FAILED   '} {ts} {who}{err}")
+        if ok and r.get("unconfirmed") is True:
+            word = "unconfirmed, no app receipt"
+        else:
+            word = ('queued, not seen' if r.get('queued') is True else 'handed to') if ok else 'FAILED   '
+        lines.append(f"{word} {ts} {who}{err}")
     return lines or ["no cross-box sends recorded"]
 
 
@@ -770,14 +774,15 @@ def _batch_replies(stdout):
 
 def _record_outcome(line, target, ts, ms, error, box="unknown", transport="none", ref=None,
                     reached=None, reached_box=None, acked=False, misdelivered=False, queued=False,
-                    injected=False, reached_session=None) -> None:
+                    injected=False, reached_session=None, unconfirmed=False) -> None:
     """Record one line's outcome; `digest` is the sha256 the far relay's receipt row carries for the same line.
 
     `box` is the mirror row's BOX_FIELD; `transport` is the leg label: `ssh`, `tunnel`, or `none` when refused before any ssh.
     `ref` is the `<bare>.<box>` address the far box resolves; the failure notice leads with it.
     `reached`/`reached_box` name the far session the relay wrote to. `acked` is a far-confirmed write: with no
     error the sender gets a delivery ack; with `misdelivered` it gets the wrong-session notice, not the not-delivered one.
-    `queued` is a far-accepted line parked for a slow reader: an ok row marked `queued`, acked as `queued`, never a failure."""
+    `queued` is a far-accepted line parked for a slow reader: an ok row marked `queued`, acked as `queued`, never a failure.
+    `unconfirmed` marks an ok row whose write has no far receipt: `observed` is `unknown` and `ok` stays true, so nothing resends it."""
     v = _verdict()
     if getattr(v, "errors", None) is not None:
         v.errors.append(error)
@@ -801,7 +806,12 @@ def _record_outcome(line, target, ts, ms, error, box="unknown", transport="none"
         row["error"] = error
         if _delivery_reason().delivery_unconfirmed(error, legacy_relay=True):
             row["unconfirmed"] = True
-    row["observed"] = ("unknown" if row.get("unconfirmed") else "not_handed") if error else "queued" if queued else "handed"
+    elif unconfirmed:
+        row["unconfirmed"] = True
+    if row.get("unconfirmed"):
+        row["observed"] = "unknown"
+    else:
+        row["observed"] = "not_handed" if error else "queued" if queued else "handed"
     record_delivery(row)
     shown = f"{ref} ({target})" if ref else target
     shown = shown if box in (None, "", "unknown") else f"{shown} on box {box}"
@@ -816,7 +826,7 @@ def _record_outcome(line, target, ts, ms, error, box="unknown", transport="none"
 def _record_socket_send(data, started, error=None) -> None:
     """Record each message line of a mirror-socket send through _record_outcome (the only delivery writer).
 
-    A socket write has no far ack, so a clean write records ok with transport `socket`; an unreadable mirror entry records nothing."""
+    A socket write has no far ack, so a clean write records ok, unconfirmed, observed `unknown` with transport `socket`; an unreadable mirror entry records nothing."""
     mine = _load(f"{os.getpid()}.json")
     lines = frames_to_send(data)
     if not mine or not lines or FAR_SOCKET_FIELD not in mine:
@@ -826,7 +836,7 @@ def _record_socket_send(data, started, error=None) -> None:
     ts = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     ms = round((time.monotonic() - started) * 1000)
     for line in lines:
-        _record_outcome(line, target, ts, ms, error, box, "socket")
+        _record_outcome(line, target, ts, ms, error, box, "socket", unconfirmed=True)
 
 
 def pump_local_to_sock(conn, s) -> None:

@@ -356,3 +356,37 @@ def test_record_minted_caps_the_memo_and_evicts_the_oldest_recorded(tmp_path, mo
     for i in range(5):
         p.record_minted(tmp_path, [_claude_row(name=f"repo-{i}", nameSource="derived", sessionId=f"sid-{i}")])
     assert list(p.read_minted_memo(tmp_path)) == ["sid-2", "sid-3", "sid-4"]
+
+
+def _row(name, same_box=True, live=True, stale=False):
+    return {"name": name, "same_box": same_box, "live": live, "stale": stale}
+
+
+def test_suggest_transposed_letter_and_missing_suffix_are_close():
+    rows = [_row("agent-klabauter-74f4"), _row("agent-klabauter"), _row("agent-klabauter-7f"), _row("unrelated-session")]
+    assert addressing.suggest("agent-klabauter-7f44", rows) == [
+        "agent-klabauter-74f4", "agent-klabauter-7f", "agent-klabauter"]
+
+
+def test_suggest_cutoff_pins_both_sides():
+    rows = [_row("agent-klabauter-7g5"), _row("agent-klabauter-9a77"), _row("example-retrieval-repo-7f44"), _row("project-mak")]
+    assert addressing.suggest("agent-klabauter-7f44", rows) == ["agent-klabauter-7g5"]
+
+
+def test_suggest_is_case_insensitive_and_orders_ties_by_name():
+    assert addressing.suggest("ALPHA-AB", [_row("Beta-aa"), _row("alpha-aa")]) == ["alpha-aa"]
+    assert addressing.suggest("Gamma-1", [_row("GAMMA-1x"), _row("GAMMA-1y")]) == ["GAMMA-1x", "GAMMA-1y"]
+
+
+def test_suggest_drops_other_box_dead_stale_malformed_and_duplicates_and_honours_limit():
+    rows = [_row("proj-a1", same_box=False), _row("proj-a2", live=False), _row("proj-a3", stale=True),
+            _row("proj-a4"), _row("proj-a4"), "junk", {"name": 5}, {"name": "proj-a5", "same_box": True, "live": True}]
+    assert addressing.suggest("proj-a9", rows) == ["proj-a4", "proj-a5"]
+    assert addressing.suggest("proj-a9", rows, limit=1) == ["proj-a4"]
+    assert addressing.suggest("proj-a9", rows, limit=0) == []
+
+
+@pytest.mark.parametrize("name", ["", None, 3])
+def test_suggest_bad_name_or_no_close_row_gives_empty(name):
+    assert addressing.suggest(name, [_row("agent-klabauter")]) == []
+    assert addressing.suggest("qqqqzzzzxxxx", [_row("agent-klabauter-7f44")]) == []

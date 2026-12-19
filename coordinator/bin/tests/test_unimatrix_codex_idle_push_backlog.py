@@ -50,6 +50,8 @@ class Fake:
             return "idle-reply"
         started = asyncio.get_running_loop().create_future()
         self.queue.append((text, started))
+        if peer.get("on_client_id") is not None:
+            peer["on_client_id"](f"cid-{len(self.calls)}")
         if peer["on_queued"] is not None:
             peer["on_queued"]()
         if first and self.boundary_after_first:
@@ -188,10 +190,15 @@ def test_an_aged_id_that_is_later_handed_on_send_leaves_the_undelivered_and_aged
         r = _router(fake, tmp_path, monkeypatch)
         first = await _aged(r, fake, tmp_path)
         [aged_id] = r.outbox[A]["outcomes"]
-        ok = await r._dispatch({"op": "resend", "id": aged_id, "from": "g-em"})
-        assert ok["ok"] is True and ok["held"] is True  # the resent id waits behind the flushed item
+        refused = await r._dispatch({"op": "resend", "id": aged_id, "from": "g-em"})
+        assert refused["ok"] is False and "still pending" in refused["error"]  # its text is kept: a resend would duplicate it
+
+        async def withdraw(peer, ids, since=None, timeout=1.0):
+            return {i: "withdrawn" for i in ids if i == "cid-1"}
+
+        r.adapters["codex_withdraw"] = withdraw  # the aged item's native copy comes off the queue, so the send can hand its text on
         resp = await _bogus(r, A)
-        assert resp["held_for_you_ids"] == [aged_id]
+        assert aged_id in resp["held_for_you_ids"]
         assert f"HANDED-ON-SEND {A} {aged_id}" in _log(tmp_path)
         assert aged_id not in (await _bogus(r, "g-em")).get("undelivered", {})
         assert r.undelivered[aged_id]["landed"] is True

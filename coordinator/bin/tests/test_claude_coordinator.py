@@ -89,9 +89,11 @@ def test_launcher_is_not_on_the_warm_entrypoint_allowlist():
 
 
 def test_publish_allowlist_lists_the_launcher():
-    root = _BIN_DIR.parents[1]
+    targets = _BIN_DIR.parents[1] / "setup" / "publish-targets.portable"
+    if not targets.is_file():
+        pytest.skip("publish targets absent (published mirror): nothing to cross-check")
     rows = [
-        line for line in (root / "setup" / "publish-targets.portable").read_text(encoding="utf-8").splitlines()
+        line for line in targets.read_text(encoding="utf-8").splitlines()
         if line.startswith("agent-klabauter-coordinator-bin|")
     ]
     assert len(rows) == 1

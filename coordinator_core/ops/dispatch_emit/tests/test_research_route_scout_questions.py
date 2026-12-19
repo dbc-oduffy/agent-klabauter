@@ -131,24 +131,24 @@ def test_synthesis_is_told_to_close_each_coverage_row_with_evidence_or_a_gap(rep
     assert ask.index("unresolved gap: <why>") < ask.index("\n## Requirement coverage\n")
 
 
-def test_an_unmapped_requirement_refuses_naming_it_before_any_run_is_minted(repo):
+def test_an_unowned_requirement_gets_a_question_instead_of_a_refusal(repo):
     rel = _sizing_with_register(repo, [{"question": 1, "requirements": ["R1"]}])
-    with pytest.raises(PipelineEmitRefused) as refused:
-        _from_sizing(repo, rel)
-    text = "\n".join(refused.value.reasons)
-    assert "R2: added by revise" in text and "R1:" not in text
-    assert "--research-question-requirement" in text
-    assert not (repo / "scratch").exists()
+    ctx = _from_sizing(repo, rel)
+    ask = (repo / ctx["brief"]).read_text(encoding="utf-8")
+    assert len(ctx["shape"]["segments"][0]["lists"]["questions"]) == 3
+    assert "## added-by-revise\n\nadded by revise" in ask
+    assert "- R2 | 2026-12-16T14:00:00Z | question 3 | added-by-revise | finding: pending | gap: none" in ask
+    assert "- R1 | - | question 1 | alpha | finding: pending | gap: none" in ask
+    assert "added-by-revise" not in (repo / "state" / "sizings" / "s.yaml").read_text(encoding="utf-8")
 
 
-def test_a_sizing_with_no_question_mapping_refuses_every_row(repo):
-    with pytest.raises(PipelineEmitRefused) as refused:
-        _from_sizing(repo, _sizing_with_register(repo))
-    text = "\n".join(refused.value.reasons)
-    assert "R1: ask words" in text and "R2: added by revise" in text
+def test_a_sizing_with_no_question_mapping_maps_its_one_ask_row_to_question_one_and_derives_the_rest(repo):
+    ask = (repo / _from_sizing(repo, _sizing_with_register(repo))["brief"]).read_text(encoding="utf-8")
+    assert "- R1 | - | question 1 | alpha | finding: pending | gap: none" in ask
+    assert "- R2 | 2026-12-16T14:00:00Z | question 3 | added-by-revise | finding: pending | gap: none" in ask
 
 
-def test_a_live_revise_note_is_a_requirement_row_and_needs_a_question(repo, monkeypatch):
+def test_a_live_revise_note_is_a_requirement_row_and_gets_a_question(repo, monkeypatch):
     from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
 
     monkeypatch.setattr(ledger, "_run_of_sizing", lambda p, root: ({"run_id": "ask-1"}, None))
@@ -156,14 +156,87 @@ def test_a_live_revise_note_is_a_requirement_row_and_needs_a_question(repo, monk
     gone = {"id": "N2", "note": "withdrawn one", "at": "2026-12-16T14:19:48Z", "run": "ask-1", "retracted": {"reason": "x"}}
     monkeypatch.setattr(ledger, "carried_notes", lambda root, run_id: [note, gone])
     both = [{"question": 1, "requirements": ["R1", "R2"]}]
-    rel = _sizing_with_register(repo, both)
+    ask = (repo / _from_sizing(repo, _sizing_with_register(repo, both))["brief"]).read_text(encoding="utf-8")
+    assert "- ask-1:N1 | ask-1:N1 | question 3 | carry-q1-too | finding: pending | gap: none" in ask
+    assert "ask-1:N2" not in ask and "withdrawn one" not in ask
+    rel = _sizing_with_register(repo, [{"question": 2, "requirements": ["R1", "R2", "ask-1:N1"]}])
+    ctx = _from_sizing(repo, rel)
+    ask = (repo / ctx["brief"]).read_text(encoding="utf-8")
+    assert "- ask-1:N1 | ask-1:N1 | question 2 | beta | finding: pending | gap: none" in ask
+    assert len(ctx["shape"]["segments"][0]["lists"]["questions"]) == 2
+
+
+def _crowded(repo, n_questions, extra_ids, texts=None, **research):
+    rows = [{"id": "R1", "source_text": "ask words", "anchor": "relayed"}]
+    for rid in extra_ids:
+        rows.append({"id": rid, "source_text": (texts or {}).get(rid, f"revision {rid} words"), "anchor": _REVISE_ANCHOR})
+    block = {
+        "value_class": "scouts", "appetite": "medium",
+        "questions": [f"Question {chr(97 + n)}?" for n in range(n_questions)], **research,
+    }
+    (repo / "state" / "sizings").mkdir(parents=True, exist_ok=True)
+    (repo / "state" / "sizings" / "c.yaml").write_text(
+        yaml.safe_dump({"research": block, "requirement_register": {"rows": rows}}), encoding="utf-8"
+    )
+    return "state/sizings/c.yaml"
+
+
+def test_eight_sizing_questions_and_one_unowned_row_append_it_to_the_last_question(repo):
+    ctx = _from_sizing(repo, _crowded(repo, 8, ["R2"]))
+    ask = (repo / ctx["brief"]).read_text(encoding="utf-8")
+    assert len(ctx["shape"]["segments"][0]["lists"]["questions"]) == 8
+    assert "Question h?\n\nrevision R2 words" in ask
+    assert "- R2 | 2026-12-16T14:00:00Z | question 8 | question-h-revision-r2-words | finding: pending | gap: none" in ask
+    assert "- R1 | - | question 1 |" in ask
+
+
+def test_seven_questions_and_two_unowned_rows_share_the_last_free_place(repo):
+    ctx = _from_sizing(repo, _crowded(repo, 7, ["R2", "R3"]))
+    ask = (repo / ctx["brief"]).read_text(encoding="utf-8")
+    assert len(ctx["shape"]["segments"][0]["lists"]["questions"]) == 8
+    assert "revision R2 words; revision R3 words" in ask
+    assert "- R2 | 2026-12-16T14:00:00Z | question 8 |" in ask and "- R3 | 2026-12-16T14:00:00Z | question 8 |" in ask
+    assert "gap: no question" not in ask
+
+
+def test_two_unowned_rows_with_free_places_get_one_question_each(repo):
+    ask = (repo / _from_sizing(repo, _crowded(repo, 2, ["R2", "R3"]))["brief"]).read_text(encoding="utf-8")
+    assert "- R2 | 2026-12-16T14:00:00Z | question 3 |" in ask and "- R3 | 2026-12-16T14:00:00Z | question 4 |" in ask
+
+
+def test_a_derived_question_whose_slug_is_taken_or_empty_is_prefixed_with_its_requirement_id(repo):
+    rel = _crowded(repo, 2, ["R2", "R3"], texts={"R2": "Question a?", "R3": "???"})
+    ctx = _from_sizing(repo, rel)
+    ask = (repo / ctx["brief"]).read_text(encoding="utf-8")
+    assert "- R2 | 2026-12-16T14:00:00Z | question 3 | r2-question-a |" in ask
+    assert "- R3 | 2026-12-16T14:00:00Z | question 4 | r3 |" in ask
+
+
+def test_given_questions_still_refuse_a_sizing_that_maps_its_own(repo):
+    rel = _sizing_with_register(repo, [{"question": 1, "requirements": ["R1"]}])
+    with pytest.raises(PipelineEmitRefused, match=r"lists\.questions .* research\.question_requirements"):
+        _from_sizing(repo, rel, lists={"questions": ["Other?"]})
+
+
+def test_given_questions_leave_an_unowned_requirement_refused(repo):
+    with pytest.raises(PipelineEmitRefused, match="map to no emitted research question") as refused:
+        _from_sizing(repo, _sizing_with_register(repo), lists={"questions": ["Other?"]})
+    assert "R2: added by revise" in "\n".join(refused.value.reasons)
+
+
+def test_a_requirement_owned_by_a_dropped_unroutable_question_still_refuses(repo, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import research_emit
+
+    monkeypatch.setattr(research_emit._ue_route, "route_for", lambda root, **k: "UE repo research cannot route: x declares no pre-planning provider")
+    rel = _sizing_with_register(
+        repo,
+        [{"question": 1, "requirements": ["R1"]}, {"question": 2, "requirements": ["R2"]}],
+        question_targets=[{"question": 2, "source": "unreal", "need": "optional"}],
+    )
     with pytest.raises(PipelineEmitRefused) as refused:
         _from_sizing(repo, rel)
     text = "\n".join(refused.value.reasons)
-    assert "ask-1:N1: carry Q1 too" in text and "ask-1:N2" not in text
-    rel = _sizing_with_register(repo, [{"question": 2, "requirements": ["R1", "R2", "ask-1:N1"]}])
-    ask = (repo / _from_sizing(repo, rel)["brief"]).read_text(encoding="utf-8")
-    assert "- ask-1:N1 | ask-1:N1 | question 2 | beta | finding: pending | gap: none" in ask
+    assert "R2: added by revise" in text and "R1:" not in text
 
 
 def test_a_mapping_that_names_no_question_or_no_row_is_refused(repo):

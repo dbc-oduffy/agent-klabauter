@@ -12,11 +12,17 @@ record or the status brief. Every read-modify-write runs under ``atomic_record.h
 the record path, so concurrent repliers never lose a reply. No spawn anywhere in this module.
 
 Router faces register as ``sessionId = "peer-<name>-<pid>"`` (``unimatrix-peer-router.py ::
-Registration``); Codex mirrors are ``peer-codex-``. Every ``peer-`` row is a transport face and is
+Registration``); Codex mirrors are ``peer-codex-``. A ``peer-`` row is a transport face and is
 excluded as ``unimatrix_transport`` (a Codex mirror as ``codex_mirror``); the registered session
-behind a face is addressed once through its own row. The engine roster classes each row by ``PeerRow.box`` against the local
+behind a face is addressed once through its own row. The exception is a Grok: a ``peer-`` row of kind
+grok with no real session row of its address is the Grok itself and is addressed. The engine roster classes each row by ``PeerRow.box`` against the local
 Unimatrix box: another box's row is a far row addressed over Unimatrix (``via: "unimatrix"``), and
 rows sharing one ``unimatrix_address`` are addressed once.
+
+A record minted by a reply that found no issuing record carries ``orphan: true``. Each phase entry
+of it may carry ``origin_box`` and ``forwarded_by`` and, once settled, ``forwarded_at`` (sent on to
+the issuing box) or ``forward_refused: <reason>`` (the issuing box refused it); an entry with
+neither is held. ``held_replies`` lists them, ``settle_held`` stamps them.
 """
 
 from __future__ import annotations
@@ -35,6 +41,7 @@ from coordinator_core.group_em import (
     atomic_record,
     box_registry,
     gem_home,
+    member_box,
     remote_identity,
     remote_roster,
 )
@@ -42,6 +49,7 @@ from coordinator_core.group_em import (
 # Pinned equal to watch._TRANSIENT_CODEX_PREFIX by test; watch is too heavy to import here.
 CODEX_MIRROR_PREFIX = "peer-codex-"
 ROUTER_FACE_PREFIX = "peer-"
+_GROK_KIND = "grok"
 ROLE_WORKER_LEG = "worker_leg"
 ROLE_SUBAGENT = "subagent"
 RECORD_DIRNAME = "roll-call"
@@ -106,8 +114,8 @@ def _exclusion(
     unimatrix_address: Optional[str] = None,
     far_name: Optional[str] = None,
 ) -> Optional[str]:
-    """Why a row is no addressee. ``far_name`` is the name of a row on another box: a ``peer-`` row there
-    is that box's own session reached over Unimatrix (a far Grok), not a local transport face."""
+    """Why a row is no addressee. ``far_name`` is the name of a ``peer-`` row that is its own session
+    reached over Unimatrix (a far Grok, or a local Grok with no real row), not a transport face."""
     if session_id.startswith(CODEX_MIRROR_PREFIX):
         return "codex_mirror"
     if session_id.startswith(ROUTER_FACE_PREFIX) and (
@@ -190,7 +198,9 @@ def resolve_addressees(
     by its box id)). No live session is dropped unrecorded: a snapshot session on a box already
     reached by Unimatrix rows is addressed unless a roster row (by session id or name) already
     covers it, then excluded ``duplicate_address``. A ``peer-`` row on another box with no real
-    session row of the same address is that box's own session (a far Grok) and is addressed; a local one is a transport face. A local row's
+    session row of the same address is that box's own session (a far Grok) and is addressed; so is a local
+    ``peer-`` row of kind grok with no real session row of its address. Any other local one is a transport
+    face. A local row's
     ``unimatrix_address`` has its IP-label suffix stripped (a local session is registered by its bare
     name). A far row with no ``role`` (an un-upgraded box)
     is addressed. Names are normalised (``normalise_name``: a trailing IP or box-id suffix is
@@ -238,11 +248,10 @@ def resolve_addressees(
             seen["sids"].add(row.session_id)
             if row.name:
                 seen["names"].add(normalise_name(row.name, box_ids))
-        far_row_name = (
-            (row.name or "")
-            if getattr(row, "box", None) and own_box and row.box != own_box and address not in real_addresses
-            else None
+        own_session_face = address not in real_addresses and (
+            (getattr(row, "box", None) and own_box and row.box != own_box) or row.kind == _GROK_KIND
         )
+        far_row_name = (row.name or "") if own_session_face else None
         reason = _exclusion(row.session_id, row.role, address, far_row_name)
         if reason is None and (row.is_self or row.session_id == caller_session_id):
             reason = "self"
@@ -681,6 +690,8 @@ def upsert_reply(
             and prior.get("priority_goal_id") == priority
             and all(prior.get(k) == carried.get(k) for k in compared)
         ):
+            if prior.pop("forward_refused", None) is not None:
+                atomic_record.write_json_atomic(path, record)
             return {"ok": True, "result": "unchanged", "late": bool(prior.get("late"))}
         late = when > phase_deadline(record, phase)
         entry = {"goals": accepted, "priority_goal_id": priority, "received_at": when, "late": late}
@@ -698,6 +709,144 @@ def upsert_reply(
                 {"session_key": session_key, "phase": phase, "at": when, "late": late, "activity": activity},
             )
         return {"ok": True, "result": "stored", "late": late}
+
+
+def is_orphan(record: Any) -> bool:
+    """True for a dict record whose ``orphan`` is true (minted by a reply with no issuing record)."""
+    return isinstance(record, dict) and record.get("orphan") is True
+
+
+def _session_part(key: Any) -> Any:
+    """The session id of a reply key: the text after the first ``remote_identity.SEP``, else the key."""
+    if isinstance(key, str) and remote_identity.SEP in key:
+        return key.split(remote_identity.SEP, 1)[1]
+    return key
+
+
+def held_replies(home: Optional[Path] = None) -> list:
+    """Replies held in orphan records, oldest ``received_at`` first.
+
+    Each is ``{roll_call_id, session_key, phase, origin_box, entry}`` for a phase entry with neither
+    ``forwarded_at`` nor ``forward_refused``. Unreadable or non-record files are skipped. No spawn.
+    """
+    base = Path(home) if home is not None else gem_home.resolve_home()
+    directory = base / RECORD_DIRNAME
+    try:
+        files = sorted(directory.glob("*.json"))
+    except OSError:
+        return []
+    held = []
+    for file in files:
+        if file.name.endswith(".log.jsonl"):
+            continue
+        try:
+            record = atomic_record.read_json_tolerant(file)
+        except (OSError, ValueError):
+            continue
+        if not is_orphan(record) or not isinstance(record.get("replies"), dict):
+            continue
+        for session_key, reply in record["replies"].items():
+            for phase, entry in phase_entries(reply).items():
+                if entry.get("forwarded_at") is not None or entry.get("forward_refused") is not None:
+                    continue
+                held.append({
+                    "roll_call_id": record.get("roll_call_id") or file.stem,
+                    "session_key": session_key,
+                    "phase": phase,
+                    "origin_box": entry.get("origin_box"),
+                    "entry": entry,
+                })
+    held.sort(key=lambda h: h["entry"].get("received_at") or 0)
+    return held
+
+
+def settle_held(
+    roll_call_id: str,
+    session_key: str,
+    phase: str,
+    received_at: Optional[float] = None,
+    refused: Optional[str] = None,
+    now: Optional[float] = None,
+    home: Optional[Path] = None,
+) -> bool:
+    """Stamp ``forwarded_at`` (or ``forward_refused: <refused>``) on the held entries of one session and phase.
+
+    Entries match by session id, not exact key, so a ``<box>:<sid>`` entry and a plain ``<sid>`` entry
+    of one session both settle. With ``received_at`` an entry whose own ``received_at`` differs (a newer
+    reply replaced it) is left alone. True when at least one entry was stamped; False for no orphan
+    record, no matching entry, or only replaced entries.
+    """
+    if phase not in PHASES:
+        raise ValueError(f"phase must be one of {PHASES}, got {phase!r}")
+    path = record_path(roll_call_id, home)
+    when = time.time() if now is None else now
+    wanted = _session_part(session_key)
+    with atomic_record.holder_lock(path):
+        record = atomic_record.read_json_tolerant(path)
+        if not is_orphan(record) or not isinstance(record.get("replies"), dict):
+            return False
+        stamped = False
+        for key, reply in record["replies"].items():
+            if _session_part(key) != wanted:
+                continue
+            entry = phase_entries(reply).get(phase)
+            if entry is None:
+                continue
+            if received_at is not None and entry.get("received_at") != received_at:
+                continue
+            if refused is not None:
+                entry["forward_refused"] = refused
+            else:
+                entry["forwarded_at"] = when
+            stamped = True
+        if stamped:
+            atomic_record.write_json_atomic(path, record)
+        return stamped
+
+
+def _member_names(box: Any) -> list:
+    """The verified member names ``box`` resolves to (signed box id, then alias); empty when unlisted."""
+    if not isinstance(box, str) or not box:
+        return []
+    names = []
+    for resolve in (member_box.member_for_issuer, member_box.member_box_id):
+        found = resolve(box)
+        if found and found not in names:
+            names.append(found)
+    return names
+
+
+def far_addressee_key(record: Any, session_key: Any, forwarded_by: Any) -> Optional[str]:
+    """The ``key`` of the far addressee row a reply from ``forwarded_by`` belongs to, else None.
+
+    The sender is ``forwarded_by`` plus the member names it resolves to. An exact key match wins unless
+    the sender and the row's ``box_id`` resolve to different members. Otherwise the session id after
+    ``remote_identity.SEP`` must equal the row's session id and the row's ``box_id`` must be the same
+    box as a sender name. The box in the reply key is never trusted. Reads the cached membership
+    snapshot; spawns nothing.
+    """
+    if not isinstance(record, dict) or not isinstance(session_key, str) or not session_key:
+        return None
+    addressees = record.get("addressees")
+    far = addressees.get("far") if isinstance(addressees, dict) else None
+    rows = [r for r in far or () if isinstance(r, dict) and isinstance(r.get("key"), str)]
+    sender_members = _member_names(forwarded_by)
+    sender_names = ([forwarded_by] if isinstance(forwarded_by, str) and forwarded_by else []) + sender_members
+    same = box_registry.same_box
+    exact = next((r for r in rows if r["key"] == session_key), None)
+    if exact is not None:
+        row_members = _member_names(exact.get("box_id"))
+        if sender_members and row_members and not any(same(a, b) for a in sender_members for b in row_members):
+            return None
+        return exact["key"]
+    wanted = _session_part(session_key)
+    for row in rows:
+        row_sid = row.get("session_id") or _session_part(row["key"])
+        if row_sid != wanted:
+            continue
+        if any(same(row.get("box_id"), name) for name in sender_names):
+            return row["key"]
+    return None
 
 
 def log_path(roll_call_id: str, home: Optional[Path] = None) -> Path:

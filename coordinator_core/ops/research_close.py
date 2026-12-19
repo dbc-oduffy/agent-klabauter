@@ -81,6 +81,12 @@ own trail; the first run's dir is untouched. A run id whose trail already sits a
 (a later-day run dir, or the legacy ``docs/research/trail/<run_id>.yaml``,
 found by ``_research_trail.locate_trail``) is refused.
 
+Deferral wording (a rulings-gate ``deferred`` or ``unnamed`` location) never refuses the close: each
+becomes a flag ``{file, line, phrase, text}`` on the reply (``deferral_flags``, success and refusal
+alike) and in ``trail.yaml`` (a local-only trail holds ``deferral_flag_count`` only). Only a
+contradicted PM ruling or a PM-citation defect refuses (``rulings_refused``). The gate reads the
+reports and the paths named in ``outputs``, never a run's working files (``_acted_on``).
+
 Permanent runs: a sizing whose ``research.permanence`` is ``permanent`` (or a landed trail carrying
 ``promote_requested: true``) needs an audience; before any write the audience's root is resolved
 through ``_research_roots.Roots.permanent_for``, and an undeclared root, an unreadable declaration
@@ -89,8 +95,8 @@ sizing byte-identical and nothing committed. After the close commit,
 ``research_promote_out.promote_landed(worktree, run_id, "research.close", session_id)`` lands the
 run in that root with ``provenance.yaml`` and the reply carries ``promoted`` (``sha``, ``target``,
 ``source_sha``); no embedding or reindex call is made. A promotion failure replies ``exit_code`` 1,
-``ok`` false, the close commit under ``committed_close`` and the cause under ``promote_error``; a
-re-run promotes without re-committing the close.
+``ok`` false, ``committed`` true, the close commit as ``sha`` and under ``committed_close``, and the cause under
+``promote_error``; a re-run promotes without re-committing the close.
 
 ``group_runs`` (optional list of safe run ids, must include ``run_id``; per-group research fan-out):
 with a ``sizing``, the research block is dropped after this run's trail is written and only when
@@ -186,6 +192,10 @@ def _err(error: str, **extra) -> dict:
     out = {"exit_code": 1, "committed": False, "error": error}
     out.update(extra)
     return out
+
+
+def _open_rows_fact(rows: list) -> str:
+    return f"research landed; requirement rows still open: {', '.join(r['id'] for r in rows)}"
 
 
 def _blocking(what: str) -> str:
@@ -631,8 +641,8 @@ def _landed_audience(trail_path: Path) -> object:
 
 
 def _extends(old_text: str, new_text: str) -> bool:
-    """True when `new_text` is `old_text` plus outputs: every key but ``output_count`` and
-    ``paths`` is equal, the old paths are a subset of the new, and the count did not shrink."""
+    """True when `new_text` is `old_text` plus outputs: every key but ``output_count``, ``paths``
+    and the deferral flag lines is equal, the old paths are a subset of the new, and the count did not shrink."""
     def split(text: str) -> tuple[list[str], list[str], Optional[int]]:
         head: list[str] = []
         paths: list[str] = []
@@ -645,7 +655,7 @@ def _extends(old_text: str, new_text: str) -> bool:
                     count = int(line[len("output_count: "):])
                 except ValueError:
                     return [], [], None
-            elif not line.startswith("paths:"):
+            elif not line.startswith(("paths:", "deferral_flags:", "deferral_flag_count:")):
                 head.append(line)
         return head, paths, count
 
@@ -831,20 +841,49 @@ def _close_committed(
         result = _evidence_refusal("credit_busy")
     except ResearchEvidenceRefused as exc:
         result = _evidence_refusal(str(exc))
+    except Exception as exc:
+        if "landed_sha" not in meta:
+            raise
+        landed = meta["landed_sha"]
+        result = _err(
+            f"research.close committed {landed or 'a commit'} and then failed: {type(exc).__name__}: {exc}",
+            committed=True, sha=landed, deliverable=False,
+        )
     if halted_segments is not None:
         result["halted_segments"] = halted_segments
     return result
 
 
-def _rulings_refusal(worktree: Path, sources: list, scratch: Path, sizing_rel: Optional[str]) -> list:
-    """Per markdown output: ``{file, defects, locations, message}`` for each one `rulings.gate`
-    refuses (a relaxed or contradicted PM ruling, a missing PM turn or lesson); [] when all pass.
-    The sizing's PM verbatims bind when it is named. A gate that cannot run refuses nothing."""
+INCONCLUSIVE_FILE = "inconclusive.md"
+_DEFERRAL_KINDS = ("deferred", "unnamed")
+_REPORT_NAMES = ("synthesis.md", "digest.md", "verdict.md", INCONCLUSIVE_FILE)
+
+
+def _acted_on(sources: list[Path], scratch: Path, requested: Optional[list]) -> list[Path]:
+    """The outputs a reader acts on: each report (root or segment), each split digest, and every path the caller
+    named in `outputs`. Inventories, scope notes and assessments are working files and carry no decision."""
+    named = {(scratch / r).resolve() for r in requested or () if isinstance(r, str)}
+    return [
+        p for p in sources
+        if p.name in _REPORT_NAMES or (p.name.startswith("digest-") and p.suffix == ".md") or p.resolve() in named
+    ]
+
+
+def _rulings_refusal(worktree: Path, sources: list, scratch: Path, sizing_rel: Optional[str]) -> tuple[list, list]:
+    """One `rulings.gate` pass per markdown output; returns ``(refused, flags)``.
+
+    ``refused`` holds ``{file, defects, locations, message}`` for each output whose reply has a
+    non-empty ``contradicted`` or ``citation_defects`` (a relaxed or contradicted PM ruling, a
+    missing PM turn or lesson). ``flags`` holds ``{file, line, phrase, text}`` for every deferral
+    location (kind ``deferred`` or ``unnamed``) of any output, refused or passing; a deferral alone
+    never refuses. The sizing's PM verbatims bind when it is named. A gate that cannot run
+    refuses and flags nothing."""
     try:
         from coordinator_core.ops.rulings.gate import gate_text
     except ImportError:
-        return []
+        return [], []
     out: list = []
+    flags: list = []
     for src in sources:
         if src.suffix.lower() != ".md":
             continue
@@ -856,18 +895,29 @@ def _rulings_refusal(worktree: Path, sources: list, scratch: Path, sizing_rel: O
 
             logging.getLogger(__name__).warning("PM-ruling gate could not run: fail-open", exc_info=True)
             continue
-        if reply.get("verdict") == "refuse":
-            try:
-                name = src.relative_to(scratch).as_posix()
-            except ValueError:
-                name = src.name
+        if reply.get("verdict") != "refuse":
+            continue
+        try:
+            name = src.relative_to(scratch).as_posix()
+        except ValueError:
+            name = src.name
+        locations = reply.get("locations") or []
+        for loc in locations:
+            if loc.get("kind") in _DEFERRAL_KINDS:
+                flag = {
+                    "file": name, "line": loc.get("line"),
+                    "phrase": loc.get("phrase", ""), "text": loc.get("text", ""),
+                }
+                if flag not in flags:
+                    flags.append(flag)
+        if reply.get("contradicted") or reply.get("citation_defects"):
             out.append({
                 "file": name,
                 "defects": reply.get("citation_defects") or [],
-                "locations": reply.get("locations") or [],
+                "locations": locations,
                 "message": reply.get("message"),
             })
-    return out
+    return out, flags
 
 
 _GAP_HEADING_RE = re.compile(r"^#{1,6}\s+(?!.*\b(?:no|zero|without|closed|resolved|none)\b).*\bgaps?\b", re.IGNORECASE)
@@ -947,12 +997,16 @@ def _close_archived(
             "only) and re-run research.close",
             secret_hits=hits,
         )
-    refused = _rulings_refusal(worktree, sources, scratch, meta.get("sizing_rel"))
+    # Requirement: a closed report never relaxes, contradicts or mis-cites a standing PM ruling.
+    refused, deferral_flags = _rulings_refusal(
+        worktree, _acted_on(sources, scratch, outputs), scratch, meta.get("sizing_rel")
+    )
     if refused:
         return _err(
             "research output relaxes, contradicts or mis-cites a standing PM verbatim or ruling; "
             "fulfil it or halt with protest_pm_verbatim, then re-run research.close",
             deliverable=False, rulings_refused=refused,
+            **({"deferral_flags": deferral_flags} if deferral_flags else {}),
         )
     since = min(p.stat().st_mtime for p in sources)
 
@@ -1030,6 +1084,7 @@ def _close_archived(
                 audience=meta.get("audience"),
                 permanence=meta.get("permanence") or "working",
                 promote_requested=landed_promote,
+                deferral_flags=deferral_flags,
             )
         )
         if split is not None and not local:
@@ -1180,6 +1235,7 @@ def _close_archived(
             if restore is not None:
                 (worktree / meta["sizing_rel"]).write_bytes(restore)
             return _err(f"commit refused: {exc}", paths=commit_rel)
+    meta["landed_sha"] = sha or ""
     dropped = pre_drop is not None
     note = {"research_block": block_note} if block_note is not None else {}
     spike_verdict = meta.get("spike_verdict")
@@ -1203,6 +1259,8 @@ def _close_archived(
     }
     if peer_files:
         shared["peer_files"] = peer_files
+    if deferral_flags:
+        shared["deferral_flags"] = deferral_flags
     if broken_links:
         shared["broken_links"] = broken_links
     if spike_verdict == INCONCLUSIVE:
@@ -1229,6 +1287,8 @@ def _close_archived(
             exit_code=1,
             deliverable=False,
             halted=HALT_CRITERION_NOT_MET,
+            fact=_open_rows_fact(open_rows),
+            next="re-run research.close with met_by naming the landed commit per open row, or refire the sizing",
             open_rows=open_rows,
             next_action={"op": "engine-ask refire", "fire": fire_command(meta["sizing_rel"])},
             close_with={"op": "research.close", "params": {"met_by": {r["id"]: "<landed commit sha>" for r in open_rows}}},
@@ -1239,6 +1299,7 @@ def _close_archived(
     if pm_decisions:
         shared.update(exit_code=1, deliverable=False, pm_decisions=pm_decisions)
         shared.setdefault("halted", "pm_decision_required")
+        shared.setdefault("fact", f"research landed; {len(pm_decisions)} decision(s) need the PM (pm_decisions in the record)")
     if promote_run and shared.get("exit_code") == 0:
         from coordinator_core.ops import research_promote_out
 
@@ -1250,7 +1311,7 @@ def _close_archived(
                 **shared,
                 "exit_code": 1,
                 "ok": False,
-                "committed": False,
+                "committed": True,
                 "deliverable": False,
                 "error": f"research.close landed the run but promotion failed: {promoted.get('error')}",
                 "committed_close": sha or "",
@@ -1662,7 +1723,8 @@ def _credit_research(worktree: Path, split, sha, trail_rel, *, producer=None, al
     remaining = [row for row in open_rows if row["id"] not in covered]
     if remaining:
         return _err("research sizing has open requirements", committed=True, deliverable=False,
-                    halted="criterion_not_met", open_rows=remaining,
+                    sha=sha, halted="criterion_not_met", open_rows=remaining,
+                    fact=_open_rows_fact(remaining),
                     next_action={"op": "engine-ask refire", "fire": fire_command(child.slice_sizing)})
 
     credit_path = status_path.with_name("research-credit.json")
@@ -1825,7 +1887,6 @@ _SPIKE_SCHEMA = (
 )
 _SPIKE_NEXT = {"viable": "coordinator:plan", "not-viable": "coordinator:shape"}
 INCONCLUSIVE = "inconclusive"
-INCONCLUSIVE_FILE = "inconclusive.md"
 
 
 def _inconclusive_problem(scratch: Path, reason: object) -> Optional[str]:
@@ -2191,10 +2252,25 @@ async def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     A fully grounded scouts run whose rag gate halts ``example_retrieval_repo_cadence`` still closes: the reply
     carries ``cadence_gap`` (the halt verdict) beside the committed result; any other halt keeps its return.
     ``halted_segments`` is echoed in every reply when the param was given.
+    A reply after a landed commit (a split child's open-rows halt, fresh or replayed, included) says ``committed: true`` and
+    carries the commit's ``sha``; an open-rows halt names the rows in ``fact``. An exception after the commit replies
+    ``exit_code`` 1, ``committed: true``, ``sha`` and an ``error`` naming the cause; one before it raises.
+    A failed close (non-zero ``exit_code``, a ``halted`` value, or a raise, which is re-raised) writes a
+    ``research_close_failed`` halt record and adds ``halt_record`` (marker paths, else null with
+    ``halt_record_reason``); a committed clean close adds ``halt_record_cleared`` when it ends such a record.
     """
     if repo_root is None:
         return _err("repo_root (engine common_dir) is required for research.close")
     worktree = main_worktree_root(repo_root)
-    if "evidence" in params:
-        return await asyncio.to_thread(_recover_research, worktree, params)
-    return await asyncio.to_thread(_close_sync, worktree, params)
+    from coordinator_core.ops.dispatch_emit import research_close_halt as halt
+
+    try:
+        # trap: the spawn census follows only a function named directly in to_thread, never a conditional.
+        if "evidence" in params:
+            reply = await asyncio.to_thread(_recover_research, worktree, params)
+        else:
+            reply = await asyncio.to_thread(_close_sync, worktree, params)
+    except Exception as exc:
+        halt.record_raised_close(worktree, params, exc)
+        raise
+    return halt.settle_close_reply(worktree, params, reply)

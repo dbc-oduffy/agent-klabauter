@@ -1225,9 +1225,7 @@ def live_run_for_session(
     dirs = _launch_dirs(tmpdir)
     answer: Optional[str] = None
     stats: dict = {}
-    for record in _token_records(root):
-        if record.get("session_id") != session_id:
-            continue
+    for record in _run_token.session_records(root, session_id):
         cache_key = (str(root), record["run_id"], session_id, transcript_path, tuple(dirs))
         if _not_live_cached(cache_key, stats):
             continue

@@ -39,7 +39,7 @@ def _finalise(halted: dict) -> dict:
     return action
 
 
-@pytest.mark.parametrize("hk", ["no-op", "review_blocked"])
+@pytest.mark.parametrize("hk", ["no-op", "review_blocked", "partial-delivery"])
 def test_no_change_with_dirty_lands_exactly_those_paths_review_only(hk) -> None:
     action = _finalise(
         {"halted": hk, "refused": "no-change", DIRTY_BEFORE_RUN_KEY: ["a.py", "b.py"], MEANT_TO_LAND_KEY: ["a.py"]}
@@ -47,6 +47,11 @@ def test_no_change_with_dirty_lands_exactly_those_paths_review_only(hk) -> None:
     assert hr.is_exit_next_action(action) and action["route"] == hr.ROUTE_REVIEW_ONLY
     assert "--review-only" in action["call"] and "a.py, b.py" in action["reason"]
     assert action["call"] != _REFIRE_CALL
+    assert "on disk and uncommitted" in action["reason"] and "wrote nothing" not in action["reason"]
+
+
+def test_partial_delivery_is_envelope_exempt() -> None:
+    assert "partial-delivery" in hr.ENVELOPE_EXEMPT_KINDS
 
 
 def test_no_change_on_clean_paths_revises_naming_meant_paths() -> None:
@@ -90,3 +95,42 @@ def test_halted_json_records_exit_object_and_refuses_junk(tmp_path: Path) -> Non
     bad = {**exit_obj, "call": _REFIRE_CALL}
     path = halted_run.write_halt_marker(tmp_path, halted="no-op", sizing_rel="s.yaml", next_action=bad)
     assert "next_action" not in json.loads(path.read_text())
+
+
+def _no_change_halt(commit: dict, chunks_decl: str) -> dict:
+    from coordinator_core.ops.dispatch_emit import ask_compose
+    from coordinator_core.ops.dispatch_emit.write_baseline import NO_CHANGE_REFUSAL
+
+    script = (
+        f"let _halted={json.dumps({'halted': 'commit', 'refused': NO_CHANGE_REFUSAL})};\n"
+        f"let _commit={json.dumps(commit)};\n{chunks_decl}\n"
+        + ask_compose._NO_CHANGE_HALT_JS
+        + "\nconsole.log(JSON.stringify(_halted));"
+    )
+    out = subprocess.run(
+        ["node", "-e", script], capture_output=True, text=True, check=True, **no_console_creationflags()
+    ).stdout
+    return json.loads(out.splitlines()[-1])
+
+
+_DIRTY = {DIRTY_BEFORE_RUN_KEY: ["notes.md", "b.py"], MEANT_TO_LAND_KEY: ["notes.md"]}
+
+
+def test_a_no_change_refusal_with_an_incomplete_row_and_files_on_disk_halts_partial_delivery() -> None:
+    halted = _no_change_halt(_DIRTY, "let _incompleteChunks=['C1'];")
+    assert halted["halted"] == "partial-delivery"
+    assert halted["files"] == ["notes.md", "b.py"]
+    assert "notes.md, b.py" in halted["reason"] and "no-op" not in json.dumps(halted)
+
+
+@pytest.mark.parametrize(
+    "commit, decl",
+    [
+        (_DIRTY, "let _incompleteChunks=[];"),
+        (_DIRTY, ""),
+        ({DIRTY_BEFORE_RUN_KEY: [], MEANT_TO_LAND_KEY: ["a.py"]}, "let _incompleteChunks=['C1'];"),
+    ],
+)
+def test_a_no_change_refusal_with_no_incomplete_row_or_no_dirt_stays_no_op(commit, decl) -> None:
+    halted = _no_change_halt(commit, decl)
+    assert halted["halted"] == "no-op" and "files" not in halted

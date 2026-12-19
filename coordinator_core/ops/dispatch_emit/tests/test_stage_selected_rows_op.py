@@ -274,3 +274,28 @@ def test_a_successful_restage_retains_the_prior_ancestry(tmp_path: Path) -> None
 
     found = stage_ancestry.find(record, hashlib.sha256(prior).hexdigest()[:12])
     assert found is not None and found.manifest == prior
+
+
+def test_the_run_start_restage_keeps_the_fence_and_an_outside_path_is_still_refused(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_stage
+    from coordinator_core.ops.dispatch_emit.terminal_commit_refusals import _selected_rows_fence_findings
+
+    _repo(tmp_path)
+    assert op.stage_selected(tmp_path, _params(["C0", "C2"])).get("ok") is True
+    for rows in (["C0", "C2"], None):
+        ask_stage.stage(tmp_path, run_id="r1", plan_rel=PLAN_REL, only_rows=rows)
+        assert _manifest(tmp_path)[FENCE_KEY] == ["pkg/c2.py", "tests/test_c2.py"]
+        findings = _selected_rows_fence_findings(tmp_path, "r1", ["pkg/c2.py", "pkg/c3.py"], PLAN_REL)
+        assert [f.path for f in findings] == ["pkg/c3.py"]
+
+
+def test_a_new_selection_replaces_the_fence_and_a_plain_stage_has_none(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_stage
+
+    _repo(tmp_path)
+    ask_stage.stage(tmp_path, run_id="r1", plan_rel=PLAN_REL)
+    ask_stage.stage(tmp_path, run_id="r1", plan_rel=PLAN_REL)
+    assert FENCE_KEY not in _manifest(tmp_path)
+    assert op.stage_selected(tmp_path, _params(["C0", "C2"])).get("ok") is True
+    assert op.stage_selected(tmp_path, _params(["C3"])).get("ok") is True
+    assert _manifest(tmp_path)[FENCE_KEY] == ["pkg/c3.py"]

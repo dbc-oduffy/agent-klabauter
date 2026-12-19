@@ -1,4 +1,4 @@
-"""A hook claim that renames a held spool row to `.hooked` inside _flush_held's window is delivered once, via the hook; an unclaimed held message is still flushed."""
+"""A hook claim that takes a held spool row (`.claimed`, then `.hooked` once its answer is written) inside _flush_held's window is delivered once, via the hook; an unclaimed held message is still flushed."""
 import asyncio
 import importlib.util
 import json
@@ -33,6 +33,7 @@ pr = _load("unimatrix-peer-router.py", "unimatrix_peer_router_flush_hook_race")
 def _router(adapter, tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
     monkeypatch.setattr(pr, "codex_thread_metadata", lambda h, targets=None: {THR: {}})
     monkeypatch.setattr(pr, "codex_is_sendable_root", lambda row: True)
@@ -117,6 +118,10 @@ def test_hook_claim_inside_the_flush_rename_window_delivers_once_via_the_hook(tm
             monkeypatch.setattr(pr.os, "replace", race)
             r._flush_held(NAME, at_boundary=True)
             await asyncio.sleep(0.05)
+            assert [m["id"] for m in box["held"]] == [msg_id], "a claim whose answer is not yet written stays held"
+            assert calls == [] and msg_id not in box.get("outcomes", {})
+            assert held_spool.settle(tmp_path / "home", [msg_id]) == [msg_id]
+            assert r._take_hooked(NAME, box)
             assert box.get("outcomes", {}).get(msg_id) == "delivered-hook"
             assert not box["held"] and box["inflight"] is None
             assert calls == []

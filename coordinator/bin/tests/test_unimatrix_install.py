@@ -4123,8 +4123,8 @@ def test_codex_advisory_events_use_one_bounded_owned_handler(tmp_path):
     for tool in ("close_agent", "multi_agent_v1close_agent", "mcp__project-rag__project_symbol",
                  "mcp__example_retrieval_repo__project_file"):
         assert re.fullmatch(matcher, tool)
-    for tool in ("Bash", "Read", "Edit", "mcp__other__project_file"):
-        assert not re.fullmatch(matcher, tool)
+    for tool in ("Bash", "exec_command", "apply_patch", "Read", "mcp__other__project_file"):
+        assert re.fullmatch(matcher, tool)
 
 
 @pytest.mark.parametrize('before', ['', 'model = "gpt-test"\n[tui]\ntheme = "custom"\n', 'tui = { theme = "custom" }\n'])
@@ -5906,9 +5906,12 @@ def test_codex_tool_matchers_skip_read_and_plan_tools(tmp_path):
     pre, post = events["PreToolUse"]["matcher"], events["PostToolUse"]["matcher"]
     for name in ("update_plan", "view_image", "write_stdin", "mcp__project-rag__project_symbol"):
         assert not re.fullmatch(pre, name), name
-    for name in ("exec_command", "apply_patch", "update_plan"):
-        assert not re.fullmatch(post, name), name
-    assert re.fullmatch(post, "close_agent") and re.fullmatch(post, "mcp__project-rag__project_symbol")
+    for name in ("exec_command", "apply_patch", "shell", "Bash", "update_plan", "close_agent",
+                 "mcp__project-rag__project_symbol"):
+        assert re.fullmatch(post, name), name
+    handler = events["PostToolUse"]["hooks"][0]
+    assert handler == ui._codex_mcp_handler("PostToolUse", 3)
+    assert "command" not in handler
 
 
 def test_real_tool_grok_matcher_is_not_a_wildcard(tmp_path):
@@ -7388,6 +7391,47 @@ def test_enroll_vibe_runtime_writes_pinned_engine_free_hooks_skills_and_plugin_r
     snapshot = _tree(vibe)
     assert _enroll_muse_vibe(ui.enroll_vibe_runtime, root, dest, plugin)[0] in (0, 7)
     assert _tree(vibe) == snapshot
+
+
+def _foreign_vibe_manifest(home):
+    path = home / ".vibe" / "plugins" / "unimatrix-receive" / "plugin.json"
+    path.parent.mkdir(parents=True)
+    path.write_text('{"name": "personal-plugin"}', encoding="utf-8")
+    return path
+
+
+def _foreign_muse_hooks(home):
+    path = home / ".config" / "muse" / "settings.json"
+    path.parent.mkdir(parents=True)
+    path.write_text('{"hooks": {"UserPromptSubmit": {"mine": 1}}}', encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("check", [True, False])
+@pytest.mark.parametrize("host", ["vibe", "muse"])
+def test_enroll_vibe_and_muse_refuse_a_foreign_hook_file_before_any_write(monkeypatch, tmp_path, host, check):
+    home, plugin, root, dest = _muse_vibe_box(monkeypatch, tmp_path)
+    foreign = (_foreign_vibe_manifest if host == "vibe" else _foreign_muse_hooks)(home)
+    fn = ui.enroll_vibe_runtime if host == "vibe" else ui.enroll_muse_runtime
+    before_bytes = foreign.read_bytes()
+    before = _tree(home, dest, tmp_path / "settings")
+    out = io.StringIO()
+    rc = fn(root, consent=True, check=check, dest_dir=dest, out=out, plugin_root=str(plugin))
+    assert rc == 7
+    assert ("foreign plugin manifest" if host == "vibe" else "non-list hooks.UserPromptSubmit") in out.getvalue()
+    assert "settings=current" not in out.getvalue() and "ready" not in out.getvalue()
+    assert foreign.read_bytes() == before_bytes
+    assert _tree(home, dest, tmp_path / "settings") == before
+    assert not dest.exists() and not (tmp_path / "settings").exists()
+
+
+@pytest.mark.parametrize("fn_name", ["enroll_vibe_runtime", "enroll_muse_runtime"])
+def test_enroll_vibe_and_muse_check_on_a_clean_home_exits_zero_without_writing(monkeypatch, tmp_path, fn_name):
+    home, plugin, root, dest = _muse_vibe_box(monkeypatch, tmp_path)
+    before = _tree(home, dest, tmp_path / "settings")
+    out = io.StringIO()
+    assert getattr(ui, fn_name)(root, consent=True, check=True, dest_dir=dest, out=out, plugin_root=str(plugin)) == 0, out.getvalue()
+    assert _tree(home, dest, tmp_path / "settings") == before
 
 
 def test_uninstall_removes_what_enrolment_seeded_for_vibe_and_muse(monkeypatch, tmp_path):

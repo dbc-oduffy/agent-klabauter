@@ -93,7 +93,7 @@ def test_a_far_box_bridge_row_renders_handed_to_the_box_with_seen_not_observable
                         "injected": True, "reached_session": "s"}])
     got = ms.lookup("f1", home)
     assert (got["state"], got["far_box"]) == ("handed", "machine-a")
-    assert ms.describe(got) == "handed to machine-a, seen not observable from this box"
+    assert ms.describe(got) == "handed to machine-a, seen not observable from this box, no app receipt"
     assert "queued, not seen" not in ms.describe(got)
     _deliveries(home, [{"side": "relay-in", "at": 1, "msg_id": "l1", "ok": True, "box": "mac-mini"}])
     local = ms.lookup("l1", home)
@@ -383,7 +383,28 @@ def test_a_resolved_far_confirm_row_outranks_its_pending_row_by_id_and_digest(ho
     _deliveries(home, _far_rows({"kind": ms.FAR_CONFIRM_RESOLVED, "msg_id": "m-far", "wire_digest": DIGEST,
                                  "box": "machine-a", "outcome": "confirmed"}))
     for key in ("m-far", DIGEST):
-        assert ms.describe(ms.lookup(key, home)).startswith("confirmed")
+        words = ms.describe(ms.lookup(key, home))
+        assert words.startswith("handed to machine-a") and "no app receipt" in words and "confirmed" not in words
+
+
+def test_an_ok_unconfirmed_socket_row_reads_delivery_unconfirmed_never_handed_or_undelivered(home):
+    _deliveries(home, [{"at": 1, "msg_id": "s1", "ok": True, "unconfirmed": True, "observed": "unknown",
+                        "box": "machine-a", "transport": "socket", "target": "far-session (pid 9)"}])
+    got = ms.lookup("s1", home)
+    assert got["state"] == "unknown" and got["far_box"] is None
+    assert ms.describe(got) == "delivery unconfirmed"
+    assert [a["state"] for a in got["far_attempts"]] == ["unknown"]
+
+
+def test_an_ok_unconfirmed_row_without_a_known_box_still_reads_delivery_unconfirmed(home):
+    _deliveries(home, [{"at": 1, "msg_id": "s2", "ok": True, "unconfirmed": True, "box": "unknown", "transport": "socket"}])
+    assert ms.describe(ms.lookup("s2", home)) == "delivery unconfirmed"
+
+
+def test_enqueue_state_reads_an_ok_unconfirmed_row_as_unknown_and_a_plain_ok_row_as_handed():
+    assert ms.enqueue_state({"ok": True, "unconfirmed": True}) == "unknown"
+    assert ms.enqueue_state({"ok": True}) == "handed"
+    assert ms.enqueue_state({"ok": False, "error": "refused"}) == "not_handed"
 
 
 def test_a_failed_far_confirm_row_reads_failed(home):
@@ -391,3 +412,74 @@ def test_a_failed_far_confirm_row_reads_failed(home):
                                  "box": "machine-a", "outcome": "failed", "deadline": 300}))
     got = ms.lookup("m-far", home)
     assert got["state"] == "not_handed" and ms.describe(got).startswith("failed")
+
+
+GROK_MID = "ab" * 16  # a 32-hex Grok pending-file id
+
+
+def _grok_pending(tmp_path, monkeypatch, queued_at, msg_id=GROK_MID, session="sess-1"):
+    grok_home = tmp_path / "grok"
+    monkeypatch.setenv("GROK_HOME", str(grok_home))
+    pending = grok_home / "unimatrix-inbox" / session / "pending"
+    pending.mkdir(parents=True)
+    record = {"msg_id": msg_id, "role": "agent", "text": "hi", "sender": "peer"}
+    if queued_at is not None:
+        record["queued_at"] = queued_at
+    (pending / f"{msg_id}.json").write_text(json.dumps(record))
+    return grok_home
+
+
+def test_grok_pending_within_bound_reads_queued_not_shown_yet(home, tmp_path, monkeypatch):
+    import time
+    _grok_pending(tmp_path, monkeypatch, time.time() - 5)
+    got = ms.lookup(GROK_MID, home)
+    assert (got["state"], got["route"]) == ("queued", "grok")
+    assert ms.describe(got) == "waiting, not shown yet"
+
+
+def test_grok_pending_past_bound_reads_not_shown_never_delivered(home, tmp_path, monkeypatch):
+    import time
+    from _unimatrix.adapters import grok
+    _grok_pending(tmp_path, monkeypatch, time.time() - grok.SHOWN_BOUND_S - 120)
+    got = ms.lookup(GROK_MID, home)
+    text = ms.describe(got)
+    assert text.startswith("waiting: no turn has carried it in 12m; ")
+    assert text.endswith("still pending, tried again at the session's next turn")
+
+
+def test_router_sent_row_cannot_hide_a_grok_pending_message(home, tmp_path, monkeypatch):
+    import time
+    _grok_pending(tmp_path, monkeypatch, time.time() - 5)
+    log = ms.router_log_path(home)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text(f"1 SENT me -> grok-x {GROK_MID}\n")
+    got = ms.lookup(GROK_MID, home)
+    assert (got["state"], got["route"]) == ("queued", "grok")
+
+
+def test_seen_row_outranks_a_leftover_grok_pending_file(home, tmp_path, monkeypatch):
+    import time
+    _grok_pending(tmp_path, monkeypatch, time.time() - 5000)
+    assert observed_state.write_seen(GROK_MID, "grok", "sess-1", home)
+    got = ms.lookup(GROK_MID, home)
+    assert (got["state"], got["route"]) == ("seen", "grok")
+    assert ms.describe(got).startswith("shown")
+
+
+def test_a_non_hex_or_short_id_never_reads_the_grok_inbox(home, tmp_path, monkeypatch):
+    import time
+    _grok_pending(tmp_path, monkeypatch, time.time(), msg_id="not-hex-" + "a" * 24)
+    assert ms.lookup("not-hex-" + "a" * 24, home)["state"] == "unknown"
+    assert ms.lookup("ab" * 8, home)["state"] == "unknown"
+    assert ms.lookup("*", home)["state"] == "unknown"
+
+
+def test_unimatrix_send_status_prints_not_shown_for_an_over_bound_grok_message(home, tmp_path, monkeypatch):
+    import time
+    from _unimatrix.adapters import grok
+    _grok_pending(tmp_path, monkeypatch, time.time() - grok.SHOWN_BOUND_S - 60)
+    env = {**os.environ, "COORDINATOR_SETTINGS_HOME": str(home)}
+    done = subprocess.run([sys.executable, str(BIN / "unimatrix-send.py"), "--status", GROK_MID],
+                          capture_output=True, text=True, env=env, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.startswith("waiting: no turn has carried it")

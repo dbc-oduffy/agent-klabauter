@@ -45,6 +45,9 @@ def test_an_untracked_row_lands_the_path_as_an_index_deletion_with_the_file_kept
     assert _git(repo, "ls-tree", "-r", "--name-only", out["sha"]).split().count("a.py") == 0
     assert "D\ta.py" in _git(repo, "show", "--name-status", "--format=", out["sha"])
     assert "M\ta.py" not in _git(repo, "show", "--name-status", "--format=", out["sha"])
+    from coordinator_core.ops.dispatch_emit import untrack_rows
+
+    assert untrack_rows.parse_untrack_trailers(_git(repo, "log", "-1", "--format=%B", out["sha"])) == ["a.py"]
 
 
 def test_an_ordinary_row_with_a_modified_tracked_path_still_lands_a_modification(repo):  # noqa: F811

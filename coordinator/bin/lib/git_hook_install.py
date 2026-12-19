@@ -1334,6 +1334,74 @@ def ensure_prepare_commit_msg_hook(
     )
 
 
+_UNTRACK_RESTORE_SCRIPT = "coordinator-untrack-restore"
+_UNTRACK_RESTORE_HEADER = "coordinator untrack restore"
+
+
+def _ensure_untrack_restore_hook(
+    hook_name: str,
+    bin_dir: str,
+    root: Optional[str],
+    outcome: Optional[List[str]],
+    check_only: bool,
+    registry: Optional[Mapping[str, object]],
+) -> int:
+    """Install `hook_name` so it runs `coordinator-untrack-restore <hook_name> "$@"`, appending to a hook
+    already there; the script maps the hook's arguments to `untrack_restore.main`."""
+    if root is None:
+        root = _git_root()
+    if not root:
+        print(_UNRESOLVED_ROOT_WARNING.format(hook_name=hook_name), file=sys.stderr)
+        if outcome is not None:
+            outcome.append("skipped-no-root")
+        return 0
+    coord_bin = _resolve_coord_bin(bin_dir, _UNTRACK_RESTORE_SCRIPT, **_seam(registry))
+    script = _UNTRACK_RESTORE_SCRIPT
+    fresh = _shim_body(
+        coord_bin, script, f'exec "$_PY" "$SCRIPT" {hook_name} "$@"', bin_dir=bin_dir, registry=registry,
+    )
+    _start_marker, end_marker = _append_markers(_UNTRACK_RESTORE_HEADER)
+    append = _append_block(
+        coord_bin, script, _UNTRACK_RESTORE_HEADER, f'"$_PY" "$_T" {hook_name} "$@"',
+        bin_dir=bin_dir, registry=registry,
+    ) + f" || true\n{end_marker}"
+    return _ensure_hook(
+        bin_dir, hook_name=hook_name, script_name=script, marker=script, fresh_body=fresh,
+        append_block=append, header=_UNTRACK_RESTORE_HEADER, root=root, outcome=outcome,
+        check_only=check_only, registry=registry,
+    )
+
+
+def ensure_post_merge_untrack_restore_hook(
+    bin_dir: str, root: Optional[str] = None, outcome: Optional[List[str]] = None, *,
+    check_only: bool = False, registry: Optional[Mapping[str, object]] = None,
+) -> int:
+    """Install the post-merge hook that writes back files an `Untracks:` commit removed."""
+    return _ensure_untrack_restore_hook("post-merge", bin_dir, root, outcome, check_only, registry)
+
+
+def ensure_post_checkout_untrack_restore_hook(
+    bin_dir: str, root: Optional[str] = None, outcome: Optional[List[str]] = None, *,
+    check_only: bool = False, registry: Optional[Mapping[str, object]] = None,
+) -> int:
+    """Install the post-checkout hook that writes back files an `Untracks:` commit removed."""
+    return _ensure_untrack_restore_hook("post-checkout", bin_dir, root, outcome, check_only, registry)
+
+
+def ensure_untrack_restore_hooks(
+    bin_dir: str, root: Optional[str] = None, outcome: Optional[List[str]] = None, *,
+    check_only: bool = False, registry: Optional[Mapping[str, object]] = None,
+) -> int:
+    """Install both untrack-restore hooks (post-merge and post-checkout); the first non-zero result wins."""
+    first = ensure_post_merge_untrack_restore_hook(
+        bin_dir, root, outcome, check_only=check_only, registry=registry
+    )
+    second = ensure_post_checkout_untrack_restore_hook(
+        bin_dir, root, outcome, check_only=check_only, registry=registry
+    )
+    return first or second
+
+
 _HEALED_OUTCOMES = frozenset(
     {"installed-absent", "rewritten-stale", "appended", "refreshed-append-form"}
 )
@@ -1589,6 +1657,8 @@ def ensure_hooks_fleet(
             continue
         for label, fn in (
             ("prepare-commit-msg", ensure_prepare_commit_msg_hook),
+            ("post-merge", ensure_post_merge_untrack_restore_hook),
+            ("post-checkout", ensure_post_checkout_untrack_restore_hook),
         ):
             states: List[str] = []
             try:

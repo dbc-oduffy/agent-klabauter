@@ -1986,8 +1986,11 @@ def muse_session_registered(entry) -> bool:
     sid = entry.get("sessionId")
     if entry.get("vendor") or not isinstance(sid, str) or not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._-]{0,127}", sid):
         return False
+    path = delivery_settings_home() / "host-sessions" / "muse" / f"{sid}.json"
+    if not path.is_file():  # a stat, not an open: nearly every session has no Muse record, and a scan asks per record
+        return False
     try:
-        row = json.loads((delivery_settings_home() / "host-sessions" / "muse" / f"{sid}.json").read_text(encoding="utf-8"))
+        row = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
     return isinstance(row, dict) and row.get("provider") == "muse" and row.get("session_id") == sid

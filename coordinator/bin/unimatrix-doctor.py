@@ -747,6 +747,38 @@ def agy_sidecar_problems(ctx) -> list:
             f"remedy: rerun unimatrix-install.py, then restart agy"]
 
 
+FACE_MARKERS = ("unimatrixMirror", "unimatrixSharedMirror", "unimatrixRouterPid")
+
+
+def face_key_problems(ctx) -> list:
+    """A problem line per live Unimatrix face row (mirror, shared mirror or router face) whose key file is missing; reads files only.
+
+    A face without its key cannot be authenticated to, and a dead pid is left to the reapers. A sessions
+    directory that exists but cannot be listed is itself a problem line; an absent one has no faces."""
+    roster = ctx["roster"]
+    sess = roster.sessions_dir()
+    try:
+        os.listdir(sess)
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        return [f"sessions directory {sess} is unreadable ({exc}); face key files cannot be checked; "
+                f"remedy: fix its permissions, then rerun unimatrix-doctor.py"]
+    probs = []
+    for row in roster.session_entries():
+        if not any(row.get(marker) for marker in FACE_MARKERS):
+            continue
+        pid = row.get("pid")
+        if not isinstance(pid, int) or not roster.pid_alive(pid) or roster._has_peer_key(sess, row):
+            continue
+        router_face = bool(row.get("unimatrixRouterPid")) and not (row.get("unimatrixMirror") or row.get("unimatrixSharedMirror"))
+        owner = "the router with unimatrix-peer-router.py --restart" if router_face else "the relay's supervisor for this mirror"
+        probs.append(f"face {row.get('name') or '(unnamed)'} (owner pid {pid}) is registered but its key file "
+                     f"{roster.key_name(pid, row.get('messagingSocketPath'))} is missing from {sess}, so senders cannot authenticate to it; "
+                     f"remedy: the owner restores it at its next refresh; if it persists, restart {owner}")
+    return probs
+
+
 RESERVED_IPS_KEY = "unimatrix.reserved_ips"
 
 
@@ -838,6 +870,7 @@ def diagnose(ctx) -> tuple:
     al, roster, mem = ctx["autolink"], ctx["roster"], ctx["membership"]
     home = roster.settings_home()
     probs, notes, signed = [], [], set()
+    probs.extend(face_key_problems(ctx))
     names = ctx["self_names"] if ctx["self_names"] is not None else al.own_names()
     status, targets, skipped, epoch, why = al.split_members(roster, mem, names, run=ctx["run"])
     pin = mem.load_pin(home)

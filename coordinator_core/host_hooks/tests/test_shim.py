@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import threading
 import time
 
 import pytest
@@ -211,13 +212,17 @@ def test_cold_codex_apply_patch_reaches_the_write_guard(monkeypatch: pytest.Monk
     assert shim.run("codex", json.dumps(payload)) == {}
 
 
-@pytest.mark.deliberate_wall_clock(reason="bounds the shim dial budget against a sleeping engine; sleep burns no CPU")
+@pytest.mark.deliberate_wall_clock(reason="bounds the shim dial budget against an engine that never answers; waiting burns no CPU")
 def test_slow_engine_past_budget_falls_back_within_wall(monkeypatch: pytest.MonkeyPatch, rows) -> None:
     monkeypatch.setattr(shim, "DIAL_BUDGET_SECS", 0.05)
-    monkeypatch.setattr(shim, "_dial", lambda request: time.sleep(2) or {"result": {}})
+    release = threading.Event()
+    monkeypatch.setattr(shim, "_dial", lambda request: release.wait(60) and {"result": {}})
     start = time.monotonic()
-    out = shim.run("codex", json.dumps(CODEX_LS))
-    assert time.monotonic() - start < 1.0
+    try:
+        out = shim.run("codex", json.dumps(CODEX_LS))
+    finally:
+        release.set()
+    assert time.monotonic() - start < 20  # far under the dial's 60 s, far over a cold import on a loaded box
     assert out == {}
     assert [r["kind"] for r in rows] == [telemetry.KIND_HOOK_TIMEOUT]
 

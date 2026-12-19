@@ -164,12 +164,69 @@ def recover_peer(payload: dict, env: dict, caller_pid: int) -> None:
     _codex_peer_publisher().recover_bound_peer(sid, caller_pid)
 
 
+def _rollout_spawn_meta(path) -> tuple[str | None, str | None]:
+    """(agent_role, start timestamp) from the child rollout's first session_meta line; None where unreadable."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            first = json.loads(fh.readline())
+        meta = first["payload"]
+        spawn = meta["source"]["subagent"]["thread_spawn"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, None
+    role = spawn.get("agent_role") if isinstance(spawn, dict) else None
+    stamp = meta.get("timestamp") or first.get("timestamp")
+    return (role if isinstance(role, str) else None), (stamp if isinstance(stamp, str) else None)
+
+
+def attest_subagent_review(payload: dict) -> str | None:
+    """Write the review sidecar for a Codex reviewer subagent that just stopped; return its path or None.
+
+    The role is the payload's `agent_type`, else the rollout's `agent_role`; only a bare role in
+    CLOSE_RECEIPT_REVIEWERS attests. Any other role writes nothing and is logged as unproven.
+    """
+    import logging
+    from datetime import datetime, timezone
+
+    agent_id = payload.get("agent_id")
+    parent = payload.get("session_id")
+    body = payload.get("last_assistant_message")
+    if not (isinstance(agent_id, str) and agent_id and isinstance(parent, str) and parent
+            and isinstance(body, str) and body.strip()):
+        return None
+    rollout = payload.get("agent_transcript_path")
+    role, started = (None, None)
+    if isinstance(rollout, str) and rollout:
+        role, started = _rollout_spawn_meta(rollout)
+    declared = payload.get("agent_type")
+    if isinstance(declared, str) and declared:
+        role = declared
+    from coordinator_core.reviewer_vocabulary import CLOSE_RECEIPT_REVIEWERS, bare_agent_type
+    if bare_agent_type(role) not in CLOSE_RECEIPT_REVIEWERS:
+        logging.getLogger(__name__).info(
+            "codex subagent %s: role %r is unproven for a review receipt; named-review "
+            "(codex_runner.start) is the attested route", agent_id, role)
+        return None
+    if not started:
+        return None
+    from coordinator_core.subagent_sandbox.dispatch_attestation import attest_dispatch
+    cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) and payload.get("cwd") else os.getcwd()
+    finished = datetime.now(timezone.utc).isoformat()
+    return attest_dispatch(cwd, session_id=parent, agent_id=agent_id, agent_type=role,
+                           started_at=started, finished_at=finished, body=body)
+
+
 def handle(payload: dict, env: dict, *, plugin_root=None) -> dict:
     event = payload.get("hook_event_name")
     if event not in EVENTS:
         return {}
     if event in ("Stop", "SubagentStop", "PostCompact"):
         refresh_status(payload, event)  # Advisory: a failed spawn never costs the other hook output.
+    if event == "SubagentStop":
+        try:
+            attest_subagent_review(payload)
+        except Exception:  # Advisory: attestation never changes the hook's output.
+            import logging
+            logging.getLogger(__name__).warning("codex subagent review attestation failed", exc_info=True)
     def role() -> str:
         # The registry lookup is the costly step; only events that act on the role pay for it.
         return "worker" if payload.get("agent_id") else _codex_role(env, payload.get("session_id"))

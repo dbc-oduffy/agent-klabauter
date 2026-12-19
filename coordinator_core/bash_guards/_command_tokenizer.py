@@ -59,8 +59,9 @@ from __future__ import annotations
 
 import re
 import shlex
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
+from functools import lru_cache
 from typing import Dict, FrozenSet, List, Optional, Tuple
 
 #: Matches a trailing Windows executable-launcher suffix, case-
@@ -372,7 +373,31 @@ def exceeds_tokenizable_ceiling(text: str) -> bool:
     return len(text) > _MAX_TOKENIZABLE_COMMAND_CHARS
 
 
+#: Texts longer than this are parsed without memoising (a cache key holds the text).
+_MEMO_MAX_TEXT_CHARS = 8192
+_MEMO_ENTRIES = 64
+
+
 def tokenize_full_command(
+    cmd_text: str, *, preserve_windows_backslashes: bool = False
+) -> Optional[List[str]]:
+    """`_tokenize_full_command_uncached` memoised on (text, `preserve_windows_backslashes`, ceiling).
+
+    Contract: the same value as the uncached call, always a fresh list (a caller may mutate it); `None`
+    for an unparseable or over-ceiling command."""
+    if not isinstance(cmd_text, str) or len(cmd_text) > _MEMO_MAX_TEXT_CHARS:
+        return _tokenize_full_command_uncached(cmd_text, preserve_windows_backslashes=preserve_windows_backslashes)
+    cached = _tokenize_memo(cmd_text, bool(preserve_windows_backslashes), _MAX_TOKENIZABLE_COMMAND_CHARS)
+    return None if cached is None else list(cached)
+
+
+@lru_cache(maxsize=_MEMO_ENTRIES)
+def _tokenize_memo(cmd_text: str, preserve_windows_backslashes: bool, _ceiling: int) -> Optional[Tuple[str, ...]]:
+    tokens = _tokenize_full_command_uncached(cmd_text, preserve_windows_backslashes=preserve_windows_backslashes)
+    return None if tokens is None else tuple(tokens)
+
+
+def _tokenize_full_command_uncached(
     cmd_text: str, *, preserve_windows_backslashes: bool = False
 ) -> Optional[List[str]]:
     """Tokenize `cmd_text` with :mod:`shlex`, treating `;`/`&`/`|` as
@@ -1263,6 +1288,32 @@ def _peel_command_position(seg_tokens: List[str]) -> Tuple[List[str], Resolution
 
 
 def resolve_command_positions(
+    cmd_text: str, *, _depth: int = 0, preserve_windows_backslashes: bool = False
+) -> List[ResolvedCommand]:
+    """`_resolve_command_positions_uncached` memoised on (text, depth, `preserve_windows_backslashes`, ceiling).
+
+    Contract: the same rows as the uncached call, always a fresh list of fresh rows (a caller may mutate
+    either, or their token lists)."""
+    if not isinstance(cmd_text, str) or len(cmd_text) > _MEMO_MAX_TEXT_CHARS:
+        return _resolve_command_positions_uncached(
+            cmd_text, _depth=_depth, preserve_windows_backslashes=preserve_windows_backslashes
+        )
+    rows = _resolve_memo(cmd_text, _depth, bool(preserve_windows_backslashes), _MAX_TOKENIZABLE_COMMAND_CHARS)
+    return [replace(r, tokens=list(r.tokens), raw_tokens=list(r.raw_tokens)) for r in rows]
+
+
+@lru_cache(maxsize=_MEMO_ENTRIES)
+def _resolve_memo(
+    cmd_text: str, depth: int, preserve_windows_backslashes: bool, _ceiling: int
+) -> Tuple[ResolvedCommand, ...]:
+    return tuple(
+        _resolve_command_positions_uncached(
+            cmd_text, _depth=depth, preserve_windows_backslashes=preserve_windows_backslashes
+        )
+    )
+
+
+def _resolve_command_positions_uncached(
     cmd_text: str, *, _depth: int = 0, preserve_windows_backslashes: bool = False
 ) -> List[ResolvedCommand]:
     """THE resolve-once entry point: raw command text -> an ordered list of

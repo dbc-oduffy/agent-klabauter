@@ -43,7 +43,7 @@ def _state(tmp_path) -> Path:
     return tmp_path / "home" / "unimatrix" / "router"
 
 
-def _build(tmp_path, monkeypatch, adapter):
+def _build(tmp_path, monkeypatch, adapter, extra=None):
     """A Router over `tmp_path`; building a second one on the same `tmp_path` is a restart. Startup reconcile has run on return."""
     home = tmp_path / "home"
     state = _state(tmp_path)
@@ -58,7 +58,7 @@ def _build(tmp_path, monkeypatch, adapter):
         {"pid": os.getpid(), "name": CLAUDE, "messagingSocketPath": CLAUDE_EP, "sessionId": "claude-sid",
          "startedAt": int(time.time() * 1000)}), encoding="utf-8")
     r = pr.Router([{"name": NAME, "vendor": "codex", "target": THR, "codexPid": 1}],
-                  sessions_dir=sessions, state_dir=state, endpoint_dir=tmp_path, adapters={"codex": adapter})
+                  sessions_dir=sessions, state_dir=state, endpoint_dir=tmp_path, adapters={"codex": adapter, **(extra or {})})
     monkeypatch.setattr(r, "peer_stale", lambda name: False)
 
     async def deliver(peer, endpoint, frame):
@@ -95,6 +95,8 @@ def _stalling_adapter(calls, gate):
         if len(calls) == 1:
             await gate.wait()
         else:
+            if peer.get("on_client_id") is not None:
+                peer["on_client_id"](f"cid-{len(calls)}")
             await asyncio.Event().wait()
         peer["on_echoed"]()
         return "answer"
@@ -147,7 +149,14 @@ def _held_ids(r):
 
 
 def test_flush_then_restart_delivers_the_held_text_and_never_expires_it(tmp_path, monkeypatch):
-    """A message held behind an inflight item, flushed, then orphaned by a router restart is delivered by the new router at its first turn boundary and never journalled held-expired-router-restart."""
+    """A message held behind an inflight item, flushed, then orphaned by a router restart is withdrawn from the native queue by the new router and offered again, and never journalled held-expired-router-restart."""
+    monkeypatch.setattr(pr, "HOOK_POLL_S", 0.02)
+    withdrawn = []
+
+    async def withdraw(peer, ids, since=None, timeout=1.0):
+        withdrawn.extend(ids)
+        return {i: "withdrawn" for i in ids}
+
     async def go():
         r, calls, first = await _inflight_router(tmp_path, monkeypatch)
         text = f"[{CLAUDE}] held across restart"
@@ -163,7 +172,7 @@ def test_flush_then_restart_delivers_the_held_text_and_never_expires_it(tmp_path
         first.cancel()
         await asyncio.gather(first, return_exceptions=True)
         second_calls = []
-        r2 = _build(tmp_path, monkeypatch, _turn_adapter(second_calls))
+        r2 = _build(tmp_path, monkeypatch, _turn_adapter(second_calls), {"codex_withdraw": withdraw})
         await r2.turn(NAME, f"[{CLAUDE}] ping")
         await _settle(r2)
         await _settle(r2)
@@ -173,7 +182,50 @@ def test_flush_then_restart_delivers_the_held_text_and_never_expires_it(tmp_path
 
     mid, second_calls, rows = asyncio.run(go())
     assert not [r for r in rows if r.get("outcome") == EXPIRED], f"the held text was lost to a restart: {rows}"
+    assert withdrawn == ["cid-2"], "the native copy is withdrawn before the text is offered again"
     assert any("held across restart" in c for c in second_calls), f"the restarted router never delivered the held text: {second_calls}"
+
+
+def test_a_restart_keeps_an_aged_row_returns_a_handed_row_and_never_repeats_a_notice(tmp_path, monkeypatch):
+    """An aged `.flushed` row waits for its native withdrawal, a `.handed` row is offered again, and a row already reported to its sender is not reported again."""
+    async def go():
+        monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
+        spool = _spool(tmp_path)
+        spool.mkdir(parents=True, exist_ok=True)
+        now = time.time()
+        seeded = {"aaaa": (".flushed", {"client_message_id": "cid-a", "reported_at": now}), "bbbb": (".handed", {})}
+        for mid, (suffix, extra) in seeded.items():
+            (spool / f"{mid}{suffix}").write_text(json.dumps(
+                {"peer": NAME, "thread_id": THR, "id": mid, "sender": CLAUDE, "received": now - 5000, "text": f"text-{mid}", **extra}),
+                encoding="utf-8")
+            journal.append(message_status.codex_outcomes_path(), {
+                "at": now - 5000, "peer": NAME, "msg_id": mid, "event": "held", **({"outcome": pr.AGED_OUTCOME} if mid == "aaaa" else {})})
+        asked = []
+
+        async def withdraw(peer, ids, since=None, timeout=1.0):
+            asked.extend(ids)
+            return {i: "unknown" for i in ids}
+
+        r = _build(tmp_path, monkeypatch, _turn_adapter([]), {"codex_withdraw": withdraw})
+        notices = []
+
+        async def dispatch(req):
+            notices.append(req)
+            return {"ok": True}
+
+        r._dispatch = dispatch
+        r._drain_orphans(NAME)
+        box = r.outbox[NAME]
+        assert [m["id"] for m in box["held"]] == ["bbbb"] and (spool / "bbbb.json").exists() and not (spool / "bbbb.handed").exists()
+        [item] = box["aged"]
+        assert item["client_message_id"] == "cid-a" and item["msgs"][0]["reported_at"] == now and (spool / "aaaa.flushed").exists()
+        await r._notify_unread(NAME)
+        assert [n["text"].split()[4] for n in notices] == ["bbbb"]  # aaaa was reported before the restart
+        await r._reclaim_items(NAME, [item])
+        assert asked == ["cid-a"] and box["aged"] == [item] and (spool / "aaaa.flushed").exists()  # unknown: the row stays, the native copy is the offer
+        await _stop(r)
+
+    asyncio.run(go())
 
 
 def test_the_prune_never_drops_the_row_of_a_still_held_id(tmp_path, monkeypatch):
@@ -207,6 +259,7 @@ def test_a_stale_hooked_row_no_live_box_holds_is_reaped_at_startup(tmp_path, mon
         mid = _held_ids(r)[0]
         claimed = spool.claim(tmp_path / "home", peer=NAME)
         assert [c.msg_id for c in claimed] == [mid]
+        assert spool.settle(tmp_path / "home", [mid]) == [mid]
         hooked = _spool(tmp_path) / f"{mid}.hooked"
         assert hooked.exists()
         old = time.time() - pr.INFLIGHT_AGE_BOUND_S - 60

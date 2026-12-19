@@ -68,8 +68,8 @@ def test_resolve_excludes_mirrors_transport_self_and_workers(roster, tmp_path):
     }
 
 
-def _face(sid, name, box=None, address="UNSET", role="em"):
-    row = _row(sid, name, role=role)
+def _face(sid, name, box=None, address="UNSET", role="em", kind="claude"):
+    row = _row(sid, name, kind=kind, role=role)
     return peer_roster.PeerRow(
         **{**row.__dict__, "box": box, "unimatrix_address": name if address == "UNSET" else address}
     )
@@ -129,15 +129,70 @@ def test_a_far_boxs_peer_row_is_a_far_session_addressed_over_unimatrix(roster, t
               address="grok-rag-gipsy.gipsy-lan.uni-gipsy"),
         _face("peer-unimatrix-transport-ab-on-gipsy-1", "unimatrix-transport-ab-on-gipsy.gipsy-lan", box="uni-gipsy",
               address="unimatrix-transport-ab-on-gipsy.gipsy-lan.uni-gipsy"),
-        _face("peer-grok-local.gipsy-1", "grok-local", box="uni-home"),
+        _face("peer-claude-local.gipsy-1", "claude-local", box="uni-home"),
     ])
     out = roll_call.resolve_addressees("/x", None, snapshot_dir=str(tmp_path), local_id="boxA")
     assert [r["key"] for r in out["far"]] == ["uni-gipsy:peer-grok-rag.gipsy-648897"]
     assert out["far"][0]["via"] == "unimatrix" and out["far"][0]["unimatrix_address"].endswith(".uni-gipsy")
     assert {e["key"]: e["reason"] for e in out["excluded"]} == {
         "peer-unimatrix-transport-ab-on-gipsy-1": "unimatrix_transport",
-        "peer-grok-local.gipsy-1": "unimatrix_transport",
+        "peer-claude-local.gipsy-1": "unimatrix_transport",
     }
+
+
+def test_a_local_grok_with_only_a_peer_row_is_addressed(roster, tmp_path, local_box):
+    roster.extend([_face("peer-grok-local.gipsy-1", "grok-local", box="uni-home", kind="grok")])
+    out = roll_call.resolve_addressees("/x", None, snapshot_dir=str(tmp_path), local_id="boxA")
+    assert out["local"] == [{
+        "session_id": "peer-grok-local.gipsy-1", "name": "grok-local", "kind": "grok",
+        "unimatrix_address": "grok-local",
+    }]
+    assert out["excluded"] == [] and out["far"] == []
+
+
+def test_a_local_grok_with_a_real_row_is_addressed_once(roster, tmp_path, local_box):
+    roster.extend([
+        _face("grok-sid-1", "grok-local", box="uni-home", kind="grok"),
+        _face("peer-grok-local.gipsy-1", "grok-local", box="uni-home", kind="grok"),
+    ])
+    out = roll_call.resolve_addressees("/x", None, snapshot_dir=str(tmp_path), local_id="boxA")
+    assert [r["session_id"] for r in out["local"]] == ["grok-sid-1"]
+    assert {e["key"]: e["reason"] for e in out["excluded"]} == {"peer-grok-local.gipsy-1": "unimatrix_transport"}
+
+
+def test_a_local_grok_face_with_no_address_is_addressed(roster, tmp_path, local_box):
+    # a face shared by several sessions carries no address
+    roster.append(_face("peer-grok-x-1", "grok-x", box="uni-home", address=None, kind="grok"))
+    out = roll_call.resolve_addressees("/x", None, snapshot_dir=str(tmp_path), local_id="boxA")
+    assert [r["session_id"] for r in out["local"]] == ["peer-grok-x-1"]
+
+
+def test_local_transport_codex_and_claude_faces_and_grok_helpers_stay_excluded(roster, tmp_path, local_box):
+    roster.extend([
+        _face("peer-unimatrix-transport-a-1", "unimatrix-transport-a", box="uni-home", kind="grok"),
+        _face("peer-codex-5", "cdx", box="uni-home", kind="grok"),
+        _face("peer-claude-6", "cl", box="uni-home"),
+        _face("peer-grok-leg-7", "grok-leg", box="uni-home", kind="grok", role="worker_leg"),
+        _face("peer-grok-sub-8", "grok-sub", box="uni-home", kind="grok", role="subagent"),
+    ])
+    out = roll_call.resolve_addressees("/x", None, snapshot_dir=str(tmp_path), local_id="boxA")
+    assert out["local"] == []
+    assert {e["key"]: e["reason"] for e in out["excluded"]} == {
+        "peer-unimatrix-transport-a-1": "unimatrix_transport",
+        "peer-codex-5": "codex_mirror",
+        "peer-claude-6": "unimatrix_transport",
+        "peer-grok-leg-7": "worker_leg",
+        "peer-grok-sub-8": "subagent",
+    }
+
+
+def test_a_reply_under_the_face_rows_name_leaves_missing(tmp_path):
+    local = [{"session_id": "peer-grok-local.gipsy-1", "name": "grok-local", "kind": "grok",
+              "unimatrix_address": "grok-local"}]
+    roll_call.open_roll_call("rc-1", {"local": local, "far": [], "excluded": []}, "ask", home=tmp_path)
+    assert [m["key"] for m in roll_call.status("rc-1", tmp_path)["missing"]] == ["peer-grok-local.gipsy-1"]
+    _upsert("rc-1", "grok-local", _REPLY, now=1010.0, home=tmp_path)
+    assert roll_call.status("rc-1", tmp_path)["missing"] == []
 
 
 def test_a_local_rows_ip_label_address_is_stripped_to_the_registered_name(roster, tmp_path, local_box):
@@ -920,3 +975,142 @@ def test_render_ask_names_both_phases_and_report_fields():
     ask = roll_call.render_ask("rc-1")
     assert "phase=checkin" in ask and "phase=scout" in ask
     assert all(f in ask for f in roll_call.REPORT_FIELDS)
+
+
+def _orphan(tmp_path, rc="rc-o", key="box-65fdb5b0:s1", **kw):
+    kw.setdefault("origin_box", "machine-a")
+    kw.setdefault("forwarded_by", "box-65fdb5b0")
+    return _upsert(rc, key, _REPLY, home=tmp_path, create_if_missing=True, **kw)
+
+
+def test_is_orphan_is_true_only_for_a_dict_marked_orphan(tmp_path):
+    _orphan(tmp_path)
+    assert roll_call.is_orphan(roll_call.load_record("rc-o", tmp_path)) is True
+    assert roll_call.is_orphan({"orphan": False}) is False
+    assert roll_call.is_orphan({}) is False
+    assert roll_call.is_orphan(None) is False
+    assert roll_call.is_orphan(["orphan"]) is False
+
+
+def test_held_replies_lists_unsettled_orphan_entries_oldest_first_and_skips_junk(tmp_path):
+    _open(tmp_path)
+    _upsert("rc-1", "aaaa-1", _REPLY, now=1.0, home=tmp_path)
+    _orphan(tmp_path, rc="rc-o", key="boxB:s2", now=30.0)
+    _orphan(tmp_path, rc="rc-p", key="boxB:s1", now=10.0, phase="scout")
+    (tmp_path / "roll-call" / "rc-bad.json").write_text("{not json", encoding="utf-8")
+    (tmp_path / "roll-call" / "rc-list.json").write_text("[1]", encoding="utf-8")
+    held = roll_call.held_replies(tmp_path)
+    assert [(h["roll_call_id"], h["session_key"], h["phase"], h["origin_box"]) for h in held] == [
+        ("rc-p", "boxB:s1", "scout", "machine-a"), ("rc-o", "boxB:s2", "checkin", "machine-a"),
+    ]
+    assert held[0]["entry"]["received_at"] == 10.0
+    assert roll_call.held_replies(tmp_path / "missing") == []
+
+
+def test_settle_held_stamps_forwarded_and_drops_it_from_held(tmp_path):
+    _orphan(tmp_path, now=10.0)
+    assert roll_call.settle_held("rc-o", "box-65fdb5b0:s1", "checkin", now=50.0, home=tmp_path) is True
+    entry = roll_call.load_record("rc-o", tmp_path)["replies"]["box-65fdb5b0:s1"]["checkin"]
+    assert entry["forwarded_at"] == 50.0 and "forward_refused" not in entry
+    assert roll_call.held_replies(tmp_path) == []
+
+
+def test_settle_held_refused_stamps_reason_and_unmatched_phase_is_false(tmp_path):
+    _orphan(tmp_path, now=10.0)
+    assert roll_call.settle_held("rc-o", "box-65fdb5b0:s1", "scout", home=tmp_path) is False
+    assert roll_call.settle_held("rc-o", "box-65fdb5b0:s1", "checkin", refused="not_an_addressee", home=tmp_path)
+    entry = roll_call.load_record("rc-o", tmp_path)["replies"]["box-65fdb5b0:s1"]["checkin"]
+    assert entry["forward_refused"] == "not_an_addressee" and "forwarded_at" not in entry
+    assert roll_call.held_replies(tmp_path) == []
+
+
+def test_settle_held_leaves_a_replaced_entry_and_a_non_orphan_record_alone(tmp_path):
+    _orphan(tmp_path, now=10.0)
+    assert roll_call.settle_held("rc-o", "box-65fdb5b0:s1", "checkin", received_at=9.0, home=tmp_path) is False
+    entry = roll_call.load_record("rc-o", tmp_path)["replies"]["box-65fdb5b0:s1"]["checkin"]
+    assert "forwarded_at" not in entry
+    assert roll_call.settle_held("rc-o", "box-65fdb5b0:s1", "checkin", received_at=10.0, home=tmp_path) is True
+    _open(tmp_path)
+    _upsert("rc-1", "aaaa-1", _REPLY, now=1.0, home=tmp_path)
+    assert roll_call.settle_held("rc-1", "aaaa-1", "checkin", home=tmp_path) is False
+    assert roll_call.settle_held("rc-none", "aaaa-1", "checkin", home=tmp_path) is False
+
+
+def test_settle_held_matches_by_session_id_across_key_forms(tmp_path):
+    _orphan(tmp_path, key="box-65fdb5b0:s1", now=10.0)
+    _orphan(tmp_path, key="s1", now=20.0)
+    _orphan(tmp_path, key="box-65fdb5b0:s2", now=30.0)
+    assert roll_call.settle_held("rc-o", "s1", "checkin", received_at=20.0, home=tmp_path) is True
+    assert [h["session_key"] for h in roll_call.held_replies(tmp_path)] == ["box-65fdb5b0:s1", "box-65fdb5b0:s2"]
+    assert roll_call.settle_held("rc-o", "box-65fdb5b0:s1", "checkin", home=tmp_path) is True
+    assert [h["session_key"] for h in roll_call.held_replies(tmp_path)] == ["box-65fdb5b0:s2"]
+
+
+def test_unchanged_repeat_clears_forward_refused_and_keeps_forwarded_at(tmp_path):
+    _orphan(tmp_path, now=10.0)
+    roll_call.settle_held("rc-o", "box-65fdb5b0:s1", "checkin", refused="no", home=tmp_path)
+    out = _upsert("rc-o", "box-65fdb5b0:s1", _REPLY, now=20.0, home=tmp_path)
+    assert out["result"] == "unchanged"
+    assert [h["session_key"] for h in roll_call.held_replies(tmp_path)] == ["box-65fdb5b0:s1"]
+    roll_call.settle_held("rc-o", "box-65fdb5b0:s1", "checkin", now=30.0, home=tmp_path)
+    assert _upsert("rc-o", "box-65fdb5b0:s1", _REPLY, now=40.0, home=tmp_path)["result"] == "unchanged"
+    entry = roll_call.load_record("rc-o", tmp_path)["replies"]["box-65fdb5b0:s1"]["checkin"]
+    assert entry["forwarded_at"] == 30.0 and entry["received_at"] == 10.0
+
+
+def test_changed_reply_writes_a_fresh_unstamped_entry(tmp_path):
+    _orphan(tmp_path, now=10.0)
+    roll_call.settle_held("rc-o", "box-65fdb5b0:s1", "checkin", now=15.0, home=tmp_path)
+    changed = [_goal(next_lever="other lever")]
+    assert _upsert("rc-o", "box-65fdb5b0:s1", changed, now=20.0, home=tmp_path)["result"] == "stored"
+    held = roll_call.held_replies(tmp_path)
+    assert [h["entry"]["received_at"] for h in held] == [20.0]
+    assert "forwarded_at" not in held[0]["entry"]
+
+
+@pytest.fixture
+def members(monkeypatch):
+    """Stub the cached membership: signed box ids and aliases for two members."""
+    by_signed = {"box-1301cee8": "machine-a", "machine-a": "machine-a", "mac-mini": "mac-mini"}
+    by_alias = {"box-65fdb5b0": "mac-mini", "mac-mini": "mac-mini", "machine-a": "machine-a"}
+    monkeypatch.setattr(roll_call.member_box, "member_for_issuer", lambda b, *a, **k: by_signed.get(b))
+    monkeypatch.setattr(roll_call.member_box, "member_box_id", lambda t, *a, **k: by_alias.get(t))
+
+
+def _issuer_record(*rows):
+    return {"addressees": {"local": [], "far": list(rows), "excluded": []}}
+
+
+def _far(box, sid, **extra):
+    return {"key": f"{box}:{sid}", "box_id": box, "name": sid, "session_id": sid, **extra}
+
+
+def test_far_addressee_key_maps_an_opaque_replier_id_to_the_member_keyed_row(members):
+    record = _issuer_record(_far("mac-mini", "s1"), _far("machine-a", "s1"))
+    assert roll_call.far_addressee_key(record, "box-65fdb5b0:s1", "box-65fdb5b0") == "mac-mini:s1"
+    assert roll_call.far_addressee_key(record, "s1", "box-65fdb5b0") == "mac-mini:s1"
+    assert roll_call.far_addressee_key(record, "box-1301cee8:s1", "box-1301cee8") == "machine-a:s1"
+
+
+def test_far_addressee_key_refuses_another_members_session(members):
+    record = _issuer_record(_far("mac-mini", "s1"))
+    assert roll_call.far_addressee_key(record, "box-65fdb5b0:s1", "machine-a") is None
+    assert roll_call.far_addressee_key(record, "mac-mini:s1", "machine-a") is None
+    assert roll_call.far_addressee_key(record, "box-65fdb5b0:s9", "box-65fdb5b0") is None
+    assert roll_call.far_addressee_key(record, "machine-a:s1", "box-65fdb5b0") == "mac-mini:s1"
+
+
+def test_far_addressee_key_exact_match_wins_when_the_sender_is_unresolved_or_agrees(members):
+    record = _issuer_record(_far("mac-mini", "s1"))
+    assert roll_call.far_addressee_key(record, "mac-mini:s1", "mac-mini") == "mac-mini:s1"
+    assert roll_call.far_addressee_key(record, "mac-mini:s1", "nobody") == "mac-mini:s1"
+
+
+def test_far_addressee_key_uses_row_session_id_over_key_tail_and_ignores_junk(members):
+    row = {"key": "mac-mini:legacy", "box_id": "mac-mini", "session_id": "real"}
+    record = _issuer_record(row, "junk", {"no": "key"})
+    assert roll_call.far_addressee_key(record, "box-65fdb5b0:real", "box-65fdb5b0") == "mac-mini:legacy"
+    assert roll_call.far_addressee_key(record, "box-65fdb5b0:legacy", "box-65fdb5b0") is None
+    assert roll_call.far_addressee_key({}, "x", "y") is None
+    assert roll_call.far_addressee_key(None, "x", "y") is None
+    assert roll_call.far_addressee_key(record, "", "y") is None

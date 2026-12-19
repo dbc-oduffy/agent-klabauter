@@ -26,6 +26,7 @@ from coordinator_core.group_em import (
     box_send,
     box_transport,
     gem_home,
+    member_box,
     remote_roster,
     roll_call,
     roll_call_deliver,
@@ -107,6 +108,11 @@ def boxes(monkeypatch, tmp_path):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(fleet.homes[ISSUER]))
     monkeypatch.setattr(gem_home, "resolve_home", fleet.gem)
     monkeypatch.setattr(gem_home, "gem_holder", lambda: {"session_id": CALLER, "live": True})
+    monkeypatch.setattr(member_box, "member_for_issuer", lambda *a, **k: None)
+    monkeypatch.setattr(member_box, "member_box_id", lambda *a, **k: None)
+    monkeypatch.setattr(
+        member_box, "resolve_member_box", lambda *a, **k: {"ok": False, "reason": member_box.BOX_UNKNOWN}
+    )
 
     issuer_dir = box_registry._group_em_dir(fleet.homes[ISSUER])
     box_registry.register(fleet.homes[FAR], {}, directory=issuer_dir, box_id=FAR)
@@ -178,7 +184,7 @@ def _deliver_on_issuer(fleet: _Boxes, record_path: str, now=None):
         routed.append(message)
         return SimpleNamespace(status="delivered", reason=None, wait=lambda t: None)
 
-    def router(to, text):
+    def router(to, text, roll_call_id=None):
         router_calls.append((to, text))
         return {"ok": True}
 
@@ -344,7 +350,7 @@ def test_forwarded_reply_is_refused_for_a_non_far_key_and_an_unregistered_origin
             "groupem.roll_call_reply", {**base, "session_key": FAR_KEY, "origin_box": "nowhere"}
         )
     assert local_key == {"ok": False, "reason": "not_an_addressee"}
-    assert unknown["ok"] is True
+    assert unknown["ok"] is False
     assert unknown["stored_locally"] is True
     assert unknown["forward_reason"] == "forward_unknown_origin_box"
     assert len(boxes.ssh_calls) == before_unknown

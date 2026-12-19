@@ -750,3 +750,92 @@ def test_no_logon_and_no_sandbox_principal_grants_nothing(
     path = cookie.cookie_path(tmp_path)
     assert cookie.grant_logon_sid_read(path) is False
     assert not [a for a in _aces(path) if a[5] in (_SANDBOX_SID, _FOREIGN_SID)]
+
+
+# --------------------------------------------------------------------------
+# repair_directory_private: an inherited grant to someone else is narrowed, never served over.
+# --------------------------------------------------------------------------
+
+_ME = "S-1-5-21-1-2-3-1002"
+
+
+def _repair_rig(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sddl: str) -> list:
+    from coordinator_core.warm import election
+
+    cookie.mint(tmp_path)
+    sets: list = []
+    monkeypatch.setattr(cookie.sys, "platform", "win32")
+    monkeypatch.setattr(election, "current_user_sid", lambda: _ME)
+    monkeypatch.setattr(cookie, "_directory_dacl_sddl", lambda _d: sddl)
+    monkeypatch.setattr(
+        cookie, "_set_directory_dacl_only", lambda path, d: sets.append((path, d)) or True
+    )
+    return sets
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="synthetic descriptor; the Windows leg below sets a real one")
+def test_repair_narrows_an_inherited_sandbox_grant_and_drops_the_exposed_cookie(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    sddl = f"O:{_ME}D:(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;{_ME})(A;OICIID;0x1200a9;;;{_OTHER_SID})"
+    sets = _repair_rig(monkeypatch, tmp_path, sddl)
+
+    assert cookie.repair_directory_private(tmp_path) is True
+
+    assert sets == [
+        (breadcrumb.svc_dir(tmp_path), f"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{_ME})")
+    ]
+    assert cookie.read(tmp_path) is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="synthetic descriptor; the Windows leg below sets a real one")
+@pytest.mark.parametrize(
+    "sddl",
+    [
+        f"O:{_ME}D:(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;{_ME})",
+        f"O:{_OTHER_SID}D:(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;{_OTHER_SID})",
+    ],
+    ids=["already-private", "owned-by-another"],
+)
+def test_repair_leaves_a_private_or_foreign_directory_and_its_cookie_alone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sddl: str
+) -> None:
+    sets = _repair_rig(monkeypatch, tmp_path, sddl)
+    before = cookie.read(tmp_path)
+
+    assert cookie.repair_directory_private(tmp_path) is False
+
+    assert sets == [] and cookie.read(tmp_path) == before
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+@pytest.mark.skipif(sys.platform != "win32", reason="sets a real DACL")
+def test_repair_makes_a_loosened_directory_pass_the_boot_check(tmp_path: Path) -> None:
+    directory = breadcrumb.svc_dir(tmp_path)
+    token = cookie.mint(tmp_path)
+    result = subprocess.run(
+        ["icacls", str(directory), "/grant", "*S-1-1-0:(OI)(CI)F"],
+        capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    if result.returncode != 0:
+        pytest.skip(f"icacls could not grant an extra ACE (rc={result.returncode})")
+
+    assert cookie.repair_directory_private(tmp_path) is True
+
+    assert cookie.ensure(tmp_path) != token
+    cookie.assert_directory_private(tmp_path)
+    other_ace = ";;;WD)"
+    assert other_ace not in cookie._directory_dacl_sddl(directory)
+    assert other_ace not in cookie._directory_dacl_sddl(cookie.cookie_path(tmp_path))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="reads a real DACL")
+def test_a_reminted_cookie_carries_the_explicit_sandbox_read_grant(tmp_path: Path) -> None:
+    from coordinator_core.warm import election
+
+    cookie.mint(tmp_path)
+    for path in (cookie.cookie_path(tmp_path), cookie.curl_config_path(tmp_path)):
+        sddl = cookie._directory_dacl_sddl(path)
+        for sid in election.sandbox_principal_sids():
+            assert f"(A;;FR;;;{sid})" in sddl

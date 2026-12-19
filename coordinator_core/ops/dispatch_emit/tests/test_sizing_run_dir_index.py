@@ -160,3 +160,67 @@ def test_a_deleted_run_dir_drops_out_of_the_answer(tmp_path: Path) -> None:
     assert d.name in hr.bound_runs(tmp_path, SIZING)
     shutil.rmtree(d)
     assert hr.bound_runs(tmp_path, SIZING) == {}
+
+
+def _set_since(root: Path, name: str, date: str) -> None:
+    path = root / hr.LOOKUP_INDEX_DIR / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(date, encoding="utf-8")
+    hr._SINCE_CACHE.clear()
+
+
+def _root_listings(monkeypatch: pytest.MonkeyPatch, root: Path) -> list:
+    """Every scandir of the record root."""
+    import os
+
+    base, seen, real = root / RECORD_DIR_ROOT, [], os.scandir
+
+    def spy(path=".", *a, **k):
+        if isinstance(path, (str, os.PathLike)) and Path(path) == base:
+            seen.append(str(path))
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(os, "scandir", spy)
+    return seen
+
+
+@pytest.mark.parametrize("since, scans", [("20261117", 0), ("20261118", 1), ("20261201", 1)])
+def test_a_sizing_dated_after_since_makes_no_back_fill_scan_and_an_older_or_same_day_one_makes_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, since: str, scans: int
+) -> None:
+    _raw(_warp(tmp_path), "run.json", SIZING)
+    _set_since(tmp_path, hr.INDEX_SINCE_FILE, since)
+    seen = _root_listings(monkeypatch, tmp_path)
+    hr.bound_runs(tmp_path, SIZING)
+    assert len(seen) == scans
+
+
+def test_bound_runs_omits_the_earlier_sizing_entry_kind(tmp_path: Path) -> None:
+    run = _ask(tmp_path, 3)
+    rl._write_run(run, {"sizing_rel": OTHER, rl.EARLIER_SIZINGS_FIELD: [SIZING]})
+    hr.flush_deferred(5.0)
+    assert (run.name + hr.BOUND_EARLIER_SUFFIX) in {p.name for p in hr._bound_dir(tmp_path, SIZING).iterdir()}
+    assert hr.bound_runs(tmp_path, SIZING) == {}
+    assert hr.earlier_runs(tmp_path, SIZING, {"-"}) == [run.name]
+    assert set(hr.bound_runs(tmp_path, OTHER)) == {run.name}
+
+
+@pytest.mark.parametrize("since, scans", [("20261117", 0), ("20261118", 1)])
+def test_the_earlier_kind_has_its_own_since_file_and_fills_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, since: str, scans: int
+) -> None:
+    run = _ask(tmp_path, 4)
+    _raw(run, "run.json", OTHER, earlier_sizings=[SIZING])
+    hr.bound_runs(tmp_path, SIZING)  # fills the bound kind; the earlier kind keeps its own since file
+    _set_since(tmp_path, hr.EARLIER_SINCE_FILE, since)
+    seen = _root_listings(monkeypatch, tmp_path)
+    first = hr.earlier_runs(tmp_path, SIZING, {"-"})
+    assert len(seen) == scans
+    assert first == ([run.name] if scans else [])
+    hr.flush_deferred(5.0)
+    hr.earlier_runs(tmp_path, SIZING, {"-"})
+    assert len(seen) == scans
+
+
+def test_an_undated_sizing_has_no_earlier_answer(tmp_path: Path) -> None:
+    assert hr.earlier_runs(tmp_path, "state/sizings/undated.yaml", {"-"}) is None

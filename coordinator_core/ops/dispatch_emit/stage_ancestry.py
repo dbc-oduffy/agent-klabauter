@@ -131,11 +131,16 @@ def find(record: Path, sha_prefix: str) -> Optional[Snapshot]:
     prefix = (sha_prefix or "").strip().lower()
     if len(prefix) < 4:
         return None
-    folder = Path(record) / ANCESTRY_DIR
-    try:
-        names = sorted(p for p in folder.glob("*.json"))
-    except OSError:
+    if not all(c in "0123456789abcdef" for c in prefix):
         return None
+    folder = Path(record) / ANCESTRY_DIR
+    if len(prefix) >= SHA_PREFIX_LEN:
+        names = [folder / f"{prefix[:SHA_PREFIX_LEN]}.json"]
+    else:
+        try:
+            names = sorted(p for p in folder.glob("*.json"))
+        except OSError:
+            return None
     for path in names:
         try:
             body = json.loads(path.read_text(encoding="ascii"))

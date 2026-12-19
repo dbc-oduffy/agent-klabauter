@@ -1342,6 +1342,7 @@ def test_a_stalled_verify_is_inconclusive_timed_out_and_names_the_last_progress_
 
         def __init__(self):
             self.drained = threading.Event()
+            self.pid = os.getpid()
             self.returncode = -9
             first = io.BytesIO(b".\n")
 
@@ -1517,17 +1518,12 @@ def test_no_touched_module_means_the_seeds_alone_and_a_runaway_importer_set_is_c
     assert [len(s) for s in seen] == [1, 1] and "importer cap 1" in out.detail, (seen, out)
 
 
-def test_repo_module_names_falls_back_to_a_walk_when_git_raises(tmp_path, monkeypatch):
-    (tmp_path / "pkg").mkdir()
-    (tmp_path / "pkg" / "mod.py").write_text("", encoding="utf-8")
-
+def test_carried_names_returns_every_name_when_git_raises(tmp_path, monkeypatch):
     def boom(*a, **k):
         raise OSError("no git")
 
     monkeypatch.setattr(cov, "run_git", boom)
-    names = cov._repo_module_names(tmp_path)
-    assert {"pkg", "mod"} <= names
-    assert "absent_mod" not in names
+    assert cov._carried_names(tmp_path, ["pkg", "absent_mod"]) == {"pkg", "absent_mod"}
 
 
 _TWO_TESTS = "def test_a():\n    assert True\n\n\ndef test_b():\n    assert False\n"

@@ -220,7 +220,6 @@ _OURS_DISPATCH_CHECKS = frozenset(
     {
         "check_find_exec_rewrite",
         "check_grep_via_bash_rewrite",
-        "check_sed_range_read_advise",
         "check_cat_heredoc_write_advise",
         "check_heredoc_repo_write_advise",
         "check_git_commit_safe_commit_advise",
@@ -774,9 +773,6 @@ LIVE_TRIGGERS: Dict[str, Callable[[], Optional[Dict[str, Any]]]] = {
     ),
     "check_grep_via_bash_rewrite": lambda: _dc.check_grep_via_bash_rewrite(
         'grep -rn "TODO" src/', "altlive-probe"
-    ),
-    "check_sed_range_read_advise": lambda: _dc.check_sed_range_read_advise(
-        "sed -n '10,20p' path/to/file.py", "altlive-probe"
     ),
     "check_cat_heredoc_write_advise": lambda: _dc.check_cat_heredoc_write_advise(
         "cat > out.txt <<'ALTLIVE_EOF'\nhello\nALTLIVE_EOF", "altlive-probe"

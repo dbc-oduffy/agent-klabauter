@@ -396,6 +396,29 @@ def session_dir(sid: str, cwd: Optional[str] = None) -> str:
     return str(Path(base) / sid)
 
 
+_ARCHIVE_NAME_RE = re.compile(r"^(?P<sid>.+)-\d{4}-\d{2}-\d{2}$")
+
+#: `{archive dir: (mtime_ns, {sid: [entry name, ...]})}`: an archive holds tens of thousands of entries, and
+#: adding or removing one moves the directory's mtime.
+_ARCHIVE_INDEX: dict = {}
+
+
+def _archive_index(archive: str) -> dict:
+    stamp = os.stat(archive).st_mtime_ns
+    hit = _ARCHIVE_INDEX.get(archive)
+    if hit is not None and hit[0] == stamp:
+        return hit[1]
+    index: dict = {}
+    for name in os.listdir(archive):
+        m = None if name.startswith("_agents-") else _ARCHIVE_NAME_RE.match(name)
+        if m:
+            index.setdefault(m.group("sid"), []).append(name)
+    if len(_ARCHIVE_INDEX) >= 64:
+        _ARCHIVE_INDEX.clear()
+    _ARCHIVE_INDEX[archive] = (stamp, index)
+    return index
+
+
 def archived_session_dir(sid: str, cwd: Optional[str] = None) -> Optional[str]:
     """The newest ``.archive/<sid>-YYYY-MM-DD`` entry for ``sid``, or ``None``.
 
@@ -441,18 +464,15 @@ def archived_session_dir(sid: str, cwd: Optional[str] = None) -> Optional[str]:
     if not base:
         return None
     archive = os.path.join(base, ".archive")
-    pattern = re.compile(r"^" + re.escape(sid) + r"-\d{4}-\d{2}-\d{2}$")
     try:
-        matches = sorted(
-            entry.path
-            for entry in os.scandir(archive)
-            if not entry.name.startswith("_agents-")
-            and pattern.match(entry.name)
-            and entry.is_dir()
-        )
+        names = _archive_index(archive).get(sid, [])
     except OSError:
         return None
-    return matches[-1] if matches else None
+    for name in sorted(names, reverse=True):
+        path = os.path.join(archive, name)
+        if os.path.isdir(path):
+            return path
+    return None
 
 
 def ensure_session(

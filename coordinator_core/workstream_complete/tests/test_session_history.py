@@ -211,9 +211,24 @@ def test_public_shape_is_pinned() -> None:
         "sha", "parents", "committer_epoch", "committed_at", "subject", "session_ids",
         "deliverable_id", "files",
     ]
-    assert names(sh.SessionHistory) == ["sid", "floor", "head", "window", "resolved", "reason"]
+    assert names(sh.SessionHistory) == [
+        "sid", "floor", "head", "window", "resolved", "reason", "workstream_shas",
+    ]
     assert isinstance(sh.SessionCommit.is_merge, property)
     assert isinstance(sh.SessionHistory.own, property)
     assert list(inspect.signature(sh.read_session_history).parameters) == ["root", "sid", "numstat"]
     for cls in (sh.FileChange, sh.SessionCommit, sh.SessionHistory):
         assert cls.__dataclass_params__.frozen
+
+
+def test_workstream_shas_narrows_own_but_never_window(repo) -> None:
+    _floor(repo, _git(repo, "rev-parse", "HEAD"))
+    a = _commit(repo, "a.txt", "a\n", SID)
+    b = _commit(repo, "b.txt", "b\n", SID)
+    h = sh.read_session_history(repo, SID)
+    assert h.workstream_shas is None and [c.sha for c in h.own] == [a, b]
+    narrowed = dataclasses.replace(h, workstream_shas=frozenset({b}))
+    assert [c.sha for c in narrowed.own] == [b]
+    assert [c.sha for c in narrowed.window] == [a, b]
+    empty = dataclasses.replace(h, workstream_shas=frozenset())
+    assert empty.own == ()

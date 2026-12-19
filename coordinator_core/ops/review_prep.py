@@ -72,7 +72,9 @@ run, never the empty-``paths`` zero-file reply.
 
 Negative-spec: a single-reviewer-ok verdict over product files returns ONE whole-diff slice,
 never an empty list; zero product files returns no slices. Empty ``paths`` returns the zero-file
-reply (no slices, ``product_files`` 0, no sidecar, lock or git) rather than a refusal. A refusal from either composed op is
+reply (no slices, ``product_files`` 0, no sidecar, lock or git) rather than a refusal. An all-record footprint
+answers ``review_skip`` ``records-only`` with no slice, lock or sidecar; one git read names the declared paths
+that differ from base in ``changed_declared`` and counts the product ones in ``product_files``. A refusal from either composed op is
 returned as ``error`` with no slices, never raised. ``basis`` is ``"worktree"`` in worktree
 mode and ``"range"`` in range mode. A group past the last populated one returns no slices; that
 is not an error. ``stored_reply_for_run`` reads a run's stored reply back: it never computes, never
@@ -552,6 +554,24 @@ def _untracked_under_declared(repo_root: Path, paths: List[str]) -> List[str]:
         raise ValueError(f"untracked-file listing under declared paths failed (rc {proc.returncode})")
     have = set(paths)
     return sorted({p for p in proc.stdout.split("\0") if p and p not in have})
+
+
+def _changed_declared(repo_root: Path, base: str, head: Optional[str], paths: Sequence[str]) -> List[str]:
+    """The sorted members of ``paths`` that differ from ``base``: ``base..head`` in range mode, else
+    the worktree's tracked changes plus untracked non-ignored files. A declared directory expands to
+    its members. Raises ValueError (one line) when a git call fails; never answers a count it did not measure."""
+    if not paths:
+        return []
+    specs = [*map(git_pathspec, paths)]
+    diff_args = ["diff", "--name-only", "-z", base, *([head] if head else []), "--", *specs]
+    calls = [diff_args] if head else [diff_args, ["ls-files", "--others", "--exclude-standard", "-z", "--", *specs]]
+    out: set = set()
+    for args in calls:
+        proc = run_git(["-C", str(repo_root), "--no-optional-locks", *args], timeout=_GIT_TIMEOUT_SECS)
+        if proc.returncode != 0:
+            raise ValueError(f"changed declared files listing failed (git {args[0]} rc {proc.returncode})")
+        out.update(p for p in proc.stdout.split("\0") if p)
+    return sorted(out)
 
 
 def live_runs_from_params(raw: object) -> Optional[dict]:
@@ -1039,9 +1059,18 @@ def review_prep(
         )
         return _for_group(zero, group_index, group_count)
     if all(is_record_path(p) for p in paths):
-        # Records are never product: answer a typed skip before any git, lock or sidecar.
+        # Records are never product: answer a typed skip with no review, lock or sidecar. Git runs only to
+        # name the declared files that differ from base, so a changed file is never reported as nothing.
+        try:
+            changed = _changed_declared(repo_root, base, head, [p for p in paths if p not in set(peer_held)])
+        except ValueError as exc:
+            return _fail(f"review.prep refused: {exc}")
+        from coordinator_core.ops.review_stamp import is_product_path
+
         skip = _fail("")
         skip.update(
+            changed_declared=changed,
+            product_files=sum(1 for p in changed if is_product_path(p)),
             plan_id=_plan_id(repo_root, plan_path),
             share_dir=_rel(Path(share_dir(str(repo_root), session_id)), repo_root) if session_id else "",
             basis="range" if head else "worktree",
@@ -1819,6 +1848,9 @@ def _own_hunk_views(
             entry = entries.get(path)
             stored = read_object(common, entry[1]) if entry else (None if path in entries else ("blob", b""))
             raw = call_io_scope.read_bytes(repo_root / path)
+            if raw is None and stored is not None and not os.path.lexists(repo_root / path):
+                views[path] = _PathView(None, True, False, (("deleted", ""),))
+                continue
             tree = kept_work.checkin_form(repo_root, path, raw) if raw is not None else None
             if stored is None or tree is None:
                 views[path] = unreadable
@@ -3251,6 +3283,8 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
             shared_hunks=shared_hunks,
             bind_run_id=bind_run_id or "",
         )
+    if not reply.get("error"):
+        reply = _with_untrack_slice(repo_root, reply, str(params.get("plan_path") or ""), [str(p) for p in paths], slice_prefix)
     if (
         own_deltas.none and not unfrozen and not own_deltas.failed and not reply.get("error") and not reply.get("slices")
         and not reply.get("product_files") and not reply.get("review_skip")
@@ -3289,6 +3323,72 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
     if bind_run_id is not None and not reply.get("error"):
         reply = _record_bind(repo_root, bind_run_id, base, slice_prefix, paths, bind_added, reply)
     return reply
+
+
+def _with_untrack_slice(repo_root: Path, reply: dict, plan_path: str, paths: Sequence[str], slice_prefix: str) -> dict:
+    """The reply with one slice for the plan's untrack rows' declared paths among `paths`: an index-only
+    removal changes no byte, so the frozen diff holds none of them. The slice's diff file carries a
+    header-only deletion stanza per path and never file content. A plan with no untrack row, or none of
+    whose paths is in `paths`, returns `reply` unchanged."""
+    if not plan_path:
+        return reply
+    from coordinator_core.ops.dispatch_emit import requirements_ledger, untrack_rows
+    from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit
+
+    try:
+        text = (repo_root / plan_path).read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return reply
+    ids = untrack_rows.untrack_row_ids(text)
+    if not ids:
+        return reply
+    chunks = [
+        ChunkCommit(id=str(r["id"]), title=str(r.get("title") or r["id"]), paths=tuple(
+            str(w) for w in (r.get("writes") or ()) if isinstance(w, str) and w
+        ))
+        for r in requirements_ledger._spine_rows(text.replace("\r\n", "\n")) or []
+        if isinstance(r, dict) and str(r.get("id")) in ids
+    ]
+    wanted = set(paths)
+    declared = sorted(p for p in (untrack_rows.untrack_row_paths(repo_root, text, chunks) or []) if p in wanted)
+    if not declared:
+        return reply
+    share = reply.get("share_dir")
+    if not share:
+        return reply
+    shared = Path(share) if Path(share).is_absolute() else repo_root / share
+    shared.mkdir(parents=True, exist_ok=True)
+    diff = shared / f"{slice_prefix}-untrack.diff"
+    body = "".join(
+        f"diff --git a/{p} b/{p}\ndeleted file mode 100644\n" for p in declared
+    ) + "index-only removal: the file stays on disk\n"
+    diff.write_text(body, encoding="utf-8", newline="\n")
+    declare_write(diff)
+    sidecars = reply.get("whole_diff_sidecars") or {}
+    personas = sidecars.get("personas") if isinstance(sidecars, dict) else None
+    reviewed = dict(reply.get("reviewed_sha256") or {})
+    for p in declared:
+        data = _read_or_none(repo_root / p)
+        if data is not None:
+            reviewed[p] = eol_folded_sha256(data)
+    slices = [
+        *(reply.get("slices") or []),
+        {
+            "id": "untrack", "files": list(declared), "diff_path": str(diff),
+            "sidecar_path": personas[0] if personas else None, "contract_blocks": 0,
+        },
+    ]
+    sliced = [f for s in slices for f in s["files"]]
+    out = {
+        **reply, "slices": slices, "reviewed_sha256": reviewed,
+        "product_files": int(reply.get("product_files") or 0) + len(declared),
+        VERDICT_JUDGED_KEY: slice_pins(reviewed, sliced),
+    }
+    out.pop("review_skip", None)
+    if out.get("verdict") == EMPTY_DIFF_VERDICT or not out.get("verdict"):
+        out["verdict"] = "single-reviewer-ok"
+    out["excluded"] = [e for e in out.get("excluded") or [] if e.get("path") not in declared]
+    return out
 
 
 def _record_bind(

@@ -110,6 +110,11 @@ PROBE_NO_REF: Final = "none"
 # PROBE_VERBS_KEY a MAP of verb -> the question it answers. The verb set is the map's keys, each
 # fullmatching PROBE_ARG_PATTERN; the ref is prose. The target grammar is `local:<probe id>:<verb>`;
 # the verb takes the arg slot and must be a key of the entry's verbs map.
+# An allowlist entry's per-OS command text: `commands[<host OS key>]`, `{ref}` standing for the target's arg.
+PROBE_COMMANDS_KEY: Final = "commands"
+PROBE_REF_TOKEN: Final = "{ref}"
+HOST_OS_KEYS: Final[dict[str, str]] = {"darwin": "macOS", "win32": "Windows"}
+HOST_OS_DEFAULT: Final = "Linux"
 PROBE_CLASS_KEY: Final = "class"
 PROBE_CLI_CLASS: Final = "cli"
 PROBE_TOOL_KEY: Final = "tool"

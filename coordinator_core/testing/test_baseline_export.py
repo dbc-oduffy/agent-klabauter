@@ -203,3 +203,21 @@ def test_export_env_lets_a_child_import_coordinator_core_from_an_export_without_
     )
     assert out.returncode == 0, out.stderr
     assert Path(out.stdout.strip()) == ENGINE_ROOT
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
+def test_removing_a_tree_leaves_the_mode_of_a_hardlinked_live_file(tmp_path):
+    from coordinator_core.testing import baseline_cache as bc
+
+    live = tmp_path / "live.py"
+    live.write_text("x = 1\n", encoding="utf-8")
+    live.chmod(0o644)
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    os.link(live, tree / "live.py")
+    (tree / "sealed").write_text("s", encoding="utf-8")
+    (tree / "sealed").chmod(0o444)
+
+    assert bc._unseal_and_remove(tree)
+
+    assert live.stat().st_mode & 0o777 == 0o644

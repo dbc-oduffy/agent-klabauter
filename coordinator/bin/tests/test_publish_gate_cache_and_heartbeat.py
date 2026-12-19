@@ -173,7 +173,7 @@ def _live_gate_run(tmp_path, monkeypatch, changed, hits, as_kwarg=False):
         return hits
 
     monkeypatch.setattr(live_identifiers, "scrubbed_in_tree", scrubbed)
-    monkeypatch.setattr(engine, "_resolve_transform_params", lambda section: "P")
+    monkeypatch.setattr(engine, "_resolve_transform_params", lambda section: types.SimpleNamespace(active_hooks=frozenset()))
     monkeypatch.setattr(engine, "_transform_identity", lambda params: "ident")
     ctx = types.SimpleNamespace(engine_agent_klabauter=object())
     if as_kwarg:

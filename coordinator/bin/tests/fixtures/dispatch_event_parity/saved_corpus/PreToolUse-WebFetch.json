@@ -1,0 +1,1 @@
+{"hook_event_name": "PreToolUse", "session_id": "c1-parity", "cwd": "/placeholder-rewritten-by-the-check", "tool_name": "WebFetch", "tool_input": {"url": "https://example.com"}, "transcript_path": "/nonexistent"}

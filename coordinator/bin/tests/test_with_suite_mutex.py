@@ -2391,3 +2391,12 @@ def _reuse_fresh_in_process_with(tmp_path, monkeypatch, cwd: Path, flags, comman
         module, "enforce_tier_u_gate", lambda *a, **k: TierUGateResult(proceed=True)
     )
     return _in_process_main(module, monkeypatch, cwd, ["--reuse-fresh", *flags, "--", *command])
+
+
+_PRIORITY_PROBE = """import os, sys, time; time.sleep(0.5); print("nice", os.getpriority(os.PRIO_PROCESS, 0) if sys.platform != "win32" else __import__("psutil").Process().nice() == __import__("psutil").BELOW_NORMAL_PRIORITY_CLASS)"""
+
+
+def test_the_wrapped_run_is_below_normal_priority(tmp_path):
+    result = _run(["--", sys.executable, "-c", _PRIORITY_PROBE], env=_base_env(tmp_path))
+    assert result.returncode == 0, result.stderr
+    assert ("nice True" if sys.platform == "win32" else "nice 10") in result.stdout

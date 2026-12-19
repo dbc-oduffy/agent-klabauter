@@ -6,12 +6,23 @@ at source and transformed, and prints:
   DIVERGES <rel>::<test>     passes at source, fails transformed
   SOURCE-FAILS <rel>         the module already fails at source, so parity is unmeasured
   TOUCHED <rel>:<line>       a literal line the transform rewrites
-  PARITY-SUMMARY ...         measured counts: modules, pass, source-fails, diverges, uncollected
-Exit 1 only when a DIVERGES line is printed; SOURCE-FAILS and TOUCHED are reported, never fatal.
-Exit 2 on an operational error, or when more than a tenth of the source modules fail to collect
-(parity unmeasured; stderr names the collection cause), or when a pytest side outlasts `--budget-secs`.
-Selection is the delta since the target's published tree (`--mirror` names another clone); `--all` selects every
-module the transform changes; `--paths` names modules. Run on the candidate before a round, never inside one.
+  PARITY-SUMMARY ...         measured counts: modules, pass, source-fails, diverges, uncollected, deselected, unpublished
+Exit codes: 0 clean; 1 when a DIVERGES line is printed (SOURCE-FAILS and TOUCHED are reported, never fatal);
+2 on an operational error, or when more than a tenth of the source modules fail to collect (parity unmeasured;
+stderr names the collection cause), or when `--budget-secs` expired before any module was judged; 3 partial verdict: `--budget-secs` (whole-run cap) expired before every
+selected module ran, PARITY-SUMMARY carries `partial=yes` and stderr lists the modules not run (above 50, one per
+line in `<round log stem>.not-judged.txt` beside the round log, which stderr names). Exit 3 is neither
+a pass nor an operational error.
+A module the target does not publish (decided from the target's clone and the source ref's publish rows, never a hand-written
+list) runs at source only: SOURCE-FAILS when red, never DIVERGES, and counted in `unpublished=` of PARITY-SUMMARY.
+A full selection (`--all`) under a budget judges the transform's own tests plus a stratified slice sized by the
+budget, and exits 3.
+Selection is the test modules the transform rewrites plus those importing a rewritten module (`--mirror` names the
+clone the transform is applied against and does not widen it), narrowed to those whose own bytes, imported rewritten
+module or applicable conftest changed since the source the mirror last published (its `_engine_source_head`, or its
+`origin/candidate` tip when newer); the others are reported as not measured. An unreadable or non-ancestor base, or a
+changed transform input, runs the full selection and prints why. `--all` selects every module the transform changes;
+`--paths` names modules. Run on the candidate before a round, never inside one.
 Stdout and stderr are also written to .coordinator-local/publish-rounds/<utc>-publish-test-parity.log, with one
 `[timing] publish-test-parity: step:<stage>:` line per stage (wall, cpu, spawns, files, engine) on stderr.
 """
@@ -48,11 +59,16 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--paths", nargs="+", metavar="REL", default=None,
                    help="repo-relative test modules (default: every test module the transform changes)")
     p.add_argument("--all", action="store_true", dest="all_modules",
-                   help="every test module the transform changes, measured against the source bytes, not the published tree")
+                   help="every test module the transform changes, measured against the source bytes, not the published tree; "
+                        "under a budget it judges the transform's own tests plus a stratified slice and exits 3")
     p.add_argument("--budget-secs", type=float, default=parity.DEFAULT_BUDGET_SECS,
-                   help="one wall-clock cap on both pytest sides together (default: %(default)s); an overrun exits 2")
+                   help="one wall-clock cap on the whole run (default: %(default)s s); an overrun returns a partial "
+                        "verdict (partial=yes, unrun modules on stderr or in a .not-judged.txt) and exits 3; a full selection "
+                        "judges a slice sized by the budget")
     p.add_argument("--mirror", default=None,
-                   help="published clone whose tree is the selection base (default: the target's registered clone)")
+                   help="published clone the transform is applied against; it no longer widens selection and, with --all too, "
+                        "decides which modules the target publishes: one it lacks runs at source only, prints SOURCE-FAILS "
+                        "when red, never DIVERGES, and is counted in unpublished= (default: the target's registered clone)")
     p.add_argument("--repo-root", default=str(_REPO_ROOT), help="repo to read tests from (default: this repo)")
     return p
 
@@ -106,11 +122,30 @@ class _StageClock:
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     repo = Path(args.repo_root).resolve()
-    with _phase_accounting().tee_round_log(repo, LABEL):
-        return _run(args, repo)
+    with _phase_accounting().tee_round_log(repo, LABEL) as log_path:
+        return _run(args, repo, log_path)
 
 
-def _run(args: argparse.Namespace, repo: Path) -> int:
+NOT_JUDGED_LIST_LIMIT = 50
+
+
+def _report_not_run(counts: Any, log_path: Path | None) -> None:
+    """Name the modules not run on stderr; above `NOT_JUDGED_LIST_LIMIT` they go one per line to
+    `<round log stem>.not-judged.txt` beside the log, and stderr carries the count and that path."""
+    head = f"publish-test-parity: partial verdict, {len(counts.not_run)} of {counts.total} modules not run"
+    if len(counts.not_run) > NOT_JUDGED_LIST_LIMIT and log_path is not None:
+        listing = log_path.with_name(log_path.stem + ".not-judged.txt")
+        try:
+            listing.write_text("".join(f"{rel}\n" for rel in counts.not_run), encoding="utf-8")
+        except OSError:
+            pass
+        else:
+            print(f"{head}: listed in {listing}", file=sys.stderr)
+            return
+    print(f"{head}: {', '.join(counts.not_run)}", file=sys.stderr)
+
+
+def _run(args: argparse.Namespace, repo: Path, log_path: Path | None = None) -> int:
     clock = _StageClock(LABEL)
     try:
         extra: dict = {"budget_secs": args.budget_secs}
@@ -118,9 +153,12 @@ def _run(args: argparse.Namespace, repo: Path) -> int:
             extra["published_repo"] = None
         elif args.mirror:
             extra["published_repo"] = Path(args.mirror)
+        if args.mirror:
+            extra["publish_clone"] = Path(args.mirror)
         run = parity.run_parity(source_ref=args.source_ref, target=args.target, repo=repo,
                                 rels=args.paths, clock=clock.stage, **extra)
     except subprocess.TimeoutExpired as exc:
+        # a non-pytest stall (git, tar); a pytest overrun is a partial verdict, never this branch
         print(f"publish-test-parity: a subprocess timed out ({exc.cmd}; budget {args.budget_secs}s); parity unmeasured; "
               "raise --budget-secs or narrow with --paths", file=sys.stderr)
         clock.emit()
@@ -148,15 +186,26 @@ def _run(args: argparse.Namespace, repo: Path) -> int:
         print(f"TOUCHED {rel}:{lineno}")
     counts = getattr(findings, "counts", None) or parity.ParityCounts()
     print(f"PARITY-SUMMARY modules={counts.total} pass={counts.passed} source-fails={counts.source_fails} "
-          f"diverges={counts.diverges} uncollected={counts.uncollected} deselected={counts.deselected}")
+          f"diverges={counts.diverges} uncollected={counts.uncollected} deselected={counts.deselected} "
+          f"unpublished={counts.unpublished} partial={'yes' if counts.partial else 'no'}")
+    for line in parity.scope_lines(run.scope):
+        print(line)
     unmeasured = parity.unmeasured(counts)
     if unmeasured:
-        print(f"publish-test-parity: parity unmeasured, {counts.uncollected} of {counts.total} source modules "
+        print(f"publish-test-parity: parity unmeasured, {counts.uncollected} of {parity.measured_modules(counts)} source modules "
               f"failed to collect (collection cause: {counts.cause})", file=sys.stderr)
+    if counts.partial:
+        _report_not_run(counts, log_path)
+    nothing = parity.nothing_judged(counts)
+    if nothing:
+        print(f"publish-test-parity: parity unmeasured, 0 of {counts.total} modules judged within the "
+              f"{args.budget_secs:g}s budget; raise --budget-secs or narrow with --paths", file=sys.stderr)
     clock.emit(run.memo if run.memo != "n/a" else None)
-    if unmeasured:
+    if unmeasured or nothing:
         return 2
-    return 1 if parity.fails_check(findings) else 0
+    if parity.fails_check(findings):
+        return 1
+    return 3 if counts.partial else 0
 
 
 if __name__ == "__main__":

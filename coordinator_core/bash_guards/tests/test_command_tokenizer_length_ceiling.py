@@ -464,6 +464,7 @@ class TestEveryDirectShlexSiteInheritsTheCeiling:
         exempt = {
             # Defines the ceiling; the comparison itself lives here.
             ("_command_tokenizer.py", "tokenize_full_command"),
+            ("_command_tokenizer.py", "_tokenize_full_command_uncached"),
             # `check_test_suite_invocation._strip_command_prefix` was exempted
             # here on the claim that a token of a ceilinged `_tokens()` result
             # cannot exceed the ceiling. That claim was FALSE -- `_tokens`'s

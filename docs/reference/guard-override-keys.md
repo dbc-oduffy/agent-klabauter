@@ -453,7 +453,6 @@ rationale.
 | `COORDINATOR_PROBE_NUDGE_OFF` | `probe-spray` (`check_probe_spray`) | `bash_guards/dispatch_checks.py` |
 | `COORDINATOR_ALLOW_FIND_EXEC` | `find-exec-rewrite` (`check_find_exec_rewrite`) | `bash_guards/dispatch_checks.py` |
 | `COORDINATOR_ALLOW_GREP_VIA_BASH` | `grep-via-bash-rewrite` (`check_grep_via_bash_rewrite`) | `bash_guards/dispatch_checks.py` |
-| `COORDINATOR_ALLOW_SED_RANGE` | `sed-range-read-advise` (`check_sed_range_read_advise`) | `bash_guards/dispatch_checks.py` |
 | `COORDINATOR_ALLOW_CAT_HEREDOC` | `cat-heredoc-write-advise` (`check_cat_heredoc_write_advise`) | `bash_guards/dispatch_checks.py` |
 | `COORDINATOR_ALLOW_GIT_COMMIT_BARE` | `git-commit-safe-commit-advise` (`check_git_commit_safe_commit_advise`) | `bash_guards/dispatch_checks.py` |
 | `COORDINATOR_ALLOW_GIT_COMMIT_AMEND` | `git-commit-safe-commit-advise` amend-ownership gate (`check_git_commit_safe_commit_advise`) | `bash_guards/dispatch_checks.py` |

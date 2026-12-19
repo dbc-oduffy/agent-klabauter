@@ -189,12 +189,30 @@ def _unimatrix_module(name: str) -> Optional[object]:
     return _UNIMATRIX_MODULES[name]
 
 
+_CALL_MEMO: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar(
+    "peer_roster_call_memo", default=None
+)
+
+
+def _memoised(key: tuple, compute: Callable[[], Any]) -> Any:
+    """`compute()` once per key inside one `build_roster` call; uncached outside one."""
+    memo = _CALL_MEMO.get()
+    if memo is None:
+        return compute()
+    if key not in memo:
+        memo[key] = compute()
+    return memo[key]
+
+
 def _local_box() -> Optional[str]:
-    paths = _unimatrix_module("paths")
-    try:
-        return paths.local_box() if paths is not None else None
-    except Exception:
-        return None
+    def compute() -> Optional[str]:
+        paths = _unimatrix_module("paths")
+        try:
+            return paths.local_box() if paths is not None else None
+        except Exception:
+            return None
+
+    return _memoised(("local_box",), compute)
 
 
 def _box_of(raw: Optional[str]) -> Optional[str]:
@@ -222,14 +240,18 @@ def _repo_of(cwd: Optional[str]) -> Optional[str]:
     """Nearest ancestor of `cwd` (itself included) holding `.git`; no git spawn."""
     if not cwd:
         return None
-    try:
-        here = Path(cwd)
-        for candidate in (here, *here.parents):
-            if (candidate / ".git").exists():
-                return str(candidate)
-    except OSError:
+
+    def compute() -> Optional[str]:
+        try:
+            here = Path(cwd)
+            for candidate in (here, *here.parents):
+                if (candidate / ".git").exists():
+                    return str(candidate)
+        except OSError:
+            return None
         return None
-    return None
+
+    return _memoised(("repo_of", cwd), compute)
 
 
 def _sendable(name: Optional[str], box: Optional[str], endpoint: Optional[str]) -> tuple:
@@ -312,6 +334,7 @@ def _unjoined_face_rows(
     self_determination: str,
     now: float,
     external: dict,
+    roles: bool = True,
 ) -> List[PeerRow]:
     """One row per live local face no binding claimed; `repo_root` filters on the face's cwd.
 
@@ -348,7 +371,7 @@ def _unjoined_face_rows(
                 messaging_available=address is not None,
                 kind=face.vendor or "unknown",
                 pid=None,
-                role=_role_of(fsid, face, external),
+                role=_role_of(fsid, face, external) if roles else ROLE_EM,
                 send_via=SEND_VIA_UNIMATRIX if address is not None else None,
                 provider=face.vendor or "unknown",
                 box=_box_of(face.box),
@@ -495,7 +518,10 @@ def _process_alive(pid: int, start_epoch: float) -> bool:
 
 
 def _normalize_path(path: str) -> str:
-    return os.path.normcase(os.path.normpath(os.path.realpath(path)))
+    return _memoised(
+        ("normalize", path),
+        lambda: os.path.normcase(os.path.normpath(os.path.realpath(path))),
+    )
 
 
 def _cwd_within_repo(cwd: Optional[str], repo_root: str) -> bool:
@@ -511,8 +537,19 @@ def _with_liveness_snapshot(fn: Callable[..., Any]) -> Callable[..., Any]:
 
     @functools.wraps(fn)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
-        with _liveness_snapshot():
-            return fn(*args, **kwargs)
+        try:
+            from coordinator_core.session import host_session_registry
+
+            one_scan: Any = host_session_registry.one_snapshot()
+        except Exception:
+            one_scan = contextlib.nullcontext()
+        token = _CALL_MEMO.set({}) if _CALL_MEMO.get() is None else None
+        try:
+            with _liveness_snapshot(), one_scan:
+                return fn(*args, **kwargs)
+        finally:
+            if token is not None:
+                _CALL_MEMO.reset(token)
 
     return wrapper
 
@@ -525,6 +562,7 @@ def build_roster(
     raise_on_empty_snapshot: bool = False,
     box_wide: bool = False,
     discovery: bool = False,
+    roles: bool = True,
 ) -> List[PeerRow]:
     """Return every session whose process is alive and whose `cwd` is within `repo_root`.
 
@@ -655,6 +693,9 @@ def build_roster(
     each non-Codex binding given its router face's name (`_join_vendor_faces`), each unclaimed
     local face listed as its own row. `send_via` names the send command, and `messaging_available`
     is per row: `address is not None`.
+
+    `roles` (default `True`) derives each row's `role`, which reads a process argv per Claude row
+    and the engine registry. `False` skips both and every row carries `PeerRow.role`'s default.
     """
     face_filter_root = repo_root if discovery and repo_root else None
     if discovery and not repo_root:
@@ -711,7 +752,7 @@ def build_roster(
     }
 
     now = time.time()
-    external = _external_rows()
+    external = _external_rows() if roles else {}
     rows: List[PeerRow] = []
     join = _join_vendor_faces(snapshot, raise_on_failure=raise_on_failure) if discovery else _NO_JOIN
     plain_names = Counter(
@@ -779,7 +820,7 @@ def build_roster(
                 messaging_available=row_messaging,
                 kind=kind,
                 pid=record.pid,
-                role=_role_of(sid, record, external),
+                role=_role_of(sid, record, external) if roles else ROLE_EM,
                 send_via=send_via,
                 repo=_repo_of(record.cwd),
                 provider=provider,
@@ -797,6 +838,7 @@ def build_roster(
                 self_determination=self_determination,
                 now=now,
                 external=external,
+                roles=roles,
             )
         )
     rows.extend(

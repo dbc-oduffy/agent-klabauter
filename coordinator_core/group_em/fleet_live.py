@@ -310,46 +310,37 @@ def registered_boxes(home: Optional[Path] = None) -> list:
     return out
 
 
-BOX_SPECS_RELPATH = Path("state") / "box-specs.json"
-
-
-def box_specs_roster(home: Optional[Path] = None) -> list:
-    """Peer names SessionStart BOX SPECS reads: ``peers`` of ``<home>/state/box-specs.json``, else the
-    keys of its ``boxes``. A file read; a missing or malformed file reads as ``[]``."""
-    try:
-        data = json.loads(((Path(home) if home is not None else settings_home()) / BOX_SPECS_RELPATH).read_text("utf-8"))
-    except (OSError, ValueError):
-        return []
-    if not isinstance(data, dict):
-        return []
-    names = data.get("peers")
-    if not isinstance(names, list):
-        names = list(data.get("boxes") or []) if isinstance(data.get("boxes"), dict) else []
-    return [n for n in names if isinstance(n, str) and n.strip()]
+def _raw_names(rec: dict) -> list:
+    raw = [rec.get("box_id"), rec.get("registered_as"), rec.get("alias"), host_label(rec), *(rec.get("aliases") or [])]
+    return [n for n in raw if isinstance(n, str) and n]
 
 
 def _names_of(rec: dict) -> set:
     from coordinator_core.group_em import box_registry
 
-    raw = [rec.get("box_id"), rec.get("registered_as"), rec.get("alias"), host_label(rec), *(rec.get("aliases") or [])]
-    return {box_registry.fold_box_id(n) for n in raw if isinstance(n, str) and n}
+    return {box_registry.fold_box_id(n) for n in _raw_names(rec)}
 
 
 def known_boxes(home: Optional[Path] = None) -> list:
-    """``registered_boxes`` plus a ``roster_only`` record (no transport, ``alias`` = the roster name) for
-    every BOX SPECS peer no registry record or this host names; ``gather`` renders those UNREACHABLE."""
-    from coordinator_core.group_em import box_registry
+    """``registered_boxes`` plus a ``roster_only`` record (no transport, ``alias`` = the member's folded id,
+    ``aliases`` = its other names) for every ``member_box.member_roster`` peer no registry record or this host
+    names; ``gather`` asks those live over the Unimatrix route."""
+    from coordinator_core.group_em import box_registry, member_box
 
     out = registered_boxes(home)
     known = set().union(*(_names_of(r) for r in out))
     host = _label(socket.gethostname())
     if host:
         known.add(host)
-    for name in box_specs_roster(home):
-        key = box_registry.fold_box_id(name.strip())
-        if key not in known:
-            known.add(key)
-            out.append({"box_id": name.strip(), "alias": key, "roster_only": True})
+    for member in member_box.member_roster(home):
+        names = [n for n in member["names"] if isinstance(n, str) and n.strip()]
+        folded = {box_registry.fold_box_id(n.strip()) for n in names} | {box_registry.fold_box_id(member["box_id"])}
+        if not names or folded & known:
+            continue
+        known |= folded
+        key = box_registry.fold_box_id(member["box_id"])
+        out.append({"box_id": member["box_id"], "alias": key, "roster_only": True,
+                    "aliases": sorted({n for n in names if box_registry.fold_box_id(n) != key})})
     return out
 
 
@@ -470,7 +461,12 @@ _TIMEOUT_GRACE = 1.1
 
 
 def _state_for_failure(res: dict) -> tuple:
-    """``(state, reason)`` for a non-ok ``invoke_remote`` reply."""
+    """``(state, reason)`` for a non-ok far reply. Only proof of a failed connection (``ssh_exit_255`` that
+    ``box_transport.box_answered`` does not call an answer, or the injected ``ssh_unreachable``) is
+    ``unreachable`` and asks the PM to power the box on; a timeout is ``timed_out``; a box that answered
+    (even to refuse) or was never asked is ``error`` (or ``op_missing`` / ``busy``)."""
+    from coordinator_core.group_em import box_transport
+
     reason = str(res.get("reason") or "unknown")
     if reason == "ssh_timeout":
         return STATE_TIMED_OUT, reason
@@ -481,21 +477,12 @@ def _state_for_failure(res: dict) -> tuple:
         reason.startswith("ssh_exit_") and ("method not found" in stderr or "method-not-found" in stderr)
     ):
         return STATE_OP_MISSING, reason
-    return STATE_UNREACHABLE, reason
+    if reason == "ssh_unreachable" or (reason == "ssh_exit_255" and not box_transport.box_answered(res)):
+        return STATE_UNREACHABLE, reason
+    return STATE_ERROR, reason
 
 
-BOX_SPECS_FRESH_S = 600.0
 _MIB_PER_GIB = 1024
-
-
-def read_box_specs(home: Optional[Path] = None) -> dict:
-    """``{name: sample}`` from ``<home>/state/box-specs.json`` ``boxes``; missing or malformed reads as ``{}``."""
-    try:
-        data = json.loads(((Path(home) if home is not None else settings_home()) / BOX_SPECS_RELPATH).read_text("utf-8"))
-    except (OSError, ValueError):
-        return {}
-    boxes = data.get("boxes") if isinstance(data, dict) else None
-    return {k: v for k, v in boxes.items() if isinstance(k, str) and isinstance(v, dict)} if isinstance(boxes, dict) else {}
 
 
 def _iso_epoch(value: Any) -> Optional[float]:
@@ -531,58 +518,81 @@ def _specs_row(sample: dict, source: str) -> dict:
     }
 
 
-def _roster_row(record: dict, box_specs: dict, stamp: float) -> dict:
-    """A ``roster_only`` box's outcome from its SessionStart BOX SPECS sample."""
-    from coordinator_core.group_em import box_registry
-
-    wanted = _names_of(record)
-    entry = next((v for k, v in box_specs.items() if box_registry.fold_box_id(k) in wanted), None)
-    if entry is None:
-        return {"_fail": STATE_UNREACHABLE, "reason": "no_route"}
-    if entry.get("error"):
-        return {"_fail": STATE_UNREACHABLE, "reason": str(entry["error"])}
-    if entry.get("ram_gb") is None and entry.get("cpu_cores") is None:
-        return {"_fail": STATE_UNREACHABLE, "reason": "no_route"}
-    raw = _specs_row(entry, "box_specs")
-    sampled = raw["sampled_at"]
-    if sampled is None or stamp - sampled > BOX_SPECS_FRESH_S:
-        return {"_fail": STATE_UNREACHABLE, "reason": "box_specs_stale", "_carry": raw}
-    return {"_row": raw}
+def _fail(res: Any) -> dict:
+    """``{"_fail": state, "reason": str, "_res": res}`` for a non-ok far reply."""
+    res = res if isinstance(res, dict) else {}
+    state, reason = _state_for_failure(res)
+    return {"_fail": state, "reason": reason, "_res": res}
 
 
 def _relay_row(record: dict, timeout: float, specs: Any) -> dict:
-    """A relay-keyed far box's outcome from its relay ``specs`` reply."""
+    """A relay-keyed registered box's outcome from its relay ``specs`` reply."""
     from coordinator_core.group_em import box_registry
 
     res = specs(record, timeout=timeout)
     if not isinstance(res, dict) or not res.get("ok"):
-        state, reason = _state_for_failure(res if isinstance(res, dict) else {})
-        return {"_fail": state, "reason": reason}
+        return _fail(res)
     reply = res.get("reply")
     if not isinstance(reply, dict) or box_registry.fold_box_id(str(reply.get("box"))) not in _names_of(record):
         return {"_fail": STATE_ERROR, "reason": "wrong_box"}
     return {"_row": _specs_row(reply, "relay_specs")}
 
 
-def _far_row(record: dict, timeout: float, invoke: Any, specs: Any = None, box_specs: Optional[dict] = None,
-             stamp: float = 0.0) -> dict:
-    """One far box's raw outcome: ``{"_row": raw}`` or ``{"_fail": state, "reason": str}``."""
-    if record.get("roster_only"):
-        return _roster_row(record, box_specs or {}, stamp)
+def _member_row(record: dict, timeout: float, member_specs: Any) -> dict:
+    """A box's outcome from ``box_transport.query_specs_member``: the signed membership names its route.
+    The reply's ``box`` must fold to one of the record's names or the member's names, else ``wrong_box``."""
+    from coordinator_core.group_em import box_registry
+
+    names = _raw_names(record)
+    res = member_specs({"box_id": record["box_id"]}, names, timeout=timeout)
+    if not isinstance(res, dict) or not res.get("ok"):
+        return _fail(res)
+    reply = res.get("reply")
+    wanted = _names_of(record) | {box_registry.fold_box_id(n) for n in res.get("names") or () if isinstance(n, str)}
+    if not isinstance(reply, dict) or box_registry.fold_box_id(str(reply.get("box"))) not in wanted:
+        return {"_fail": STATE_ERROR, "reason": "wrong_box"}
+    return {"_row": _specs_row(reply, "relay_specs")}
+
+
+def _registry_row(record: dict, timeout: float, invoke: Any, specs: Any) -> dict:
+    """A registered far box's outcome over its own registry route."""
     transport = record.get("transport")
     if specs is not None and isinstance(transport, dict) and transport.get("relay_key") is not None \
             and not transport.get("invoke"):
         return _relay_row(record, timeout, specs)
     res = invoke(record, CAPACITY_OP, {}, timeout=timeout)
     if not isinstance(res, dict) or not res.get("ok"):
-        state, reason = _state_for_failure(res if isinstance(res, dict) else {})
-        return {"_fail": state, "reason": reason}
+        return _fail(res)
     reply = res.get("reply")
     raw = reply.get("row") if isinstance(reply, dict) else None
     if not isinstance(raw, dict):
         err = reply.get("error") if isinstance(reply, dict) else None
         return {"_fail": STATE_ERROR, "reason": str(err or "bad_reply")}
     return {"_row": raw}
+
+
+def _far_row(record: dict, timeout: float, invoke: Any, specs: Any = None, member_specs: Any = None) -> dict:
+    """One far box's raw outcome: ``{"_row": raw}`` or ``{"_fail": state, "reason": str}``.
+
+    A ``roster_only`` box is asked over its Unimatrix member route. A registered box is asked over its registry
+    route first; any failure but ``busy`` or ``op_missing`` then tries the member route. When both fail the
+    reason reads ``<registry reason>; unimatrix <member reason>`` and the state is the registry leg's when that
+    leg's box answered (``box_answered``), else the member leg's; ``no_member_route`` leaves the registry leg alone."""
+    from coordinator_core.group_em import box_transport
+
+    if member_specs is None:
+        member_specs = box_transport.query_specs_member
+    if record.get("roster_only"):
+        return _member_row(record, timeout, member_specs)
+    first = _registry_row(record, timeout, invoke, specs)
+    if "_row" in first or first["_fail"] in (STATE_BUSY, STATE_OP_MISSING):
+        return first
+    second = _member_row(record, timeout, member_specs)
+    if "_row" in second or str(second["reason"]).startswith("no_member_route"):
+        return second if "_row" in second else first
+    answered = box_transport.box_answered(first.get("_res") or {})
+    return {"_fail": first["_fail"] if answered else second["_fail"],
+            "reason": f"{first['reason']}; unimatrix {second['reason']}"}
 
 
 def _local_row(local_sample: Any) -> dict:
@@ -595,23 +605,24 @@ def _local_row(local_sample: Any) -> dict:
 def gather(boxes: Optional[list] = None, timeout: float = DEFAULT_TIMEOUT_S, invoke: Any = None,
            local_sample: Any = None, cache_path: Optional[Path] = None, local_id: Optional[str] = None,
            now: Optional[float] = None, snapshot_path: Optional[Path] = None, specs: Any = None,
-           box_specs: Optional[dict] = None) -> list:
+           member_specs: Any = None) -> list:
     """One live row per registered box plus this box, fetched in parallel; never drops a box, never raises.
 
-    ``boxes=None`` reads the registry plus the BOX SPECS roster through ``known_boxes`` (one record per
-    physical box); a ``roster_only`` record has no route and is ``unreachable`` without an invoke.
+    ``boxes=None`` reads the registry plus the signed-membership roster through ``known_boxes`` (one record
+    per physical box); a ``roster_only`` record is asked over its Unimatrix member route.
 
     A far record carrying ``transport.relay_key`` and no ``invoke`` is asked the relay ``specs`` mode
     (``specs`` overrides ``box_transport.query_specs``): maxima and RAM available, ``maxima_source``
-    ``relay_specs``, ``wrong_box`` when the reply names another box. A ``roster_only`` record reads its
-    BOX SPECS sample (``box_specs`` overrides the file): fresh within ``BOX_SPECS_FRESH_S`` is ``ok``,
-    older is ``unreachable`` ``box_specs_stale`` with the maxima carried, an ``error`` entry is ``unreachable``.
+    ``relay_specs``, ``wrong_box`` when the reply names another box. A ``roster_only`` record is asked
+    ``box_transport.query_specs_member`` (``member_specs`` overrides it), and so is a registered box whose own
+    route failed for any reason but ``busy`` or ``op_missing`` (see ``_far_row``).
 
     The local box samples in-process; each far box is asked ``groupem.capacity_local`` through
     ``box_transport.invoke_remote`` (``invoke`` overrides it) on its own thread, so the call returns
-    within about one ``timeout``. A box that does not answer in time is ``timed_out``; a refusal by a
-    concurrent call is ``busy``; a stamp without the op is ``op_missing``; any other failure is
-    ``unreachable``. Non-ok rows carry the box's last-known maxima and ``last_seen`` from the cache plus
+    within about two ``timeout`` (one per route). A box that does not answer in time is ``timed_out``; a
+    refusal by a concurrent call is ``busy``; a stamp without the op is ``op_missing``; a failed connection is
+    ``unreachable``; a box that answered and refused, or was never asked, is ``error``
+    (``_state_for_failure``). Non-ok rows carry the box's last-known maxima and ``last_seen`` from the cache plus
     a ``reason`` key; ok rows refresh the cache (first write); every call merges its rows into the live
     snapshot (second write, ``write_live_snapshot``; default beside ``cache_path`` when given).
     """
@@ -638,16 +649,14 @@ def gather(boxes: Optional[list] = None, timeout: float = DEFAULT_TIMEOUT_S, inv
         records.append({"box_id": local})
     cache = read_last_known(cache_path)
     stamp = time.time() if now is None else now
-    if box_specs is None:
-        box_specs = read_box_specs() if any(r.get("roster_only") for r in records) else {}
     pool = ThreadPoolExecutor(max_workers=max(1, len(records)))
     futures = {}
     for rec in records:
         if rec["box_id"] == local:
             futures[rec["box_id"]] = pool.submit(_local_row, local_sample)
         else:
-            futures[rec["box_id"]] = pool.submit(_far_row, rec, timeout, invoke, specs, box_specs, stamp)
-    wait(list(futures.values()), timeout=timeout * _TIMEOUT_GRACE)
+            futures[rec["box_id"]] = pool.submit(_far_row, rec, timeout, invoke, specs, member_specs)
+    wait(list(futures.values()), timeout=2 * timeout * _TIMEOUT_GRACE)
     pool.shutdown(wait=False, cancel_futures=True)
     rows, fresh = [], dict(cache)
     for rec in records:
@@ -673,11 +682,8 @@ def gather(boxes: Optional[list] = None, timeout: float = DEFAULT_TIMEOUT_S, inv
                 row["core_classes"], row["cores_by_class"] = declared, {k: len(v) for k, v in declared.items()}
             fresh[box_id] = maxima_record(row)
         else:
-            carry = out.get("_carry")
-            carry = carry if isinstance(carry, dict) else None
-            lk = maxima_record(normalize_row(box_id, {**carry, "state": STATE_OK})) if carry else cache.get(box_id)
-            row = timed_out_row(box_id, lk, state=out["_fail"],
-                                maxima_source=carry["maxima_source"] if carry else "last_known" if lk else None)
+            lk = cache.get(box_id)
+            row = timed_out_row(box_id, lk, state=out["_fail"], maxima_source="last_known" if lk else None)
             row["alias"] = row["alias"] or box_alias(rec)
             row["reason"] = out["reason"]
         row["box_id"] = box_id

@@ -76,3 +76,19 @@ def test_rollout_for_ignores_older_dates(tmp_path, monkeypatch):
     path = _dated(home, datetime.now() - timedelta(days=30)) / f"rollout-x-{SID}.jsonl"
     _write(path, _rows(SID))
     assert collect.rollout_for(SID) is None
+
+
+def test_own_thread_is_found_under_a_non_default_codex_home_and_settings_home(tmp_path, monkeypatch):
+    home = _env(tmp_path, monkeypatch)
+    thread = "01a1b63c-040a-76f2-a9b9-929d9a0d0010"
+    rollout = _dated(home, datetime.now()) / f"rollout-2026-12-19T10-00-00-{thread}.jsonl"
+    _write(rollout, _rows(thread, _usage(1000, 100)))
+    value = snapshot({"session_id": SID, "own_thread_id": thread})
+    assert value["context_percent"] is not None and value["priced_events"] == 1
+    assert "missing_inputs" not in value
+    cached = json.loads((tmp_path / "settings" / "state" / "codex-status" / f"{SID}.json").read_text())
+    assert cached["own_thread"] == thread
+    # An unrelated rollout filed in the same directory is not the session's own.
+    other = _dated(home, datetime.now()) / f"rollout-2026-12-19T10-00-00-{OTHER}.jsonl"
+    _write(other, _rows(OTHER, _usage(9000, 900)))
+    assert snapshot({"session_id": SID, "own_thread_id": thread})["priced_events"] == 1

@@ -178,6 +178,62 @@ def test_the_symbol_grep_is_scoped_to_the_named_top_level_entries(repo: Path, mo
     assert grep[0][grep[0].index("--") + 1:] == ["pkg"]
 
 
+def _stage(repo: Path, *rels: str) -> None:
+    for rel in rels:
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text("x = 1\n", encoding="utf-8")
+    _git(repo, "-c", "user.email=a@b", "-c", "user.name=t", "add", *rels)
+
+
+def test_adjacent_tests_beside_the_source_and_under_an_ancestor_tests_directory_are_found(repo: Path) -> None:
+    _stage(repo, "pkg/test_foo_extra.py", "pkg/foo_test.py", "pkg/foo.spec.js", "pkg/deep/foo.py",
+           "pkg/tests/nested/test_foo_deep.py", "tests/test_foo_root.py", "pkg/test_other.py", "pkg/tests/test_other.py")
+    assert mod._adjacent_tests(repo, ["pkg/foo.py"]) == [
+        "pkg/foo.spec.js", "pkg/foo_test.py", "pkg/test_foo_extra.py", "pkg/tests/nested/test_foo_deep.py",
+        "pkg/tests/test_foo.py", "tests/test_foo_root.py",
+    ]
+    assert mod._adjacent_tests(repo, ["pkg/lonely.py"]) == []
+    assert mod._adjacent_tests(repo, ["pkg/FOO.py"]) == []
+
+
+def test_an_untracked_or_deleted_test_is_not_returned(repo: Path) -> None:
+    (repo / "pkg" / "test_foo_untracked.py").write_text("x = 1\n", encoding="utf-8")
+    (repo / "pkg" / "tests" / "test_foo.py").unlink()
+    assert mod._adjacent_tests(repo, ["pkg/foo.py"]) == []
+    assert xs_scout_values(str(repo), ASK) is None
+
+
+def test_an_unreadable_index_returns_no_tests_so_the_size_agent_runs(repo: Path) -> None:
+    (repo / ".git" / "index").write_bytes(b"not an index")
+    assert mod._adjacent_tests(repo, ["pkg/foo.py"]) == []
+    assert xs_scout_values(str(repo), ASK) is None
+
+
+def test_a_root_with_no_git_directory_has_no_adjacent_tests(tmp_path: Path) -> None:
+    (tmp_path / "foo.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "test_foo.py").write_text("x = 1\n", encoding="utf-8")
+    assert mod._adjacent_tests(tmp_path, ["foo.py"]) == []
+
+
+def test_adjacent_tests_spawn_nothing_and_glob_nothing(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*_a, **_k):
+        raise AssertionError("spawned")
+
+    def guarded(real):
+        def walk(self, *a, **k):
+            if repo in (self, *self.parents) and ".git" not in self.parts:
+                raise AssertionError(f"walked {self}")
+            return real(self, *a, **k)
+
+        return walk
+
+    for name in ("Popen", "run"):
+        monkeypatch.setattr(subprocess, name, refuse)
+    for name in ("glob", "rglob", "iterdir"):
+        monkeypatch.setattr(Path, name, guarded(getattr(Path, name)))
+    assert mod._adjacent_tests(repo, ["pkg/foo.py"]) == ["pkg/tests/test_foo.py"]
+
+
 def test_a_missing_repo_returns_none(tmp_path: Path) -> None:
     assert xs_scout_values(str(tmp_path / "nope"), ASK) is None
 

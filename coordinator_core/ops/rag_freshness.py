@@ -40,6 +40,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
+from coordinator_core.win_portability import lower_child_priority
+
 STATES = ("fresh", "stale", "absent", "unknown")
 SCHEMA_VERSION = 1
 _RAG_NAME = "project" + "-rag"
@@ -162,28 +164,36 @@ def detach_kwargs(os_name: Optional[str] = None, low_priority: bool = False) -> 
     return {"start_new_session": True}
 
 
-def lower_child_priority(pid: int) -> None:
-    """POSIX: set ``pid`` to niceness REMEDY_NICE from the parent; never fails the spawn.
-    trap: preexec_fn can deadlock the child of a threaded parent, so niceness is set here."""
-    if os.name == "nt":
-        return
-    try:
-        os.setpriority(os.PRIO_PROCESS, pid, REMEDY_NICE)
-    except (OSError, AttributeError):
-        pass
-
-
-def hold_reason() -> Optional[str]:
-    """The reason of the machine-local ``rag_freshness.hold`` key, or None when unset
-    (or unreadable: fail open to no hold). A set key with a blank value cannot exist
-    (empty reads as not-found), so any non-None value is a hold."""
+def _hold() -> Optional[tuple[str, str]]:
+    """(key, reason) of the first hold on automatic rebuilds: ``rag_freshness.hold``, else an open quiet window."""
     try:
         from coordinator_core import machine_resolver
 
         value = machine_resolver.registry_get(HOLD_KEY)
     except Exception:  # noqa: BLE001 -- an unreadable registry never holds
+        value = None
+    if isinstance(value, str) and value.strip():
+        return HOLD_KEY, value.strip()
+    try:
+        from coordinator_core import quiet_window
+
+        text = quiet_window.held("freshness rebuild")
+    except Exception:  # noqa: BLE001 -- an unreadable window never holds
         return None
-    return value.strip() or None if isinstance(value, str) else None
+    return (quiet_window.KEY, text) if text else None
+
+
+def hold_reason() -> Optional[str]:
+    """The reason of the machine-local ``rag_freshness.hold`` key, else the open quiet window's line,
+    or None (unreadable keys fail open to no hold)."""
+    found = _hold()
+    return found[1] if found else None
+
+
+def hold_key() -> str:
+    """The key that holds the rebuild now: ``rag_freshness.hold`` unless only the quiet window is open."""
+    found = _hold()
+    return found[0] if found else HOLD_KEY
 
 
 def _box_capacity() -> tuple[int, Optional[float]]:
@@ -285,7 +295,7 @@ def default_verdict_spawn_fn(argv: Sequence[str], cwd: str) -> None:
     env = dict(os.environ)
     package_root = str(Path(__file__).resolve().parents[2])
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [package_root, env.get("PYTHONPATH")]))
-    _spawn_admitted(VERDICT_ADMISSION_KEY, VERDICT_PEAK_GIB, argv, cwd, env)
+    _spawn_admitted(VERDICT_ADMISSION_KEY, VERDICT_PEAK_GIB, argv, cwd, env, low_priority=True)
 
 
 def _marker_path(repo_root: str, marker_root: Optional[Path], suffix: str = ".json") -> Path:
@@ -342,7 +352,7 @@ def queue_refresh(
         return False
     held = hold_reason()
     if held:
-        print(f"{_RAG_NAME} refresh held by machine-local {HOLD_KEY}: {held}", file=sys.stderr)
+        print(f"{_RAG_NAME} refresh held by machine-local {hold_key()}: {held}", file=sys.stderr)
         return False
     stamp = time.time() if now is None else now
     path = _marker_path(repo_root, marker_root)
@@ -453,6 +463,10 @@ def default_verdict_fn(
             return _unknown("unregistered_repo")
         if not _head_moved(reply, slugs, repo_root, _cache_head(cache)):
             return verdict_from_reply(reply, slugs)
+    from coordinator_core import quiet_window
+
+    if quiet_window.held("freshness verdict worker"):
+        return _unknown("quiet_window")
     from coordinator_core.install.rag_fleet_registration import detect_example_retrieval_repo
 
     if detect_example_retrieval_repo() is None:
@@ -543,7 +557,7 @@ def freshness_precondition(
     if queued:
         message = f"{_RAG_NAME} index {state}; refresh queued"
     elif verdict.remedy and hold_reason():
-        message = f"{_RAG_NAME} index {state}; refresh held by {HOLD_KEY}: {hold_reason()}"
+        message = f"{_RAG_NAME} index {state}; refresh held by {hold_key()}: {hold_reason()}"
     elif verdict.remedy:
         message = f"{_RAG_NAME} index {state}; refresh already queued"
     elif verdict.action == "register_publish_repo":

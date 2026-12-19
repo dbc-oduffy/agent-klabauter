@@ -948,3 +948,70 @@ def test_native_title_drops_context_before_a_long_name_model_or_effort():
     assert title == f"{alias} · gpt-6.3-astra · high · ~$37.82+" and len(title) <= NATIVE_TITLE_COLUMNS
     short = status_title({**value, "alias": "codex-238"})
     assert short.startswith("codex-238 · gpt-6.3-astra · high · 14% win · ~$37.82+")
+
+
+def _astra_env(tmp_path, monkeypatch):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "state-home"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+    (tmp_path / "codex-home").mkdir(exist_ok=True)
+
+
+def test_astra_usage_renders_the_recorded_tokens_times_the_table_rates(tmp_path, monkeypatch):
+    from coordinator_core.codex_status.__main__ import snapshot
+    _astra_env(tmp_path, monkeypatch)
+    rollout = tmp_path / f"rollout-x-{ROOT}.jsonl"
+    # Short prompt, Standard: 100k uncached input $8, 100k cached input $0.40, 10k output $40 per 1M tokens.
+    write(rollout, [metadata(ROOT), context("t1", "gpt-6.3-astra"), usage(200_000, 100_000, 10_000)])
+    value = snapshot({"session_id": ROOT, "rollouts": [str(rollout)]})
+    assert value["usd"] == pytest.approx(0.8 + 0.04 + 0.4)
+    assert value["text"].count("~$1.24") == 1
+    assert "missing_inputs" not in value
+
+
+def test_unlisted_model_id_names_itself_and_is_not_priced_as_a_neighbour(tmp_path, monkeypatch):
+    from coordinator_core.codex_status.__main__ import snapshot
+    _astra_env(tmp_path, monkeypatch)
+    rollout = tmp_path / f"rollout-x-{ROOT}.jsonl"
+    write(rollout, [metadata(ROOT), context("t1", "gpt-6.9-astra"), usage(1000, 0, 100)])
+    value = snapshot({"session_id": ROOT, "rollouts": [str(rollout)]})
+    assert value["priced_events"] == 0 and value["unpriced_events"] == 1
+    assert value["missing_inputs"] == ["usage read but model id gpt-6.9-astra has no price in the price table"]
+
+
+def test_rollout_without_a_usage_row_says_so(tmp_path, monkeypatch):
+    from coordinator_core.codex_status.__main__ import snapshot
+    _astra_env(tmp_path, monkeypatch)
+    rollout = tmp_path / f"rollout-x-{ROOT}.jsonl"
+    write(rollout, [metadata(ROOT), context("t1", "gpt-6.3-astra")])
+    value = snapshot({"session_id": ROOT, "rollouts": [str(rollout)]})
+    assert value["missing_inputs"] == [f"rollout read but it has no usage row yet (thread {ROOT})"]
+
+
+def test_missing_rollout_names_the_sessions_directory_searched(tmp_path, monkeypatch):
+    from coordinator_core.codex_status.__main__ import snapshot
+    _astra_env(tmp_path, monkeypatch)
+    value = snapshot({"session_id": ROOT})
+    [reason] = value["missing_inputs"]
+    assert reason.startswith(f"no rollout found for thread {ROOT}")
+    assert str(tmp_path / "codex-home" / "sessions") in reason
+
+
+def test_unrelated_rollout_stays_uncharged_and_names_its_thread(tmp_path, monkeypatch):
+    from coordinator_core.codex_status.__main__ import snapshot
+    _astra_env(tmp_path, monkeypatch)
+    rollout = tmp_path / f"rollout-x-{CHILD}.jsonl"
+    write(rollout, [metadata(CHILD), context("t1", "gpt-6.3-astra"), usage(1000, 0, 100)])
+    value = snapshot({"session_id": ROOT, "rollouts": [str(rollout)]})
+    assert value["priced_events"] == 0 and value["usd"] == 0.0
+    assert any(f"usage found only under thread {CHILD}" in reason for reason in value["missing_inputs"])
+
+
+def test_cli_prints_each_missing_input_after_the_line_and_json_carries_them(tmp_path, monkeypatch, capsys):
+    from coordinator_core.codex_status import __main__ as status_main
+    _astra_env(tmp_path, monkeypatch)
+    assert status_main.main(["--session-id", ROOT]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 2 and lines[1].startswith("missing: no rollout found for thread ")
+    assert status_main.main(["--session-id", ROOT, "--json"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert len(out) == 1 and json.loads(out[0])["missing_inputs"]

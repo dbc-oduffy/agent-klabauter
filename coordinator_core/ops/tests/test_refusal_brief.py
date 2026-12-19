@@ -96,3 +96,26 @@ def test_next_key_string_and_typed_none_are_projected():
     assert brief({"refused": "x", "fact": "f", "next": "Do this. Then that."})["next"] == "Do this."
     assert brief({"refused": "x", "fact": "f", "next": {"none": "nothing to do"}})["next"] == "none: nothing to do"
     assert brief({"refused": "x", "fact": "f", "next": "wins", "next_action": "loses"})["next"] == "wins"
+
+
+def test_every_halt_kind_projects_a_fact_when_the_op_gave_none():
+    from coordinator_core.ops.dispatch_emit import halt_remedy_class as hrc
+
+    kinds = {*hrc.HALT_REMEDY, *hrc.IRREVERSIBLE_KINDS, *hrc.PM_RULED_KEEPER}
+    assert kinds
+    for kind in sorted(kinds):
+        for reply in ({"halted": kind}, {"refused": kind}, {"halted_by": {"halted": kind}}):
+            assert kind[:40] in brief(reply)["fact"], (kind, reply)
+
+
+def test_a_long_next_step_on_a_landed_halt_leaves_room_for_the_fact_and_the_sha():
+    out = brief({
+        "halted": "criterion_not_met", "committed": True, "sha": "a" * 40, "error": _LONG, "next": "run " + "n" * 900,
+        "run_id": "warp-" + "r" * 120,
+    })
+    assert out["committed"] is True and out["sha"] == "a" * 40 and len(out["fact"]) > 40
+    assert size(out) <= CEILING_BYTES
+
+
+def test_a_halt_that_landed_nothing_names_no_commit():
+    assert set(brief({"halted": "parked", "committed": False, "sha": None})) == _KEYS

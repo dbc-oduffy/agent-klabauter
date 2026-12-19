@@ -32,6 +32,8 @@ from coordinator_core.ops.dispatch_emit.emit import (
 from coordinator_core.ops.dispatch_emit.pipeline_contract import (
     FAN_OUT_OVER,
     FAN_OUT_PER_SUBJECT,
+    FIRE_BACKEND_MARK,
+    FIRE_BACKEND_TOKEN,
     ITEM_MARK,
     PIPELINE_RELAY_CLAUSE,
     PLACEHOLDER_RE,
@@ -120,6 +122,11 @@ _PRODUCED = """const produced = async (label, call) => {
   if (text === '' || text === '{}' || text === '[]') throw new Error(`stage ${label} produced nothing`);
   return value;
 };"""
+
+_FIRE_BACKEND_DECL = (
+    "const FIRE_BACKEND = typeof engineOp === 'function' ? (engineOp.fireBackend || 'unknown') : "
+    "(typeof budget === 'object' && budget !== null && typeof budget.spent === 'function' ? 'claude' : 'unknown');"
+)
 
 _RELAY_DECL = f"const RELAY = {_js_string_literal(PIPELINE_RELAY_CLAUSE)};"
 
@@ -265,6 +272,8 @@ def _fill(
             return inputs.brief if brief is None else brief
         if token == VALIDATOR_TOKEN:
             return inputs.validator
+        if token == FIRE_BACKEND_TOKEN:
+            return FIRE_BACKEND_MARK
         if token == "scratch_dir":
             return scratch if scratch is not None else inputs.scratch_dir
         if token == "item":
@@ -704,7 +713,10 @@ def _stage_expression(
         if scope == SCOPE_SUBJECT
         else f"{_js_string_literal(f'{stage.id}:')} + (i + 1)"
     )
-    if not fanned:
+    if stage.fire_check:
+        filled = f"{prompt}.split({json.dumps(FIRE_BACKEND_MARK)}).join(FIRE_BACKEND)"
+        expr = _agent_call(stage, manifest, inputs, agent_type_host, filled, label, "item", finish, None, rag_block) + ".catch(() => null)"
+    elif not fanned:
         expr = _agent_call(stage, manifest, inputs, agent_type_host, prompt, label, "item", finish, stage_families, rag_block)
     elif stage.fan_out.emit_time:
         item_prompt = f"(item.prompt ?? withItem({prompt}, item.slug))"
@@ -835,6 +847,13 @@ def _level_lines(
                 stages[stage_id], scope, manifest.pipeline, inputs, indent, tag, segment, segment_name(manifest, inputs),
                 escalate=_escalate_options(stages[stage_id], manifest, agent_type_host),
             )
+            if inputs.probe_checks and _is_probe_stage(stages[stage_id]) and scope != SCOPE_SUBJECT:
+                lines += _halt_lines(
+                    stages[stage_id], scope, manifest.pipeline, inputs, indent, tag, segment, segment_name(manifest, inputs),
+                    gate=lambda block, st=stages[stage_id]: _probe_gate_lines(
+                        st, scope, manifest, inputs, stages, agent_type_host, block, indent, stage_families, rag_block, rerun_labels,
+                    ),
+                )
         lines.append("")
     return lines
 
@@ -902,12 +921,119 @@ def _prerequisite_lines(
     ]
 
 
+_PROBE_GATE_JS = """{
+  const checks = @DATA@;
+  const look = async (list, label) => {
+    const said = await agent(@ASK_HEAD@ + list.map((c) => c.path).join('; ') + @ASK_TAIL@, { label, @CHECK_OPTIONS@ }).catch(() => null);
+    return said && Array.isArray(said.missing) ? list.filter((c) => said.missing.includes(c.path)) : list;
+  };
+  let lacking = await look(checks, 'probe-check');
+  const retry = lacking.filter((c) => c.need === 'required');
+  if (retry.length > 0) {
+    const redo = new Set(retry.map((c) => c.slug));
+    const again = common.items[@STAGE@].flatMap((it) => it.members ?? [it]).filter((it) => redo.has(it.slug));
+    await parallel(again.map((item, i) => () => @RETRY_CALL@.catch(() => null)));
+    const still = await look(retry, 'probe-check:retry');
+    lacking = lacking.filter((c) => c.need !== 'required' || still.some((s) => s.slug === c.slug));
+  }
+  const dead = lacking.filter((c) => c.need === 'required');
+  const unresearched = lacking.filter((c) => c.need !== 'required');
+  @TARGET@['probe-check'] = {
+    retried: retry.map((c) => c.slug),
+    not_researched: lacking.map((c) => ({ probe: c.refs.join(', '), path: c.path, need: c.need, questions: c.questions })),
+  };
+@HALT@
+  if (unresearched.length > 0) {
+    const section = @NOTE_TITLE@ + unresearched.flatMap((c) => c.questions.map((q) => '- ' + q + ' (not researched: local probe ' + c.refs.join(', ') + ' left no file at ' + c.path + ')')).join('\\n') + '\\n';
+    await agent(@NOTE_HEAD@ + section, { label: 'probe-note', @NOTE_OPTIONS@ }).catch(() => null);
+  }
+}"""
+
+
+def _probe_gate_lines(
+    stage: Stage, scope: str, manifest: Manifest, inputs: PipelineInputs, stages: Mapping[str, Stage],
+    agent_type_host: str | None, block: Callable[[str, str], list[str]], indent: str,
+    stage_families: StageFamilies | None, rag_block: bool, rerun_labels: tuple[str, ...] | None,
+) -> list[str]:
+    """JS run after the probe stage: is each probe's output file there, is it required, which command was due.
+
+    The script has no filesystem, so one read-only relay agent looks. A required probe whose file is
+    missing or empty (or whose check returns no verdict) is re-dispatched once, alone, then halts the run
+    through `block` naming the probe ref, the file and the allowlist command, before the next stage. An
+    optional one is recorded in the returned `probe-check` entry and appended to the brief as not researched.
+    Under `rerun_labels` only the probes being re-run are checked. Returns [] when nothing is to check.
+    """
+    probes = list(inputs.lists.get(_rc.PROBES_LIST, ()))
+    data = []
+    for check in inputs.probe_checks:
+        at = probes.index(check.slug) if check.slug in probes else -1
+        if rerun_labels is not None and f"{stage.id}:{at + 1}" not in rerun_labels:
+            continue
+        path = _fill(stage.output, manifest=manifest, inputs=inputs, stages=stages, subject=None, errors=[], item=check.slug)
+        data.append({
+            "slug": check.slug, "path": path, "need": check.need, "refs": list(check.refs),
+            "commands": list(check.commands), "questions": list(check.questions),
+        })
+    if not data:
+        return []
+    holder = _RETURN_NAME[scope]
+    retry_call = _agent_call(
+        stage, manifest, inputs, agent_type_host,
+        f"(item.prompt ?? withItem(common.prompts[{_js_string_literal(stage.id)}], item.slug))",
+        f"{_js_string_literal(f'{stage.id}:retry:')} + item.slug", "item.slug", "", stage_families, rag_block,
+    )
+    lead = _js_string_literal("required probe ")
+    middle = _js_string_literal(" left no file at ")
+    cmd = _js_string_literal(" after one retry; command due: ")
+    tail = _js_string_literal(
+        f"; fix the probe and re-run, stage {_next_stage_names(stage, stages)} did not run"
+    )
+    remedy = (
+        f"dead.map((c) => {lead} + c.refs.join(', ') + {middle} + c.path + {cmd} + c.commands.join(' ; ') + {tail})"
+    )
+    note_options = _agent_options(replace(stage, schema=None, effort=None), manifest, stage.agent_type, agent_type_host)
+    values = {
+        "@DATA@": json.dumps(data, ensure_ascii=True),
+        "@ASK_HEAD@": _js_string_literal(
+            "Using one read-only command, check that each of these files exists and is not empty, and change nothing: "
+        ),
+        "@ASK_TAIL@": _js_string_literal(
+            ". Return missing as an array holding the exact path of each one that is absent or empty, else an empty array."
+        ),
+        "@CHECK_OPTIONS@": _prerequisite_options(agent_type_host),
+        "@STAGE@": _js_string_literal(stage.id),
+        "@RETRY_CALL@": retry_call,
+        "@TARGET@": holder,
+        "@NOTE_TITLE@": _js_string_literal("## Not researched (probe left no file)\n\n"),
+        "@NOTE_HEAD@": _js_string_literal(
+            f"Append exactly the text after the colon to the end of the file {inputs.brief}, change nothing else there, then reply done: "
+        ),
+        "@NOTE_OPTIONS@": note_options,
+        "@HALT@": "\n".join(block("dead.length > 0", remedy)),
+    }
+    text = re.sub(r"@[A-Z_]+@", lambda m: values.get(m.group(0), m.group(0)), _PROBE_GATE_JS)
+    return [f"{indent}{line}" if line else line for line in text.split("\n")]
+
+
+def _is_probe_stage(stage: Stage) -> bool:
+    """The stage fanning out over the `probes` list: its output files are the ones `ProbeCheck` checks."""
+    return stage.fan_out.over_inputs and stage.fan_out.inputs == _rc.PROBES_LIST
+
+
+def _next_stage_names(stage: Stage, stages: Mapping[str, Stage]) -> str:
+    """The stage ids that depend on `stage`, `/`-joined, for a halt's text."""
+    return "/".join(s.id for s in stages.values() if stage.id in s.depends_on) or "downstream"
+
+
 def _halt_lines(
     stage: Stage, scope: str, pipeline: str, inputs: PipelineInputs, indent: str, tag: str,
     segment: tuple[str, str] | None = None, name: str | None = None, escalate: str | None = None,
     prereq: tuple[str, str] | None = None,
+    gate: Callable[[Callable[[str, str], list[str]]], list[str]] | None = None,
 ) -> list[str]:
     """The early exits of a stage's halts, each ending the run (or, given `segment`, its leg) before the next stage.
+
+    Given `gate` (a function of the halt-block builder), returns the lines it builds from it, ahead of the next stage.
 
     Given `prereq` (the producer's output path expression, the probe's agent options), returns only
     the `requires_output` check, to run before `stage` dispatches.
@@ -979,8 +1105,20 @@ def _halt_lines(
             f"{indent}}}",
         ]
 
+    if gate is not None:
+        return gate(block)
     if prereq is not None:
         return _prerequisite_lines(stage, prereq, block, indent)
+    if stage.fire_check:
+        field = _js_string_literal(stage.halts_unless)
+        head = _js_string_literal(f"stage {stage.id}: fire backend ")
+        verdict = (
+            f"({ref} && {ref}[{field}] === false ? ' refused without a reason' : ' returned no verdict')"
+        )
+        return block(
+            f"!{ref} || {ref}[{field}] !== true",
+            f"(Array.isArray({ref}?.remedy) && {ref}.remedy.length > 0 ? {ref}.remedy : [{head} + FIRE_BACKEND + {verdict}])",
+        )
     lines: list[str] = []
     if stage.halts_unless is not None:
         lines += block(
@@ -1585,6 +1723,8 @@ def compose_chain_script(
         _revisions_decl(name, repo_root, rag_root),
         _finish_decl(name, repo_root),
     ]
+    if any(stage.fire_check for stage in active):
+        out.append(_FIRE_BACKEND_DECL)
     if rerun_labels is not None and not scoped:
         out.append(f"const RERUN_LABELS = {json.dumps(list(rerun_labels))};")
     if belts is not None:

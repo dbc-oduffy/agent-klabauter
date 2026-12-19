@@ -119,7 +119,7 @@ def _wire_common_fakes(
         def enumerate_gate_entrypoints(self, repo_root):
             return ()
 
-    monkeypatch.setattr(publish, "_clone_round_mirrors", lambda keys, setup_dir: None)
+    monkeypatch.setattr(publish, "_clone_round_mirrors", lambda keys, setup_dir, round_timings=None: None)
     monkeypatch.setattr(publish, "_import_agent_klabauter_percolate", lambda: _FakeAgentKlabauter())
     monkeypatch.setattr(publish, "assert_percolate_store_ready", lambda engine_agent_klabauter, path: {})
     monkeypatch.setattr(publish, "locate_percolate_store", lambda setup_dir: tmp_path / "store.yaml")

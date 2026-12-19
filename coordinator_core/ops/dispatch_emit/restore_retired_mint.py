@@ -96,10 +96,12 @@ def _restore(root: Path, run_id: str) -> dict:
             return current
         if current != {k: v for k, v in record.items() if k != "restored_at"}:
             return _refuse(run_id, "retired receipt changed during restore")
+        run_token._ptr_put(root, run_id, "live", record)
         os.link(tmp, live)
     except FileExistsError:
         return _refuse(run_id, "live record present")
     except OSError as exc:
+        run_token._ptr_drop_if_absent(root, run_id, "live", live)
         return _refuse(run_id, f"live record not writable: {exc}")
     finally:
         tmp.unlink(missing_ok=True)

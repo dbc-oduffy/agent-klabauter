@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -108,6 +109,104 @@ def test_handler_retract_then_refire_view_lists_no_live_note(tmp_path: Path) -> 
     again = rl._handler({"run_id": ORIGIN, "retract_note": {"note_id": "N1", "reason": "again"}}, repo_root=tmp_path)
     assert "already retracted" in again["error"]
     _assert_gone_everywhere(tmp_path)
+
+
+def _live_in(repo: Path, run_id: str) -> list[str]:
+    return [e["note"] for e in run_notes.live(rl._note_entries(rl.run_dir(repo, run_id), run_id))]
+
+
+def _origin_with_note(repo: Path, origin: str = "lin-origin") -> None:
+    (repo / ".git").mkdir(exist_ok=True)
+    rl.start(repo, origin)
+    rl.revise(repo, origin, note=GONE)
+
+
+def _retract_at(repo: Path, run_id: str) -> None:
+    rl.revise(repo, run_id, retract_note={"note_id": "N1", "reason": "applied by hand"})
+
+
+def test_siblings_and_grandchildren_of_the_origin_are_retracted(tmp_path: Path) -> None:
+    _origin_with_note(tmp_path)
+    for child, parent in (("lin-a", "lin-origin"), ("lin-b", "lin-origin"), ("lin-a1", "lin-a")):
+        rl.start(tmp_path, child)
+        assert len(rl.carry_notes(tmp_path, [parent], child)) == 1
+        rl.start(tmp_path, child, resumed_from=parent)
+    _retract_at(tmp_path, "lin-a1")
+    for rid in ("lin-origin", "lin-a", "lin-b", "lin-a1"):
+        assert _live_in(tmp_path, rid) == [], rid
+
+
+def test_a_copy_made_by_carry_notes_alone_is_retracted_from_the_origin(tmp_path: Path) -> None:
+    _origin_with_note(tmp_path)
+    rl.start(tmp_path, "lin-copy")
+    assert len(rl.carry_notes(tmp_path, ["lin-origin"], "lin-copy")) == 1
+    assert rl.read_run(rl.run_dir(tmp_path, "lin-copy")).get(rl.RESUMED_FROM_FIELD) is None
+    assert "lin-copy" in rl.read_run(rl.run_dir(tmp_path, "lin-origin"))[rl.SUCCESSORS_FIELD]
+    _retract_at(tmp_path, "lin-origin")
+    assert _live_in(tmp_path, "lin-copy") == []
+
+
+def test_carry_register_records_the_supersedes_link_as_a_successor(tmp_path: Path) -> None:
+    _origin_with_note(tmp_path)
+    rl.start(tmp_path, "lin-next")
+    rl.carry_register(tmp_path, "lin-origin", "lin-next")
+    assert rl.read_run(rl.run_dir(tmp_path, "lin-next"))[rl.SUPERSEDES_FIELD] == "lin-origin"
+    assert rl.read_run(rl.run_dir(tmp_path, "lin-origin"))[rl.SUCCESSORS_FIELD] == ["lin-next"]
+
+
+def test_three_chained_children_of_one_parent_are_all_reached(tmp_path: Path) -> None:
+    _origin_with_note(tmp_path)
+    kids = ["lin-k1", "lin-k2", "lin-k3"]
+    for kid in kids:
+        rl.start(tmp_path, kid, chain_parent="lin-origin")
+        rl.carry_notes(tmp_path, ["lin-origin"], kid)
+    parent = rl.read_run(rl.run_dir(tmp_path, "lin-origin"))
+    assert parent[rl.CONTINUED_BY_FIELD] == "lin-k3" and parent[rl.SUCCESSORS_FIELD] == kids
+    _retract_at(tmp_path, "lin-origin")
+    assert [_live_in(tmp_path, k) for k in kids] == [[], [], []]
+
+
+def test_a_chain_of_more_than_sixteen_runs_is_retracted_to_its_end(tmp_path: Path) -> None:
+    _origin_with_note(tmp_path)
+    chain = ["lin-origin"] + [f"lin-c{i:02d}" for i in range(20)]
+    for prev, rid in zip(chain, chain[1:]):
+        rl.start(tmp_path, rid)
+        assert len(rl.carry_notes(tmp_path, [prev], rid)) == 1
+        rl.start(tmp_path, rid, resumed_from=prev)
+    assert _live_in(tmp_path, chain[-1]) == [GONE]
+    _retract_at(tmp_path, "lin-origin")
+    assert all(_live_in(tmp_path, rid) == [] for rid in chain)
+
+
+def test_a_run_outside_the_lineage_holding_the_same_text_is_untouched_and_never_read(tmp_path: Path, monkeypatch) -> None:
+    _origin_with_note(tmp_path)
+    rl.start(tmp_path, "lin-child", resumed_from="lin-origin")
+    rl.start(tmp_path, "lin-outside")
+    shared = rl._note_entries(rl.run_dir(tmp_path, "lin-origin"), "lin-origin")[0]
+    (rl.run_dir(tmp_path, "lin-outside") / rl.NOTES_FILE).write_text(
+        json.dumps({"note": shared["note"], "at": shared["at"]}) + "\n", encoding="utf-8",
+    )
+    rl.start(tmp_path, "lin-bystander")
+    read: list[str] = []
+    real = rl._note_entries
+    monkeypatch.setattr(rl, "_note_entries", lambda d, rid: (read.append(rid), real(d, rid))[1])
+    _retract_at(tmp_path, "lin-origin")
+    touched = set(read)
+    assert "lin-outside" not in touched and "lin-bystander" not in touched
+    assert _live_in(tmp_path, "lin-outside") == [GONE]
+
+
+def test_a_successor_the_halt_marker_names_is_reached_without_a_start_link(tmp_path: Path) -> None:
+    _origin_with_note(tmp_path)
+    rl.start(tmp_path, "lin-halted-succ")
+    assert len(rl.carry_notes(tmp_path, ["lin-origin"], "lin-halted-succ")) == 1
+    origin = rl.run_dir(tmp_path, "lin-origin")
+    run = rl.read_run(origin)
+    run.pop(rl.SUCCESSORS_FIELD)
+    rl._write_run(origin, run)
+    (origin / "halted.json").write_text(json.dumps({"superseded_by": "lin-halted-succ"}), encoding="utf-8")
+    _retract_at(tmp_path, "lin-origin")
+    assert _live_in(tmp_path, "lin-halted-succ") == []
 
 
 def test_a_lineage_run_outside_the_chain_is_refused(tmp_path: Path) -> None:

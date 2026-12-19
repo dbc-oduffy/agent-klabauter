@@ -2339,22 +2339,6 @@ ADVISORY_REWRITE_ROWS: List[CorpusRow] = [
         False,
     ),
     CorpusRow(
-        "sed-range-read-advise",
-        "sed-range-read-advise-fire",
-        "sed -n '10,20p' path/to/file.py",
-        True,
-        _REWRITE,
-        False,
-    ),
-    CorpusRow(
-        "sed-range-read-advise",
-        "sed-range-read-advise-control",
-        "echo hi",
-        False,
-        _REWRITE,
-        False,
-    ),
-    CorpusRow(
         "cat-heredoc-write-advise",
         "cat-heredoc-write-advise-fire",
         "cat > out.txt <<'EOF'\nhello\nEOF",

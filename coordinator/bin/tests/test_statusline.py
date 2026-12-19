@@ -91,7 +91,7 @@ def test_the_gauge_after_compaction_reads_against_the_autocompact_window(tmp_pat
     assert 30 <= figure <= 34
 
 
-@pytest.mark.parametrize("tokens, expected", [(387_000, 100), (193_500, 50), (300_000, 78), (400_000, 103)])
+@pytest.mark.parametrize("tokens, expected", [(367_000, 100), (183_500, 50), (300_000, 82), (400_000, 109)])
 def test_the_gauge_reads_100_at_the_compaction_barrier(tmp_path, monkeypatch, tokens, expected):
     monkeypatch.setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "400000")
     usage = {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": tokens}
@@ -103,7 +103,7 @@ def test_a_percentage_only_payload_is_never_scaled_by_the_model_window(tmp_path,
     payload = json.loads(_n1_payload(None))
     payload["context_window"]["used_percentage"] = 80
     figure = _gauge_figure(_run(json.dumps(payload).encode("utf-8"), tmp_path))
-    assert 80 <= figure <= 85
+    assert 85 <= figure <= 90
 
 
 def test_a_payload_with_no_model_and_no_gauge_prints_nothing(tmp_path):
@@ -405,7 +405,7 @@ def test_gauge_counts_current_usage_tokens_not_a_percentage_of_the_whole_window(
         "current_usage": {"input_tokens": 4, "output_tokens": 364,
                           "cache_creation_input_tokens": 530, "cache_read_input_tokens": 298120}}
     line = _run(json.dumps(payload).encode("utf-8"), tmp_path).stdout.decode("utf-8")
-    assert "78%" in line  # 298654 tokens against the auto-compact threshold; the observed window is 298654 / 75%, about 398k
+    assert "82%" in line  # 298654 tokens against the auto-compact threshold; the observed window is 298654 / 75%, about 398k
 
 
 def test_an_unknown_host_argument_prints_the_blank_line_not_the_claude_path(capsys):

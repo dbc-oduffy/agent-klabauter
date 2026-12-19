@@ -436,15 +436,33 @@ def test_op_is_registered_compute_only_common_dir():
     assert OP_MODULE_MAP[gate.OP_NAME] == gate.__name__
 
 
-CODEX_SESSION = "01a262fb-3c4d-4e5f-8a9b-0c1d2e3f4a5b"
+START_MS = 1_796_000_000_500
 
 
-def _codex_store(tmp_path, monkeypatch, session_id=CODEX_SESSION):
+def v7_session(ms: int = START_MS) -> str:
+    """A UUIDv7 session id whose first 48 bits are `ms`."""
+    h = f"{ms:012x}"
+    return f"{h[:8]}-{h[8:12]}-7abc-8def-0123456789ab"
+
+
+CODEX_SESSION = v7_session()
+
+
+def rollout_rel(session_id: str, delta_s: int = 0, utc_offset_s=None) -> str:
+    """Rollout path under sessions/ for `session_id`: local time (or the fixed UTC offset) of its start second plus `delta_s`."""
+    from datetime import datetime, timezone
+
+    sec = int(session_id.replace("-", "")[:12], 16) // 1000 + delta_s
+    stamp = datetime.fromtimestamp(sec) if utc_offset_s is None else datetime.fromtimestamp(sec + utc_offset_s, tz=timezone.utc)
+    return f"{stamp:%Y/%m/%d}/rollout-{stamp:%Y-%m-%dT%H-%M-%S}-{session_id}.jsonl"
+
+
+def _codex_store(tmp_path, monkeypatch, session_id=CODEX_SESSION, delta_s=0, utc_offset_s=None, text="{}\n"):
     """A Codex session store under tmp_path that holds one rollout for `session_id`, selected by CODEX_HOME."""
     home = tmp_path / "codex-home"
-    day = home / "sessions" / "2026" / "12" / "11"
-    day.mkdir(parents=True)
-    (day / f"rollout-2026-12-11T10-00-00-{session_id}.jsonl").write_text("{}\n", encoding="utf-8")
+    path = home / "sessions" / rollout_rel(session_id, delta_s, utc_offset_s)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
     monkeypatch.setenv("CODEX_HOME", str(home))
     return home
 
@@ -480,6 +498,52 @@ def test_a_session_in_neither_store_is_not_evaluated_and_names_both_stores(env, 
     assert "caller_store" not in out
 
 
+@pytest.mark.parametrize("delta_s", [-1, 0, 1, 2])
+def test_codex_session_file_matches_the_start_second_and_its_neighbours(tmp_path, monkeypatch, delta_s):
+    _codex_store(tmp_path, monkeypatch, delta_s=delta_s)
+
+    found = gate._codex_session_file(CODEX_SESSION)
+
+    assert found is not None and found.name.endswith(f"-{CODEX_SESSION}.jsonl")
+
+
+def test_codex_session_file_two_seconds_late_is_not_matched(tmp_path, monkeypatch):
+    _codex_store(tmp_path, monkeypatch, delta_s=3)
+
+    assert gate._codex_session_file(CODEX_SESSION) is None
+
+
+@pytest.mark.parametrize("offset_s", [-12 * 3600, -(3 * 3600 + 1800), 5 * 3600 + 45 * 60, 14 * 3600])
+def test_codex_session_file_matches_another_utc_offset(tmp_path, monkeypatch, offset_s):
+    _codex_store(tmp_path, monkeypatch, utc_offset_s=offset_s)
+
+    assert gate._codex_session_file(CODEX_SESSION) is not None
+
+
+def test_codex_session_file_for_a_version_4_id_is_none_without_touching_the_store(tmp_path, monkeypatch):
+    v4 = "01a262fb-3c4d-4e5f-8a9b-0c1d2e3f4a5b"
+    home = _codex_store(tmp_path, monkeypatch, session_id=v4)
+    monkeypatch.setattr(Path, "is_file", lambda self: pytest.fail("a non-v7 id touched the file system"))
+
+    assert gate._codex_session_file(v4) is None
+    assert home.is_dir()
+
+
+def test_codex_session_file_with_two_matches_is_none(tmp_path, monkeypatch):
+    _codex_store(tmp_path, monkeypatch, delta_s=0)
+    _codex_store(tmp_path, monkeypatch, delta_s=1)
+
+    assert gate._codex_session_file(CODEX_SESSION) is None
+
+
+def test_codex_session_file_never_lists_the_store(tmp_path, monkeypatch):
+    _codex_store(tmp_path, monkeypatch)
+    for name in ("glob", "rglob", "iterdir"):
+        monkeypatch.setattr(Path, name, lambda *a, **k: pytest.fail("the store was listed"))
+
+    assert gate._codex_session_file(CODEX_SESSION) is not None
+
+
 def _rollout(session_id, execs=(), calls=(), role=None, fail=()):
     """Codex rollout lines: one exec call per source in `execs`, one function call per name in `calls`."""
     item = lambda payload: {"timestamp": "t", "type": "response_item", "payload": payload}
@@ -496,9 +560,7 @@ def _rollout(session_id, execs=(), calls=(), role=None, fail=()):
 
 
 def _write_rollout(env, monkeypatch, text, session_id=CODEX_SESSION):
-    home = _codex_store(env.tmp, monkeypatch, session_id)
-    (next((home / "sessions").glob("*/*/*")) / f"rollout-2026-12-11T10-00-00-{session_id}.jsonl").write_text(
-        text, encoding="utf-8")
+    _codex_store(env.tmp, monkeypatch, session_id, text=text)
     _fire_reader(monkeypatch, headless_transcript.HeadlessEvidence(None, None, (), "no matching headless fire"))
 
 

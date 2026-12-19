@@ -187,6 +187,12 @@ def discover(directory: Path, root: str, *, max_files: int = 256, header_budget:
     return [path for path, sid, _ in sorted(rows, key=lambda row: row[1] != root) if sid in selected], complete
 
 
+def sessions_root() -> Path:
+    """The Codex sessions directory: `CODEX_HOME/sessions`, else `~/.codex/sessions`."""
+    home = os.environ.get("CODEX_HOME")
+    return (Path(home) if home else Path.home() / ".codex") / "sessions"
+
+
 def rollout_for(sid: str) -> Path | None:
     """Locate a thread's own rollout under the Codex sessions root by session id.
 
@@ -195,9 +201,8 @@ def rollout_for(sid: str) -> Path | None:
     record must be a session_meta carrying `sid`. No subprocess.
     """
     sid = sid.lower()
-    home = os.environ.get("CODEX_HOME")
-    root = (Path(home) if home else Path.home() / ".codex") / "sessions"
-    now = datetime.now(timezone.utc)
+    root = sessions_root()
+    now =datetime.now(timezone.utc)
     days = [now.astimezone().date(), now.date()]
     days += [day - timedelta(days=1) for day in days]
     for day in dict.fromkeys(days):

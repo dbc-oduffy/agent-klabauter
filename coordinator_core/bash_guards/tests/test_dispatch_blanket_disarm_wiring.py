@@ -20,7 +20,7 @@ Two test classes:
     REAL ``evaluate_payload_json`` loop and the REAL ``_blanket_disarm``
     marker-evaluation code -- only the guard *registration* is swapped in.
   - ``TestRealGuardSuppression`` -- one positive control against an actual
-    registered guard (``sed-range-read-advise``, ADVISORY_REWRITE), proving
+    registered guard (``trailing-background-ampersand``, ADVISORY_REWRITE), proving
     the wiring holds against the real chain, not merely the synthetic one.
 
 Spec backlink: coordinator_core/bash_guards/dispatch.py (guard_chain loop),
@@ -211,12 +211,12 @@ class TestControlledBandSuppression:
 
 class TestRealGuardSuppression:
 
-    def test_sed_range_read_advise_suppressed_by_machine_total_marker(self, tmp_path: Path) -> None:
-        payload = _payload(cmd="sed -n '10,20p' path/to/file.py")
+    def test_trailing_background_ampersand_suppressed_by_machine_total_marker(self, tmp_path: Path) -> None:
+        payload = _payload(cmd="sleep 5 &")
 
         baseline = _run(payload)
         assert baseline is not None
-        assert "sed" in baseline["hookSpecificOutput"]["additionalContext"]
+        assert "trailing `&`" in baseline["hookSpecificOutput"]["additionalContext"]
 
         now = datetime.now(timezone.utc)
         _write_marker(

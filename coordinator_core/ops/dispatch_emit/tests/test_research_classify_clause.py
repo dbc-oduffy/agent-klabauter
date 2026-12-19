@@ -60,3 +60,11 @@ def test_scout_schema_accepts_then_build_as_a_boolean() -> None:
 def test_halt_research_differs_from_room() -> None:
     assert ac.HALT_RESEARCH == "research"
     assert ac.HALT_RESEARCH != ac.HALT_ROOM
+
+
+def test_clause_returns_research_null_for_live_host_state_when_no_probe_answers() -> None:
+    clause = ac.RESEARCH_CLASSIFY_CLAUSE
+    assert "no allowlisted probe answers" in clause
+    assert "return `research` null" in clause
+    assert "read-only commands" in clause
+    assert "use local evidence or an SSH probe" in clause

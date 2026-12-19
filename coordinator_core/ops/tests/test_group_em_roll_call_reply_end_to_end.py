@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -15,7 +17,17 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import ipc
-from coordinator_core.group_em import box_registry, box_transport, gem_home, remote_roster, roll_call, roll_call_deliver
+import importlib.util
+
+from coordinator_core.group_em import (
+    box_registry,
+    box_transport,
+    gem_home,
+    member_box,
+    remote_roster,
+    roll_call,
+    roll_call_deliver,
+)
 from coordinator_core.ops import group_em_roll_call  # noqa: F401 -- registers the three ops
 from coordinator_core.session import peer_roster
 
@@ -130,7 +142,7 @@ def test_goals_reply_still_records_and_a_bad_goal_is_still_refused(live):
     assert refused["error"] == "RollCallReplyRefused"
 
 
-def test_reply_naming_an_origin_box_with_no_invoke_path_is_stored_locally(live, monkeypatch):
+def test_reply_naming_an_origin_box_with_no_invoke_path_is_stored_locally(live, monkeypatch, no_membership):
     real = box_transport.shutil.which
     monkeypatch.setattr(
         box_transport.shutil, "which", lambda name, *a, **k: "ssh-stub" if name == "ssh" else real(name, *a, **k)
@@ -139,7 +151,7 @@ def test_reply_naming_an_origin_box_with_no_invoke_path_is_stored_locally(live, 
         "groupem.roll_call_reply",
         {"roll_call_id": "rc-minted-elsewhere", "session_key": FAR_KEY, "eta": "2026-11-28", "origin_box": FAR},
     )
-    assert out["ok"] is True and out["result"] == "stored" and out["stored_locally"] is True
+    assert out["ok"] is False and out["result"] == "stored" and out["stored_locally"] is True
     assert out["forward_reason"] == "forward_failed:no_invoke_path"
     stored = json.loads(
         (Path(gem_home.resolve_home()) / "roll-call" / "rc-minted-elsewhere.json").read_text(encoding="utf-8")
@@ -148,14 +160,135 @@ def test_reply_naming_an_origin_box_with_no_invoke_path_is_stored_locally(live, 
     assert stored["replies"][FAR_KEY]["checkin"]["origin_box"] == FAR
 
 
-def test_reply_naming_an_unregistered_origin_box_is_stored_with_origin_kept(live):
+@pytest.fixture
+def no_membership(monkeypatch):
+    monkeypatch.setattr(member_box, "member_for_issuer", lambda *a, **k: None)
+    monkeypatch.setattr(member_box, "member_box_id", lambda *a, **k: None)
+    monkeypatch.setattr(
+        member_box, "resolve_member_box", lambda *a, **k: {"ok": False, "reason": member_box.BOX_UNKNOWN}
+    )
+
+
+def test_reply_naming_an_unregistered_origin_box_is_stored_with_origin_kept(live, no_membership):
     out = _dispatch(
         "groupem.roll_call_reply",
         {"roll_call_id": "rc-unregistered-origin", "session_key": FAR_KEY, "eta": "2026-12-03", "origin_box": "box-931c698e"},
     )
-    assert out["ok"] is True and out["stored_locally"] is True
+    assert out["ok"] is False and out["stored_locally"] is True
     assert out["forward_reason"] == "forward_unknown_origin_box"
     stored = json.loads(
         (Path(gem_home.resolve_home()) / "roll-call" / "rc-unregistered-origin.json").read_text(encoding="utf-8")
     )
     assert stored["replies"][FAR_KEY]["checkin"]["origin_box"] == "box-931c698e"
+
+
+def _load_relay():
+    path = Path(__file__).resolve().parents[3] / "coordinator" / "bin" / "unimatrix-relay.py"
+    spec = importlib.util.spec_from_file_location("unimatrix_relay_for_reply_e2e", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture
+def two_homes(live, monkeypatch, tmp_path):
+    """The replying box (empty registry, membership lists machine-a) beside the issuing home `live` built."""
+    issuer_home = live
+    reply_home = tmp_path / FAR
+    box_registry._write(
+        box_registry._identity_path(reply_home),
+        {"schema_version": box_registry.SCHEMA_VERSION, "box_id": FAR, "minted_at": 0},
+    )
+    where = {"now": FAR}
+    homes = {ISSUER: issuer_home, FAR: reply_home}
+
+    def gem():
+        return homes[where["now"]] / "gem"
+
+    monkeypatch.setattr(gem_home, "resolve_home", gem)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(reply_home))
+    real = box_registry.read_boxes
+    assert real(box_registry._group_em_dir(reply_home)) == []
+
+    def resolve(token, *a, **k):
+        if token != "machine-a":
+            return {"ok": False, "reason": member_box.BOX_UNKNOWN}
+        directory = box_registry._group_em_dir(reply_home)
+        row = box_registry.register(
+            reply_home, {}, directory=directory, box_id="machine-a",
+            transport={"kind": "ssh", "host": "member@machine-a.invalid", "relay_key": "/keys/relay"},
+        )
+        return {"ok": True, "box": row}
+
+    monkeypatch.setattr(member_box, "resolve_member_box", resolve)
+    monkeypatch.setattr(member_box, "member_for_issuer", lambda *a, **k: None)
+    monkeypatch.setattr(member_box, "member_box_id", lambda *a, **k: None)
+    real_which = box_transport.shutil.which
+    monkeypatch.setattr(
+        box_transport.shutil, "which", lambda name, *a, **k: "ssh-stub" if name == "ssh" else real_which(name, *a, **k)
+    )
+    relay = _load_relay()
+    calls: list = []
+
+    def run_relay(argv, timeout, stdin_text=""):
+        calls.append(argv[-1])
+        assert argv[-1] == "roll-call-reply"
+        previous = os.environ["COORDINATOR_SETTINGS_HOME"]
+        where["now"] = ISSUER
+        os.environ["COORDINATOR_SETTINGS_HOME"] = str(issuer_home)
+        try:
+            out = relay.roll_call_reply(stdin_text, peer=FAR)
+        finally:
+            where["now"] = FAR
+            os.environ["COORDINATOR_SETTINGS_HOME"] = previous
+        return subprocess.CompletedProcess(argv, 0 if out.get("ok") else 1, json.dumps(out), "")
+
+    monkeypatch.setattr(box_transport, "_run_relay", run_relay)
+    box_transport._reset_limits()
+    yield type("Homes", (), {"calls": calls, "where": where, "issuer": issuer_home, "reply": reply_home})
+    box_transport._reset_limits()
+
+
+def test_reply_from_an_empty_registry_reaches_the_issuing_record_over_the_member_route(two_homes):
+    two_homes.where["now"] = ISSUER
+    os.environ["COORDINATOR_SETTINGS_HOME"] = str(two_homes.issuer)
+    rc = _open()
+    os.environ["COORDINATOR_SETTINGS_HOME"] = str(two_homes.reply)
+    two_homes.where["now"] = FAR
+
+    out = _dispatch(
+        "groupem.roll_call_reply",
+        {"roll_call_id": rc, "session_key": FAR_KEY, "eta": "2026-12-20", "origin_box": "box-1301cee8,machine-a"},
+    )
+    assert out["ok"] is True and out["result"] == "stored" and "stored_locally" not in out
+    assert two_homes.calls == ["roll-call-reply"]
+    assert not (two_homes.reply / "gem" / "roll-call").exists()
+    issuing = json.loads((two_homes.issuer / "gem" / "roll-call" / f"{rc}.json").read_text(encoding="utf-8"))
+    assert issuing["replies"][FAR_KEY]["checkin"]["forwarded_by"] == FAR
+    assert issuing["replies"][FAR_KEY]["checkin"]["eta"] == "2026-12-20"
+
+
+def test_unroutable_origin_leaves_a_held_reply_a_later_call_delivers(two_homes, monkeypatch):
+    two_homes.where["now"] = ISSUER
+    os.environ["COORDINATOR_SETTINGS_HOME"] = str(two_homes.issuer)
+    rc = _open()
+    os.environ["COORDINATOR_SETTINGS_HOME"] = str(two_homes.reply)
+    two_homes.where["now"] = FAR
+    params = {"roll_call_id": rc, "session_key": FAR_KEY, "eta": "2026-12-20"}
+
+    held = _dispatch("groupem.roll_call_reply", {**params, "origin_box": "box-1301cee8,nowhere"})
+    assert held["ok"] is False and held["stored_locally"] is True
+    assert two_homes.calls == []
+    assert roll_call.is_orphan(roll_call.load_record(rc))
+
+    scout = {"roll_call_id": rc, "session_key": FAR_KEY, "phase": "scout", "report": {
+        "goal": "g", "slice_evidence": "e", "remaining_distance": "d", "next_action": "n",
+        "blocker_owner": "none", "pause_changed": "no"}}
+    out = _dispatch("groupem.roll_call_reply", {**scout, "origin_box": "box-1301cee8,machine-a"})
+    assert out["ok"] is True and out["held_delivered"] == 1
+    issuing = json.loads((two_homes.issuer / "gem" / "roll-call" / f"{rc}.json").read_text(encoding="utf-8"))
+    assert set(issuing["replies"][FAR_KEY]) == {"checkin", "scout"}
+    assert roll_call.held_replies() == []
+
+    again = _dispatch("groupem.roll_call_reply", {**scout, "origin_box": "box-1301cee8,machine-a"})
+    assert again["ok"] is True and "held_delivered" not in again

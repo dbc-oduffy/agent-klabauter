@@ -8,6 +8,7 @@ import json
 import pytest
 import yaml
 
+from coordinator_core.ops.dispatch_emit import halted_run
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     BASE_REF_FILE,
@@ -47,6 +48,7 @@ def _other_run(root, name, sizing_rel=REL, base_ref=None, file: str = "run.json"
     d = root / RECORD_DIR_ROOT / name
     d.mkdir(parents=True)
     (d / file).write_text(json.dumps({"sizing_rel": sizing_rel}), encoding="utf-8")
+    halted_run.track_run_binding(d, sizing_rel)
     if base_ref:
         (d / BASE_REF_FILE).write_text(json.dumps({"base_ref": base_ref}), encoding="utf-8")
     return d

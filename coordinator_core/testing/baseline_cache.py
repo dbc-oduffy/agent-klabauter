@@ -268,6 +268,9 @@ def _evict_one(root: Path, sha: str, ignore_pid: int | None = None, *, into: Pat
     _stop_supervisor(supervisor_record)
     if into is None:
         _unseal_and_remove(aside)
+    # The supervisor outlives the rename, so a write by its old path can recreate the entry; a real entry has .git.
+    if supervisor_record is not None and entry.is_dir() and not (entry / ".git").exists():
+        _unseal_and_remove(entry)
     for suffix in (".used", ".dirs"):
         with contextlib.suppress(OSError):
             (root / f"{sha}{suffix}").unlink()

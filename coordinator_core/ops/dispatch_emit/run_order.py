@@ -6,7 +6,6 @@ honours; an empty entry clears it. Reads and appends files only; spawns no proce
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import re
@@ -14,7 +13,7 @@ from pathlib import Path, PurePosixPath
 
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, record_dir
 from coordinator_core.ops.dispatch_emit.credit_gate import BOOKKEEPING_CHUNK_IDS
-from coordinator_core.ops.dispatch_emit.halted_run import _DATE_PREFIX, _STAMP
+from coordinator_core.ops.dispatch_emit.halted_run import _DATE_PREFIX, _STAMP, bound_runs
 from coordinator_core.ops.dispatch_emit.run_credit import _binds_sizing
 from coordinator_core.session.declared_writes import declare_write
 
@@ -96,28 +95,23 @@ def read_entry_for_sizing(repo_root: Path, run_id: str, sizing_rel: str) -> tupl
         if dated is not None:
             floor = "".join(dated.groups())
             prefix = f"warp-{stem}-"
-            try:
-                scan = os.scandir(Path(repo_root) / RECORD_DIR_ROOT)
-            except OSError:
-                scan = contextlib.nullcontext(())
-            with scan as it:
-                for entry in it:
-                    name = entry.name
-                    if name.startswith("ask-"):
-                        stamp = name[4:]
-                        if not (_STAMP.fullmatch(stamp) and stamp[:8] >= floor):
-                            continue
-                    elif name.startswith(prefix):
-                        stamp = name[len(prefix):]
-                        if not _STAMP.fullmatch(stamp):
-                            continue
-                    else:
+            base = Path(repo_root) / RECORD_DIR_ROOT
+            for name in bound_runs(Path(repo_root), sizing):
+                if name.startswith("ask-"):
+                    stamp = name[4:]
+                    if not (_STAMP.fullmatch(stamp) and stamp[:8] >= floor):
                         continue
-                    try:
-                        if entry.is_dir() and (Path(entry.path) / ORDER_FILE).is_file():
-                            candidates.append((stamp, Path(entry.path)))
-                    except OSError:
+                elif name.startswith(prefix):
+                    stamp = name[len(prefix):]
+                    if not _STAMP.fullmatch(stamp):
                         continue
+                else:
+                    continue
+                try:
+                    if (base / name / ORDER_FILE).is_file():
+                        candidates.append((stamp, base / name))
+                except OSError:
+                    continue
         candidates.sort(key=lambda c: c[0])
         own = record_dir(Path(repo_root), run_id)
         dirs = [d for _, d in candidates if d != own and _binds_sizing(d, sizing)] + [own]

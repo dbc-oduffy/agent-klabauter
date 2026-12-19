@@ -160,3 +160,10 @@ def test_host_guard_runs_unset_from_its_installed_home_and_names_a_missing_engin
     records = [json.loads(line) for line in (box / "host-hooks" / "host-guard-degrades.jsonl").read_text().splitlines()]
     assert records[-1]["cause"] == "no_engine_root"
     assert KEY in records[-1]["engine_root_error"] and gone.as_posix() in records[-1]["engine_root_error"]
+
+
+def test_placing_the_engine_root_moves_a_root_already_later_on_the_path_to_the_front(tmp_path, monkeypatch):
+    root = str(tmp_path / "engine")
+    monkeypatch.setattr(sys, "path", ["", "/lib", root, "/other"])
+    assert hook_roots.place_engine_root_on_path(Path(root)) == root
+    assert sys.path == [root, "", "/lib", "/other"]

@@ -110,6 +110,7 @@ which side the eager-import cascade reaches first, because by the time
 
 from __future__ import annotations
 
+import contextvars
 import datetime
 import functools
 import os
@@ -189,11 +190,41 @@ _registry_dir = registry_dir
 #: share the returned dict and must not mutate it.
 _TOML_MEMO: dict = {}
 
+_STAT_SCOPE: "contextvars.ContextVar[Optional[dict]]" = contextvars.ContextVar("registry_stat_scope", default=None)
+
+
+class registry_call_scope:
+    """Within this block each registry file is stat'ed once; the next block stats it afresh.
+
+    Outside a block every read stats the file, so an edit is seen by the next call."""
+
+    __slots__ = ("_token",)
+
+    def __enter__(self) -> None:
+        self._token = _STAT_SCOPE.set({})
+
+    def __exit__(self, *exc_info: object) -> None:
+        _STAT_SCOPE.reset(self._token)
+
+
+def _shared_stat(path) -> Optional[os.stat_result]:
+    """``os.stat(path)``, or None when it fails; shared inside an open ``registry_call_scope``."""
+    scope = _STAT_SCOPE.get()
+    key = str(path)
+    if scope is not None and key in scope:
+        return scope[key]
+    try:
+        st: Optional[os.stat_result] = os.stat(path)
+    except OSError:
+        st = None
+    if scope is not None:
+        scope[key] = st
+    return st
+
 
 def _load_toml(path: Path) -> dict:
-    try:
-        st = os.stat(path)
-    except OSError:
+    st = _shared_stat(path)
+    if st is None:
         return {}
     if not stat.S_ISREG(st.st_mode):
         return {}
@@ -720,10 +751,8 @@ def _read_registry_file_strict(path: Path) -> Optional[dict]:
 
 
 def _mtime_ns(path: Path) -> int:
-    try:
-        return path.stat().st_mtime_ns
-    except OSError:
-        return -1
+    st = _shared_stat(path)
+    return -1 if st is None else st.st_mtime_ns
 
 
 def _external_ws_fields(flat: dict) -> dict:

@@ -47,7 +47,7 @@ def _text(result):
     return result.get("hookSpecificOutput", {}).get("additionalContext", "")
 
 
-# 200k window, no pct: threshold 187000. 75% = 140250, 90% = 168300.
+# 200k window, no pct: threshold 167000. 75% = 125250, 90% = 150300.
 def test_no_agent_id_is_silent(sh, tmp_path):
     t = _transcript(tmp_path, 180000)
     assert not _text(mod._handler(_payload(t, agent_id=None)))

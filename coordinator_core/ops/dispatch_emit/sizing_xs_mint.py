@@ -57,18 +57,21 @@ def recorded_xs_writes(repo_root: Path, sizing_rel: str) -> list[str]:
     stem = PurePosixPath(str(sizing_rel).replace("\\", "/")).stem
     prefix = f"warp-{stem}-"
     runs: list[Path] = []
-    for base in (RECORD_DIR_ROOT, RUN_DIR_ROOT):
-        root = Path(repo_root) / base
-        if root.is_dir():
-            runs.extend(
-                d for d in root.iterdir()
-                if d.name.startswith(prefix) and _RUN_STAMP.fullmatch(d.name[len(prefix):]) and d.is_dir()
-            )
-    seen = {d.name for d in runs}
-    runs.extend(
-        Path(repo_root) / RECORD_DIR_ROOT / name
-        for name in bound_runs(Path(repo_root), str(sizing_rel)) if name not in seen
-    )
+    if re.match(r"\d{4}-\d{2}-\d{2}-", stem):
+        for name in bound_runs(Path(repo_root), str(sizing_rel)):
+            for base in (RECORD_DIR_ROOT, RUN_DIR_ROOT):
+                d = Path(repo_root) / base / name
+                if d.is_dir():
+                    runs.append(d)
+                    break
+    else:
+        for base in (RECORD_DIR_ROOT, RUN_DIR_ROOT):
+            root = Path(repo_root) / base
+            if root.is_dir():
+                runs.extend(
+                    d for d in root.iterdir()
+                    if d.name.startswith(prefix) and _RUN_STAMP.fullmatch(d.name[len(prefix):]) and d.is_dir()
+                )
     for run in sorted(runs, key=lambda d: _run_stamp(d.name), reverse=True):
         try:
             rows = json.loads((run / "manifest.json").read_text(encoding="utf-8")).get("rows") or []

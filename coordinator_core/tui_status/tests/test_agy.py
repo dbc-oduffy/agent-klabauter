@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 
-from coordinator_core.session import host_session_registry
+from coordinator_core.session import external_registry
 from coordinator_core.tui_status import agy, fields
 from pathlib import Path
 import pytest
@@ -19,7 +19,8 @@ def peers(tmp_path, monkeypatch, rows) -> None:
     routes = {"agy": {row["target"]: row["name"] for row in rows}}
     (tmp_path / "router" / "footer-routes.json").write_text(json.dumps(routes), encoding="utf-8")
     monkeypatch.setattr(fields, "peers_path", lambda: path)
-    monkeypatch.setattr(host_session_registry, "lookup", lambda sid: None)
+    monkeypatch.setattr(external_registry, "lookup", lambda sid: None)
+    monkeypatch.setattr(external_registry, "adopt_idle_agy_session", lambda *a, **k: None)
     monkeypatch.setattr(agy, "terminal_columns", lambda: int(os.environ["COLUMNS"]) if os.environ.get("COLUMNS") else None)
 
 
@@ -321,3 +322,83 @@ def test_model_display_name_loses_its_effort_suffix_and_dict_effort_is_read(tmp_
     assert (status.model, status.effort) == ("Gemini 4 Carbon", "high")
     assert agy.line({"model": {"display_name": "Gemini 4 Carbon (Medium)", "effort": "medium"}}).startswith(
         "Gemini 4 Carbon · medium · ")
+
+
+def test_idle_pre_turn_payload_without_ids_enrolls_and_renders_fleet_address(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+    import psutil
+    from coordinator_core.session import core
+
+    settings = tmp_path / "settings"
+    agy_root = tmp_path / "agy-root"
+    (agy_root / "presence").mkdir(parents=True)
+    lock = agy_root / "presence" / f"{CONV}.lock"
+    lock.write_bytes(b"")
+    repo = tmp_path / "experiments"
+    repo.mkdir()
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings))
+    monkeypatch.setenv("ANTIGRAVITY_APP_DATA_DIR", str(agy_root))
+    for var in ("COORDINATOR_AGENT_WORKER", "COORDINATOR_AGENT_ROLE", "COORDINATOR_PARENT_SESSION_ID",
+                "COORDINATOR_JOB_MODE", "ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_ROOT_CONVERSATION_ID"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(core, "stable_pid_alive", lambda *a, **k: True)
+    monkeypatch.setattr(core, "ensure_session", lambda *a, **k: None)
+    monkeypatch.setattr(external_registry.socket, "gethostname", lambda: "Machine-b.local")
+    monkeypatch.setattr(fields, "peers_path", lambda: settings / "unimatrix" / "peers.json")
+    monkeypatch.setattr(agy, "terminal_columns", lambda: None)
+
+    host = SimpleNamespace(
+        pid=901,
+        name=lambda: "agy",
+        cmdline=lambda: ["agy"],
+        create_time=lambda: 789,
+        open_files=lambda: [SimpleNamespace(path=str(lock))],
+        cwd=lambda: str(repo),
+    )
+    monkeypatch.setattr(psutil, "Process", lambda pid: SimpleNamespace(parents=lambda: [host]))
+
+    line = agy.line({"workspace": {"project_dir": str(repo)}, "model": {"display_name": "Gemini 4 Carbon (Medium)"}})
+    assert line.startswith("experiments-agy-01-machine-b · Gemini 4 Carbon · medium · ")
+    enrolled = json.loads((settings / "host-sessions" / "agy" / f"{CONV}.json").read_text(encoding="utf-8"))
+    assert enrolled["role"] == "em"
+    assert enrolled["address_version"] == 1
+    assert enrolled["name"] == "experiments-agy-01-machine-b"
+
+    # Subsequent SessionStart retains the exact same fleet address.
+    external_registry.register_current({
+        "session_id": CONV, "cwd": str(repo), "provider": "agy",
+        "hook_event_name": "SessionStart", "source": "startup",
+    }, host_process=host)
+    after = agy.line({"conversation_id": CONV, "model": {"display_name": "Gemini 4 Carbon (Medium)"}})
+    assert after.startswith("experiments-agy-01-machine-b · Gemini 4 Carbon · medium · ")
+
+
+def test_idle_payload_under_headless_host_omits_name_and_writes_no_row(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+    import psutil
+
+    settings = tmp_path / "settings"
+    agy_root = tmp_path / "agy-root"
+    (agy_root / "presence").mkdir(parents=True)
+    lock = agy_root / "presence" / f"{CONV}.lock"
+    lock.write_bytes(b"")
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings))
+    monkeypatch.setenv("ANTIGRAVITY_APP_DATA_DIR", str(agy_root))
+    for var in ("COORDINATOR_AGENT_WORKER", "COORDINATOR_AGENT_ROLE", "COORDINATOR_PARENT_SESSION_ID"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(fields, "peers_path", lambda: settings / "unimatrix" / "peers.json")
+    monkeypatch.setattr(agy, "terminal_columns", lambda: None)
+    headless = SimpleNamespace(
+        pid=902,
+        name=lambda: "agy",
+        cmdline=lambda: ["agy", "-p", "do work"],
+        create_time=lambda: 789,
+        open_files=lambda: [SimpleNamespace(path=str(lock))],
+        cwd=lambda: str(tmp_path),
+    )
+    monkeypatch.setattr(psutil, "Process", lambda pid: SimpleNamespace(parents=lambda: [headless]))
+    assert agy.line({"model": "Gemini 4 Carbon"}) == "Gemini 4 Carbon · unknown · unknown · wf idle"
+    assert not (settings / "host-sessions" / "agy" / f"{CONV}.json").exists()

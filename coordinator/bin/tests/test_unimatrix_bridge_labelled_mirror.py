@@ -83,8 +83,8 @@ def test_a_mirror_named_labelled_for_this_box_is_delivered_without_a_marker(brid
     rows = [json.loads(l) for l in bridge.deliveries_path().read_text().splitlines()]
     assert [r["ok"] for r in rows] == [True]
     assert not misroute_marker(bridge).exists()
-    # The only sender notice is the delivery ack; a misroute or failure notice would name the refusal.
-    assert [json.loads(d)["message"].split(" ")[0] for _, d in bridge.written] == ["Delivered"]
+    # The only sender notice is the hand-off ack; a misroute or failure notice would name the refusal.
+    assert [json.loads(d)["message"].split(" ")[0] for _, d in bridge.written] == ["Handed"]
 
 
 @pytest.mark.parametrize("name, far_name", [
@@ -122,7 +122,7 @@ def test_any_other_name_still_refuses_marks_misroute_and_notifies_the_sender(bri
     (endpoint, frame), = bridge.written
     notice = json.loads(frame)
     assert endpoint == SENDER and notice["from"] == "uds:" + MIRROR
-    assert "re-mirror" in notice["message"] and "did not reach the far box" in notice["message"]
+    assert "re-mirror" in notice["message"] and "was not handed to the far box" in notice["message"]
     (row,) = [json.loads(l) for l in bridge.deliveries_path().read_text().splitlines()]
     assert row["ok"] is False and "re-mirror" in row["error"]
 

@@ -5,11 +5,17 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import pytest
 
-from coordinator_core.hooks.production_leg_ledger import PRODUCTION_LEG_LEDGER, LegEntry
+from coordinator_core.hooks.production_leg_ledger import (
+    PRODUCTION_LEG_LEDGER,
+    RECORDED_DIVERGENCES,
+    LegEntry,
+    RecordedDivergence,
+)
 
 _EVENTS = ("PreToolUse", "PostToolUse")
 
@@ -35,6 +41,7 @@ _PINNED_LEGS = frozenset(
         "nudge-named-agent-report-delivery",
         "preuse-skill-dispatch",
         "guard-loop-arming-cadence",
+        "preuse-bash-bulk-cpu-priority",
         "preuse-workflow-dispatch",
         "guard-p4-no-submit-mcp",
         "preuse-write-dispatch",
@@ -109,6 +116,29 @@ def test_contract_dispositions_named_by_the_plan():
     assert ledger["guard-codex-exec-windows-sandbox"].platform == "win32"
 
 
+def test_grep_scope_and_bulk_priority_dispositions():
+    assert PRODUCTION_LEG_LEDGER["guard-grep-tool-scope"].native_op == "hooks.preuse_search_dispatch"
+    assert PRODUCTION_LEG_LEDGER["preuse-bash-bulk-cpu-priority"].native_op == "hooks.preuse_bash_bulk_cpu_priority"
+
+
+def test_recorded_divergences_name_a_ledger_leg_a_marker_and_a_reason():
+    legs = {row.leg: row for row in RECORDED_DIVERGENCES}
+    assert set(legs) == {"guard-home-root-write", "guard-loop-arming-cadence"}
+    for row in RECORDED_DIVERGENCES:
+        assert row.leg in PRODUCTION_LEG_LEDGER
+        assert row.marker and row.reason.strip()
+    assert "ADVISORY_BY_RULING" in legs["guard-home-root-write"].reason
+    assert legs["guard-home-root-write"].marker == "AN-AGENT-WRITE-TO-THE-HOME-ROOT-IS-REFUSED"
+    assert legs["guard-home-root-write"].native_marker
+    assert legs["guard-loop-arming-cadence"].marker == "loop-arming-cadence:"
+    assert legs["guard-loop-arming-cadence"].native_marker is None
+
+
+def test_recorded_divergence_refuses_a_placeholder_reason():
+    with pytest.raises(ValueError):
+        RecordedDivergence("l", "PreToolUse", "Write", "m", None, "Not ported yet.")
+
+
 def _native_op_cases():
     for leg, entry in sorted(PRODUCTION_LEG_LEDGER.items()):
         for op in entry.native_ops:
@@ -126,3 +156,41 @@ def _resolves(op: str) -> bool:
 @pytest.mark.parametrize("leg,op", list(_native_op_cases()))
 def test_native_op_resolves(leg, op):
     assert _resolves(op), f"{leg}: native op {op} does not resolve"
+
+
+_KNOWN_FIELDS = {"", "command", "file_path", "tool_input"}
+_KNOWN_PROBES = {"", "em-only", "split-dir", "em-open-turn", "em-task-turn"}
+
+
+def test_every_reason_only_leg_has_a_rule_and_no_native_op_leg_has_one():
+    from coordinator_core.hooks.production_leg_ledger import PRODUCTION_LEG_RULES
+
+    ruled = {rule.leg for rule in PRODUCTION_LEG_RULES}
+    reason_only = {leg for leg, entry in PRODUCTION_LEG_LEDGER.items() if entry.reason is not None}
+    assert {leg for leg in PRODUCTION_LEG_LEDGER if any(fnmatchcase(leg, rule) for rule in ruled)} == reason_only
+    assert not [rule for rule in ruled if not any(fnmatchcase(leg, rule) for leg in reason_only)]
+
+
+def test_rules_are_well_formed_and_each_legs_rows_are_adjacent():
+    from coordinator_core.hooks.production_leg_ledger import PRODUCTION_LEG_RULES
+
+    seen: list[str] = []
+    for rule in PRODUCTION_LEG_RULES:
+        assert rule.events and rule.tools
+        assert rule.field in _KNOWN_FIELDS
+        assert rule.probe in _KNOWN_PROBES
+        assert bool(rule.needles) == bool(rule.field), rule
+        for event in rule.events.split("|"):
+            assert event in {"PreToolUse", "PostToolUse", "PostToolUseFailure"}
+        if not seen or seen[-1] != rule.leg:
+            assert rule.leg not in seen, f"{rule.leg} rows are not adjacent"
+            seen.append(rule.leg)
+
+
+def test_a_rule_row_is_frozen():
+    from dataclasses import FrozenInstanceError
+
+    from coordinator_core.hooks.production_leg_ledger import PRODUCTION_LEG_RULES
+
+    with pytest.raises(FrozenInstanceError):
+        PRODUCTION_LEG_RULES[0].leg = "x"  # type: ignore[misc]

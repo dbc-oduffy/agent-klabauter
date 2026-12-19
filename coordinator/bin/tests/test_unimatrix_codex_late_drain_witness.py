@@ -155,16 +155,16 @@ def test_seven_aged_ids_echo_late_in_two_batches_and_each_status_reads_delivered
         assert not [row for row in _rows(home) if row["event"] == "failed"]
         for msg_id in ids:  # the turn's own reply later harvests the id; it is still delivered, never failed
             line = _status(home, msg_id)
-            assert line.startswith("replied") and "failed" not in line and "not found" not in line
+            assert line.startswith("queued") and "reply was not forwarded" in line and "failed" not in line and "not found" not in line
         return unresolved
 
     unresolved = asyncio.run(go())
     entry = unresolved["codex_pending"][NAME]
-    assert entry["pending"] == 6 and entry["oldest_age_s"] > BOUND_S and unresolved["ready"][NAME]
+    assert entry["pending"] == 7 and entry["oldest_age_s"] > BOUND_S and unresolved["ready"][NAME]  # the aged first id is still pending: its text is kept
 
     rc, out = _doctor(tmp_path, unresolved)
     assert rc == 1
-    assert any(line.startswith(f"problem: {NAME}: ready Codex leg holds 6 pending") for line in out.splitlines())
+    assert any(line.startswith(f"problem: {NAME}: ready Codex leg holds 7 pending") for line in out.splitlines())
 
     drained = {**unresolved, "codex_pending": {NAME: {"pending": 0, "oldest_age_s": 0.0, "failed": []}}}
     rc, out = _doctor(tmp_path, drained)

@@ -20,6 +20,7 @@ from typing import Any, Callable
 import jsonschema
 
 from coordinator_core import tenant_priority
+from coordinator_core.session import worker_pointers
 from coordinator_core._settings_home import settings_home_child_env
 from coordinator_core.agent_pipe.contract import PAYMENT_PATTERN as _PAYMENT_PATTERN
 from coordinator_core.agent_pipe.start_context import reduction
@@ -976,6 +977,7 @@ def run_agent(
         for a in attempts
     ]
     (artifact_dir / "process.json").write_text(json.dumps(receipt), encoding="utf-8")
+    worker_pointers.write_pointer(artifact_dir, worker_pointers.KIND_SESSION, receipt.get("native_thread_id"))
     denial = policy_denial(artifact_dir) if backend != "claude" else None
     if denial and proc.returncode != 0:
         raise AgentPolicyDenied(denial)

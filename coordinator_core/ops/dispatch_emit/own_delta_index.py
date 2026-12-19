@@ -202,6 +202,15 @@ def read(record_dir: Path) -> Index:
     )
 
 
+#: The kinds a run's `touched.json` names; `snapshot` entries are what the worktree held, never what the run touched.
+TOUCHED_KINDS = ("declared", "written", "adopted", "recorded")
+
+
+def touched_paths(index: Index) -> list[str]:
+    """Sorted paths of `index` with a declared, written, adopted or recorded entry; scratch paths drop."""
+    return sorted(p for p in index.paths(*TOUCHED_KINDS) if not p.startswith("scratch/"))
+
+
 def _json_lines(path: Path) -> tuple[list[dict], bool]:
     """`(objects, ok)` for a JSON-lines file: `ok` is False when it is missing, unreadable, or carries a line that
     does not parse to an object (a torn tail included). Parsed lines are kept either way. Never raises."""

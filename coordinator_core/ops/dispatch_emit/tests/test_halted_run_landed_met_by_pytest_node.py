@@ -206,3 +206,15 @@ def test_the_command_form_still_credits(tmp_path):
     reply = op._handler({"run_id": RUN, "sha": sha, "met_by": {"R1": {"sha": sha, "command": WIRED_COMMAND, "observed": "1"}}}, root)
 
     assert reply.get("ok") is True and "pytest_node" not in reply["met_by_wired"]["R1"]
+
+
+@pytest.mark.parametrize("command", [f"python -m pytest {NODE}", f"pytest {NODE}"])
+def test_a_pytest_command_is_refused_with_the_pytest_node_route(tmp_path, spawned, command):
+    root, sha = _fixture(tmp_path)
+
+    reply = op._handler({"run_id": RUN, "sha": sha, "met_by": {"R1": {"sha": sha, "command": command, "observed": "1 passed"}}}, root)
+
+    said = reply["met_by_unwired"]["R1"]
+    assert f"{{sha, {op.PYTEST_NODE_FIELD}, observed}}" in said
+    assert f"test_leg_run --head-sha {sha}" in said and f"--run-id {RUN}" in said
+    _no_pytest(spawned)

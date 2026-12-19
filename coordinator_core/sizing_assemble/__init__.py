@@ -3226,6 +3226,31 @@ def derive_research_questions(ask_text: Optional[str]) -> list[str]:
     return questions or ([" ".join(text.split())] if text.strip() else [])
 
 
+def live_host_research_drop(block: Optional[dict[str, Any]], ask_text: Optional[str]) -> Optional[str]:
+    """Why a research `block` cannot answer its ask, or None to keep it.
+
+    The block is dropped only when every question (the ask text when it has none) asks for the live
+    state of a named machine and one of them carries no `local` question target; a mixed ask keeps
+    its block and the emit reports the live question.
+    """
+    if not block:
+        return None
+    from coordinator_core.ops.dispatch_emit import live_host_ask
+
+    texts = [q for q in block.get("questions") or [] if isinstance(q, str)] or (
+        [ask_text] if isinstance(ask_text, str) and ask_text.strip() else []
+    )
+    if not texts or not all(live_host_ask.is_live_host_text(t) for t in texts):
+        return None
+    local = {t.get("question") for t in block.get("question_targets") or [] if t.get("source") == "local"}
+    if block.get("questions"):
+        if all(n in local for n in range(1, len(texts) + 1)):
+            return None
+    elif local:
+        return None
+    return f"{live_host_ask.LIVE_HOST_REASON}; {live_host_ask.LIVE_HOST_REMEDY}"
+
+
 #: A research sizing fires its own chain; the t-shirt's route is not this ask's room.
 RESEARCH_STAGES = ("research fire (emit-dispatch-workflow --from-sizing)", "research.close")
 
@@ -3333,6 +3358,9 @@ def amend_research(root: Path, sizing: str, given: dict[str, Any]) -> dict[str, 
         )
         if errors:
             raise MutateAbort("; ".join(errors))
+        live_drop = live_host_research_drop(block, doc.get("intent"))
+        if live_drop is not None:
+            raise MutateAbort(f"the research block would be dropped at write: {live_drop}")
         text = write_fm_nested_field(old, "research", _render_block(block))
         problems = validate_frontmatter(yaml.safe_load(text) or {}, schema)
         if problems:
@@ -4357,6 +4385,10 @@ def main(argv: list[str]) -> int:
     if research_block is not None and write_path is None:
         print(f"{prog}: --research-* requires --write <state/sizings/x.yaml>", file=sys.stderr)
         return EXIT_USAGE
+    live_drop = live_host_research_drop(research_block, relayed_ask_text or intent)
+    if live_drop is not None:
+        print(f"{prog}: dropped the research block ({live_drop})", file=sys.stderr)
+        research_block = None
     if design_route_flag is not None:
         from coordinator_core.ops.dispatch_emit.design_route import ROUTES as _DESIGN_ROUTES
 

@@ -5,7 +5,8 @@ root-level file); the root itself and `.git` are never renamed. `stage_tree` bui
 the diff touches, a full copy under a sibling container (unchanged files enter by hardlink, so
 cost scales with the unit's file count, not its bytes) and writes nothing under the live root.
 `swap_root` then renames each live unit out to a sibling graveyard and each staged unit in,
-rolling every completed rename back on the first failure. A failed rename is never retried.
+rolling every completed rename back on the first failure. Only a Windows "in use" error (a scanner or
+a just-exited child still holding a handle) is retried, for `_IN_USE_DEADLINE_S`.
 """
 
 from __future__ import annotations
@@ -22,6 +23,9 @@ EXEC = 0o100755
 LINK = 0o120000
 _MANIFEST = ".staged-root.json"
 _STALE_AFTER_S = 3600.0
+#: Win32 sharing violation, lock violation, and access denied (a directory with an open child handle).
+_IN_USE_WINERRORS = frozenset({5, 32, 33})
+_IN_USE_DEADLINE_S = 60.0
 
 
 class StageError(RuntimeError):
@@ -29,7 +33,7 @@ class StageError(RuntimeError):
 
 
 class SwapError(OSError):
-    """A rename failed mid-swap. Every completed rename was rolled back; nothing was retried."""
+    """A rename failed mid-swap, after any in-use retries. Every completed rename was rolled back."""
 
 
 def _norm(rel: str) -> str:
@@ -37,6 +41,21 @@ def _norm(rel: str) -> str:
     if not parts or ".." in parts or parts[0] == ".git" or rel.startswith(("/", "\\")) or os.path.isabs(rel):
         raise StageError(f"staged_root: refusing path {rel!r}")
     return "/".join(parts)
+
+
+def _while_in_use(move: Callable, *args) -> None:
+    """`move(*args)`, retried with backoff while Windows says the path is in use; any other error raises at once."""
+    deadline = time.monotonic() + _IN_USE_DEADLINE_S
+    pause = 0.05
+    while True:
+        try:
+            move(*args)
+            return
+        except OSError as exc:
+            if getattr(exc, "winerror", None) not in _IN_USE_WINERRORS or time.monotonic() >= deadline:
+                raise
+        time.sleep(pause)
+        pause = min(pause * 2, 2.0)
 
 
 def _sibling(dest: Path, kind: str) -> Path:
@@ -241,19 +260,19 @@ def swap_root(staged: Path, dest_root: Path) -> Path:
             has_live = os.path.lexists(live)
             if name in removed:
                 if has_live:
-                    os.rename(live, old)
-                    undo.append(lambda live=live, old=old: os.rename(old, live))
+                    _while_in_use(os.rename, live, old)
+                    undo.append(lambda live=live, old=old: _while_in_use(os.rename, old, live))
             elif new.is_dir() and not new.is_symlink():
                 if has_live:
-                    os.rename(live, old)
-                    undo.append(lambda live=live, old=old: os.rename(old, live))
-                os.rename(new, live)
-                undo.append(lambda live=live, new=new: os.rename(live, new))
+                    _while_in_use(os.rename, live, old)
+                    undo.append(lambda live=live, old=old: _while_in_use(os.rename, old, live))
+                _while_in_use(os.rename, new, live)
+                undo.append(lambda live=live, new=new: _while_in_use(os.rename, live, new))
             else:
                 if has_live:
                     _backup_file(live, old)
-                    undo.append(lambda live=live, old=old: os.replace(old, live))
-                replace_file(new, live)
+                    undo.append(lambda live=live, old=old: _while_in_use(os.replace, old, live))
+                _while_in_use(replace_file, new, live)
                 if not has_live:
                     undo.append(lambda live=live: os.unlink(live))
     except BaseException as exc:
@@ -268,7 +287,7 @@ def swap_root(staged: Path, dest_root: Path) -> Path:
         discard(grave)
         if isinstance(exc, OSError):
             raise SwapError(
-                f"swap of {current!r} failed ({exc}); {len(undo)} completed step(s) rolled back, not retried"
+                f"swap of {current!r} failed ({exc}); {len(undo)} completed step(s) rolled back"
             ) from exc
         raise
     return grave

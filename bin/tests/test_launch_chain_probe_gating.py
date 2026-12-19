@@ -11,7 +11,7 @@ The probe sets `required` PER RESULT, and both halves of that are load-bearing:
   An install that ends by calling itself healthy is the exact failure the probe
   exists to end — it is what happened on 2026-08-14.
 
-- The SKIP paths (no content root resolves — the marketplace population, which never
+- The SKIP paths (a released install, which ships neither the shim nor its template; no content root resolves — the marketplace population, which never
   has this chain; or a cloud/headless box, where the harness launches sessions and
   no interactive shell exists to carry one, pre-rename repo issue #29) return
   `required=False`. A skipped REQUIRED probe reduces to
@@ -70,6 +70,20 @@ def probe_env(tmp_path, monkeypatch):
     return shell_dir
 
 
+def _ship_template(content: Path) -> None:
+    import os
+
+    shell = content / "coordinator" / "templates" / "shell"
+    shell.mkdir(parents=True)
+    (shell / f"claude-author-shim.{'ps1' if os.name == 'nt' else 'sh'}.tmpl").write_text("x", encoding="utf-8")
+
+
+def _no_registered_owner(monkeypatch) -> None:
+    from coordinator_core import machine_resolver
+
+    monkeypatch.setattr(machine_resolver, "registry_get", lambda key: None)
+
+
 def _pin_locality(monkeypatch, call: str) -> None:
     import coordinator_core.env_locality as el
 
@@ -98,8 +112,9 @@ def _wrong_dialect_body() -> str:
     return "claude() {\n  echo bash\n}\n" if os.name == "nt" else "function claude {\n  x\n}\n"
 
 
-def test_absent_shim_gates(probe_env):
+def test_absent_shim_gates(probe_env, tmp_path):
     mod = _require_module()
+    _ship_template(tmp_path / "content")
     _shim_path(mod, probe_env).unlink(missing_ok=True)
 
     r = mod._run_probe_launch_chain()
@@ -107,6 +122,17 @@ def test_absent_shim_gates(probe_env):
     assert r.required is True, "an absent shim must gate — every session loses coordinator"
     assert r.skipped is False
     assert mod._local_reduce_overall([r]) in (mod._DEGRADED, mod._BROKEN)
+
+
+def test_absent_shim_skips_when_no_owner_ships_the_template(probe_env, monkeypatch):
+    mod = _require_module()
+    _no_registered_owner(monkeypatch)
+
+    r = mod._run_probe_launch_chain()
+
+    assert r.skipped is True
+    assert r.required is False
+    assert mod._local_reduce_overall([r]) == mod._INFO
 
 
 def test_wrong_dialect_shim_gates(probe_env):
@@ -192,8 +218,9 @@ def test_remediation_names_flat_checkout_paths(probe_env, tmp_path):
     assert str(content / "bin" / "gen-claude-author-shim.py") in r.remediation
 
 
-def test_suspect_locality_still_gates(probe_env, monkeypatch):
+def test_suspect_locality_still_gates(probe_env, tmp_path, monkeypatch):
     mod = _require_module()
+    _ship_template(tmp_path / "content")
     _shim_path(mod, probe_env).unlink(missing_ok=True)
     _pin_locality(monkeypatch, "suspect")
 

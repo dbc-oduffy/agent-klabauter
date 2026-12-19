@@ -15,7 +15,7 @@ RANK = {state: index for index, state in enumerate(STATES)}
 
 SEEN = "seen.jsonl"
 SETTINGS_HOME_KEY = "COORDINATOR_SETTINGS_HOME"
-NO_RECEIPT_FAMILIES = frozenset({"claude", "codex", "grok"})
+NO_RECEIPT_FAMILIES = frozenset({"claude", "codex"})
 
 MAX_FIELD = 256
 TAIL_BYTES = 1 << 20

@@ -1,6 +1,6 @@
 {
-  "advisory_sites": 18,
-  "fires": 29,
+  "advisory_sites": 17,
+  "fires": 28,
   "median_bytes": 179,
   "sites": {
     "agent:block-unenumerated-agent-type": {
@@ -39,10 +39,6 @@
       "bytes": 345,
       "fires": 2
     },
-    "bash:sed-range-read-advise": {
-      "bytes": 146,
-      "fires": 1
-    },
     "hooks.block_ungranted_opus_subagent:check": {
       "bytes": 516,
       "fires": 2
@@ -76,5 +72,5 @@
       "fires": 1
     }
   },
-  "total_bytes": 5151
+  "total_bytes": 5005
 }

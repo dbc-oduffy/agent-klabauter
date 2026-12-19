@@ -233,11 +233,6 @@ EXPECTED: Dict[str, _Expected] = {
         "dual-declaring sibling `grep-via-bash-guard` already covers "
         "PowerShell at advisory band. See doc § 8a.",
     ),
-    "sed-range-read-advise": _Expected(
-        ("Bash",),
-        BASH_ONLY_BY_CONSTRUCTION,
-        "Detects `sed -n 'A,Bp' FILE` -- no `sed` on PowerShell.",
-    ),
     "cat-heredoc-write-advise": _Expected(
         ("Bash",),
         BASH_ONLY_BY_CONSTRUCTION,
@@ -561,7 +556,7 @@ def test_every_registered_guard_is_classified():
     `block-em-post-fire-product-write` and `block-em-halted-withheld-commit`; 78 -> 77 retiring
     `block-em-halted-withheld-commit`; 77 -> 78 with `guard-disk-fill`; 69 after the DR-475 (307ea22403) reclassification; 71 -> 72 with `block-empty-source-push`; 72 -> 73 with `stale-temp-index-base`; 73 -> 74 with `block-held-push`; 74 -> 75 with `deny-kill-by-port-or-tree`; 77 -> 78 with `block-symlink-escape-bash-write`; 78 -> 79 with `deny-subagent-engine-fire`; 79 -> 80 with `background-suite-mutex`; 81 -> 85 with `guard-recursive-grep-repo-root`, `guard-self-clone-into-repo`, `guard-msys-ps-wait` and `guard-codex-exec-windows-sandbox`."""
     actual = _actual_matchers()
-    assert len(actual) == 85, sorted(actual)
+    assert len(actual) == 84, sorted(actual)
     assert set(actual) == set(EXPECTED)
 
 
@@ -602,7 +597,7 @@ def test_every_entry_is_in_exactly_one_partition_bucket():
             bucket3 += 1
         else:
             raise AssertionError("%r has an unrecognised kind %r" % (guard_id, exp.kind))
-    assert bucket1 + bucket2 + bucket3 == len(EXPECTED) == 85
+    assert bucket1 + bucket2 + bucket3 == len(EXPECTED) == 84
     assert bucket3 == 2, (
         "expected 2 dual-declaring-but-Bash-detecting entries (`stale-write`, "
         "`stale-temp-index-base`; `stale-write` "
@@ -637,7 +632,7 @@ def test_held_cohort_kinds_are_uniform_and_distinct_from_by_construction():
     not_yet_converted = {
         gid for gid, exp in EXPECTED.items() if exp.kind == NOT_YET_CONVERTED
     }
-    assert len(by_construction) == 15
+    assert len(by_construction) == 14
     assert len(not_yet_converted) == 0
     assert by_construction.isdisjoint(not_yet_converted)
     assert set(held).isdisjoint(by_construction)

@@ -544,3 +544,18 @@ dedicated step rather than folded into `substrate.py`'s generic
 `coordinator/bin/` scan. Built and verified against a scratch directory
 only — wiring the real call into the live install flow (pointing it at
 the actual settings-home) is a deliberately separate, deferred decision.
+
+## `--when-applies`: start a production-only hook script only when its payload could apply
+
+```
+hook-run --stdin-hook --when-applies=<leg>[,<leg>] -- <command> [args]
+```
+
+`door.c` reads the payload (up to `DOOR_STDIN_MAX_BYTES`), asks `door_when_applies`, and either exits 0 with
+empty stdout or starts the command (`CreateProcessW`, `CREATE_NO_WINDOW`, each argument through
+`quote_arg_w`) with the original stdin bytes; stdout, stderr and the exit code come back unchanged. It runs
+before engine-root resolution and never dials the pipe. Any doubt, including a legs argument that will not
+convert to UTF-8, starts the command. No `--` or no command: one stderr line, exit 1 (never 2). A command
+that cannot start gets the "guard did not run" answer, exit 0. A `DOOR_PRIVATE_REQUIRED` build refuses the
+mode through `private_not_delivered`. Same contract as `README-posix.md`; `tests/test_when_applies.py` runs
+against the rebuilt image.

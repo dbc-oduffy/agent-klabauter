@@ -433,11 +433,11 @@ def _claude_fire_on_disk(env, events):
 
 
 def test_pinned_claude_fire_is_read_from_its_own_transcript_whatever_the_requester(env, monkeypatch):
-    sid = "01a26f10-3c4d-4e5f-8a9b-0c1d2e3f4a5b"
+    sid = "019b2c4d-5e70-7e5f-8a9b-0c1d2e3f4a5b"
     home = env.tmp / "codex-home"
-    day = home / "sessions" / "2026" / "12" / "13"
-    day.mkdir(parents=True)
-    (day / f"rollout-2026-12-13T10-00-00-{sid}.jsonl").write_text("{}\n", encoding="utf-8")
+    path = home / "sessions" / _v7_rollout_rel(sid)
+    path.parent.mkdir(parents=True)
+    path.write_text("{}\n", encoding="utf-8")
     monkeypatch.setenv("CODEX_HOME", str(home))
     env.add("legacy1", "scout-L", ["mcp__project-rag__project_symbol"] * 5)
     call = {"type": "assistant", "message": {"role": "assistant", "content": [
@@ -773,7 +773,15 @@ def test_an_unreadable_run_is_marked_gate_not_evaluated(env, monkeypatch):
     assert out["gate_evaluated"] is False
 
 
-CODEX_SESSION = "01a262fb-3c4d-4e5f-8a9b-0c1d2e3f4a5b"
+def _v7_rollout_rel(session_id):
+    """`YYYY/MM/DD/rollout-<local start time>-<id>.jsonl` for a UUIDv7 id (its first 48 bits are the start ms)."""
+    from datetime import datetime
+
+    stamp = datetime.fromtimestamp(int(session_id.replace("-", "")[:12], 16) // 1000)
+    return f"{stamp:%Y/%m/%d}/rollout-{stamp:%Y-%m-%dT%H-%M-%S}-{session_id}.jsonl"
+
+
+CODEX_SESSION = "019b2c4d-5e6f-7e5f-8a9b-0c1d2e3f4a5b"
 # Split so the publish transform leaves the tool name the rollout reader matches unrewritten.
 _RAG_EXEC = "const r = await tools.mcp__project" + "_rag__project_symbol({symbol_name:'X'});"
 
@@ -783,9 +791,9 @@ def _codex_rollout(env, monkeypatch, text, session_id=CODEX_SESSION):
     from coordinator_core.ops.dispatch_emit import headless_transcript
 
     home = env.tmp / "codex-home"
-    day = home / "sessions" / "2026" / "12" / "11"
-    day.mkdir(parents=True)
-    (day / f"rollout-2026-12-11T10-00-00-{session_id}.jsonl").write_text(text, encoding="utf-8")
+    path = home / "sessions" / _v7_rollout_rel(session_id)
+    path.parent.mkdir(parents=True)
+    path.write_text(text, encoding="utf-8")
     monkeypatch.setenv("CODEX_HOME", str(home))
     _fire_reader(monkeypatch, headless_transcript.HeadlessEvidence(None, None, (), "no matching headless fire"))
 

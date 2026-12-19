@@ -747,6 +747,34 @@ def declare_run_output_root(run_id: str, root: str) -> Path:
     return target
 
 
+#: `{declaration path: ((mtime_ns, size), root)}` from the last scan: a fleet leaves hundreds of
+#: declarations inside the TTL and every cross-tree write asks about all of them.
+_DECLARED_ROOTS: dict = {}
+
+
+def _live_declared_roots() -> list:
+    global _DECLARED_ROOTS
+    cutoff = time.time() - RUN_OUTPUT_ROOT_TTL_SECONDS
+    kept: dict = {}
+    with os.scandir(run_output_roots_dir()) as it:
+        entries = [e for e in it if e.name.endswith(".json")]
+    for entry in entries:
+        try:
+            st = entry.stat()
+            if st.st_mtime < cutoff:
+                continue
+            sig = (st.st_mtime_ns, st.st_size)
+            hit = _DECLARED_ROOTS.get(entry.path)
+            if hit is None or hit[0] != sig:
+                with open(entry.path, encoding="utf-8") as fh:
+                    hit = (sig, json.load(fh).get("root"))
+        except (OSError, ValueError, AttributeError):
+            continue
+        kept[entry.path] = hit
+    _DECLARED_ROOTS = kept
+    return list(dict.fromkeys(root for _, root in kept.values() if isinstance(root, str) and root))
+
+
 def target_is_under_declared_run_output_root(path: str) -> bool:
     """True iff `path` resolves under a root some live run declared through
     `declare_run_output_root`. Callers treat `True` as "never bump".
@@ -759,18 +787,8 @@ def target_is_under_declared_run_output_root(path: str) -> bool:
         target_cf = _resolve_path(path) if path else None
         if target_cf is None:
             return False
-        cutoff = time.time() - RUN_OUTPUT_ROOT_TTL_SECONDS
-        for entry in os.scandir(run_output_roots_dir()):
-            if not entry.name.endswith(".json"):
-                continue
-            try:
-                if entry.stat().st_mtime < cutoff:
-                    continue
-                with open(entry.path, encoding="utf-8") as fh:
-                    root = json.load(fh).get("root")
-            except (OSError, ValueError, AttributeError):
-                continue
-            root_cf = _resolve_path(root) if isinstance(root, str) and root else None
+        for root in _live_declared_roots():
+            root_cf = _resolve_path(root)
             if root_cf is None or not _is_under(target_cf, root_cf):
                 continue
             if os.path.exists(os.path.join(root, ".git")):

@@ -256,6 +256,15 @@ def verify(
     py_paths = [p for p in paths if p.endswith(".py") and read(p) is not None]
     dirs = _HeadDirs(repo, common)
     tests = _select_tests(py_paths, dirs, read, set(paths))
+    files, truncated = _closure(list(dict.fromkeys(py_paths + tests)), read)
+
+    def report(priority: Optional[str] = None) -> None:
+        """Print the scan report: the changed paths, the closure beyond them, and the child's priority."""
+        from coordinator_core.testing.scan_report import render
+
+        changed = set(paths)
+        line = render("landed-tree-verify", paths, [f for f in files if f not in changed], None, priority)
+        out(line + (f" (needs list cut at the {_CLOSURE_CAP}-file closure cap)" if truncated else ""))
 
     refusals = uncommitted_name_refusals(repo, sorted(set(py_paths) | set(tests)), read)
     if refusals is None:
@@ -263,9 +272,11 @@ def verify(
     elif refusals:
         for line in refusals:
             out(f"landed-tree-verify: REFUSE {line}")
+        report()
         return REFUSE
     if not tests:
         out("landed-tree-verify: no covering tests found; name check only")
+        report()
         return PASS
     from coordinator_core.ops.dispatch_emit.interpreter_pin import InterpreterPinDefect, is_foreign
 
@@ -277,14 +288,15 @@ def verify(
             python = pytest_python(repo)
         except InterpreterPinDefect as exc:
             out(f"landed-tree-verify: {exc}; tests not run (allowed)")
+            report()
             return COULD_NOT_RUN
     else:
         python = _console_python()
         if importlib.util.find_spec("pytest") is None:
             out("landed-tree-verify: pytest not importable; tests not run (allowed)")
+            report()
             return COULD_NOT_RUN
 
-    files, truncated = _closure(list(dict.fromkeys(py_paths + tests)), read)
     if truncated:
         out(f"landed-tree-verify: import closure capped at {_CLOSURE_CAP} files")
     tree = repo / "scratch" / "landed-tree-verify" / uuid.uuid4().hex[:12]
@@ -305,12 +317,16 @@ def verify(
         admission = admit_before_spawn("landed-tree-test-verify-pytest", 0.5 + workers_run * 150 / 1024)
         if not admission.admitted:
             out(f"landed-tree-verify: pytest not admitted ({admission.reason}); tests not run (allowed)")
+            report()
             return COULD_NOT_RUN
+        seen_priority: List[str] = []
         try:
-            proc = _run_admitted(argv, tree, env, timeout, admission)
+            proc = _run_admitted(argv, tree, env, timeout, admission, priority_out=seen_priority)
         except (OSError, subprocess.TimeoutExpired) as exc:
             out(f"landed-tree-verify: pytest could not run ({type(exc).__name__}); allowed")
+            report(seen_priority[0] if seen_priority else None)
             return COULD_NOT_RUN
+        report(seen_priority[0] if seen_priority else None)
         tail = (proc.stdout or "").splitlines()[-40:]
         if proc.returncode in (0, 5):
             out(f"landed-tree-verify: PASS {len(tests)} test file(s) from the landed tree")
@@ -332,15 +348,22 @@ def verify(
             pass
 
 
-def _run_admitted(argv, cwd, env, timeout, admission) -> "subprocess.CompletedProcess":
+def _run_admitted(argv, cwd, env, timeout, admission, priority_out=None) -> "subprocess.CompletedProcess":
     """Run the admitted pytest child with its headroom registered for the child's life.
 
-    invariant: a timeout kills the child and raises subprocess.TimeoutExpired; a failed start raises OSError."""
+    invariant: a timeout kills the child and raises subprocess.TimeoutExpired; a failed start raises OSError.
+    `priority_out`, when a list, receives the child's priority read back after it was lowered, before it can
+    exit, so a timeout still leaves it there."""
     from coordinator_core.bash_guards._heavy_command_class import register_spawn, release_spawn
+    from coordinator_core.testing.scan_report import read_priority
+    from coordinator_core.win_portability import lower_child_priority
 
     proc = subprocess.Popen(
         argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, creationflags=_NO_WINDOW,
     )
+    lower_child_priority(proc.pid)
+    if priority_out is not None:
+        priority_out.append(read_priority(proc.pid))
     register_spawn(admission.key, admission.peak_gib, proc.pid)
     try:
         try:

@@ -167,6 +167,26 @@ def rollout_thread_id(transcript_path: object) -> str | None:
         return None
 
 
+def own_thread_id(payload: dict, sid: str) -> str | None:
+    """The thread id the event's own `transcript_path` carries when it differs from `sid`, else None.
+
+    A transcript that names a parent is a subagent's and never the session's own; `agent_transcript_path` is never read.
+    """
+    path = payload.get("transcript_path")
+    thread_id = rollout_thread_id(path)
+    if not thread_id or thread_id == sid:
+        return None
+    try:
+        with open(path, encoding="utf-8") as handle:
+            meta = (json.loads(handle.readline()).get("payload") or {})
+        source = meta.get("source")
+        if meta.get("parent_thread_id") or (isinstance(source, dict) and source.get("subagent")):
+            return None
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    return thread_id
+
+
 def record_result(sid: object, event: str, result: dict) -> None:
     """Persist the latest refresh and retain workflow progress across lifecycle refreshes."""
     try:
@@ -284,7 +304,9 @@ def _handle(payload: dict, event: str) -> dict:
                     warn(state, "SubagentStop child ownership could not be confirmed from its transcript")
                 save(cache, state)
         progress = event == WORKFLOW_PROGRESS
-        value = cached_snapshot(sid) if progress else snapshot({"session_id": sid, "rollouts": paths})
+        own = own_thread_id(payload, sid)
+        value = cached_snapshot(sid) if progress else snapshot(
+            {"session_id": sid, "rollouts": paths, **({"own_thread_id": own} if own else {})})
         if ownership is not None:
             value["subagent_stop_ownership"] = ownership
         if event == TRANSITION_EVENT:

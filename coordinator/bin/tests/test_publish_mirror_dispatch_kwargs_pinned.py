@@ -109,7 +109,9 @@ _STRUCTURALLY_SEPARATE_KWARGS = frozenset({"changed_paths"})
 #: says the resolved module accepts it, so its absence from the two pins below is
 #: intentional and is itself pinned by
 #: `test_foreign_dir_names_is_deliberately_absent_from_bind_kwargs`.
-_DELIBERATELY_OPTIONAL_KWARGS = frozenset({"foreign_dir_names", "only_paths", "removed_sink", "enforce_guards"})
+_DELIBERATELY_OPTIONAL_KWARGS = frozenset(
+    {"foreign_dir_names", "only_paths", "removed_sink", "enforce_guards", "src_blob_shas", "dest_cache_id"}
+)
 
 #: `sync_mirror` declares `injected_paths`, but `dispatch_mirror_like` deliberately
 #: never forwards it (unlike `foreign_dir_names`, no runtime signature probe gates

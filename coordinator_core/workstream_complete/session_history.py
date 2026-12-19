@@ -60,7 +60,8 @@ class SessionCommit:
 class SessionHistory:
     """`window` is EVERY commit in floor..head, oldest first; `own` is the subset carrying `sid`.
 
-    `reason` is "" when resolved; otherwise a stable string and `window == ()`.
+    `reason` is "" when resolved; otherwise a stable string and `window == ()`. `workstream_shas` narrows
+    `own` to one workstream; it never filters `window`.
     """
 
     sid: str
@@ -69,10 +70,16 @@ class SessionHistory:
     window: tuple[SessionCommit, ...]
     resolved: bool
     reason: str
+    workstream_shas: frozenset[str] | None = None
 
     @property
     def own(self) -> tuple[SessionCommit, ...]:
-        return tuple(c for c in self.window if self.sid in c.session_ids)
+        """Commits carrying `sid`; when `workstream_shas` is set, only those also in it."""
+        return tuple(
+            c for c in self.window
+            if self.sid in c.session_ids
+            and (self.workstream_shas is None or c.sha in self.workstream_shas)
+        )
 
 
 def _unresolved(sid: str, floor: str | None, head: str | None, reason: str) -> SessionHistory:

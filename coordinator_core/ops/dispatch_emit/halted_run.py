@@ -876,6 +876,9 @@ def _indexed_runs(repo_root: Path, sizing_rel: str) -> set:
 BOUND_DIR_SUFFIX = ".runs"
 BOUND_HALT_SUFFIX = ".halt"
 BOUND_FILLED = ".filled"
+#: `<run_id>.earlier` in a sizing's bound dir: the run lists that sizing in its `earlier_sizings`. `bound_runs` skips it.
+BOUND_EARLIER_SUFFIX = ".earlier"
+BOUND_EARLIER_FILLED = ".filled-earlier"
 HALT_INDEX_FIELDS = (
     "status", "halted", HALT_REASON_FIELD, HALT_RUN_BASE_FIELD, HALT_NEXT_ACTION_FIELD, HALT_RELEASED_FIELD,
     REVISED_AT_FIELD, REVISED_CONSUMED_FIELD, "sha",
@@ -900,14 +903,20 @@ def _put_bound(root: Path, run_id: str, sizing_rel: str, halt: Optional[dict]) -
     ))
 
 
-def track_run_binding(record_dir: Path, sizing_rel: object, *, was: object = None) -> None:
-    """Mirror a `run.json` write into the bound-run index; `was` is the sizing the run was bound to before a rebind."""
+def track_run_binding(record_dir: Path, sizing_rel: object, *, was: object = None, earlier: object = None) -> None:
+    """Mirror a `run.json` write into the bound-run index; `was` is the sizing the run was bound to before a rebind,
+    `earlier` its `earlier_sizings` (each gets a `<run_id>.earlier` entry, which `bound_runs` never lists)."""
     root = _root_of(Path(record_dir))
     name = Path(record_dir).name
     if root is None or not safe_id(name):
         return
+    for since_file in (INDEX_SINCE_FILE, EARLIER_SINCE_FILE):
+        _index_since(root, since_file, create=True)
     if isinstance(sizing_rel, str) and sizing_rel:
         _put_bound(root, name, sizing_rel, None)
+    for rel in earlier if isinstance(earlier, (list, tuple)) else ():
+        if isinstance(rel, str) and rel:
+            _submit(_Op("put", _bound_dir(root, rel), name + BOUND_EARLIER_SUFFIX))
     if isinstance(was, str) and was and _norm(was) != _norm(sizing_rel if isinstance(sizing_rel, str) else ""):
         _unbind(root, Path(record_dir), was)
 
@@ -974,6 +983,49 @@ def _backfill_bound(root: Path, sizing: str, floor: str, prefix: str) -> dict:
     return found
 
 
+INDEX_SINCE_FILE = ".since"
+EARLIER_SINCE_FILE = ".since-earlier"
+_SINCE_CACHE: dict = {}  # (str(repo root), since file) -> the date (YYYYMMDD) that index kind began on this machine
+
+
+def _index_since(root: Path, since_file: str = INDEX_SINCE_FILE, *, create: bool = False) -> str:
+    """The date the bound-run index began (`<LOOKUP_INDEX_DIR>/.since`, written once with today's date; the earlier-sizing
+    entry kind has its own `EARLIER_SINCE_FILE`). A sizing dated after it has no run that predates the index, so its
+    first `bound_runs` call skips the back-fill scan. Only a binding write passes `create`; a lookup that finds no
+    file answers today's date and writes nothing."""
+    key = (os.fspath(root), since_file)
+    got = _SINCE_CACHE.get(key)
+    if got is not None:
+        return got
+    path = Path(root) / LOOKUP_INDEX_DIR / since_file
+    today = time.strftime("%Y%m%d")
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        text = ""
+    if not re.fullmatch(r"\d{8}", text):
+        if not create:
+            return today
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "x", encoding="utf-8") as fh:
+                fh.write(today)
+            text = today
+        except FileExistsError:
+            try:
+                text = path.read_text(encoding="utf-8").strip()
+            except OSError:
+                text = ""
+        except OSError:
+            text = ""
+        if not re.fullmatch(r"\d{8}", text):
+            return today
+    if len(_SINCE_CACHE) >= _ROOT_OF_CAP:
+        _SINCE_CACHE.clear()
+    _SINCE_CACHE[key] = text
+    return text
+
+
 def bound_runs(repo_root: Path, sizing_rel: str) -> dict:
     """`{run_id: halt fields}` of every run whose `run.json` or `halted.json` binds `sizing_rel`, newest-name last, from
     one listing of the sizing's index dir plus one small read per halted run; the halt fields are `HALT_INDEX_FIELDS`
@@ -995,7 +1047,7 @@ def bound_runs(repo_root: Path, sizing_rel: str) -> dict:
     except OSError:
         names = set()
     names = _overlay_names(d, names)
-    if BOUND_FILLED not in names:
+    if BOUND_FILLED not in names and floor <= _index_since(root):
         return dict(sorted(_backfill_bound(root, sizing, floor, prefix).items()))
     out: dict = {}
     for name in sorted(names):
@@ -1017,6 +1069,65 @@ def bound_runs(repo_root: Path, sizing_rel: str) -> dict:
         except OSError:
             continue
     return out
+
+
+def _backfill_earlier(root: Path, sizing: str, tokens: set) -> list:
+    """One scan of the record root for runs predating the `.earlier` entries: write an entry for each run (name holding
+    one of `tokens`) whose `run.json` lists `sizing` in `earlier_sizings`, then `BOUND_EARLIER_FILLED` (only after a
+    complete scan). Runs once per sizing per machine."""
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+
+    found: list = []
+    complete = True
+    try:
+        with os.scandir(Path(root) / RECORD_DIR_ROOT) as it:
+            for entry in it:
+                if not safe_id(entry.name) or not any(t in entry.name for t in tokens):
+                    continue
+                try:
+                    if not entry.is_dir():
+                        continue
+                    rec = rl.read_run(Path(entry.path)) or {}
+                except (OSError, ValueError):
+                    continue
+                if any(isinstance(r, str) and _norm(r) == sizing for r in rec.get(rl.EARLIER_SIZINGS_FIELD) or ()):
+                    found.append(entry.name)
+                    _submit(_Op("put", _bound_dir(root, sizing), entry.name + BOUND_EARLIER_SUFFIX))
+    except OSError:
+        complete = False
+    if complete:
+        try:
+            d = _bound_dir(root, sizing)
+            d.mkdir(parents=True, exist_ok=True)
+            (d / BOUND_EARLIER_FILLED).touch()
+        except OSError:
+            pass
+    return sorted(found)
+
+
+def earlier_runs(repo_root: Path, sizing_rel: str, tokens: set) -> Optional[list]:
+    """Sorted run ids whose `run.json` lists `sizing_rel` in `earlier_sizings` (names holding one of `tokens`), from one
+    listing of the sizing's bound dir; None for an undated sizing, whose caller keeps its own scan. A first call for a
+    sizing dated on or before `EARLIER_SINCE_FILE`'s date and not yet filled scans the record root once.
+    Trap: the entry kind is written only by `track_run_binding`, so a run written by another route is not seen until
+    the sizing's bound dir is deleted; the caller re-reads each run's record, so a stale entry never adds a run."""
+    root = Path(repo_root)
+    sizing = _norm(str(sizing_rel))
+    dated = _DATE_PREFIX.match(PurePosixPath(sizing).stem)
+    if dated is None:
+        return None
+    d = _bound_dir(root, sizing)
+    try:
+        names = set(os.listdir(d))
+    except OSError:
+        names = set()
+    names = _overlay_names(d, names)
+    if BOUND_EARLIER_FILLED not in names and "".join(dated.groups()) <= _index_since(root, EARLIER_SINCE_FILE):
+        return _backfill_earlier(root, sizing, tokens)
+    return sorted(
+        n[: -len(BOUND_EARLIER_SUFFIX)] for n in names
+        if n.endswith(BOUND_EARLIER_SUFFIX) and any(t in n for t in tokens)
+    )
 
 
 _LISTINGS: dict = {}  # str(record root) -> (root mtime_ns, sorted subdir names)
@@ -1041,11 +1152,12 @@ def _dir_names_with_prefix(root: Path, prefix: str) -> Optional[list]:
     if held is not None and held[0] == mtime:
         names = held[1]
     else:
-        try:
-            with os.scandir(key) as it:
-                names = sorted(e.name for e in it if e.is_dir())
-        except OSError:
+        from coordinator_core.ops import warp_run_deliverable as wrd
+
+        entries = wrd.listing(Path(key))
+        if entries is None:
             return None
+        names = sorted(e.name for e in entries if e.is_dir)
         if time.time_ns() - mtime >= _LISTING_SETTLE_NS:
             if len(_LISTINGS) >= _LISTINGS_CAP and key not in _LISTINGS:
                 _LISTINGS.clear()
@@ -1058,6 +1170,28 @@ def _dir_names_with_prefix(root: Path, prefix: str) -> Optional[list]:
             break
         out.append(names[i])
     return out
+
+
+def _bound_warp_names(repo_root: Path, sizing_norm: str, prefix: str) -> Optional[list]:
+    """Sorted `<prefix><stamp>` names of the runs `bound_runs` holds for a dated sizing; None for an undated one, or one
+    dated before the index began whose index is not filled yet. That caller lists the record root: an older run's marker
+    can name the sizing at a path it has since moved from, and only its dir name still ties them."""
+    dated = _DATE_PREFIX.match(PurePosixPath(sizing_norm).stem)
+    if dated is None:
+        return None
+    root = Path(repo_root)
+    if "".join(dated.groups()) <= _index_since(root) and not (_bound_dir(root, sizing_norm) / BOUND_FILLED).exists():
+        return None
+    return sorted(n for n in bound_runs(repo_root, sizing_norm) if n.startswith(prefix) and _STAMP.fullmatch(n[len(prefix):]))
+
+
+def sizing_warp_stamps(repo_root: Path, sizing_rel: str, prefix: str) -> list:
+    """Stamps of the `<prefix><stamp>` runs of `sizing_rel`: from `bound_runs` where `_bound_warp_names` answers (no
+    listing of the record root), else from the cached record-root listing."""
+    bound = _bound_warp_names(Path(repo_root), _norm(sizing_rel), prefix)
+    if bound is not None:
+        return [n[len(prefix):] for n in bound]
+    return _warp_stamps(Path(repo_root) / RECORD_DIR_ROOT, prefix)
 
 
 def _warp_stamps(root: Path, prefix: str) -> list:
@@ -1614,7 +1748,10 @@ def _halted_asks(repo_root: Path, sizing_rel: str, *, ignore_superseded: bool = 
         name[4:] for name in _indexed_runs(repo_root, norm)
         if name.startswith("ask-") and _STAMP.fullmatch(name[4:]) and name[4:12] >= floor
     ]
-    newest_warp = max(_warp_stamps(root, f"warp-{stem}-"), default="") if asks and not ignore_superseded else ""
+    newest_warp = ""
+    if asks and not ignore_superseded:
+        prefix = f"warp-{stem}-"
+        newest_warp = max(sizing_warp_stamps(repo_root, norm, prefix), default="")
     found = []
     for stamp in sorted(asks, reverse=True):
         if stamp < newest_warp and not ignore_superseded:
@@ -1635,7 +1772,7 @@ def notes_predecessor(repo_root: Path, sizing_rel: str, *, exclude: Optional[str
 
     Candidates are `warp-<stem>-<stamp>` dirs and dated `ask-<stamp>` dirs whose `halted.json` or
     `run.json` names the sizing; `exclude` (the run being composed) is skipped. Resumes nothing:
-    the caller only reads its notes. One scandir of `scratch/warp`, no git.
+    the caller only reads its notes. A dated sizing's candidates come from `bound_runs`, no listing of the record root; an undated one scans it once. No git.
     """
     from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
     from coordinator_core.ops.dispatch_emit import run_notes
@@ -1647,24 +1784,25 @@ def notes_predecessor(repo_root: Path, sizing_rel: str, *, exclude: Optional[str
     prefix = f"warp-{stem}-"
     root = Path(repo_root) / RECORD_DIR_ROOT
     found = []
-    try:
-        with os.scandir(root) as it:
-            for entry in it:
-                name = entry.name
-                if name == exclude or not entry.is_dir():
-                    continue
-                if name.startswith(prefix):
-                    stamp = name[len(prefix):]
-                elif name.startswith("ask-") and floor is not None:
-                    stamp = name[4:]
-                    if stamp[:8] < floor:
+    if floor is not None:
+        for name in bound_runs(repo_root, norm):
+            if name == exclude or not safe_id(name):
+                continue
+            stamp = name[len(prefix):] if name.startswith(prefix) else name[4:]
+            if _STAMP.fullmatch(stamp):
+                found.append((stamp, name))
+    else:
+        try:
+            with os.scandir(root) as it:
+                for entry in it:
+                    name = entry.name
+                    if name == exclude or not entry.is_dir() or not name.startswith(prefix):
                         continue
-                else:
-                    continue
-                if _STAMP.fullmatch(stamp) and safe_id(name):
-                    found.append((stamp, name))
-    except OSError:
-        return None
+                    stamp = name[len(prefix):]
+                    if _STAMP.fullmatch(stamp) and safe_id(name):
+                        found.append((stamp, name))
+        except OSError:
+            return None
     for _stamp, name in sorted(found, reverse=True):
         rdir = root / name
         bound = (_read(rdir) or {}).get("sizing_rel") or (rl.read_run(rdir) or {}).get("sizing_rel")
@@ -1981,7 +2119,7 @@ def _successor_or_self(repo_root: Path, sizing_rel: str, picked: str) -> str:
     prefix = f"warp-{PurePosixPath(norm).stem}-"
     root = Path(repo_root) / RECORD_DIR_ROOT
     floor = _run_stamp(picked)
-    names = [prefix + s for s in _warp_stamps(root, prefix)]
+    names = [prefix + s for s in sizing_warp_stamps(repo_root, norm, prefix)]
     names += [n for n in _indexed_runs(repo_root, norm) if n.startswith("ask-") and _STAMP.fullmatch(n[4:])]
     for name in sorted((n for n in names if _run_stamp(n) > floor), key=_run_stamp, reverse=True):
         if not safe_id(name) or not _resumes(root, name, picked) or _is_shell(root / name):
@@ -2042,7 +2180,9 @@ def halted_run_for(repo_root: Path, sizing_rel: str) -> Optional[str]:
     norm = _norm(sizing_rel)
     prefix = f"warp-{PurePosixPath(norm).stem}-"
     root = Path(repo_root) / RECORD_DIR_ROOT
-    listed = _dir_names_with_prefix(root, prefix)
+    listed = _bound_warp_names(repo_root, norm, prefix)
+    if listed is None:
+        listed = _dir_names_with_prefix(root, prefix)
     if listed is None:
         return None
     names = [n for n in listed if _STAMP.fullmatch(n[len(prefix):])]

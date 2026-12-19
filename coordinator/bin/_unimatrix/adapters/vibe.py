@@ -563,6 +563,152 @@ def journal_rows(session_id, settings_home=None) -> list[dict]:
     return rows
 
 
+RECEIPT_DB = "drained-receipts.sqlite"
+_TAIL_BYTES = 64
+
+
+def _receipt_conn(settings_home=None) -> "sqlite3.Connection":
+    """The receipt store under the settings home: per-session watermark rows plus an id-keyed receipt table."""
+    import sqlite3
+    path = _leg_dir(settings_home) / RECEIPT_DB
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, timeout=NT_LOCK_TIMEOUT_SECS, isolation_level=None)
+    conn.executescript(
+        "CREATE TABLE IF NOT EXISTS watermark (sid TEXT PRIMARY KEY, dev INTEGER, ino INTEGER, off INTEGER, "
+        "tail BLOB, gen INTEGER);"
+        "CREATE TABLE IF NOT EXISTS receipts (id TEXT, sid TEXT, drained_at TEXT, PRIMARY KEY (id, sid)) WITHOUT ROWID;")
+    return conn
+
+
+def _tail_matches(handle, off, tail) -> bool:
+    """True when the bytes just before `off` still equal the checkpoint's tail, so the prefix was not rewritten."""
+    size = min(off, _TAIL_BYTES)
+    if len(tail) != size:
+        return False
+    if not size:
+        return True
+    handle.seek(off - size)
+    return handle.read(size) == tail
+
+
+def _journal_receipts(complete: bytes) -> list:
+    """(id, drained_at) for each valid drained row in complete lines, oldest first; torn or foreign lines skipped."""
+    found = []
+    for line in complete.split(b"\n"):
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict) and isinstance(rec.get("text"), str) and rec["text"] \
+                and isinstance(rec.get("id"), str) and rec["id"]:
+            stamp = rec.get("drained_at")
+            found.append((rec["id"], stamp if isinstance(stamp, str) else None))
+    return found
+
+
+def _set_watermark(conn, sid, st, off, tail, gen) -> None:
+    """Write the session's checkpoint row; the caller holds the open write transaction."""
+    conn.execute("INSERT OR REPLACE INTO watermark (sid, dev, ino, off, tail, gen) VALUES (?, ?, ?, ?, ?, ?)",
+                 (sid, st.st_dev, st.st_ino, off, tail, gen))
+
+
+def _journal_sync(conn, sid, marks, settings_home=None) -> None:
+    """Index the session journal's complete lines appended since its watermark; rebuild when the file was replaced.
+
+    invariant: receipts and the watermark commit in one transaction, and a reader publishes only a checkpoint
+    newer than the stored one, so an interrupted or slower reader never moves the watermark backward. Bytes after
+    the last newline are left for the next read.
+    """
+    path = journal_path(sid, settings_home)
+    for _ in range(4):
+        try:
+            handle = open(path, "rb")
+        except FileNotFoundError:
+            return
+        with handle:
+            st = os.fstat(handle.fileno())
+            row = marks.get(sid)
+            resumed = bool(row and (row[0], row[1]) == (st.st_dev, st.st_ino) and row[2] <= st.st_size
+                           and _tail_matches(handle, row[2], row[3]))
+            start = row[2] if resumed else 0
+            seen_gen = row[4] if row else None
+            if (resumed and start == st.st_size) or (not row and not st.st_size):
+                return
+            handle.seek(start)
+            data = handle.read(st.st_size - start)
+            complete = data[:data.rfind(b"\n") + 1]
+            new_off = start + len(complete)
+            if new_off <= start and resumed:
+                return
+            if len(complete) >= _TAIL_BYTES:
+                tail = complete[-_TAIL_BYTES:]
+            else:
+                size = min(new_off, _TAIL_BYTES)
+                handle.seek(new_off - size)
+                tail = handle.read(size)
+        receipts = _journal_receipts(complete)
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            cur = conn.execute("SELECT gen, off FROM watermark WHERE sid = ?", (sid,)).fetchone()
+            if (cur[0] if cur else None) != seen_gen:
+                conn.execute("ROLLBACK")
+                marks.update(_read_marks(conn))
+                continue
+            if resumed and cur[1] >= new_off:
+                conn.execute("ROLLBACK")
+                marks.update(_read_marks(conn))
+                return
+            gen = seen_gen if resumed else (seen_gen or 0) + 1
+            if not resumed:
+                conn.execute("DELETE FROM receipts WHERE sid = ?", (sid,))
+            conn.executemany("INSERT OR IGNORE INTO receipts (id, sid, drained_at) VALUES (?, ?, ?)",
+                             [(rid, sid, stamp) for rid, stamp in receipts])
+            _set_watermark(conn, sid, st, new_off, tail, gen)
+            conn.execute("COMMIT")
+        except BaseException:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
+        marks[sid] = (st.st_dev, st.st_ino, new_off, tail, gen)
+        return
+
+
+def _read_marks(conn) -> dict:
+    """{sid: (dev, ino, off, tail, gen)} for every stored checkpoint."""
+    return {sid: (dev, ino, off, bytes(tail or b""), gen)
+            for sid, dev, ino, off, tail, gen in conn.execute("SELECT sid, dev, ino, off, tail, gen FROM watermark")}
+
+
+def _journal_status(msg_id, journals, settings_home=None) -> "dict | None":
+    """The drained row for `msg_id` through the incremental receipt store; None when the store is unusable."""
+    import sqlite3
+    for attempt in (0, 1):
+        try:
+            conn = _receipt_conn(settings_home)
+            try:
+                marks = _read_marks(conn)
+                sids = [path.name.removesuffix(".drained.jsonl") for path in journals]
+                for sid in sids:
+                    _journal_sync(conn, sid, marks, settings_home)
+                live = set(sids)
+                for sid, stamp in conn.execute("SELECT sid, drained_at FROM receipts WHERE id = ? ORDER BY sid",
+                                               (msg_id,)):
+                    if sid in live:
+                        return {"state": "drained", "session": sid, "drained_at": stamp}
+                return {}
+            finally:
+                conn.close()
+        except sqlite3.DatabaseError as exc:
+            if attempt or isinstance(exc, sqlite3.OperationalError):
+                return None
+            (_leg_dir(settings_home) / RECEIPT_DB).unlink(missing_ok=True)
+        except OSError:
+            return None
+    return None
+
+
 def spool_depth(session_id, settings_home=None) -> int | None:
     """Count of queued lines without the lock (off by at most one on a torn read); 0 for a missing spool, None when unreadable."""
     try:
@@ -591,11 +737,15 @@ def message_status(msg_id, settings_home=None) -> dict:
         journals = sorted(leg.glob("*.drained.jsonl"))
     except OSError:
         return {"state": "not found"}
-    for path in journals:
-        sid = path.name.removesuffix(".drained.jsonl")
-        for row in journal_rows(sid, settings_home):
-            if row.get("id") == msg_id:
-                return {"state": "drained", "session": sid, "drained_at": row.get("drained_at")}
+    indexed = _journal_status(msg_id, journals, settings_home)
+    if indexed is None:
+        for path in journals:
+            sid = path.name.removesuffix(".drained.jsonl")
+            for row in journal_rows(sid, settings_home):
+                if row.get("id") == msg_id:
+                    return {"state": "drained", "session": sid, "drained_at": row.get("drained_at")}
+    elif indexed:
+        return indexed
     for path in spools:
         sid = path.name.removesuffix(".queue.jsonl")
         for line in _read_lines(path):

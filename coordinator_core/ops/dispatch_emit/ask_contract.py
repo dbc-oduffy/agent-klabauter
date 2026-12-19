@@ -516,12 +516,10 @@ def run_base_ref(root: Path, sizing_rel: object, reader=None) -> Optional[str]:
     floor = "".join(dated.groups())
     warp = Path(root) / RECORD_DIR_ROOT
     warp_prefix = f"warp-{stem}-"
-    try:
-        listing = os.listdir(warp)
-    except OSError:
-        return None
+    from coordinator_core.ops.dispatch_emit import halted_run as hr
+
     stamped = []
-    for n in listing:
+    for n in hr.bound_runs(Path(root), norm):
         if n.startswith("ask-") and n[4:12] >= floor:
             stamped.append((n[4:], n))
         elif n.startswith(warp_prefix) and _BASE_REF_RUN_STAMP.fullmatch(n[len(warp_prefix):]):
@@ -625,11 +623,13 @@ def _ask_research_run(root: Path, ask_stamp: str, norm: str) -> Optional[str]:
     the scratch `brief.md` whose first line points at it. One listing of `RUN_DIR_ROOT`, a receipt read per
     later-stamped research run, no git spawn. Like the warp listing this is a heuristic: a later research run
     of the same sizing matches too."""
+    from coordinator_core.ops import warp_run_deliverable as wrd
+
     base = Path(root) / RUN_DIR_ROOT
-    try:
-        listing = os.listdir(base)
-    except OSError:
+    entries = wrd.listing(base)
+    if entries is None:
         return None
+    listing = [e.name for e in entries]
     floor = ask_stamp[:15]
     hits = sorted(
         n[: -len(_RESEARCH_RECEIPT_SUFFIX)]
@@ -877,6 +877,10 @@ RESEARCH_CLASSIFY_CLAUSE = (
     "Name every recorded requirement (a register row id or a revise note id) under the question "
     "that answers it with `question_requirements` entries `<n>=<requirement id>`, passed as "
     "`--research-question-requirement` when assembling; a requirement no question names halts the emit. "
+    "When no allowlisted probe answers an ask whose whole evidence is the live state of a named machine "
+    "(processes, builds, installed versions), return `research` null and one inventory report path in "
+    "`writes`: a worker runs read-only commands on that machine (over SSH for another one) and fills the "
+    "report. Never give such a question a web, repo or Unreal target. "
     "An ask that declares one writes path and reads a bounded input set it names (files, "
     "transcripts, cells) is a change to files, not knowledge: return `research` null, even "
     "when it says census or classify or is read-only. A synthesis over the research outputs of "
@@ -2034,6 +2038,21 @@ def _wall_timeout_halted(record_path: Path) -> bool:
     return bool(marker) and marker.get("status") == halted_run.STATUS_HALTED and marker.get("halted") == "wall_timeout"
 
 
+def _predecessor_submitter(record_path: Path) -> tuple[bool, str | None]:
+    """`(linked, submitter)`: whether `<record_path>/run.json` names a run this one resumes or supersedes, and
+    the submitter that run's stage record carries, else None."""
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+
+    run = rl.read_run(record_path) or {}
+    names = [run[k] for k in (rl.RESUMED_FROM_FIELD, rl.SUPERSEDES_FIELD) if isinstance(run.get(k), str) and rl.safe_id(run[k])]
+    for name in names:
+        stage = _read_json_object(record_path.parent / name / RUN_STAGE_FILE) or {}
+        for key in (SUBMITTER_FIELD, "session_id"):
+            if isinstance(stage.get(key), str) and stage[key]:
+                return True, stage[key]
+    return bool(names), None
+
+
 @_locks_run_stage()
 def write_run_stage_at(
     record_path: Path, stage: str, *, steps_planned: int | None = None, now: str | None = None,
@@ -2045,8 +2064,9 @@ def write_run_stage_at(
     the prior file, one write. `session_id`/`started_at` come from the prior file; the first stamp of
     any stage sets them (`session_id` null when unresolvable), so a run that never passed the ledger
     start still projects as a `WorkflowRun`. The first stamp records `session_id` when given, else the
-    request's carried caller session, else (cold only) the process environment's. A warm-served request
-    with no carried session records null, never the engine spawner's. `steps_planned` is kept from the
+    request's carried caller session, else the submitter of the run this one resumes or supersedes (null
+    when that run names none), else (cold only) the process environment's. A warm-served request with
+    none of these records null, never the engine spawner's. `steps_planned` is kept from the
     prior file unless given. A `minted`/`staged` stamp over a halted prior (`rearms_run_wall`) re-arms
     the run wall: it writes `WALL_START_FIELD`.
     Raises RunHalted for any stage but `halted`/`landed` over a `wall_timeout` halt marker, and ValueError
@@ -2064,9 +2084,10 @@ def write_run_stage_at(
     if "started_at" not in data:
         from coordinator_core.session.core import carried_session_id, in_warm_served_request, resolve_session_id
 
-        data["session_id"] = session_id or carried_session_id() or (
-            None if in_warm_served_request() else resolve_session_id() or None
-        )
+        data["session_id"] = session_id or carried_session_id()
+        if not data["session_id"]:
+            linked, submitter = _predecessor_submitter(Path(record_path))
+            data["session_id"] = submitter if linked or in_warm_served_request() else resolve_session_id() or None
         data["started_at"] = stamp
         if data["session_id"]:
             data[SUBMITTER_FIELD] = data["session_id"]

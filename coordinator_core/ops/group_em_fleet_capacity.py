@@ -8,9 +8,12 @@ run a job now, and alert when a priority job waits while a capable box idles.
 
 Negative-spec:
     - Never raises: an invalid param or I/O failure is `{"error": ...}`.
-    - `groupem.fleet_capacity` fans out fleet-wide by default: one `groupem.capacity_local` invoke per
-      far box through `box_transport.invoke_remote` (one ssh each, in parallel, per-box timeout
-      `_PER_BOX_TIMEOUT_S` = 8s, clamped under the `ipc._timeout_for` backstop); `local_only` samples
+    - `groupem.fleet_capacity` fans out fleet-wide by default: each far box is asked live, in parallel, over
+      its registry route (`groupem.capacity_local` through `box_transport.invoke_remote`, or the relay
+      `specs` mode) and, when that fails, over its signed-membership Unimatrix route
+      (`box_transport.query_specs_member`); a box with no registry row is asked the second way only. Up to
+      two ssh per box, per-leg timeout `_PER_BOX_TIMEOUT_S` = 8s, clamped so both legs end under the
+      `ipc._timeout_for` backstop; `local_only` samples
       this box in-process and makes no network call. Its only extra writes are the per-box last-known
       cache and the merged fleet live snapshot. The other three ops spawn nothing and make no network call: every read is a stamped
       record under a box root; `groupem.capacity_admit` writes its grant and wait ledgers under the
@@ -36,10 +39,10 @@ _PEAK_AXES = ("ram_mb", "vram_mib", "cores")
 _PER_BOX_TIMEOUT_S = 8.0
 
 
-def _timeout_ceiling(ipc_module) -> float:
-    """Largest per-box timeout whose fan-out (timeout x gather grace) still ends inside the op backstop."""
+def _timeout_ceiling(ipc_module, legs: int = 1) -> float:
+    """Largest per-leg timeout whose fan-out (``legs`` x timeout x gather grace) still ends inside the op backstop."""
     backstop = ipc_module._timeout_for("groupem.fleet_capacity")
-    return max(1.0, (backstop - 2.0) / 1.1)
+    return max(1.0, (backstop - 2.0) / (1.1 * max(1, legs)))
 
 
 def _str(p: dict, key: str) -> Optional[str]:
@@ -129,7 +132,25 @@ def _refresh_local() -> bool:
     return bool(watch.capacity_tick())
 
 
-def _fleet_row(box: dict, local_id: str) -> dict:
+_LIVE_MEASURED = (("os", "os"), ("cores", "cores"), ("ram_total_mb", "ram_total_mb"), ("ram_free_mb", "ram_avail_mb"),
+                  ("cpu_pct", "cpu_pct"), ("load5", "load5"), ("gpus", "gpus"))
+
+
+def _live_overlay(box_id: object, live_by_id: dict, now: float) -> Optional[dict]:
+    """A far box's ``boxes`` row from its ``ok`` ``live`` row: ``stale`` false, ``age_s`` and the measured fields
+    that are not null; None when ``live`` has no ``ok`` row for it."""
+    live = live_by_id.get(box_id)
+    if not isinstance(live, dict) or live.get("state") != "ok":
+        return None
+    sampled = live.get("sampled_at")
+    age = max(0, round(now - sampled)) if isinstance(sampled, (int, float)) and not isinstance(sampled, bool) else None
+    row = {"box_id": box_id, "stale": False, "age_s": age}
+    row.update({out: live[src] for src, out in _LIVE_MEASURED if live.get(src) is not None})
+    return row
+
+
+def _fleet_row(box: dict, local_id: str, live_by_id: Optional[dict] = None, now: float = 0.0) -> dict:
+    """One ``boxes`` row: this box's (or this disk's) own stamp; a far box is stale unless its ``live`` row is ``ok``."""
     from coordinator_core.group_em import fleet_live
 
     # trap: a far box's stamp is never on this disk; its live numbers come from `live`.
@@ -137,7 +158,10 @@ def _fleet_row(box: dict, local_id: str) -> dict:
         fleet_live.host_label(box) is None
         and fleet_live.root_is_this_home(box.get("root"), str(settings_home().resolve()))
     )
-    row = capacity_record.read(box) if readable else {"box_id": box.get("box_id"), "stale": True, "age_s": None}
+    if not readable:
+        return _live_overlay(box.get("box_id"), live_by_id or {}, now) or {
+            "box_id": box.get("box_id"), "stale": True, "age_s": None}
+    row = capacity_record.read(box)
     refreshed = False
     if row.get("stale") is not False and box.get("box_id") == local_id and _refresh_local():
         row, refreshed = capacity_record.read(box), True
@@ -165,7 +189,10 @@ def _groupem_fleet_capacity(params: dict, repo_root: Optional[Path] = None) -> d
         "live": [fleet_live row per box: alias, os, state, maxima, current use, sampled_at, last_seen],
         "table": str (``fleet_live.render``), "power_on": [str per UNREACHABLE box]} or {"error": str}.
         A box with no fresh sample reads ``stale: true`` with its ``age_s`` (None when never
-        stamped) and no measured fields. This box's stale sample is re-stamped in-process first.
+        stamped) and no measured fields; a far box that is ``ok`` in ``live`` reads ``stale: false`` with
+        its ``age_s`` and measured fields instead. This box's stale sample is re-stamped in-process first.
+        A far box is asked live over its registry route, then its signed-membership Unimatrix route; only
+        a failed connection reads ``unreachable`` and earns a ``power_on`` line.
         A box that times out, is unreachable or lacks the op keeps its last-known maxima in ``live``.
     """
     p = params if isinstance(params, dict) else {}
@@ -182,11 +209,13 @@ def _groupem_fleet_capacity(params: dict, repo_root: Optional[Path] = None) -> d
         home = settings_home()
         local = box_registry.local_box_id(home)
         boxes = fleet_live.known_boxes(home)
-        per_box = min(float(timeout) if timeout is not None else _PER_BOX_TIMEOUT_S, _timeout_ceiling(ipc))
+        per_box = min(float(timeout) if timeout is not None else _PER_BOX_TIMEOUT_S, _timeout_ceiling(ipc, legs=2))
         live = fleet_live.gather([] if local_only else boxes, timeout=per_box, local_id=local)
+        live_by_id = {r.get("box_id"): r for r in live}
+        now = time.time()
         return {
             "local_box_id": local,
-            "boxes": [_fleet_row(b, local) for b in boxes],
+            "boxes": [_fleet_row(b, local, live_by_id, now) for b in boxes],
             "live": live,
             "table": fleet_live.render(live),
             "power_on": fleet_live.power_on_items(live),

@@ -105,3 +105,69 @@ def test_plan_naming_another_sizing_is_not_bound(repo) -> None:  # noqa: F811
     assert v.baton["path"].startswith("state/handoffs/")
     assert _plans(repo) == [PLAN]
     assert "plan" not in yaml.safe_load((repo / REL).read_text(encoding="utf-8"))
+
+
+def _touch_plan(repo, rel: str) -> None:
+    path = repo / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("---\nstatus: executing\n---\n", encoding="utf-8", newline="\n")
+
+
+def _no_glob(monkeypatch) -> None:
+    from pathlib import Path
+
+    def refuse(*_a, **_k):
+        raise AssertionError("the plans folder was globbed")
+
+    for name in ("glob", "rglob", "iterdir"):
+        monkeypatch.setattr(Path, name, refuse)
+
+
+def test_the_plan_in_its_month_folder_is_found_without_a_glob(repo, monkeypatch) -> None:  # noqa: F811
+    from coordinator_core.ops.dispatch_emit import ask_gate
+
+    _baton(repo)
+    _touch_plan(repo, PLAN)
+    _no_glob(monkeypatch)
+    assert ask_gate._baton_plan_paths(repo, {"baton": BATON}) == [repo / PLAN]
+
+
+def test_a_flat_plan_is_found(repo) -> None:  # noqa: F811
+    from coordinator_core.ops.dispatch_emit import ask_gate
+
+    _baton(repo)
+    flat = "docs/plans/2026-12-08-hnd-other-slug-abc123.md"
+    _touch_plan(repo, flat)
+    assert ask_gate._baton_plan_paths(repo, {"baton": BATON}) == [repo / flat]
+
+
+def test_two_dates_return_the_later_first_and_another_batons_plan_is_not_returned(repo) -> None:  # noqa: F811
+    from coordinator_core.ops.dispatch_emit import ask_gate
+
+    _baton(repo)
+    early, late = PLAN, "docs/plans/2026-12/2026-12-09-hnd-other-slug-abc123.md"
+    for rel in (early, late, "docs/plans/2026-12/2026-12-08-hnd-another-slug-fff000.md"):
+        _touch_plan(repo, rel)
+    assert ask_gate._baton_plan_paths(repo, {"baton": BATON}) == [repo / late, repo / early]
+
+
+def test_the_date_comes_from_created_then_the_baton_name_then_the_sizing_name(repo) -> None:  # noqa: F811
+    from coordinator_core.ops.dispatch_emit import ask_gate
+
+    baton = repo / "state/handoffs/undated.md"
+    baton.parent.mkdir(parents=True, exist_ok=True)
+    baton.write_text("---\nid: hnd-other-slug-abc123\n---\n", encoding="utf-8", newline="\n")
+    _touch_plan(repo, PLAN)
+    sizing = {"baton": "state/handoffs/undated.md"}
+    assert ask_gate._baton_plan_paths(repo, sizing) == []
+    assert ask_gate._baton_plan_paths(repo, sizing, "state/sizings/2026-12/2026-12-08-x.yaml") == [repo / PLAN]
+    baton.write_text("---\nid: hnd-other-slug-abc123\ncreated: 2026-12-08\n---\n", encoding="utf-8", newline="\n")
+    assert ask_gate._baton_plan_paths(repo, sizing) == [repo / PLAN]
+
+
+def test_a_plan_written_long_after_its_baton_is_not_looked_for(repo) -> None:  # noqa: F811
+    from coordinator_core.ops.dispatch_emit import ask_gate
+
+    _baton(repo)
+    _touch_plan(repo, "docs/plans/2028-01-15-hnd-other-slug-abc123.md")
+    assert ask_gate._baton_plan_paths(repo, {"baton": BATON}) == []

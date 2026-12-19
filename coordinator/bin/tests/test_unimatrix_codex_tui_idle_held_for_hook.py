@@ -1,5 +1,6 @@
-"""A TUI Codex peer with nothing inflight gets its message held and spooled for the PostToolUse hook, not
-enqueued natively (whose queue drains only at the TUI's turn end); unclaimed past the hold bound it is queued."""
+"""An idle, ready TUI Codex peer (nothing inflight, steer finds no running turn) has its held message flushed at once, so
+it wakes the peer (616320ef99); a hook-capable non-TUI peer is held for the PostToolUse hook first and queued after the
+hold bound."""
 import asyncio
 import importlib.util
 import json
@@ -93,33 +94,17 @@ def _adapter(calls):
     return adapter
 
 
-def test_an_idle_queue_tui_message_is_spooled_and_the_hook_claim_delivers_it(tmp_path, monkeypatch):
+def test_an_idle_ready_tui_peer_message_is_flushed_at_once_and_not_left_for_the_hook(tmp_path, monkeypatch):
     async def go():
         calls = []
         r = _router(_adapter(calls), tmp_path, monkeypatch)
         monkeypatch.setattr(pr, "HOLD_BOUND_S", 30.0)
         send = asyncio.create_task(r._dispatch({"op": "send", "to": NAME, "text": "hello", "as": CLAUDE}))
-        await _until(lambda: r.outbox.get(NAME) and r.outbox[NAME]["held"])
-        msg_id = r.outbox[NAME]["held"][0]["id"]
-        spool = r._held_spool_path(msg_id)
-        assert spool.exists()
-        os.replace(spool, spool.with_suffix(".hooked"))
-        await _until(lambda: _logged(r, "INJECTED", msg_id))
+        await _until(lambda: len(calls) == 1, limit_s=5.0)
         await asyncio.gather(send, return_exceptions=True)
-        await _stop(r)
-        return calls
-
-    assert asyncio.run(go()) == []
-
-
-def test_an_unclaimed_tui_message_is_queued_natively_after_the_hold_bound(tmp_path, monkeypatch):
-    async def go():
-        calls = []
-        r = _router(_adapter(calls), tmp_path, monkeypatch)
-        monkeypatch.setattr(pr, "HOLD_BOUND_S", 0.3)
-        send = asyncio.create_task(r._dispatch({"op": "send", "to": NAME, "text": "hello", "as": CLAUDE}))
-        await _until(lambda: len(calls) == 1)
-        await asyncio.gather(send, return_exceptions=True)
+        box = r.outbox[NAME]
+        assert not box["held"]
+        assert not list(r._held_spool_path("x").parent.glob("*.json"))
         await _stop(r)
         return calls
 
@@ -147,6 +132,65 @@ def test_a_non_tui_peer_whose_hook_has_claimed_before_is_held_for_the_hook(tmp_p
     assert asyncio.run(go()) == []
 
 
+def test_a_running_turn_holds_the_message_past_the_bound_until_the_hook_claims_it_and_a_released_claim_is_still_delivered(tmp_path, monkeypatch):
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+
+    async def go():
+        calls = []
+        r = _router(_adapter(calls), tmp_path, monkeypatch)
+        running = {"now": True}
+
+        async def codex_running(peer):
+            return running["now"]
+
+        r.adapters["codex_running"] = codex_running
+        monkeypatch.setattr(pr, "HOLD_BOUND_S", 0.05)
+        monkeypatch.setattr(pr, "HOOK_POLL_S", 0.02)
+        monkeypatch.setattr(pr, "INFLIGHT_AGE_BOUND_S", 30)
+        home = tmp_path / "home"
+        resp = await r._dispatch({"op": "send", "to": NAME, "text": "hello", "as": CLAUDE})
+        await asyncio.sleep(0.3)  # several times the hold bound: the running turn keeps it in the spool
+        assert calls == [] and [m["id"] for m in r.outbox[NAME]["held"]] == [resp["msg_id"]]
+        [claimed] = held_spool.claim(home, thread_id=THR)
+        assert claimed.msg_id == resp["msg_id"]
+        await asyncio.sleep(0.2)
+        assert calls == [] and r.outbox[NAME]["held"], "a claimed row is never flushed or steered while the hook holds it"
+        held_spool.release(home, [claimed.msg_id])  # the hook answer was not written
+        running["now"] = False
+        await _until(lambda: len(calls) == 1, limit_s=5.0)  # delivered after all, once the turn ended
+        await _stop(r)
+        return calls
+
+    assert len(asyncio.run(go())) == 1
+
+
+def test_a_running_turn_leaves_the_row_to_the_hook_which_settles_it_and_nothing_is_queued(tmp_path, monkeypatch):
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+
+    async def go():
+        calls = []
+        r = _router(_adapter(calls), tmp_path, monkeypatch)
+
+        async def codex_running(peer):
+            return True
+
+        r.adapters["codex_running"] = codex_running
+        monkeypatch.setattr(pr, "HOLD_BOUND_S", 0.05)
+        monkeypatch.setattr(pr, "HOOK_POLL_S", 0.02)
+        monkeypatch.setattr(pr, "INFLIGHT_AGE_BOUND_S", 30)
+        home = tmp_path / "home"
+        resp = await r._dispatch({"op": "send", "to": NAME, "text": "hello", "as": CLAUDE})
+        await asyncio.sleep(0.2)
+        [claimed] = held_spool.claim(home, thread_id=THR)
+        held_spool.settle(home, [claimed.msg_id])
+        await _until(lambda: not r.outbox[NAME]["held"], limit_s=5.0)
+        await _stop(r)
+        return calls, resp["msg_id"]
+
+    calls, _mid = asyncio.run(go())
+    assert calls == []
+
+
 def test_a_peer_with_no_hook_claim_on_record_is_still_queued_natively_at_once(tmp_path, monkeypatch):
     async def go():
         calls = []
@@ -162,129 +206,3 @@ def test_a_peer_with_no_hook_claim_on_record_is_still_queued_natively_at_once(tm
         return calls
 
     assert len(asyncio.run(go())) == 1
-
-
-def _append_event(r, event, *, row_type="event_msg"):
-    sessions = r.codex_home / "sessions"
-    sessions.mkdir(parents=True, exist_ok=True)
-    with (sessions / f"rollout-test-{THR}.jsonl").open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps({"type": row_type, "payload": {"type": event}}) + "\n")
-
-
-@pytest.mark.parametrize("finish", ["hook", "boundary"])
-@pytest.mark.parametrize("inflight_transition", [None, "pending", "echo", "age"])
-def test_mid_turn_hold_survives_bounds_and_delivers_once(tmp_path, monkeypatch, finish, inflight_transition):
-    async def go():
-        calls = []
-        r = _router(_adapter(calls), tmp_path, monkeypatch)
-        monkeypatch.setattr(pr, "HOLD_BOUND_S", 0.04)
-        monkeypatch.setattr(pr, "HOOK_POLL_S", 0.01)
-        monkeypatch.setattr(pr, "HOOK_CLAIM_POLL_S", 0.01)
-        _append_event(r, "task_started")
-        if inflight_transition == "echo":
-            del r.adapters["codex_steer"]
-        if inflight_transition:
-            received = time.time() - pr.INFLIGHT_AGE_BOUND_S - 1
-            earlier = {"id": "earlier", "received": received, "sender": CLAUDE, "text": "earlier"}
-            item = {"msgs": [earlier], "received": received, "echoed": False}
-            r.outbox[NAME] = {"p": r.peers[NAME], "held": [], "inflight": item, "failed": []}
-        try:
-            await r._dispatch({"op": "send", "to": NAME, "text": "hello", "as": CLAUDE})
-            box = r.outbox[NAME]
-            msg, = box["held"]
-            msg_id = msg["id"]
-            await _until(lambda: box.get("mid_turn") is True)
-            if inflight_transition == "echo":
-                r._on_echo(NAME, item)
-            elif inflight_transition == "age":
-                await r._age_watch(NAME, item)
-            msg["received"] -= pr.INFLIGHT_AGE_BOUND_S + 60
-            r._spool_held(NAME, msg)
-            _append_event(r, "agent_message")
-            await asyncio.sleep(0.08)
-            assert box["mid_turn"] is True
-            assert r._held_spool_path(msg_id).is_file()
-            assert calls == []
-            assert not _logged(r, "INFLIGHT-AGED", msg_id)
-            if finish == "hook":
-                assert [row.msg_id for row in held_spool.claim(tmp_path / "home", thread_id=THR)] == [msg_id]
-                await _until(lambda: box.get("outcomes", {}).get(msg_id) == "delivered-hook")
-                assert calls == []
-            else:
-                _append_event(r, "task_complete")
-                await _until(lambda: _logged(r, "INJECTED", msg_id))
-                assert len(calls) == 1
-                assert held_spool.claim(tmp_path / "home", thread_id=THR) == []
-        finally:
-            await _stop(r)
-
-    asyncio.run(go())
-
-
-def test_hook_claim_winning_native_rename_is_never_queued(tmp_path, monkeypatch):
-    async def go():
-        calls = []
-        r = _router(_adapter(calls), tmp_path, monkeypatch)
-        _append_event(r, "task_started")
-        try:
-            await r._dispatch({"op": "send", "to": NAME, "text": "race", "as": CLAUDE})
-            box = r.outbox[NAME]
-            msg_id = box["held"][0]["id"]
-            path = r._held_spool_path(msg_id)
-            replace = os.replace
-
-            def race(src, dst):
-                if src == path and dst.suffix == ".flushed":
-                    assert [row.msg_id for row in held_spool.claim(tmp_path / "home", thread_id=THR)] == [msg_id]
-                return replace(src, dst)
-
-            monkeypatch.setattr(pr.os, "replace", race)
-            r._flush_held(NAME, at_boundary=True)
-            assert box["outcomes"][msg_id] == "delivered-hook"
-            assert not box["held"] and box["inflight"] is None and not calls
-        finally:
-            await _stop(r)
-
-    asyncio.run(go())
-
-
-@pytest.mark.parametrize("accepted", [True, False])
-def test_non_tui_steer_retry_excludes_hook_until_it_finishes(tmp_path, monkeypatch, accepted):
-    async def go():
-        calls, attempts = [], []
-        r = _router(_adapter(calls), tmp_path, monkeypatch)
-        r.peers[NAME] = {**r.peers[NAME], "tui": False}
-        r._hook_peers = {NAME}
-        monkeypatch.setattr(r, "thread_held", lambda thread: False)
-        monkeypatch.setattr(pr, "HOLD_BOUND_S", 0.02)
-        monkeypatch.setattr(pr, "HOOK_POLL_S", 0.01)
-        _append_event(r, "task_started")
-
-        async def steer(peer, text):
-            attempts.append(text)
-            assert held_spool.claim(tmp_path / "home", thread_id=THR) == []
-            return "turn" if accepted else None
-
-        r.adapters["codex_steer"] = steer
-        try:
-            await r._dispatch({"op": "send", "to": NAME, "text": "retry", "as": CLAUDE})
-            box = r.outbox[NAME]
-            msg_id = box["held"][0]["id"]
-            await _until(lambda: attempts)
-            claimed = held_spool.claim(tmp_path / "home", thread_id=THR)
-            if accepted:
-                assert not claimed
-                assert not r._held_spool_path(msg_id).with_suffix(".flushed").exists()
-            else:
-                assert [row.msg_id for row in claimed] == [msg_id]
-            await r._journal_flush()
-            if accepted:
-                rows = (tmp_path / "home" / "unimatrix" / "codex-outcomes.jsonl").read_text().splitlines()
-                assert [row["event"] for row in map(json.loads, rows) if row["msg_id"] == msg_id] == [
-                    "enqueued", "held", "injected",
-                ]
-            assert len(attempts) == 1 and not calls
-        finally:
-            await _stop(r)
-
-    asyncio.run(go())

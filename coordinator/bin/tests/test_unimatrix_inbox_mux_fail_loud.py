@@ -107,3 +107,17 @@ def test_an_endpoint_no_entry_carries_logs_the_entry_step(tmp_path, monkeypatch)
 
 def test_mux_poll_interval_bounds_the_residual_window():
     assert inbox.MUX_POLL_SECONDS <= 2
+
+
+def test_a_poll_over_many_names_loads_the_roster_once_until_the_file_changes(tmp_path, monkeypatch):
+    import shutil
+
+    for name in ("unimatrix-inbox.py", "unimatrix-roster.py"):
+        shutil.copy(BIN / name, tmp_path / name)
+    monkeypatch.setattr(inbox, "__file__", str(tmp_path / "unimatrix-inbox.py"))
+    monkeypatch.setattr(inbox, "_ROSTER", [])
+    first = inbox._roster()
+    assert all(inbox._roster() is first for _ in range(5))
+    with open(tmp_path / "unimatrix-roster.py", "a", encoding="utf-8") as fh:
+        fh.write("\n")
+    assert inbox._roster() is not first

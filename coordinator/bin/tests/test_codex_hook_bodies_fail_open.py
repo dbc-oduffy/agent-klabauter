@@ -74,12 +74,22 @@ def _stdin(kind, event):
     return json.dumps(payload)
 
 
+def _body_argv(engine, body):
+    """The runner argv for `body`. Codex reaches the guard through the hook MCP server, so its script argv is built here."""
+    event, index = BODIES[body]
+    if body == "guard":
+        extra = ["--engine-root", str(engine)] if engine is not None else []
+        handler = install._codex_handler(BIN, event, install.GUARD_SCRIPT, "--host", "codex", *extra)
+    else:
+        handler = install.codex_hook_events(BIN, engine)[event]["hooks"][index]
+    return shlex.split(handler["command"])
+
+
 def _run(tmp_path, monkeypatch, body, kind):
     monkeypatch.setattr(install, "_console_python", lambda: sys.executable)
     engine = _engine(tmp_path, kind)
-    event, index = BODIES[body]
-    hooks = install.codex_hook_events(BIN, engine)[event]["hooks"]
-    argv = shlex.split(hooks[index]["command"])
+    event, _index = BODIES[body]
+    argv = _body_argv(engine, body)
     assert Path(argv[1]).name == "unimatrix-hook-run.py" and argv[2:6] == ["--event", event, "--source", "user"], argv
     script = Path(argv[argv.index("--") + 1])
     assert script.is_file(), argv
@@ -125,8 +135,8 @@ def test_body_prints_typed_advisory_on_injected_failure(tmp_path, monkeypatch, b
 @pytest.mark.parametrize("body", HOOK_BODIES + ("guard",))
 def test_body_poisoned_before_its_try_exits_nonzero_and_leaves_a_receipt(tmp_path, monkeypatch, body):
     monkeypatch.setattr(install, "_console_python", lambda: sys.executable)
-    event, index = BODIES[body]
-    argv = shlex.split(install.codex_hook_events(BIN, None)[event]["hooks"][index]["command"])
+    event, _index = BODIES[body]
+    argv = _body_argv(None, body)
     split = argv.index("--")
     real = Path(argv[split + 1])
     poisoned = tmp_path / "poisoned" / real.name

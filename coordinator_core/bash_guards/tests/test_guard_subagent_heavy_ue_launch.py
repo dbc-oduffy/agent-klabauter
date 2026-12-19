@@ -299,3 +299,85 @@ def test_the_main_loop_may_run_them(command):
 )
 def test_allows_scoped_tests_and_mentions(command):
     assert check(_payload(command)) is None
+
+
+_BUILD = "scripts/build-plugin.ps1 -EngineVersion 5.8 -Plugins X"
+
+_WIDE_FORMS = [
+    "pwsh " + _BUILD,
+    "pwsh.exe " + _BUILD,
+    "pwsh -NoProfile " + _BUILD,
+    "pwsh -ExecutionPolicy Bypass " + _BUILD,
+    "pwsh -NoProfile -ExecutionPolicy Bypass -File " + _BUILD,
+    "powershell " + _BUILD,
+    "powershell.exe -ep Bypass .\\scripts\\build-plugin.ps1",
+    "bash -c 'pwsh " + _BUILD + "'",
+    "bash -lc 'pwsh " + _BUILD + "'",
+    "bash -lc \"pwsh -File " + _BUILD + "\"",
+    "bash " + _BUILD,
+    "Start-Process pwsh " + _BUILD,
+    "Start-Process pwsh -ArgumentList '-File','scripts/build-plugin.ps1'",
+    "Start-Process -FilePath pwsh -ArgumentList '-File scripts/build-plugin.ps1 -EngineVersion 5.8'",
+    "Start-Process -FilePath pwsh.exe -ArgumentList '-NoProfile','scripts\\build-plugin.ps1' -Wait",
+    "Start-Process -Wait -FilePath pwsh -ArgumentList scripts/build-plugin.ps1",
+    "timeout 600 pwsh " + _BUILD,
+    "timeout -k 5 600 bash -lc 'pwsh " + _BUILD + "'",
+    "pwsh -Command \"pwsh " + _BUILD + "\"",
+    "dotnet Engine/Binaries/DotNET/UnrealBuildTool/UnrealBuildTool.dll Foo Win64",
+    "timeout 60 UnrealBuildTool.exe Foo Win64",
+    "bash -c 'Start-Process pwsh " + _BUILD + "'",
+]
+
+
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
+@pytest.mark.parametrize("command", _WIDE_FORMS)
+def test_denies_every_spelling_of_a_plugin_build(tool, command):
+    assert check(_payload(command, tool=tool)) is not None
+
+
+@pytest.mark.parametrize("command", _WIDE_FORMS)
+def test_the_main_loop_may_run_every_spelling(command):
+    assert check(_payload(command, agent_id=None)) is None
+
+
+def test_the_exact_reported_command_is_denied():
+    command = "pwsh scripts/build-plugin.ps1 -EngineVersion 5.8 -Plugins ClaudeUnrealExampleGameRepoMetaHuman"
+    assert check(_payload(command)) is not None
+    assert check(_payload(command, tool="PowerShell")) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "pwsh other.ps1 build-plugin.ps1",
+        "pwsh -ExecutionPolicy build-plugin.ps1 other.ps1",
+        "pwsh -File other.ps1 build-plugin.ps1",
+        "pwsh -NoProfile -Command Get-Content scripts/build-plugin.ps1",
+        "bash -lc 'cat scripts/build-plugin.ps1'",
+        "bash other.sh build-plugin.ps1",
+        "timeout 600 grep -n UnrealBuildTool foo.txt",
+        "timeout 600 pwsh other.ps1 build-plugin.ps1",
+        "Start-Process notepad scripts/build-plugin.ps1",
+        "Start-Process pwsh -ArgumentList other.ps1,build-plugin.ps1",
+        "Start-Process -FilePath pwsh -ArgumentList '-File','other.ps1'",
+        "Get-Content scripts/build-plugin.ps1",
+        "Select-String -Path scripts/build-plugin.ps1 -Pattern UnrealBuildTool",
+    ],
+)
+def test_a_mention_through_a_shell_is_not_a_launch(command):
+    assert check(_payload(command)) is None
+
+
+def test_the_narrow_reading_is_the_one_the_main_thread_classifier_keeps():
+    from coordinator_core.bash_guards.guard_subagent_heavy_ue_launch import launches_heavy
+
+    assert launches_heavy("pwsh -File scripts/build-plugin.ps1", wide=False)
+    for command in (
+        "pwsh scripts/build-plugin.ps1",
+        "bash -lc 'pwsh scripts/build-plugin.ps1 -Plugins X'",
+        "timeout 600 pwsh -File scripts/build-plugin.ps1",
+        "Start-Process pwsh scripts/build-plugin.ps1",
+        "Start-Process -FilePath pwsh -ArgumentList '-File','scripts/build-plugin.ps1'",
+    ):
+        assert launches_heavy(command)
+        assert not launches_heavy(command, wide=False)

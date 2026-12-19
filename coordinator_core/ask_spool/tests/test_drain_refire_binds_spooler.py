@@ -116,12 +116,20 @@ def test_that_same_run_is_fired_when_its_spooler_is_positively_dead(tmp_path, ga
     assert fired == [run_id]
 
 
-def test_a_queued_entry_whose_run_a_driver_already_staged_is_retired_not_left_unlaunched(tmp_path):
+def test_a_queued_entry_whose_run_a_driver_started_after_the_mint_is_retired_not_left_unlaunched(tmp_path):
+    import time
+
     _owned_run(tmp_path)
+    stage_path = record_dir(tmp_path, RUN) / RUN_STAGE_FILE
+    minted = time.time() - 600
     path = str(tmp_path / "entry.minted")
-    header = {"spool_id": "s1", "queued": True, "minted_here": True, "run_id": RUN}
+    header = {"spool_id": "s1", "queued": True, "minted_here": True, "run_id": RUN, "minted_at": minted}
     drain._rewrite(path, header, b"{}")
-    drain._retire_started(tmp_path, "s1", path, header, b"{}")
+    assert drain._retire_started(tmp_path, "s1", path, header, b"{}") is False
+    assert "recovery_retired" not in record.read_entry(path)[0]
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(minted + 60))
+    stage_path.write_text(json.dumps({"stage": "staged", "session_id": OWNER, "last_activity_at": stamp}), encoding="utf-8")
+    assert drain._retire_started(tmp_path, "s1", path, header, b"{}") is True
     assert record.read_entry(path)[0]["recovery_retired"] == f"run {RUN} already at stage staged"
 
     unqueued = str(tmp_path / "other.minted")

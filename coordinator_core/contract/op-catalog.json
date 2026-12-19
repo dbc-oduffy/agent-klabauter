@@ -2,6 +2,35 @@
   "generated_by": "python -m coordinator_core.contract.emit_op_catalog --write",
   "ops": [
     {
+      "description": "JSON-RPC \"addressing.suggest\" handler.\n\nParams:\n    name (str, required) -- the mistyped SendMessage name.\n    rows (list of {name, same_box, live, stale}, optional) -- rank these and read no registry.\n    limit (int, optional, default 5) -- at most this many suggestions.\n\nReturns {\"suggestions\": [name, ...]}, closest first, ties by name; [] when nothing is close.\nAn unknown or wrongly typed param is refused with CallerFacingValidationError; an unreadable census raises.",
+      "module": "coordinator_core.ops.addressing_suggest",
+      "name": "addressing.suggest",
+      "op_class": "compute_only",
+      "params_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "rows": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "summary": "JSON-RPC \"addressing.suggest\" handler.",
+      "timeout_s": 30.0
+    },
+    {
       "description": "test-leg-remote: run a test leg on the least-loaded fleet box (HEAD plus the run delta), else locally, with a placement receipt.\n\nUsage: python -m coordinator_core.ops.test_leg_remote [--budget-s N] [--repo-root <path>] [--run-id <id>] --out <path> -- <ids and test files...>\n\nThe argv is test_leg_run's. A call carrying a flag whose meaning needs the run's git history (`--base-sha`,\n`--head-sha`, `--base-export-out`, `--touched`, `--measured`, `--measured-tree`) runs locally. The far side is the\nallowlisted `test_leg.remote_run` / `test_leg.remote_poll` ops (`remote_run` / `remote_poll` here); the receipt\n`<out dir>/test-leg-placement.json` records the box, loads, head sha, delta digest, fallback and reason.",
       "module": "coordinator_core.ops.test_leg_remote",
       "name": "agent_leg.remote_poll",
@@ -4016,7 +4045,7 @@
       "timeout_s": 30.0
     },
     {
-      "description": "JSON-RPC \"groupem.roll_call_reply\" handler.\n\nParams: roll_call_id (str, required), session_key (str, optional; the caller's own session\nwhen absent), goals (list, optional): one `{goal_id, target, measured_now, gap, next_lever,\nexpected_gain, owner, eta (ISO date), blocked_on?: {what, owner, date}}` per goal;\npriority_goal_id (str, required with goals; one of the reply's goal_ids, else refused); phase\n(str, optional; `checkin` (default) or `scout`, else refused: each phase is stored beside the\nother under the EM's key); report (object, optional; the scout evidence naming goal,\nslice_evidence, remaining_distance, next_action, blocker_owner and pause_changed; counts\ntoward the minimal reply); jobs\n(list: id, pid, cores, hard stop), queued (list) and eta (str): the minimal reply, at least one\nof goals, jobs, queued, eta; activity (any JSON, optional; log only); origin_box (str,\noptional): the issuing box named in the ask; without it and without a local record, each other\nregistered box is tried in turn and the first non-miss reply is returned, and when all miss\nthe reply is stored here (`forward_no_box_had_the_roll_call`). When it is a\nregistered box other than this one and no local record exists, the call runs there through\n`box_transport.invoke_remote` and its reply is returned; a forward with no path\n(`forward_unknown_origin_box` for an unregistered origin, `forward_unsupported_transport`,\n`forward_failed:<reason>`) stores the reply on this box instead, `origin_box` kept on it, and\nreturns the stored dict plus `stored_locally: true` and `forward_reason`. `forwarded_by` (str)\nmarks the issuing-side leg of a forward: its `session_key` must be a far addressee of the\nrecord, else `not_an_addressee`.\n\nBoth params pass through unchanged on the far forward leg.\n\nReturns the `upsert_reply` dict: `{ok, result: stored | unchanged, late}` or\n`{ok: False, reason: \"unknown_roll_call\"}`. A reply failing the per-goal check (missing field,\nTBD, no ISO ETA, blocked_on without owner and date) stores nothing and returns the typed\nrefusal `{ok: False, error: \"RollCallReplyRefused\", roll_call_id, session_key, refusals:\n[{goal_id, field, reason}]}` to the replying EM. A repeat of the same payload is a no-op; a\nreply past its phase's deadline is stored `late: true`.",
+      "description": "JSON-RPC \"groupem.roll_call_reply\" handler.\n\nParams: roll_call_id (str, required), session_key (str, optional; the caller's own session\nwhen absent), goals (list, optional): one `{goal_id, target, measured_now, gap, next_lever,\nexpected_gain, owner, eta (ISO date), blocked_on?: {what, owner, date}}` per goal;\npriority_goal_id (str, required with goals; one of the reply's goal_ids, else refused); phase\n(str, optional; `checkin` (default) or `scout`, else refused: each phase is stored beside the\nother under the EM's key); report (object, optional; the scout evidence naming goal,\nslice_evidence, remaining_distance, next_action, blocker_owner and pause_changed; counts\ntoward the minimal reply); jobs\n(list: id, pid, cores, hard stop), queued (list) and eta (str): the minimal reply, at least one\nof goals, jobs, queued, eta; activity (any JSON, optional; log only); origin_box (str,\noptional): the issuing box named in the ask, passed verbatim (`<box id>[,<label>]`).\n\nRouting, when this box holds no issuer record of the roll call (none, or only the orphan record\nan earlier undelivered reply opened): `origin_box` names the issuing box. A registered box with an\n`invoke` path is called through `box_transport.invoke_remote`; any other name the verified\nUnimatrix membership lists is reached through its relay `roll-call-reply` mode. Without\n`origin_box`, the one held in the orphan record for this session is used, else each other\nregistered box is tried in turn and the first non-miss reply is returned. An `origin_box` naming\nthis box stores the reply here.\n\nWhen the issuing box answers `ok: true`, this session's held copy is marked forwarded and the other\nreplies this box holds for that box are sent once (at most 8 per call, inside the op's 30 s limit);\nthe answer then carries `held_delivered: <n>`.\n\nA reply that could not reach the issuing box (`forward_unknown_origin_box[:<detail>]`,\n`forward_unsupported_transport`, `forward_failed:<reason>`, `forward_no_box_had_the_roll_call`) is\nstored on this box with `origin_box` kept and answers `{ok: false, stored_locally: true, result,\nforward_reason, reason, message}`: it is held, not delivered. A repeat of a reply the issuing box\nalready has answers `{ok: true, result: \"unchanged\", forwarded_at}`.\n\n`forwarded_by` (str) marks the issuing-side leg of a forward: the roll call must be one this box\nminted, else `unknown_roll_call` and nothing is stored; `session_key` must belong to a far\naddressee of the record (a replier may key itself by box id where the record names the member),\nelse `not_an_addressee`. The relay mode sets it from the pinned peer.\n\nReturns the `upsert_reply` dict: `{ok, result: stored | unchanged, late}` or\n`{ok: False, reason: \"unknown_roll_call\"}`. A reply failing the per-goal check (missing field,\nTBD, no ISO ETA, blocked_on without owner and date) stores nothing and returns the typed\nrefusal `{ok: False, error: \"RollCallReplyRefused\", roll_call_id, session_key, refusals:\n[{goal_id, field, reason}]}` to the replying EM. A repeat of the same payload is a no-op; a\nreply past its phase's deadline is stored `late: true`.",
       "module": "coordinator_core.ops.group_em_roll_call",
       "name": "groupem.roll_call_reply",
       "op_class": "mutating",
@@ -5189,6 +5218,17 @@
         "type": "object"
       },
       "summary": "coordinator_core.hooks.preuse_agent_dispatch — PreToolUse(Agent) fan-in",
+      "timeout_s": 30.0
+    },
+    {
+      "description": "updatedInput with the lowered-priority command for a bulk Bash/PowerShell call; empty for any other call.\n\nPreToolUse(Bash|PowerShell): rewrite a python script/module or bulk CPU tool command to run at lowered priority.\n\nBash gets `nice -n 10 ` after any leading `VAR=value` assignments and before the command word (or before a leading\n`env`); leading `cd X &&` segments are skipped and `with-suite-mutex ... --` stays the first word. PowerShell gets the\nBelowNormal PriorityClass set on the shell first. UnrealBuildTool, RunUAT, Build.bat/.sh, UnrealEditor-Cmd, cl, clang,\nlink, msbuild and devenv stay at Normal; a command already carrying `nice` or `PriorityClass` is left alone. When `nice`\nis not on PATH the Bash command is unchanged. The answer is an updatedInput envelope holding the full tool_input and no\npermissionDecision; every other call, and any failure, is silence.",
+      "module": "coordinator_core.hooks.preuse_bash_bulk_cpu_priority",
+      "name": "hooks.preuse_bash_bulk_cpu_priority",
+      "op_class": "compute_only",
+      "params_schema": {
+        "type": "object"
+      },
+      "summary": "updatedInput with the lowered-priority command for a bulk Bash/PowerShell call; empty for any other call.",
       "timeout_s": 30.0
     },
     {

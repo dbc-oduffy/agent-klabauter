@@ -116,6 +116,12 @@ def run_once(roots: list[Path] | None = None, log_path: Path | None = None) -> l
 
 
 def main() -> int:
+    from coordinator_core import quiet_window
+
+    held = quiet_window.held("pruner")
+    if held:
+        print(held)
+        return 0
     for line in run_once():
         print(line)
     return 0

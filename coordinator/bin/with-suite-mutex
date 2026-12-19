@@ -196,7 +196,7 @@ from coordinator_core.testing import (  # noqa: E402
     suite_run_record,
     suite_run_reuse,
 )
-from coordinator_core.win_portability import no_console_creationflags  # noqa: E402
+from coordinator_core.win_portability import lower_child_priority, no_console_creationflags  # noqa: E402
 
 _DEFAULT_OWNER_PREFIX = "with-suite-mutex"
 _DEFAULT_COLLECTION = "default"
@@ -1434,6 +1434,7 @@ def main(argv: List[str]) -> int:
         stderr=subprocess.PIPE,
         **{**no_console_creationflags(), **_own_tree_popen_kwargs()},
     )
+    lower_child_priority(process.pid)
     if windows:
         bound = False
         binding_detail = ""

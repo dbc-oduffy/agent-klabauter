@@ -151,7 +151,7 @@ def test_dirty_regenerable_receipt_the_merge_changes_is_reset_and_merge_lands(tm
     assert (repo / receipt).read_text(encoding="utf-8") == "peer"
 
 
-def test_dirty_non_receipt_file_the_merge_changes_still_refuses(tmp_path):
+def test_dirty_non_receipt_file_the_merge_changes_is_published_and_left_alone(tmp_path):
     path = "docs/x.md"
     repo = _repo_behind_a_peer_push(tmp_path, path, seeded=True)
     (repo / path).write_text("local rewrite", encoding="utf-8")
@@ -159,6 +159,7 @@ def test_dirty_non_receipt_file_the_merge_changes_still_refuses(tmp_path):
 
     outcome = push_mod.push_with_retry(repo)
 
-    assert outcome.exit_code != 0
+    assert outcome.exit_code == 0, outcome.failed
+    assert "without touching the worktree" in outcome.message
     assert _git(["rev-parse", "HEAD"], repo).strip() == head
     assert (repo / path).read_text(encoding="utf-8") == "local rewrite"

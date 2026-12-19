@@ -279,7 +279,8 @@ def _hold(home, msg_id, text, thread_id="s-1"):
 
 
 def _run_posttooluse(root, home, tmp_path, session_id="s-1"):
-    env = {**os.environ, "COORDINATOR_SETTINGS_HOME": str(home)}
+    # CODEX_THREAD_ID leaks in from in-process hook-server tests and would make the claim skip this session's rows.
+    env = {**{k: v for k, v in os.environ.items() if k != "CODEX_THREAD_ID"}, "COORDINATOR_SETTINGS_HOME": str(home)}
     return subprocess.run(
         [sys.executable, str(BRIDGE), "--event", "PostToolUse", "--engine-root", str(root)],
         input=json.dumps({"session_id": session_id, "cwd": str(tmp_path)}),
@@ -320,6 +321,61 @@ def test_posttooluse_without_held_entry_output_is_unchanged(engine, tmp_path):
     server.thread.join(5)
     assert json.loads(proc.stdout) == output
     assert (home / "unimatrix" / "router" / "held-spool" / "m-3.json").is_file()
+
+
+def _bridge_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("coordinator_host_session_t", BRIDGE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_held_entry_is_claimed_not_hooked_until_the_answer_is_written(engine, tmp_path, monkeypatch):
+    import io
+    root, _ = engine
+    home = tmp_path / "home"
+    spool_dir = home / "unimatrix" / "router" / "held-spool"
+    _hold(home, "m-5", "held until written")
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"session_id": "s-1", "cwd": str(tmp_path)})))
+    seen = {}
+
+    class Out:
+        def write(self, text):
+            seen["states"] = sorted(p.suffix for p in spool_dir.glob("m-5.*"))
+            seen["text"] = text
+
+        def flush(self):
+            pass
+
+    monkeypatch.setattr(sys, "stdout", Out())
+    assert _bridge_module().main(["--event", "PostToolUse", "--engine-root", str(root)]) == 0
+    assert seen["states"] == [".claimed"] and "held until written" in seen["text"]
+    assert sorted(p.suffix for p in spool_dir.glob("m-5.*")) == [".hooked"]
+
+
+def test_held_entry_returns_to_pending_when_the_answer_cannot_be_written(engine, tmp_path, monkeypatch):
+    import io
+    root, _ = engine
+    home = tmp_path / "home"
+    spool_dir = home / "unimatrix" / "router" / "held-spool"
+    _hold(home, "m-6", "must not be lost")
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"session_id": "s-1", "cwd": str(tmp_path)})))
+
+    class Broken:
+        def write(self, _text):
+            raise BrokenPipeError
+
+        def flush(self):
+            raise BrokenPipeError
+
+    monkeypatch.setattr(sys, "stdout", Broken())
+    assert _bridge_module().main(["--event", "PostToolUse", "--engine-root", str(root)]) == 0
+    assert sorted(p.suffix for p in spool_dir.glob("m-6.*")) == [".json"]
 
 
 def test_non_posttooluse_event_never_drains(engine, tmp_path):

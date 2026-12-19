@@ -47,5 +47,48 @@ def test_apply_cli_passes_plan_into_decisions(monkeypatch: pytest.MonkeyPatch, c
     json.loads(capsys.readouterr().out)
 
 
+def test_take_commits_flag_both_spellings_repeats_and_missing_value() -> None:
+    assert wsc.take_commits_flag(["--commits", "abc1234,def5678", "--x"]) == (["--x"], ["abc1234", "def5678"], None)
+    assert wsc.take_commits_flag(["--commits=abc1234", "--commits", "def5678"]) == ([], ["abc1234", "def5678"], None)
+    assert wsc.take_commits_flag(["--x"]) == (["--x"], None, None)
+    assert wsc.take_commits_flag(["--commits"])[2] is not None
+    assert wsc.take_commits_flag(["--commits="])[2] is not None
+
+
+def test_merge_commits_flag_never_overrides_decisions() -> None:
+    assert wsc.merge_commits_flag(None, ["abc1234"]) == {"workstream_commits": ["abc1234"]}
+    assert wsc.merge_commits_flag({"workstream_commits": ["x"]}, ["abc1234"]) == {"workstream_commits": ["x"]}
+    assert wsc.merge_commits_flag({"a": 1}, None) == {"a": 1}
+
+
+def test_workstream_commits_is_a_declared_key() -> None:
+    assert "workstream_commits" in wsc.FREE_VALUE_KEYS
+
+
+def test_brief_cli_passes_commits_into_decisions(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    seen = {}
+    monkeypatch.setattr(wsc, "brief", lambda decisions, *a, **k: seen.update(decisions) or {})
+    assert wsc.main(["brief", "--commits", "abc1234,def5678"]) == wsc.EXIT_OK
+    assert seen == {"workstream_commits": ["abc1234", "def5678"]}
+    capsys.readouterr()
+
+
+def test_brief_cli_rejects_commits_without_value(capsys: pytest.CaptureFixture[str]) -> None:
+    assert wsc.main(["brief", "--commits"]) == wsc.EXIT_USAGE
+
+
+def test_apply_cli_accepts_commits_flag(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    seen = {}
+
+    def fake_apply(decisions=None):
+        seen.update(decisions or {})
+        return 0, {}
+
+    monkeypatch.setattr(wsc_apply, "apply", fake_apply)
+    assert wsc_apply.main(["--commits", "abc1234"]) == 0
+    assert seen == {"workstream_commits": ["abc1234"]}
+    capsys.readouterr()
+
+
 def test_no_governing_plan_evidence_names_the_flag() -> None:
     assert "--plan" in build_no_governing_plan_judgment_point()["evidence"]

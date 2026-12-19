@@ -80,6 +80,28 @@ def surfaced_advisory(result: dict) -> Optional[str]:
     )
 
 
+class RollRefreshFailed(RuntimeError):
+    """The roll left an installer failed or an installed copy unverified."""
+
+
+def refresh_failures(result: dict) -> list[str]:
+    """One line per failed installer and per failed `verify` path in a `run_freshness` result."""
+    lines = [f"installer {name}: {err}" for name, err in (result.get("installer_errors") or {}).items()]
+    verify = result.get("verify")
+    if isinstance(verify, dict) and verify.get("ok") is False:
+        lines += [f"{f.get('path')}: {f.get('reason')}" for f in verify.get("failures") or []] or [
+            "verify failed without a named path"
+        ]
+    return lines
+
+
+def raise_on_refresh_failure(result: dict) -> None:
+    """Raise `RollRefreshFailed` naming every failing installer and path; no-op on a clean result."""
+    lines = refresh_failures(result)
+    if lines:
+        raise RollRefreshFailed("engine roll refresh failed: " + "; ".join(lines))
+
+
 @register_op("fleet.klabauter_freshness")
 def _handler(params: dict, repo_root=None) -> dict:
     """JSON-RPC "fleet.klabauter_freshness" handler.
@@ -88,10 +110,14 @@ def _handler(params: dict, repo_root=None) -> dict:
         fetch (bool, optional): run `git fetch` first. Default True.
 
     Returns the `FreshnessResult` dict: action, reason, hostname, local_sha, origin_sha,
-    moved, changed_paths, installers_run, installer_errors, stale_installs, surfaced,
-    fetch_error.
+    moved, changed_paths, installers_run, installer_errors, stale_installs, router, verify,
+    surfaced, fetch_error. Raises `RollRefreshFailed` (coordinator-invoke exits non-zero)
+    when `installer_errors` is non-empty or `verify.ok` is false; `run_freshness` itself
+    stays fail-open for the SessionStart leg and fleet adoption.
     """
     fetch = (params or {}).get("fetch", True)
     if not isinstance(fetch, bool):
         raise ValueError("fetch must be a boolean")
-    return run_freshness(do_fetch=fetch)
+    result = run_freshness(do_fetch=fetch)
+    raise_on_refresh_failure(result)
+    return result

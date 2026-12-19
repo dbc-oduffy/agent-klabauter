@@ -105,7 +105,8 @@ def test_a_lock_timeout_after_the_mint_retires_the_spooled_twin(repo):
 
     env = _submit(repo, "toolu_retry", _mint_then_lock_timeout(repo))
 
-    assert env["hookSpecificOutput"]["permissionDecision"] == "deny", env
+    assert env["hookSpecificOutput"]["permissionDecision"] == "allow", env
+    assert "dispatch.minted_run" in str(env), env
     assert record.list_pending(str(repo)) == []
     assert _withdrawn_header(repo, spool_id)["superseded_by"] == RUN_ID
     engine = CountingEngine()

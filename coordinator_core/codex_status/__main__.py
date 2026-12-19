@@ -10,8 +10,8 @@ import uuid
 from coordinator_core.group_em.atomic_record import holder_lock, LockTimeout
 
 from coordinator_core._settings_home import settings_home
-from .collect import advance, discover, load, registered_paths, rollout_for, save
-from .model import descendants, ingest, summary, warn
+from .collect import advance, discover, load, registered_paths, rollout_for, save, sessions_root
+from .model import descendants, ingest, missing_inputs, own_thread, summary, warn
 from .render import render, registered_alias
 from coordinator_core.tui_status.grok import budget_used, window_used
 
@@ -180,6 +180,16 @@ def _snapshot_sources(paths, state):
 
 def _snapshot_locked(params, sid, cache) -> dict:
     state = load(cache, sid)
+    claimed = params.get("own_thread_id")
+    if isinstance(claimed, str):
+        try:
+            claimed = str(uuid.UUID(claimed))
+        except ValueError:
+            claimed = None
+        if claimed and claimed != sid:
+            state["own_thread"] = claimed
+        elif claimed == sid:
+            state.pop("own_thread", None)
     paths = [Path(p) for p in params.get("rollouts", [])]
     for directory in params.get("discover_dirs", []):
         found, complete = discover(Path(directory), sid)
@@ -193,8 +203,9 @@ def _snapshot_locked(params, sid, cache) -> dict:
     # Retain previously registered sources so a resumed render includes closed
     # subagents and older dates, rather than shrinking lifetime spend.
     paths.extend(Path(p) for p in state["files"])
-    if not any(p.name.endswith(f"-{sid}.jsonl") for p in paths):
-        own = rollout_for(sid)
+    thread_id = own_thread(state)
+    if not any(p.name.endswith(f"-{thread_id}.jsonl") for p in paths):
+        own = rollout_for(thread_id)
         if own is not None:
             paths.insert(0, own)
         else:
@@ -235,7 +246,7 @@ def cached_snapshot(sid: str) -> dict:
 
 def _snapshot_value(state: dict, sid: str, cache: Path) -> dict:
     thread_ids = [t for t in dict.fromkeys(
-        [state["root"], *(i for i, row in state["threads"].items() if not row.get("parent"))]) if t != sid]
+        [state["root"], own_thread(state), *(i for i, row in state["threads"].items() if not row.get("parent"))]) if t != sid]
     value = summary(state, registered_alias(sid, *thread_ids) if thread_ids else registered_alias(sid))
     if value.get("effort") is None:
         value["effort"] = _configured_effort(state["threads"].get(state["root"]))
@@ -258,12 +269,15 @@ def _snapshot_value(state: dict, sid: str, cache: Path) -> dict:
     from .hook import current_workflow
     value["workflow"] = current_workflow(sid)
     value["text"] = render(value)
+    reasons = missing_inputs(state, value, str(sessions_root()))
+    if reasons:
+        value["missing_inputs"] = reasons
     value["cache_path"] = str(cache)
     value["pricing_basis"] = "last-known API-equivalent list rates; standard when service tier is absent; not an invoice"
     return value
 
 
-def main(argv=None):
+def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--session-id")
     parser.add_argument("--rollout", action="append", default=[])
@@ -301,6 +315,9 @@ def main(argv=None):
     except (ValueError, OSError, TypeError, KeyError, LockTimeout) as exc:
         parser.error(str(exc))
     print(json.dumps(value) if args.json else render(value, styled=True))
+    if not args.json:
+        for reason in value.get("missing_inputs") or ():
+            print(f"missing: {reason}")
     return 0
 
 

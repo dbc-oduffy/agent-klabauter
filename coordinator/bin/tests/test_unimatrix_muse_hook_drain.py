@@ -316,6 +316,92 @@ def test_a_non_uuid_row_id_gets_no_custody_record_on_retire(root):
     assert not [path for path in (muse._legs() / "custody").glob("*") if not path.name.startswith(sid)]
 
 
+def count_ancestor_walks(muse, monkeypatch):
+    walks = []
+    real = muse._ancestor
+    monkeypatch.setattr(muse, "_ancestor", lambda *args, **kwargs: walks.append(args) or real(*args, **kwargs))
+    return walks
+
+
+@pytest.mark.parametrize("event", ["PostToolUse", "PreLLMCall"])
+def test_an_empty_drain_callback_walks_no_ancestors_and_touches_no_files(root, monkeypatch, event):
+    muse, sid, *_ = root
+    hook(root, "SessionStart")
+    walks = count_ancestor_walks(muse, monkeypatch)
+    before = sorted(p.name for p in muse._legs().rglob("*"))
+    for _ in range(3):
+        assert not hook(root, event)
+    assert walks == [] and sorted(p.name for p in muse._legs().rglob("*")) == before
+    (muse._legs() / f"{sid}.queue").write_bytes(b"")
+    assert not hook(root, event) and walks == []
+
+
+def test_the_walk_returns_when_the_drain_gate_reports_pending_work(root, monkeypatch):
+    muse, sid, *_ = root
+    hook(root, "SessionStart")
+    walks = count_ancestor_walks(muse, monkeypatch)
+    monkeypatch.setattr(muse, "_drain_pending", lambda sid: True)
+    assert not hook(root, "PostToolUse") and len(walks) == 1
+
+
+@pytest.mark.parametrize("event", ["PostToolUse", "PreLLMCall"])
+def test_a_message_queued_after_prompt_submit_delivers_once_on_a_drain_only_event(root, monkeypatch, event):
+    muse, sid, *_ = root
+    hook(root, "SessionStart")
+    assert not hook(root, "UserPromptSubmit")
+    assert send(root, "after prompt")["queued"]
+    walks = count_ancestor_walks(muse, monkeypatch)
+    assert hook(root, event) == [{"hookSpecificOutput": {
+        "hookEventName": event, "additionalContext": "[unimatrix from codex.box] after prompt"}}]
+    assert len(walks) == 1 and not hook(root, event) and len(walks) == 1
+
+
+def test_pre_llm_call_alone_wakes_a_continuation_turn_with_no_prompt_submit_or_tool_hook(root):
+    hook(root, "SessionStart")
+    assert not hook(root, "UserPromptSubmit")
+    assert send(root, "wake")["queued"]
+    assert hook(root, "PreLLMCall")[0]["hookSpecificOutput"]["additionalContext"] == "[unimatrix from codex.box] wake"
+    assert send(root, "again")["queued"]
+    assert hook(root, "PreLLMCall")[0]["hookSpecificOutput"]["additionalContext"] == "[unimatrix from codex.box] again"
+
+
+@pytest.mark.parametrize("event", ["PostToolUse", "PreLLMCall"])
+def test_a_refused_ownership_check_keeps_queued_work_on_a_drain_only_event(root, monkeypatch, event):
+    muse, sid, *_ = root
+    hook(root, "SessionStart")
+    mid = send(root, "kept")["msg_id"]
+    queue = muse._legs() / f"{sid}.queue"
+    with monkeypatch.context() as patch:
+        patch.setattr(muse, "_ancestor", lambda pid: False)
+        assert not hook(root, event)
+    assert queue.is_file() and (muse._legs() / "custody" / f"{mid}.queued").is_file()
+    assert not list(muse._legs().glob("custody/*.claimed"))
+    assert hook(root, event)[0]["hookSpecificOutput"]["additionalContext"].endswith("kept")
+
+
+def test_a_queue_drained_between_the_gate_and_the_lock_emits_nothing(root, monkeypatch):
+    muse, sid, *_ = root
+    hook(root, "SessionStart")
+    send(root, "raced")
+    queue = muse._legs() / f"{sid}.queue"
+    real = muse._ancestor
+
+    def drained_elsewhere(*args, **kwargs):
+        queue.unlink()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(muse, "_ancestor", drained_elsewhere)
+    assert not hook(root, "PreLLMCall")
+
+
+@pytest.mark.parametrize("event", ["PostToolUse", "PreLLMCall"])
+def test_a_drain_only_event_still_enrolls_a_root_with_no_leg_record(root, event):
+    muse, sid, *_ = root
+    assert muse.discover_peers() == []
+    assert not hook(root, event)
+    assert muse.discover_peers() == [{"name": "muse-" + sid, "vendor": "muse", "target": sid}]
+
+
 REGISTERED = "repo-muse-um01-3"
 
 

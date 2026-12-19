@@ -1,4 +1,4 @@
-"""Pins the research trail record contract (field set, refusals, determinism)."""
+"""Pins the research trail record contract (field set, refusals, determinism, deferral flags)."""
 
 from __future__ import annotations
 
@@ -190,3 +190,47 @@ def test_render_deterministic_lf_and_valid_json_scalars() -> None:
     assert "\r" not in a and a.endswith("\n")
     assert a.splitlines()[0] == 'run_id: "r-1"'
     assert a.splitlines()[-1] == '  - ' + json.dumps(rec["paths"][-1])
+
+
+_FLAG = {"file": "synthesis.md", "line": 3, "phrase": "PM to confirm", "text": "PM to confirm: drop?"}
+
+
+def test_deferral_flags_render_as_one_json_line_after_paths_and_parse_as_yaml() -> None:
+    import yaml
+
+    text = rt.render(_repo(deferral_flags=[_FLAG]))
+    lines = text.splitlines()
+    assert lines[-1].startswith("deferral_flags: ")
+    assert lines[-1] != "deferral_flags: []"
+    assert [ln for ln in lines if ln.startswith("  - ")] == [f"  - {json.dumps(p)}" for p in _repo()["paths"]]
+    assert yaml.safe_load(text)["deferral_flags"] == [_FLAG]
+
+
+def test_no_flags_leaves_the_rendered_trail_byte_identical() -> None:
+    assert rt.render(_repo(deferral_flags=[])) == rt.render(_repo()) == rt.render(_repo(deferral_flags=None))
+    assert "deferral" not in rt.render(_repo())
+
+
+def test_a_local_only_record_carries_the_flag_count_and_no_flag_text() -> None:
+    rec = rt.record(
+        run_id="r-1", sizing=None, value_class="corpus", tier="corpus",
+        destination="local-only", paths=None, output_count=1, deferral_flags=[_FLAG, {**_FLAG, "line": 9}],
+    )
+    text = rt.render(rec)
+    assert rec["deferral_flag_count"] == 2 and "deferral_flags" not in rec
+    assert "deferral_flag_count: 2" in text and "PM to confirm" not in text
+
+
+@pytest.mark.parametrize("bad", [{"file": "a"}, {**_FLAG, "line": "3"}, {**_FLAG, "text": None}, "x"])
+def test_a_malformed_flag_is_refused(bad) -> None:
+    with pytest.raises(ValueError):
+        _repo(deferral_flags=[bad])
+
+
+def test_extends_ignores_the_flag_lines() -> None:
+    from coordinator_core.ops import research_close as rc
+
+    first = _repo()["paths"][:1]
+    old = rt.render(_repo(paths=first, deferral_flags=[_FLAG]))
+    new = rt.render(_repo(deferral_flags=[{**_FLAG, "line": 4}]))
+    assert rc._extends(old, new)

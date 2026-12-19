@@ -19,9 +19,9 @@ whatever `coordinator_core.session.harness_registry` snapshots for its own calle
 
 NEGATIVE SPEC:
 
-  - It does NOT cache anything. Every call scans or reads fresh; callers that want a memo (e.g.
-    a long-lived-process's own `_peer_name` cache) build it on top of this module, at the layer
-    that knows its own call frequency.
+  - It caches no answer. Every `read_rows` lists the directory afresh and re-reads any file whose
+    (mtime, size) moved; only the parse of an unchanged file is reused, because the harness leaves
+    dead sessions' files behind and the hook path asks on every tool call.
   - It does NOT decide liveness policy beyond "is this pid a running process" -- what a dead pid
     or missing registry row MEANS to a caller (not-live, no-nomination, etc.) is the caller's call.
 
@@ -89,18 +89,42 @@ def parse_row(path: Path) -> Optional[RegistryRow]:
     )
 
 
-def read_rows(directory: Optional[Path] = None) -> list[RegistryRow]:
-    include_external = directory is None
-    directory = directory or registry_dir()
+#: `{directory: {file name: ((mtime_ns, size), row)}}`, holding the last listing only. An unreadable or
+#: half-written file is never stored.
+_PARSED: dict[str, dict] = {}
+_PARSED_DIRS_MAX = 8
+
+
+def _directory_rows(directory: Path) -> list[RegistryRow]:
+    key = str(directory)
+    prior = _PARSED.get(key) or {}
+    kept: dict = {}
     rows: list[RegistryRow] = []
     try:
-        entries = sorted(directory.glob("*.json"))
+        with os.scandir(directory) as it:
+            entries = sorted((e for e in it if e.name.endswith(".json")), key=lambda e: e.name)
     except OSError:
         return rows
-    for path in entries:
-        row = parse_row(path)
+    for entry in entries:
+        try:
+            st = entry.stat()
+        except OSError:
+            continue
+        sig = (st.st_mtime_ns, st.st_size)
+        hit = prior.get(entry.name)
+        row = hit[1] if hit is not None and hit[0] == sig else parse_row(directory / entry.name)
         if row is not None:
+            kept[entry.name] = (sig, row)
             rows.append(row)
+    if key not in _PARSED and len(_PARSED) >= _PARSED_DIRS_MAX:
+        _PARSED.clear()
+    _PARSED[key] = kept
+    return rows
+
+
+def read_rows(directory: Optional[Path] = None) -> list[RegistryRow]:
+    include_external = directory is None
+    rows = _directory_rows(Path(directory or registry_dir()))
     if include_external:
         from coordinator_core.session import host_session_registry
         known = {row.session_id for row in rows}

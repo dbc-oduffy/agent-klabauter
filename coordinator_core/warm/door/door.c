@@ -2728,6 +2728,105 @@ static int private_server(HANDLE pipe) {
 }
 #endif
 
+#define DOOR_WHEN_APPLIES_PREFIX_W L"--when-applies="
+
+#if !DOOR_PRIVATE_REQUIRED
+/* `--when-applies=<legs> -- <command> [args]`: starts the command with the original stdin bytes only when
+ * door_when_applies says a named leg could apply. Resolves no engine root and never dials the pipe. Returns
+ * the command's exit code, 0 for a skipped payload, 1 for a malformed argv. The twin of door_posix.c's
+ * door_when_applies_main. */
+static int door_when_applies_main(int argc, wchar_t **wargv) {
+    if (argc < 4 || wcscmp(wargv[2], L"--") != 0) {
+        fputs("coordinator-door: --when-applies needs `-- <command>` after it\n", stderr);
+        return 1;
+    }
+    int legs_len = 0;
+    char *legs = wide_to_utf8(wargv[1] + (sizeof(DOOR_WHEN_APPLIES_PREFIX_W) / sizeof(wchar_t)) - 1, &legs_len);
+
+    buf_t payload;
+    int have_buf = buf_init(&payload, 4096);
+    int complete = have_buf && legs != NULL;
+    int at_eof = 0;
+    char chunk[8192];
+    while (have_buf && payload.len < DOOR_STDIN_MAX_BYTES) {
+        long n = door_stdin_read_chunk(NULL, chunk, sizeof chunk);
+        if (n < 0) { complete = 0; break; }
+        if (n == 0) { at_eof = 1; break; }
+        if (!buf_append(&payload, chunk, (size_t)n)) { complete = 0; break; }
+    }
+    if (!at_eof) complete = 0;
+
+    if (complete && !door_when_applies(legs, payload.data, payload.len)) {
+        free(payload.data);
+        free(legs);
+        return 0;
+    }
+    free(legs);
+    if (have_buf) {
+        g_hook_payload = payload.data;
+        g_hook_payload_len = payload.len;
+    }
+
+    buf_t cmd_u8;
+    if (!buf_init(&cmd_u8, 512)) return emit_hook_pass_loudly("coordinator-door: the --when-applies command could not be started");
+    for (int i = 3; i < argc; i++) {
+        if ((i > 3 && !buf_append(&cmd_u8, " ", 1)) || !quote_arg_w(&cmd_u8, wargv[i])) {
+            free(cmd_u8.data);
+            return emit_hook_pass_loudly("coordinator-door: the --when-applies command could not be started");
+        }
+    }
+    wchar_t *cmdline_w = buf_append(&cmd_u8, "", 1) ? utf8_to_wide(cmd_u8.data) : NULL;
+    free(cmd_u8.data);
+    if (!cmdline_w) return emit_hook_pass_loudly("coordinator-door: the --when-applies command could not be started");
+
+    SECURITY_ATTRIBUTES sa;
+    ZeroMemory(&sa, sizeof(sa));
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE in_r = NULL, in_w = NULL;
+    if (!CreatePipe(&in_r, &in_w, &sa, 0)) {
+        free(cmdline_w);
+        return emit_hook_pass_loudly("coordinator-door: the --when-applies command could not be started");
+    }
+    SetHandleInformation(in_w, HANDLE_FLAG_INHERIT, 0);
+
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = in_r;
+    si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    ZeroMemory(&pi, sizeof(pi));
+
+    door_wd_disarm();
+    BOOL spawned = CreateProcessW(NULL, cmdline_w, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+    free(cmdline_w);
+    CloseHandle(in_r);
+    if (!spawned) {
+        CloseHandle(in_w);
+        return emit_hook_pass_loudly("coordinator-door: the --when-applies command could not be started");
+    }
+
+    int writing = 1;
+    if (have_buf && payload.len > 0) writing = write_all(in_w, payload.data, payload.len);
+    while (writing && !at_eof) {
+        long n = door_stdin_read_chunk(NULL, chunk, sizeof chunk);
+        if (n <= 0) break;
+        writing = write_all(in_w, chunk, (size_t)n);
+    }
+    CloseHandle(in_w);
+
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD exit_code = 1;
+    if (!GetExitCodeProcess(pi.hProcess, &exit_code)) exit_code = 1;
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return (int)exit_code;
+}
+#endif
+
 int main(void) {
     door_enter_leg("start");
     door_wd_arm(door_wd_seconds("COORDINATOR_DOOR_TEST_CALL_S", DOOR_CALL_DEADLINE_S));
@@ -2755,7 +2854,19 @@ int main(void) {
     g_door_hook_mode = flag_stdin_hook || door_stdin_mode_is_hook();
     g_call_started_ticks = GetTickCount64();
 
-    
+    if (wargv && argc >= 2 &&
+        wcsncmp(wargv[1], DOOR_WHEN_APPLIES_PREFIX_W, (sizeof(DOOR_WHEN_APPLIES_PREFIX_W) / sizeof(wchar_t)) - 1) == 0) {
+#if DOOR_PRIVATE_REQUIRED
+        LocalFree(wargv);
+        return private_not_delivered("--when-applies is not served by a required-private door");
+#else
+        int when_rc = door_when_applies_main(argc, wargv);
+        LocalFree(wargv);
+        return when_rc;
+#endif
+    }
+
+
     buf_t stdin_payload;
     int have_stdin_payload = 0;
     if (g_door_hook_mode) {

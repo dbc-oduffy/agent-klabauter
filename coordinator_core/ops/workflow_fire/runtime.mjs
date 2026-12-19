@@ -117,6 +117,7 @@ export async function executeWorkflow(source, requestAgent, emit = () => {}, arg
   } : undefined;
   const isStagedTwin = depth === 1 && stagedDigests.get(context.scriptPath) === binding.script_sha256;
   if (engineOp) Object.defineProperty(engineOp, 'directRun', { value: depth === 0 || isStagedTwin });
+  if (engineOp) Object.defineProperty(engineOp, 'fireBackend', { value: context.fireBackend ?? 'unknown' });
   if (engineOp) Object.defineProperty(engineOp, 'directRunUnrestricted', {
     value: Boolean((depth === 0 || isStagedTwin) && !process.env.COORDINATOR_CODEX_WORKER_POLICY_FILE && !context.privateCli),
   });
@@ -191,7 +192,13 @@ export async function main(argv = process.argv.slice(2)) {
     }
     argv = argv.filter((_, i) => i !== expectedFlag && i !== expectedFlag + 1);
   }
-  if (argv.length < 1 || argv.length > 2) throw new Error('usage: node runtime.mjs SCRIPT [ARGS_JSON_FILE] [--staged-sha SHA256 | --expected-sha SHA256] [--private-cli]');
+  const backendFlag = argv.indexOf('--backend');
+  const fireBackend = backendFlag < 0 ? undefined : argv[backendFlag + 1];
+  if (backendFlag >= 0) {
+    if (!/^[a-z]+$/.test(fireBackend ?? '')) throw new Error('--backend requires a lowercase letters-only name');
+    argv = argv.filter((_, i) => i !== backendFlag && i !== backendFlag + 1);
+  }
+  if (argv.length < 1 || argv.length > 2) throw new Error('usage: node runtime.mjs SCRIPT [ARGS_JSON_FILE] [--staged-sha SHA256 | --expected-sha SHA256] [--backend NAME] [--private-cli]');
   const target = resolve(argv[0]);
   const stagedDigests = new Map();
   let source;
@@ -256,6 +263,7 @@ export async function main(argv = process.argv.slice(2)) {
       { scriptPath: target, cwd: process.cwd(), stagedDigests,
         hostWorkflow: true,
         privateCli,
+        fireBackend,
         engineOp: (op, params, binding) => request('invoke', { op, params, binding }) });
     if (protocolError) throw protocolError;
     write({ type: 'result', result: result === undefined ? null : result });

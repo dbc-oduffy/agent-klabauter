@@ -70,31 +70,48 @@ def _superseder(repo_root: Path, run_id: str, sizing_rel: str) -> Optional[str]:
     prefix = f"warp-{stem}-"
     mine = _stamp(run_id)
     found: Optional[str] = None
+
+    def consider(name: str, path: Path) -> None:
+        nonlocal found
+        if name == run_id or not safe_id(name):
+            return
+        if name.startswith(prefix):
+            later = name[len(prefix):] > mine and len(name) == len(prefix) + len(mine)
+        elif name.startswith("ask-"):
+            later = name[4:] > mine and len(name) - 4 == len(mine)
+        else:
+            return
+        if not later or (found is not None and name <= found):
+            return
+        run = _read_json_object(path / "run.json") if name.startswith("ask-") else None
+        if name.startswith("ask-") and (
+            PurePosixPath(str((run or {}).get("sizing_rel") or "").replace("\\", "/")).as_posix()
+            != PurePosixPath(sizing_rel.replace("\\", "/")).as_posix()
+        ):
+            return
+        marker = _read_marker(path)
+        if marker and marker.get("halted") == ORPHAN_PENDING:
+            return
+        found = name
+
+    from coordinator_core.ops.dispatch_emit.halted_run import _DATE_PREFIX, bound_runs
+
+    if _DATE_PREFIX.match(stem) is not None:
+        for name in bound_runs(Path(repo_root), PurePosixPath(sizing_rel.replace("\\", "/")).as_posix()):
+            for rel in _ROOTS:
+                path = Path(repo_root) / rel / name
+                try:
+                    if path.is_dir():
+                        consider(name, path)
+                except OSError:
+                    continue
+        return found
     for rel in _ROOTS:
         try:
             with os.scandir(Path(repo_root) / rel) as it:
                 for entry in it:
-                    name = entry.name
-                    if name == run_id or not entry.is_dir() or not safe_id(name):
-                        continue
-                    if name.startswith(prefix):
-                        later = name[len(prefix):] > mine and len(name) == len(prefix) + len(mine)
-                    elif name.startswith("ask-"):
-                        later = name[4:] > mine and len(name) - 4 == len(mine)
-                    else:
-                        continue
-                    if not later or (found is not None and name <= found):
-                        continue
-                    run = _read_json_object(Path(entry.path) / "run.json") if name.startswith("ask-") else None
-                    if name.startswith("ask-") and (
-                        PurePosixPath(str((run or {}).get("sizing_rel") or "").replace("\\", "/")).as_posix()
-                        != PurePosixPath(sizing_rel.replace("\\", "/")).as_posix()
-                    ):
-                        continue
-                    marker = _read_marker(Path(entry.path))
-                    if marker and marker.get("halted") == ORPHAN_PENDING:
-                        continue
-                    found = name
+                    if entry.is_dir():
+                        consider(entry.name, Path(entry.path))
         except OSError:
             continue
     return found

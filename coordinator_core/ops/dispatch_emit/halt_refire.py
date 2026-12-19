@@ -91,7 +91,7 @@ HALT_STAGE_AGENT_REFUSED = "stage_agent_refused"
 NO_REPLAN_HALTS = (HALT_USAGE_LIMIT, HALT_STAGE_AGENT_REFUSED)
 INPUT_BY_HALT = {HALT_DESIGN_REVIEW: "touchpoint", HALT_USAGE_LIMIT: "wait"}
 
-ENVELOPE_EXEMPT_KINDS = ("parked", "no-op")
+ENVELOPE_EXEMPT_KINDS = ("parked", "no-op", "partial-delivery")
 FANNED_KINDS = ("split", "research")
 
 HAND_REPAIR_MARKERS = (
@@ -568,7 +568,7 @@ def _exit_route_js(run_id_js: str, sizing_js: str = "_sizingRel") -> str:
             f"    const _dirty = _list(_halted[{j(DIRTY_BEFORE_RUN_KEY)}]);",
             f"    if (_ref === {j(NO_CHANGE_REFUSAL)} && _dirty.length) {{",
             f"      return {{ kind: {j(EXIT_KIND)}, route: {j(ROUTE_REVIEW_ONLY)}, call: {j(REVIEW_ONLY_CALL)},",
-            "        reason: 'The executor wrote nothing; these paths were already dirty before the run: ' + _dirty.join(', ') + '. A refire reproduces the refusal: land exactly them review-only.' };",
+            "        reason: 'The declared files are on disk and uncommitted (they were already there before this run): ' + _dirty.join(', ') + '. A refire reproduces the refusal: land exactly them review-only.' };",
             "    }",
             f"    if (_ref === {j(NO_CHANGE_REFUSAL)}) {{",
             f"      return {{ kind: {j(EXIT_KIND)}, route: {j(ROUTE_REVISE)},",

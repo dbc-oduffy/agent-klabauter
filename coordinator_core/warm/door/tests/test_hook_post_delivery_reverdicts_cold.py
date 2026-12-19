@@ -294,4 +294,4 @@ def test_a_recording_cold_run_does_write_the_bookkeeping_the_door_leg_suppresses
         capture_output=True, env=env, cwd=str(repo), timeout=60, **no_console_creationflags(),
     )
     _assert_cold_chain_denied(_out(proc))
-    assert any("chain-arrival" in name for name in _bookkeeping(settings_home))
+    assert list(repo.rglob("deny-fire-counts.jsonl"))

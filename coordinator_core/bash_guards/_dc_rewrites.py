@@ -3,7 +3,7 @@
 Folded: guard family 12-18 of the
 ``dispatch_checks`` split: the BX-16 rewrite/advisory band
 (``check_find_exec_rewrite``, ``check_grep_via_bash_rewrite``,
-``check_sed_range_read_advise``, ``check_cat_heredoc_write_advise``,
+``check_cat_heredoc_write_advise``,
 ``check_heredoc_repo_write_advise``) and the multiprobe banner shim
 (``check_multiprobe_banner_rewrite``), with their grep-dialect and
 heredoc-target helpers.
@@ -66,7 +66,7 @@ from coordinator_core.bash_guards._shape_classifier import (
 # Each check here only returns an auto-rewrite (allow + updatedInput), an
 # advisory (allow + additionalContext), or None -- never `_deny`. Detection is
 # tokenizer-based (`_shape_classifier.classify_command`;
-# `_command_tokenizer.tokenize_full_command` for sed-range and cat-heredoc),
+# `_command_tokenizer.tokenize_full_command` for cat-heredoc),
 # never regex over raw command text.
 # ---------------------------------------------------------------------------
 
@@ -290,70 +290,6 @@ def check_grep_via_bash_rewrite(
         report="the grep you need run as written", authorize="the original grep",
         updated_input={"command": rewrite},
         em_text=line,
-    )
-
-
-def check_sed_range_read_advise(
-    cmd: str,
-    session_id: str = "",
-    payload: Optional[Dict[str, Any]] = None,
-    git_root: Optional[str] = None,
-) -> Optional[Dict[str, Any]]:
-    """BX-16 shape 3 -- `sed -n 'A,Bp' FILE` reads a line range via a
-    subprocess; the Read tool does the identical paged read natively, no
-    subprocess. Advisory only -- a Bash-to-Bash `updatedInput` cannot name a
-    harness tool call, so this can only ever suggest, never rewrite.
-    """
-    if not cmd:
-        return None
-    cmd = _crlf_strip(cmd)
-    if _override("COORDINATOR_ALLOW_SED_RANGE", payload=payload):
-        return None
-    tokens = _bt_tokenize_full_command(cmd)
-    if tokens is None:
-        return None
-    segments = _bt_segments_from_tokens_with_pipe_flag(tokens)
-    if len(segments) != 1:
-        return None
-    seg_tokens, pipe_before = segments[0]
-    if pipe_before or not seg_tokens:
-        return None
-    if not _bt_token_matches_binary(seg_tokens[0], "sed"):
-        return None
-    rest = [t for t in seg_tokens[1:] if t != "-n"]
-    if "-n" not in seg_tokens[1:] or not rest:
-        return None
-    script = rest[0]
-    file_arg = rest[1] if len(rest) > 1 else None
-    parts = script.split(",")
-    if len(parts) != 2:
-        return None
-    start_s, tail = parts[0], parts[1]
-    if not (tail.endswith("p") and start_s.isdigit() and tail[:-1].isdigit()):
-        return None
-    start, end = int(start_s), int(tail[:-1])
-    if end < start:
-        return None
-    _sed_note = operator_override_note(
-        "COORDINATOR_ALLOW_SED_RANGE", payload=payload, git_root=git_root
-    )
-    return _alt_record(
-        "advisory", "sed-range-read-advise",
-        "Advisory: 'sed -n \"%s\"' reads a line range via a subprocess." % script,
-        (_offer(
-            "the Read tool does the same paged read natively: Read(%s, offset=%d, limit=%d)"
-            % (file_arg or "<file>", start, end - start + 1), "nothing; call it as written"),),
-        "COORDINATOR_ALLOW_SED_RANGE",
-        report="the line-range read you need", authorize="the sed read",
-        em_text=(
-            (
-                "Advisory: 'sed -n \"%s\"' reads a line range via a subprocess -- "
-                "the Read tool does the same paged read natively: Read(%s, "
-                "offset=%d, limit=%d)."
-                % (script, file_arg or "<file>", start, end - start + 1)
-            )
-            + (" %s" % _sed_note if _sed_note else "")
-        ),
     )
 
 

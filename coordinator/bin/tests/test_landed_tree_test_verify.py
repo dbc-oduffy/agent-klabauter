@@ -193,3 +193,63 @@ def test_admitted_pytest_registers_then_releases_its_child(repo: Path, monkeypat
     with pytest.raises(subprocess.TimeoutExpired):
         cli._run_admitted([sys.executable, "-c", "import time; time.sleep(30)"], repo, dict(__import__("os").environ), 0.5, admission)
     assert calls[-1] == ("rel", "k")
+
+
+_LOWERED = "BelowNormal" if sys.platform == "win32" else f"nice {max(10, __import__('os').getpriority(__import__('os').PRIO_PROCESS, 0))}"
+
+
+def _report_line(text: str) -> str:
+    return next(line for line in text.splitlines() if line.startswith("landed-tree-verify: scanned="))
+
+
+def test_a_passing_run_reports_the_changed_path_its_needs_and_the_lowered_priority(repo: Path):
+    _write(repo, {"pkg/mod.py": HEAD_FILES["pkg/mod.py"] + "\n# touched\n"})
+    res = _verify(repo, "pkg/mod.py")
+    assert res.returncode == 0, res.stdout + res.stderr
+    line = _report_line(res.stdout)
+    assert "scanned=1 [pkg/mod.py]" in line and "pkg/idx.py" in line and "pkg/mod.py" not in line.split("needs=")[1]
+    assert "whole_tree=no" in line and f"priority={_LOWERED}" in line
+
+
+def test_name_check_only_and_refused_runs_report_with_no_child_priority(repo: Path):
+    _write(repo, {"pkg/lonely.py": "X = 1\n"})
+    only = _verify(repo, "pkg/lonely.py")
+    assert only.returncode == 0 and "scanned=1 [pkg/lonely.py]" in _report_line(only.stdout)
+    assert _report_line(only.stdout).endswith("priority=none")
+    _write(repo, {"pkg/idx.py": DIRTY_IDX, "pkg/caller.py": "def f():\n    from pkg import idx\n    idx.record_claim()\n"})
+    refused = _verify(repo, "pkg/caller.py")
+    assert refused.returncode == 1 and _report_line(refused.stdout).endswith("priority=none")
+
+
+def test_a_timed_out_child_still_reports_its_priority(repo: Path, monkeypatch):
+    cli = _load_cli()
+    _write(repo, {"pkg/mod.py": HEAD_FILES["pkg/mod.py"] + "\n# touched\n"})
+    real = cli._run_admitted
+
+    def slow(argv, cwd, env, timeout, admission, priority_out=None):
+        return real([sys.executable, "-c", "import time; time.sleep(30)"], cwd, env, 0.5, admission, priority_out)
+
+    monkeypatch.setattr(cli, "_run_admitted", slow)
+    lines: list = []
+    rc = cli.verify(repo, ["pkg/mod.py"], [], timeout=30, workers=1, out=lines.append)
+    assert rc == cli.COULD_NOT_RUN
+    assert any("TimeoutExpired" in line for line in lines)
+    assert f"priority={_LOWERED}" in _report_line("\n".join(lines))
+
+
+def test_a_closure_cut_at_the_cap_says_the_needs_list_is_cut(repo: Path, monkeypatch):
+    cli = _load_cli()
+    monkeypatch.setattr(cli, "_CLOSURE_CAP", 2)
+    _write(repo, {"pkg/mod.py": HEAD_FILES["pkg/mod.py"] + "\n# touched\n"})
+    lines: list = []
+    cli.verify(repo, ["pkg/mod.py"], [], timeout=30, workers=1, out=lines.append)
+    assert "needs list cut at the 2-file closure cap" in _report_line("\n".join(lines))
+
+
+def test_the_pytest_child_is_below_normal_priority(repo: Path):
+    from coordinator_core.bash_guards import _heavy_command_class as hcc
+
+    probe = """import os, sys, time; time.sleep(0.5); print("nice", os.getpriority(os.PRIO_PROCESS, 0) if sys.platform != "win32" else __import__("psutil").Process().nice() == __import__("psutil").BELOW_NORMAL_PRIORITY_CLASS)"""
+    done = _load_cli()._run_admitted(
+        [sys.executable, "-c", probe], repo, dict(__import__("os").environ), 30, hcc.SpawnAdmission(True, "ADMIT", "k", 1.0))
+    assert ("nice True" if sys.platform == "win32" else _LOWERED) in done.stdout

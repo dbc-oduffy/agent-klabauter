@@ -19,7 +19,7 @@ from coordinator_core.session.declared_writes import declare_write
 __all__ = [
     "REVISIONS_MARKER", "FINISHED_REL", "HALTED_REL", "emitted_pipeline_run", "run_name", "revisions_rel", "finished_rel",
     "halted_rel", "mark_halted", "newest_run_for_sizing", "pipeline_run_state", "reads_revisions", "append_revision", "asks_peer_relay", "executing_run",
-    "stage_mailboxes", "mail_revision", "carry_halted_revisions", "research_finished", "closed_research_run",
+    "stage_mailboxes", "mail_revision", "carry_halted_revisions", "revision_entries","research_finished", "closed_research_run",
     "LEDGER_GATE_NAME",
 ]
 
@@ -170,18 +170,24 @@ def closed_research_run(root: Path, sizing_rel: str) -> Optional[str]:
 
     Stats and reads only, no git spawn; an unsafe id skips that run. Never raises.
     """
+    from coordinator_core.ops import warp_run_deliverable as wrd
     from coordinator_core.ops._research_trail import locate_trail
 
     try:
         base = Path(root) / RUN_DIR_ROOT
         needle = f'"sizing": {json.dumps(sizing_rel)}'
+        entries = wrd.listing(base)
+        if entries is None:
+            return None
+        head = f"{RUN_ID_PREFIX}research-"
         scripts = sorted(
-            base.glob(f"{RUN_ID_PREFIX}research-*{_SCRIPT_SUFFIX}"), key=lambda p: p.stat().st_mtime, reverse=True
+            (e for e in entries if e.name.startswith(head) and e.name.endswith(_SCRIPT_SUFFIX)), key=lambda e: e.mtime, reverse=True
         )
     except (OSError, TypeError, ValueError):
         return None
-    for script in scripts[:EXECUTING_SCAN_CAP]:
-        run_id = script.name[: -len(_SCRIPT_SUFFIX)]
+    for listed in scripts[:EXECUTING_SCAN_CAP]:
+        script = base / listed.name
+        run_id = listed.name[: -len(_SCRIPT_SUFFIX)]
         try:
             if needle not in script.read_text(encoding="utf-8") or not research_finished(root, run_id):
                 continue
@@ -255,6 +261,30 @@ def append_revision(
     append_line(path, block.encode("utf-8"))
     declare_write(path)
     return path
+
+
+_REVISION_STAMP_RE = re.compile(r"(\d{4}-\d\d-\d\dT[\d:]+Z) from ")
+
+
+def revision_entries(root: Path, run_id: str) -> list[dict]:
+    """The run's revisions file as `carried_notes`-shaped entries `{id: "revision-<n>", note, at, run, retracted: None}`, file order.
+
+    `<n>` is the heading's place in the file, the same ordinal `append_revision` names; a carried block
+    keeps its place. A missing or unreadable file gives `[]`; an escaped `\\## ` in a body reads back as `## `.
+    """
+    try:
+        text = (Path(root) / revisions_rel(run_id)).read_text(encoding="utf-8")
+    except OSError:
+        return []
+    heads = list(REVISION_HEADING_RE.finditer(text))
+    out: list[dict] = []
+    for n, head in enumerate(heads, 1):
+        end = heads[n].start() if n < len(heads) else len(text)
+        body = re.sub(r"(?m)^\\## ", "## ", text[head.end():end]).strip()
+        stamp = _REVISION_STAMP_RE.search(head.group(0))
+        if body:
+            out.append({"id": f"revision-{n}", "note": body, "at": stamp.group(1) if stamp else "", "run": run_id, "retracted": None})
+    return out
 
 
 #: The run's upward mailbox; a revision is never mailed to it.

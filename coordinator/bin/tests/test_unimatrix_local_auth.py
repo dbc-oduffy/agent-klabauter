@@ -70,7 +70,7 @@ def test_windows_relay_send_authenticates_for_local_recipient(tmp_path, monkeypa
     monkeypatch.setattr(relay, "load_roster", lambda: roster)
     monkeypatch.setattr(roster, "recipient_token", lambda endpoint, directory: "local-test-token")
     monkeypatch.setattr(relay, "local_reply_address", lambda data: data)
-    monkeypatch.setattr(relay.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(b'{"type":"user"}\n')))
+    monkeypatch.setattr(relay.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(b'{"message":{"type":"user"}}\n')))
     written, closed = [], []
     monkeypatch.setitem(sys.modules, "win32file", SimpleNamespace(
         GENERIC_READ=1, GENERIC_WRITE=2, OPEN_EXISTING=3,
@@ -79,8 +79,22 @@ def test_windows_relay_send_authenticates_for_local_recipient(tmp_path, monkeypa
         CloseHandle=lambda handle: closed.append(handle)))
     relay.send(5)
     assert json.loads(written[0].splitlines()[0]) == {"type": "auth", "token": "local-test-token"}
-    assert json.loads(written[0].splitlines()[1]) == {"type": "user"}
+    assert json.loads(written[0].splitlines()[1])["message"] == {"type": "user"}
     assert closed == ["handle"]
+
+
+def test_windows_relay_send_refuses_an_unframed_line_before_writing(monkeypatch):
+    import io
+    relay = load("relay")
+    monkeypatch.setattr(relay, "endpoint_kind", lambda: "pipe")
+    monkeypatch.setattr(relay, "entries", lambda: iter([(5, {"messagingSocketPath": r"\\.\pipe\LOCAL\cc-msg-test"}, "5.key")]))
+    monkeypatch.setattr(relay.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(b'{"type":"user"}\n')))
+    written = []
+    monkeypatch.setattr(relay, "_write_line", lambda path, line: written.append(line))
+    with pytest.raises(SystemExit) as exc:
+        relay.send(5)
+    assert str(exc.value) == relay.UNFRAMED_REFUSAL
+    assert written == []
 
 
 

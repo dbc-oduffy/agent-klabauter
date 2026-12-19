@@ -65,3 +65,26 @@ def test_hook_mint_path_records_each_callers_payload_session(tmp_path: Path) -> 
     assert _minted(tmp_path, "hook-a") == CALLER_A
     assert _minted(tmp_path, "hook-b") == CALLER_B
     assert _minted(tmp_path, "hook-n") is None
+
+
+@pytest.mark.parametrize("link", ["resumed_from", "supersedes"])
+def test_a_callerless_resume_keeps_the_predecessors_submitter(tmp_path: Path, link: str) -> None:
+    requirements_ledger.start(tmp_path, "run-old", session_id=CALLER_A)
+    requirements_ledger.start(tmp_path, "run-cold", **{link: "run-old"})
+    with warm_served_request():
+        requirements_ledger.start(tmp_path, "run-warm", **{link: "run-old"})
+    assert _minted(tmp_path, "run-cold") == CALLER_A
+    assert _minted(tmp_path, "run-warm") == CALLER_A
+
+
+def test_a_callerless_resume_of_an_unowned_run_records_none_not_the_spawner(tmp_path: Path) -> None:
+    with warm_served_request():
+        requirements_ledger.start(tmp_path, "run-old")
+    requirements_ledger.start(tmp_path, "run-new", resumed_from="run-old")
+    assert _minted(tmp_path, "run-new") is None
+
+
+def test_a_caller_resuming_a_run_becomes_its_submitter(tmp_path: Path) -> None:
+    requirements_ledger.start(tmp_path, "run-old", session_id=CALLER_A)
+    requirements_ledger.start(tmp_path, "run-new", resumed_from="run-old", session_id=CALLER_B)
+    assert _minted(tmp_path, "run-new") == CALLER_B

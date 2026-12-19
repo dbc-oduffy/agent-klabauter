@@ -25,6 +25,9 @@ def _mk(root: Path, run: str, *, session="dead", stage="staged", sizing=SIZING, 
         json.dumps({"session_id": session, "stage": stage, "started_at": "t0", "steps_planned": 1}), encoding="utf-8"
     )
     (d / "run.json").write_text(json.dumps({"sizing_rel": sizing}), encoding="utf-8")
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    halted_run.track_run_binding(d, sizing)
     if marker:
         (d / "halted.json").write_text(json.dumps({"status": "halted", "halted": marker}), encoding="utf-8")
     return d

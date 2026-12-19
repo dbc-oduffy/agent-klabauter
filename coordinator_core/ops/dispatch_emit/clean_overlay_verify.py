@@ -399,6 +399,7 @@ def _run(
             ),
             background=True,
         )
+        _note_child_priority(proc.pid)
         close = _close_once(close)
         guard = _EXPORT_GUARD
         if guard is not None:
@@ -416,6 +417,7 @@ def _run(
         ),
         background=True,
     )
+    _note_child_priority(proc.pid)
     try:
         out, err = proc.communicate(input=stdin_text, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -439,32 +441,60 @@ def _gate_python(root: Path) -> str:
 ENV_DEFECT = "environment_defect"
 
 _MISSING_MODULE_RE = re.compile(r"\b(?:ModuleNotFoundError|ImportError): No module named ['\"]([\w.]+)['\"]")
-_WALK_SKIP = frozenset({".git", "__pycache__", "node_modules", ".venv", "venv", "site-packages"})
+MIRROR_WHOLE_TREE_REASON = "mirror worktree of HEAD (tests import from the whole repo)"
+_WHOLE_TREE_READS: list = []
+_CHILD_PRIORITIES: dict = {}
 
 
-def _repo_module_names(root: Path) -> frozenset:
-    """Every top-level-importable name the repo carries (each directory component and each `.py` stem of
-    every tracked or untracked path), from one `git ls-files` listing; one `os.walk` when git fails."""
-    names: set = set()
-    try:
-        out = run_git(
-            ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=str(root), timeout=30,
-        ).stdout
-        paths = [p for p in out.split("\0") if p]
-    except (OSError, subprocess.SubprocessError):
-        paths = []
-    if not paths:
-        for dirpath, dirs, files in os.walk(root):
-            dirs[:] = [d for d in dirs if d not in _WALK_SKIP]
-            names.update(dirs)
-            names.update(f[:-3] for f in files if f.endswith(".py"))
-        return frozenset(names)
-    for path in paths:
-        parts = path.split("/")
-        names.update(parts[:-1])
-        if parts[-1].endswith(".py"):
-            names.add(parts[-1][:-3])
-    return frozenset(names)
+def _note_child_priority(pid: int) -> None:
+    """Record the live child's CPU priority, read back, for the scan report."""
+    from coordinator_core.testing.scan_report import read_priority
+
+    _CHILD_PRIORITIES.setdefault(read_priority(pid), None)
+
+
+def _carried_names(root: Path, names: Collection[str]) -> frozenset:
+    """The subset of `names` the repo carries as a directory component or a `.py` stem at any depth.
+
+    Asks the index only, with a pathspec per name. The untracked listing walks the working tree whatever the
+    pathspec, so it runs only when no name is tracked, and is recorded in `_WHOLE_TREE_READS`. A git failure
+    (exception, non-zero exit, timeout) returns every name as carried: nothing is reported missing on a guess."""
+    wanted = sorted(set(names))
+    specs = [spec for n in wanted for spec in (f":(glob)**/{n}.py", f":(glob)**/{n}/**")]
+
+    def listing(*flags: str) -> Optional[list]:
+        try:
+            done = run_git(["ls-files", "-z", *flags, "--", *specs], cwd=str(root), timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if done.timed_out or done.returncode != 0:
+            return None
+        return [p for p in done.stdout.split("\0") if p]
+
+    def found_in(paths: Sequence[str]) -> frozenset:
+        hit: set = set()
+        for path in paths:
+            parts = path.split("/")
+            hit.update(n for n in wanted if n in parts[:-1] or parts[-1] == f"{n}.py")
+        return frozenset(hit)
+
+    tracked = listing("--cached")
+    if tracked is None:
+        return frozenset(wanted)
+    carried = found_in(tracked)
+    if carried or not wanted:
+        return carried
+    _WHOLE_TREE_READS.append(f"untracked lookup of {', '.join(wanted)}")
+    untracked = listing("--others", "--exclude-standard")
+    return frozenset(wanted) if untracked is None else found_in(untracked)
+
+
+def _print_scan_report(declared: Sequence[str], needs: Sequence[str], whole_tree: Sequence[str]) -> None:
+    """One `scan_report.render` line on stderr: what the check read, what it needs, why any read was whole-tree."""
+    from coordinator_core.testing.scan_report import render
+
+    priority = ", ".join(_CHILD_PRIORITIES) or None
+    print(render("clean-overlay-verify", declared, needs, "; ".join(dict.fromkeys(whole_tree)) or None, priority), file=sys.stderr)
 
 
 _SUMMARY_LINE_RE = re.compile(r"^(?:FAILED|ERROR) .*$", re.MULTILINE)
@@ -487,8 +517,7 @@ def _missing_dependencies(output: str, root: Path) -> list:
         return []
     if any(_is_non_import_failure(ln) for ln in _SUMMARY_LINE_RE.findall(output)):
         return []
-    carried = _repo_module_names(root)
-    return [] if names & carried else sorted(names)
+    return [] if _carried_names(root, names) else sorted(names)
 
 
 _TEST_OUTCOME_RE = re.compile(
@@ -4546,6 +4575,14 @@ def _own_index(root: Path, run_id: str) -> "own_delta_index.Index":
     return seed_own_delta_index(root, run_id)
 
 
+def own_touched_paths(root: Path, run_id: str) -> list:
+    """The run's own-delta index paths a commit names (`own_delta_index.touched_paths`): declared, written, adopted and
+    recorded, sorted; snapshot-only entries excluded. Raises what the index read raises."""
+    from coordinator_core.ops.dispatch_emit import own_delta_index as odi
+
+    return odi.touched_paths(_own_index(root, run_id))
+
+
 def _own_delta_from_index(root: Path, run_id: str, seed: Sequence[str]) -> tuple:
     """`(paths, overrides, excluded)`: `seed` plus the run's own delta it lacks (the run's own-delta index: the
     manifest's `review_declared_paths`, own written, the whole recorded write set, untracked new modules included), and
@@ -4823,6 +4860,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 print(f"measured-rev from the manifest's declared paths refused: {measured.get('error')}", file=sys.stderr)
                 return 2
     paths = measured.get("paths") or []
+    _WHOLE_TREE_READS.clear()
+    _CHILD_PRIORITIES.clear()
     if args.export_run:
         overlay_budget = overlay_budget_s(max(len(paths), dirty_path_count(root)))
         _EXPORT_GUARD = guard = _ExportGuard(root, args.run_id, overlay_budget, os.getppid()).start()
@@ -4862,6 +4901,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         finally:
             guard.stop()
             _EXPORT_GUARD = None
+            _print_scan_report(paths, [], [MIRROR_WHOLE_TREE_REASON, *_WHOLE_TREE_READS])
         if ran.returncode < 0 and not (ran.stdout or "").strip() and not (ran.stderr or "").strip():
             print(_silent_exit_line(command, ran.returncode), file=sys.stderr)
             return 2
@@ -4879,12 +4919,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 2
     _record_child_pid(root, args.run_id)
     measured_at = utc_stamp()
+    live: list = []
+    mirrored = False
     try:
         landing_seeds = seeds_for_landing(root, paths)
         live = live_seeds(root, landing_seeds, measured.get("base_sha"))
         if landing_seeds and not live:
             verdict = OverlayVerdict("green", "every test seed of the landing set was deleted by the run", ())
         else:
+            mirrored = True
             verdict = verify(
                 root, args.run_id, sha, live, base_sha=measured.get("base_sha"), touched=paths,
             )
@@ -4892,6 +4935,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         written = write_verdict(root, args.run_id, measured, outcome, measured_at)
     finally:
         _release_inflight(root, args.run_id)
+        _print_scan_report(paths, live, [*([MIRROR_WHOLE_TREE_REASON] if mirrored else []), *_WHOLE_TREE_READS])
     print(f"overlay verdict: {outcome.verdict}")
     if outcome.verdict != "green":
         print(f"detail: {written}")

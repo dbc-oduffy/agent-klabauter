@@ -142,11 +142,12 @@ RATCHET: dict[str, int] = {
     'ops/ceremony/renderers.py::_index_handoffs_by_basename::rglob': 1,
     'ops/ceremony/wiki_candidates.py::_citing_pages::rglob': 1,
     'ops/dispatch_emit/ask_brief.py::classify_context_path::glob': 1,
+    'ops/dispatch_emit/ask_compose.py::_answered_commissions_halt_reusable::glob': 1,
     'ops/dispatch_emit/ask_fanout.py::_in_a_parent_record::glob': 1,
     'ops/dispatch_emit/ask_gate.py::_credit_split_predecessors::glob': 1,
     'ops/dispatch_emit/ask_route_witness.py::_split_siblings::glob': 1,
+    'ops/dispatch_emit/ask_staged_prompts.py::_read_manifest::glob': 1,
     'ops/dispatch_emit/clean_overlay_verify.py::_expand_dirs::os.walk': 1,
-    'ops/dispatch_emit/clean_overlay_verify.py::_repo_module_names::os.walk': 1,
     'ops/dispatch_emit/clean_overlay_verify.py::_run::communicate': 1,
     'ops/dispatch_emit/clean_overlay_verify.py::_snapshot_scope::glob': 1,
     'ops/dispatch_emit/clean_overlay_verify.py::_watched::wait': 1,
@@ -176,10 +177,12 @@ RATCHET: dict[str, int] = {
     'ops/dispatch_emit/plan_linked_handoffs.py::linked_handoffs::glob': 1,
     'ops/dispatch_emit/post_commit_observation.py::_observations::glob': 1,
     'ops/dispatch_emit/predecessor_state.py::resolve_predecessor_state::glob': 1,
+    'ops/dispatch_emit/requirements_ledger.py::_emit_receipt_witness::glob': 1,
     'ops/dispatch_emit/requirements_ledger.py::_parent_lists_run::glob': 1,
     'ops/dispatch_emit/requirements_ledger.py::_recorded_emit_params::glob': 2,
     'ops/dispatch_emit/requirements_ledger.py::_sizing_path::rglob': 1,
     'ops/dispatch_emit/research_belts.py::_holds::glob': 1,
+    'ops/dispatch_emit/research_leg_answer_route.py::_hash_dir::glob': 1,
     'ops/dispatch_emit/resume_gate.py::_transcript_mtime::glob': 1,
     'ops/dispatch_emit/retest_targeted.py::_run_argv::wait': 1,
     'ops/dispatch_emit/reverify_delivery.py::_bookkeeping_record::glob': 1,
@@ -189,6 +192,7 @@ RATCHET: dict[str, int] = {
     'ops/dispatch_emit/run_close_completion.py::_existing_entry::glob': 1,
     'ops/dispatch_emit/run_token.py::sweep_expired_escrows::glob': 1,
     'ops/dispatch_emit/sibling_status.py::_parent_of_run::glob': 1,
+    'ops/dispatch_emit/stage_ancestry.py::find::glob': 1,
     'ops/dispatch_emit/stage_preview_op.py::_stable_listing::rglob': 1,
     'ops/dispatch_emit/stage_wait_status.py::_flag_of::glob': 1,
     'ops/dispatch_emit/terminal_commit_closeout.py::_seam_sidecars::glob': 1,
@@ -212,6 +216,21 @@ RATCHET: dict[str, int] = {
     'warm/server.py::_stall_record_for::glob': 1,
     'warm/server.py::_write_stall_record::glob': 1,
     'warm/transport_registry.py::_iter_scan_files::rglob': 1,
+}
+
+# A walk of one folder of one run's own record cannot grow with the number of runs; each such entry states why.
+BOUNDS: dict[str, str] = {
+    'ops/dispatch_emit/ask_compose.py::_answered_commissions_halt_reusable::glob':
+        "that run's pre-planning folder, one subfolder per research provider; needed to reuse answered research on a refire",
+    'ops/dispatch_emit/ask_staged_prompts.py::_read_manifest::glob':
+        "that run's prompts folder, read only when its manifest is empty; needed to refuse staged prompts nothing vouches for",
+    'ops/dispatch_emit/requirements_ledger.py::_emit_receipt_witness::glob':
+        "top level of that run's record; the caller of an --only-incomplete emit picks the script name, so no fixed path exists; "
+        "needed to let the emitting session revise its run",
+    'ops/dispatch_emit/research_leg_answer_route.py::_hash_dir::glob':
+        "that run's answers, one file per question it asked; needed to see whether an answer landed since the last halt",
+    'ops/dispatch_emit/stage_ancestry.py::find::glob':
+        "that run's retained snapshots, only for a sha prefix under 12 characters",
 }
 
 
@@ -259,6 +278,12 @@ def test_ratchet_never_grows():
     observed = _observed()
     grown = {k: (RATCHET.get(k, 0), n) for k, n in observed.items() if n > RATCHET.get(k, 0)}
     assert not grown, f"new unbounded walk or wait on the dispatch pool (ratchet, observed): {grown}"
+
+
+def test_every_bound_is_a_ratchet_entry_with_a_reason():
+    for key, reason in BOUNDS.items():
+        assert RATCHET.get(key) == 1, f"{key} is bounded but has no ratchet entry of 1"
+        assert reason.strip(), f"{key} has an empty bound"
 
 
 def test_ratchet_entries_are_current():

@@ -22,7 +22,7 @@ pytestmark = pytest.mark.skipif(NODE is None, reason="Node is required for Workf
 
 
 
-def run_script(tmp_path, source, answer=lambda request: request["prompt"], args=None):
+def run_script(tmp_path, source, answer=lambda request: request["prompt"], args=None, flags=()):
     script = tmp_path / "workflow.mjs"
     script.write_text(source, encoding="utf-8")
     command = [NODE, str(RUNTIME), str(script)]
@@ -30,6 +30,7 @@ def run_script(tmp_path, source, answer=lambda request: request["prompt"], args=
         argfile = tmp_path / "args.json"
         argfile.write_text(json.dumps(args), encoding="utf-8")
         command.append(str(argfile))
+    command.extend(flags)
     child = subprocess.Popen(
         command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -244,6 +245,94 @@ def test_engine_op_direct_run_capability_excludes_nested_workflows(tmp_path):
     )
     assert code == 0, stderr
     assert events[-1]["result"] == [True, False]
+
+
+def test_fire_backend_is_the_flag_value_and_unknown_without_it(tmp_path):
+    source = "export const meta = {}; return engineOp.fireBackend;"
+    code, events, stderr = run_script(tmp_path, source, flags=["--backend", "codex"])
+    assert code == 0, stderr
+    assert events[-1]["result"] == "codex"
+    code, events, stderr = run_script(tmp_path, source)
+    assert code == 0, stderr
+    assert events[-1]["result"] == "unknown"
+
+
+@pytest.mark.parametrize("flags", [["--backend"], ["--backend", ""], ["--backend", "Codex"], ["--backend", "co-dex"]])
+def test_bad_backend_value_is_refused(tmp_path, flags):
+    code, events, stderr = run_script(tmp_path, "export const meta = {}; return 1;", flags=flags)
+    assert code != 0, stderr
+    assert "--backend requires" in events[-1]["error"]
+
+
+def test_nested_workflow_reads_the_same_fire_backend(tmp_path):
+    nested = tmp_path / "nested-backend.mjs"
+    nested.write_text("export const meta = {}; return engineOp.fireBackend;", encoding="utf-8")
+    options = json.dumps({"scriptPath": str(nested)})
+    code, events, stderr = run_script(
+        tmp_path, "export const meta = {}; return [engineOp.fireBackend, await workflow(" + options + ")];",
+        flags=["--backend", "mistral"],
+    )
+    assert code == 0, stderr
+    assert events[-1]["result"] == ["mistral", "mistral"]
+
+
+def _recording_popen(monkeypatch, headless):
+    argvs = []
+    real = headless.subprocess.Popen
+
+    def launch(argv, **kwargs):
+        argvs.append(list(argv))
+        return real(argv, **kwargs)
+
+    monkeypatch.setattr(headless.subprocess, "Popen", launch)
+    return argvs
+
+
+def test_headless_execute_passes_the_record_backend_to_the_runtime(tmp_path, monkeypatch):
+    from coordinator_core.ops.workflow_fire import headless
+
+    argvs = _recording_popen(monkeypatch, headless)
+    record_path, _ = _headless_record(tmp_path, "return engineOp.fireBackend;", extra={"backend": "grok"})
+    outcome = headless.execute(record_path, terminal_runner=lambda *a: None)
+    assert outcome["exit_code"] == 0, outcome.get("error")
+    assert outcome["result"] == "grok"
+    runtime_argvs = [argv for argv in argvs if str(RUNTIME) in argv]
+    assert len(runtime_argvs) == 1
+    assert runtime_argvs[0][runtime_argvs[0].index("--backend") + 1] == "grok"
+
+
+def test_staged_twin_relaunch_passes_the_record_backend_too(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit.nested_run_contract import staged_twin_rel
+    from coordinator_core.ops.workflow_fire import finalizer, headless
+
+    run_id = "ask-20261206T000002-abcdef"
+    manifest_sha = "a" * 64
+    twin_rel = staged_twin_rel(run_id, manifest_sha)
+    twin = tmp_path / twin_rel
+    twin.parent.mkdir(parents=True)
+    twin.write_text("export const meta={}; return engineOp.fireBackend;", encoding="utf-8")
+    twin_sha = hashlib.sha256(twin.read_bytes()).hexdigest()
+    manifest_rel = f"state/warp/{run_id}/manifest.json"
+    stage_reply = {"twin_sha256": twin_sha, "twin_path": twin_rel,
+                   "manifest_handle": {"path": manifest_rel, "sha256": manifest_sha, "bytes": 2}}
+    monkeypatch.setattr(headless, "_host_gate", lambda *a, **k: ({"stage_reply": stage_reply}, "digest"))
+    monkeypatch.setattr(finalizer, "snapshot_contract", lambda repo, script: {
+        "files": {twin_rel: twin_sha, manifest_rel: manifest_sha}, "has_request": False})
+    pending = {"handle": {"path": manifest_rel, "sha256": manifest_sha, "bytes": 2}, "twin_path": twin_rel}
+    argvs = _recording_popen(monkeypatch, headless)
+    record_path, _ = _headless_record(
+        tmp_path,
+        "await engineOp('gate.host_run', {});\nreturn {stage_pending: " + json.dumps(pending) + "};",
+        run_id=run_id,
+    )
+    result = headless.execute(record_path, terminal_runner=lambda *a: None)
+    assert result["exit_code"] == 0, result.get("error")
+    assert result["result"] == "codex"
+    runtime_argvs = [a for a in argvs if str(RUNTIME) in a]
+    assert len(runtime_argvs) == 2
+    for argv in runtime_argvs:
+        assert argv[argv.index("--backend") + 1] == "codex"
+    assert "--staged-sha" in runtime_argvs[1]
 
 
 def test_attested_staged_twin_gets_direct_run_without_host_gate(tmp_path):
@@ -734,7 +823,7 @@ def test_headless_dispatch_host_land_run_unrestricted_and_refusals(tmp_path, mon
     monkeypatch.setattr(
         headless,
         "_host_gate",
-        lambda params, owner, op_dir, rem: (
+        lambda params, owner, op_dir, rem, *_: (
             {"stage_reply": {
                 "twin_path": twin_rel,
                 "twin_sha256": twin_sha,
@@ -799,7 +888,7 @@ def test_headless_dispatch_host_land_run_unrestricted_and_refusals(tmp_path, mon
     monkeypatch.setattr(
         headless,
         "_host_gate",
-        lambda params, owner, op_dir, rem: (
+        lambda params, owner, op_dir, rem, *_: (
             {"stage_reply": {
                 "twin_path": twin_rel,
                 "twin_sha256": twin2_sha,

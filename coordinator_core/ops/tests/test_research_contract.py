@@ -45,7 +45,7 @@ def test_roster_and_limits():
 
 
 def test_scout_target_and_mode_vocabulary():
-    assert rc.SCOUT_TARGETS == ("web", "repo", "local")
+    assert rc.SCOUT_TARGETS == ("web", "repo", "local", rc.UE_SOURCE)
     assert rc.DEFAULT_SCOUT_TARGET == "web"
     assert rc.SCOUT_MODES == ("split", "combine")
     assert rc.DEFAULT_SCOUT_MODE == "split"
@@ -54,7 +54,7 @@ def test_scout_target_and_mode_vocabulary():
     assert rc.SCOUT_QUESTIONS_PARAM == "scout_questions"
     assert rc.SCOUT_MODE_PARAM == "scout_mode"
     assert set(rc.ScoutQuestion.__annotations__) == {"text", "targets"}
-    assert set(rc.ScoutTarget.__annotations__) == {"target", "ref"}
+    assert set(rc.ScoutTarget.__annotations__) == {"target", "ref", "need"}
     assert rc.PROBES_LIST == "probes"
     assert rc.LOCAL_PROBE_FLAG == "local_probe"
     assert rc.TARGET_ENTRY_SEP == ":"

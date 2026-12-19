@@ -7,6 +7,7 @@ Every read is a file read; no git spawn.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -142,17 +143,106 @@ def write_deferral(root: RepoRoot, run_id: str, params: dict) -> Path:
     from coordinator_core.atomic_replace import atomic_write_bytes
 
     target = _deferral_path(root, run_id)
+    pointers = _pointer_dir(root)
+    if pointers is not None:
+        try:
+            pointers.mkdir(parents=True, exist_ok=True)
+            (pointers / run_id).touch()
+        except OSError:
+            (pointers / ADOPTED_NAME).unlink(missing_ok=True)
     payload = {"schema": _SCHEMA, "run_id": run_id, "params": params}
     atomic_write_bytes(target, (json.dumps(payload, indent=2, default=str) + "\n").encode("utf-8"), preserve_mode=False)
     return target
 
 
-def _deferrals_in(root: RepoRoot) -> list[tuple[str, dict]]:
+#: `<engine_record_dir>/halt-deferrals/<root key>/<run_id>`: one empty pointer per deferral record of a checkout, written
+#: before the record and removed after it. Legal reader states: pointer and record, or a pointer alone (skipped); never a
+#: record alone. `.adopted` marks a checkout whose pre-pointer records were found by one scan of its record root.
+HALT_DEFERRALS_DIR = "halt-deferrals"
+ADOPTED_NAME = ".adopted"
+
+
+def _pointer_dir(root: RepoRoot) -> Optional[Path]:
+    """The checkout's pointer dir (`<engine_record_dir>/halt-deferrals/<short sha256 of the resolved root>`); None when the
+    repo has no engine record dir, whose callers keep the scan of the record root."""
+    from coordinator_core.ops.dispatch_emit.engine_record_home import engine_record_dir
+
+    try:
+        home = engine_record_dir(Path(root))
+        resolved = Path(root).resolve()
+    except OSError:
+        return None
+    if home is None:
+        return None
+    return home / HALT_DEFERRALS_DIR / hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:16]
+
+
+def _adopt(root: RepoRoot, pointers: Path) -> bool:
+    """One scan of the checkout's record root: a pointer for every record found, then `.adopted`. False, with `.adopted`
+    unwritten, when the scan or a pointer write failed."""
     base = Path(root) / RECORD_DIR_ROOT
     try:
-        names = sorted(os.listdir(base))
+        names = os.listdir(base)
+    except FileNotFoundError:
+        names = []
     except OSError:
-        return []
+        return False
+    try:
+        pointers.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            if safe_id(name) and (base / name / DEFERRAL_NAME).exists():
+                (pointers / name).touch()
+        (pointers / ADOPTED_NAME).touch()
+    except OSError:
+        return False
+    return True
+
+
+def _pointer_names(root: RepoRoot) -> Optional[list]:
+    """Sorted run ids the checkout's pointer dir names, after adopting its older records once; None when the repo has no
+    pointer dir or it cannot be read, whose callers scan the record root."""
+    pointers = _pointer_dir(root)
+    if pointers is None:
+        return None
+    try:
+        listed = os.listdir(pointers)
+    except FileNotFoundError:
+        listed = []
+    except OSError:
+        return None
+    if ADOPTED_NAME not in listed:
+        if not _adopt(root, pointers):
+            return None
+        try:
+            listed = os.listdir(pointers)
+        except OSError:
+            return None
+    return sorted(n for n in listed if n != ADOPTED_NAME)
+
+
+def has_deferral(root: RepoRoot) -> bool:
+    """True when the checkout may hold a deferral record: one pointer names it, or the pointers cannot be read (the full
+    read then decides)."""
+    names = _pointer_names(root)
+    if names is not None:
+        return bool(names)
+    try:
+        with os.scandir(Path(root) / RECORD_DIR_ROOT) as entries:
+            return any(os.path.exists(os.path.join(e.path, DEFERRAL_NAME)) for e in entries)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
+def _deferrals_in(root: RepoRoot) -> list[tuple[str, dict]]:
+    base = Path(root) / RECORD_DIR_ROOT
+    names = _pointer_names(root)
+    if names is None:
+        try:
+            names = sorted(os.listdir(base))
+        except OSError:
+            return []
     found: list[tuple[str, dict]] = []
     for name in names:
         if not safe_id(name):
@@ -194,7 +284,13 @@ def clear_deferral(root: RepoRoot, run_id: str) -> bool:
     try:
         _deferral_path(root, run_id).unlink()
     except FileNotFoundError:
-        return True
+        pass
     except (OSError, ValueError):
         return False
+    pointers = _pointer_dir(root)
+    if pointers is not None:
+        try:
+            (pointers / run_id).unlink(missing_ok=True)
+        except OSError:
+            pass
     return True

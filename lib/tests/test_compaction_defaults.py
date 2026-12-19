@@ -221,10 +221,10 @@ def test_auto_or_absent_window_uses_observed_harness_window(settings):
     observed = cd.observed_window(CONTEXT_2_1_336, 1_000_000)
     tokens, why = cd.threshold_tokens(1_000_000, settings, model=MODEL, observed=observed)
     assert tokens == pytest.approx(observed - cd.BUFFER_TOKENS)
-    assert 380_000 < tokens < 395_000
+    assert 360_000 < tokens < 375_000
     assert "used_percentage" in why
     tokens_used = 124117
-    assert 29 <= tokens_used / tokens * 100 <= 33
+    assert 31 <= tokens_used / tokens * 100 <= 36
 
 
 def test_observed_window_never_overrides_operator_number(monkeypatch):
@@ -248,3 +248,13 @@ def test_pct_override_still_applies_to_observed_window():
     settings = {"env": {cd.PCT_ENV: "50"}}
     tokens, _ = cd.threshold_tokens(1_000_000, settings, model=MODEL, observed=400_000.0)
     assert tokens == 200000
+
+
+def test_every_copy_of_the_compaction_reserve_agrees():
+    from coordinator_core.hooks import postuse_advisory_dispatch, postuse_subagent_compaction_warning
+
+    assert (
+        cd.BUFFER_TOKENS
+        == postuse_advisory_dispatch._AUTO_COMPACT_RESERVE_TOKENS
+        == postuse_subagent_compaction_warning._BUFFER_TOKENS
+    )

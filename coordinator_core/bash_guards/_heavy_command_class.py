@@ -613,11 +613,15 @@ def classify(
     tool_input: Any = None,
     cwd: Optional[str] = None,
     vitest_worker_cap: Optional[int] = None,
+    dispatched: bool = False,
 ) -> Classification:
     """Heavy class of `command`; `scoped` is True only for a command whose sole runner footprint
     is an explicit test-target run or a worker-capped vitest run. `background` mirrors
     `tool_input["run_in_background"]`. `cwd` is the payload's; `vitest_worker_cap` None makes
-    every vitest run heavy. An inline python probe is light."""
+    every vitest run heavy. An inline python probe is light. `dispatched` is True for a caller
+    with an agent_id: only then does a UE launch use the wide reading of the launch guard
+    (positional `pwsh` script, `timeout`, `Start-Process` arguments), so the main thread's
+    class never changes."""
     ti = tool_input if isinstance(tool_input, dict) else {}
     background = ti.get("run_in_background") is True
     light = Classification(None, False, background)
@@ -627,7 +631,7 @@ def classify(
     if not any(s in low for s in _PREFILTER + _ue._PY_PREFILTER):
         return light
     try:
-        if _ue.launches_heavy(command):
+        if _ue.launches_heavy(command, wide=dispatched):
             return Classification(HeavyClass.UE, False, background)
         if not isinstance(cwd, str) or not cwd:
             cwd = ti.get("cwd") if isinstance(ti.get("cwd"), str) else os.getcwd()

@@ -887,3 +887,56 @@ def test_roster_liveness_reads_named_pids_never_enumerates_the_box(monkeypatch):
     with pr._liveness_snapshot():
         assert real(5, 100.0) and real(5, 100.0) and real(6, 100.0)
     assert calls == [5, 6]
+
+
+class TestCutReads:
+    def _snap(self, monkeypatch):
+        snap = {
+            "sid-a": _record("c-1", "/sock/a.sock", cwd="/repo/agent-klabauter", pid=11),
+            "sid-b": _record("c-2", "/sock/b.sock", cwd="/repo/agent-klabauter/sub", pid=12),
+        }
+        monkeypatch.setattr(hr, "snapshot", lambda: snap)
+        monkeypatch.setattr(hr, "self_record", lambda: None)
+
+    def test_one_registry_scan_and_no_argv_read_without_roles(self, monkeypatch) -> None:
+        from coordinator_core.session import host_session_registry as er
+
+        self._snap(monkeypatch)
+        scans, argv = [], []
+        monkeypatch.setattr(er, "snapshot", lambda *a, **k: scans.append(1) or {})
+        monkeypatch.setattr(peer_roster, "_cmdline_of", lambda pid: argv.append(pid))
+        rows = peer_roster.build_roster("/repo/agent-klabauter", roles=False)
+        assert len(rows) == 2 and argv == [] and scans == []
+        assert {r.role for r in rows} == {peer_roster.ROLE_EM}
+
+    def test_default_roles_scan_the_registry_once_inside_one_snapshot(self, monkeypatch) -> None:
+        from coordinator_core.session import host_session_registry as er
+
+        self._snap(monkeypatch)
+        scans = []
+        monkeypatch.setattr(er, "snapshot", lambda *a, **k: scans.append(1) or {})
+        peer_roster.build_roster("/repo/agent-klabauter")
+        assert scans == [1]
+
+    def test_roles_false_rows_equal_default_rows_except_role(self, monkeypatch) -> None:
+        from dataclasses import asdict
+
+        self._snap(monkeypatch)
+        with_roles = [asdict(r) for r in peer_roster.build_roster("/repo/agent-klabauter")]
+        without = [asdict(r) for r in peer_roster.build_roster("/repo/agent-klabauter", roles=False)]
+        for row in with_roles + without:
+            row.pop("role"), row.pop("running_seconds")
+        assert with_roles == without
+
+    def test_memos_do_not_outlive_one_call(self, monkeypatch) -> None:
+        self._snap(monkeypatch)
+        peer_roster.build_roster("/repo/agent-klabauter")
+        assert peer_roster._CALL_MEMO.get() is None
+
+    def test_repo_of_and_normalize_run_once_per_distinct_input(self, monkeypatch) -> None:
+        calls = []
+        real = peer_roster.os.path.realpath
+        monkeypatch.setattr(peer_roster.os.path, "realpath", lambda p: calls.append(p) or real(p))
+        self._snap(monkeypatch)
+        peer_roster.build_roster("/repo/agent-klabauter", roles=False)
+        assert calls.count("/repo/agent-klabauter") == 1

@@ -62,6 +62,7 @@ __all__ = [
     "read",
     "clear",
     "assert_directory_private",
+    "repair_directory_private",
 ]
 
 COOKIE_FILENAME = "warm.cookie"
@@ -196,6 +197,37 @@ def _set_dacl_from_sddl(path: Path, dacl_sddl: str) -> bool:
             str(path), _SE_FILE_OBJECT, _DACL_SECURITY_INFORMATION, None, None, pdacl, None
         )
         return rc == 0
+    finally:
+        kernel32.LocalFree(psd)
+
+
+def _set_directory_dacl_only(directory: Path, dacl_sddl: str) -> bool:
+    """Set `directory`'s own DACL and stop it inheriting; no file inside is touched.
+
+    trap: `SetNamedSecurityInfoW` (and icacls) re-propagate to every child, 60 s on a full svc dir.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.ULONG),
+    ]
+    advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
+    advapi32.SetFileSecurityW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p]
+    advapi32.SetFileSecurityW.restype = wintypes.BOOL
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+
+    psd = ctypes.c_void_p()
+    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        dacl_sddl, _SDDL_REVISION_1, ctypes.byref(psd), None
+    ):
+        return False
+    try:
+        return bool(advapi32.SetFileSecurityW(
+            str(directory), _DACL_SECURITY_INFORMATION | _PROTECTED_DACL_SECURITY_INFORMATION, psd
+        ))
     finally:
         kernel32.LocalFree(psd)
 
@@ -398,6 +430,7 @@ _SE_FILE_OBJECT = 1
 #: verifies) and the OWNER. No group, no SACL -- neither is read.
 _DACL_SECURITY_INFORMATION = 0x00000004
 _OWNER_SECURITY_INFORMATION = 0x00000001
+_PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000
 
 # Both are requested together, and the OWNER half is not decorative: an
 # `OWNER RIGHTS` ("OW") ACE in the DACL is a grant to whoever owns the
@@ -516,6 +549,42 @@ def _parse_sddl_owner_sid(sddl: str) -> Optional[str]:
     """
     match = _OWNER_RE.search(sddl)
     return match.group(1) if match else None
+
+
+def repair_directory_private(engine_root: Optional[Path] = None) -> bool:
+    """Windows: narrow the svc dir to SYSTEM, Administrators and this user when its DACL names anyone else.
+
+    A grant on the profile above (the Codex sandbox installs one) is inherited here, and
+    `assert_directory_private` then refuses every boot. Only a real directory this user owns is narrowed;
+    any other stays as it is for the assert to refuse. A cookie that sat in the wider directory is cleared:
+    `ensure` mints one nobody else has read, carrying the explicit sandbox read grant the old inherited one
+    stood in for. Other files there keep the DACL they have. True when the directory's DACL was replaced.
+    """
+    if sys.platform != "win32":
+        return False
+    from coordinator_core.warm.election import current_user_sid
+
+    directory = breadcrumb.svc_dir(engine_root)
+    directory.mkdir(parents=True, exist_ok=True)
+    try:
+        if _is_reparse_point(directory):
+            return False
+        sddl = _directory_dacl_sddl(directory)
+        me = current_user_sid()
+        if _parse_sddl_owner_sid(sddl) != me or _parse_sddl_ace_sids(sddl) <= {"SY", "BA", "OW", me}:
+            return False
+        if not _set_directory_dacl_only(
+            directory, "D:P" + "".join(f"(A;OICI;FA;;;{sid})" for sid in ("SY", "BA", me))
+        ):
+            return False
+    except OSError:
+        return False
+    clear(engine_root)
+    return True
+
+
+def _is_reparse_point(path: Path) -> bool:
+    return bool(getattr(os.lstat(path), "st_file_attributes", 0) & 0x400)
 
 
 def assert_directory_private(engine_root: Optional[Path] = None) -> None:

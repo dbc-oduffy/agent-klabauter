@@ -8,9 +8,11 @@ materialised through ``box_registry.register`` so ``box_transport._relay_registe
 from __future__ import annotations
 
 import importlib.util
+import ipaddress
+import re
 import subprocess
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 
 from coordinator_core.group_em import box_registry
 
@@ -146,6 +148,117 @@ def _registered_alias(al, roster, member: dict, run) -> Optional[str]:
     except Exception:  # noqa: BLE001 - the lookup is best effort; the member host is the fallback route
         return None
     return alias if alias in aliases else None
+
+
+_CONTROL_ALIAS_PREFIX = "unimatrix-control-"
+_CONTROL_KEY_PREFIX = "unimatrix_control_"
+
+
+def member_roster(home=None, run=None) -> list[dict]:
+    """One ``{box_id, names}`` per ``user@host`` of the verified membership; ``[]`` when it is absent or unverifiable.
+
+    ``names`` holds every member name at that dial name, the host, and each ``_MEMBER_ID_ALIASES`` id that maps
+    to one of those members. ``box_id`` is the last member listed there. Reads only; never writes the registry."""
+    home_path = Path(home) if home is not None else box_registry.settings_home()
+    try:
+        members = _membership().verified_members(home_path, run=run or subprocess.run)
+    except Exception:  # noqa: BLE001 - an unverifiable membership names no peers
+        return []
+    fold = box_registry.fold_box_id
+    groups: dict = {}
+    for m in members or ():
+        group = groups.setdefault(f"{m['user']}@{m['host']}", {"box_id": m["box"], "names": []})
+        group["box_id"] = m["box"]
+        for name in (m["box"], m["host"]):
+            if name not in group["names"]:
+                group["names"].append(name)
+    for group in groups.values():
+        folded = {fold(n) for n in group["names"]}
+        for alias_id, canonical in _MEMBER_ID_ALIASES.items():
+            if fold(canonical) in folded and alias_id not in group["names"]:
+                group["names"].append(alias_id)
+    return list(groups.values())
+
+
+def _usable_key(key: object) -> bool:
+    """True for a relay key path that is not option-like and not an ``unimatrix_control_*`` (full-shell) key."""
+    if not isinstance(key, str) or not key or key.startswith("-"):
+        return False
+    return not re.split(r"[\\/]", key)[-1].startswith(_CONTROL_KEY_PREFIX)
+
+
+def _is_ip_literal(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return False
+    return True
+
+
+def member_routes(names, home=None, run=None) -> Iterator[dict]:
+    """Lazily yield ``{host, key, names}`` for the first verified member that any of ``names`` matches.
+
+    Order: ``user@host`` from the membership, then ``user@<alias>`` for each ssh alias (``unimatrix.far_boxes``
+    and the ssh config, control aliases dropped) that ``matching_aliases`` finds for the member host. The key is
+    ``resolve_key`` on the dial name, or on the bare alias; a route whose key is option-like or an
+    ``unimatrix_control_*`` key is skipped, as is a dial name failing ``ALIAS_RE`` or an IP-literal host.
+    Reads only; never writes the registry. Raises ``LookupError(<why>)`` when the membership cannot be verified,
+    no member matches, or no usable route exists."""
+    home_path = Path(home) if home is not None else box_registry.settings_home()
+    run = run or subprocess.run
+    mem = _membership()
+    try:
+        members = mem.verified_members(home_path, run=run)
+    except mem.MembershipError as exc:
+        raise LookupError(f"membership_unverified:{str(exc)[:120]}") from None
+    if not members:
+        raise LookupError("membership_unverified:no_snapshot")
+    wanted = [n for n in (names or ()) if isinstance(n, str) and n]
+    registry = tuple(_registry_name_sets(home_path))
+    member = next((m for m in members if any(_matches(m, None, n, registry) for n in wanted)), None)
+    if member is None:
+        raise LookupError("not_a_member")
+    al, roster = _autolink(), _roster()
+    user, host = member["user"], member["host"]
+    local_fn = lambda r, a: al.machine_local_key(r, a, run=run)  # noqa: E731
+    ssh_fn = lambda r, a: al.ssh_identity_file(r, a, run=run)  # noqa: E731
+    seen: set = set()
+
+    def route(target: str, alias: str) -> Optional[dict]:
+        if target in seen:
+            return None
+        key = al.resolve_key(roster, alias, local_fn=local_fn, ssh_fn=ssh_fn)
+        if not _usable_key(key):
+            return None
+        seen.add(target)
+        return {"host": target, "key": key, "names": list(wanted)}
+
+    dial = f"{user}@{host}"
+    if al.ALIAS_RE.fullmatch(dial) and not _is_ip_literal(host):
+        first = route(dial, dial)
+        if first is not None:
+            yield first
+    yielded = bool(seen)
+    try:  # alias lookup runs only after the dial-name route was consumed
+        aliases = list(al.far_boxes_status(roster)[0]) + list(al.ssh_config_aliases())
+    except Exception:  # noqa: BLE001 - the alias lookup is best effort; the dial name was the first route
+        aliases = []
+    aliases = [
+        a for a in dict.fromkeys(aliases)
+        if isinstance(a, str) and not a.rpartition("@")[2].startswith(_CONTROL_ALIAS_PREFIX)
+        and (("@" not in a) or a.partition("@")[0] == user)
+    ]
+    try:
+        for alias in al.matching_aliases(roster, host, aliases, run=run):
+            target = alias if "@" in alias else f"{user}@{alias}"
+            found = route(target, alias)
+            if found is not None:
+                yielded = True
+                yield found
+    except Exception:  # noqa: BLE001 - a failing alias lookup ends the alias routes
+        pass
+    if not yielded:
+        raise LookupError("no_usable_route")
 
 
 def resolve_member_box(token: str, home=None, run=None) -> dict:

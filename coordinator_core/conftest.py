@@ -824,6 +824,14 @@ def _quarantine_real_home(request: pytest.FixtureRequest, tmp_path_factory: pyte
         routes_index_dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(routes_index_src, routes_index_dst)
 
+    # The seeds above use the legacy directory name; the "still the legacy" notice is about a real box, not this one.
+    from coordinator_core import _settings_home as _seeded_settings_home
+
+    monkeypatch.setattr(
+        _seeded_settings_home, "_LEGACY_FALLBACK_WARNED",
+        {str(quarantine / _seeded_settings_home.LEGACY_SETTINGS_DIR_NAME)},
+    )
+
     # Trap: a test body's `monkeypatch.undo()` reverts every patch above and hands back the
     # real home (route 3: `test_submit_engine_ask` minted run ids into the real engine-records).
     # Re-pin the home vars after any body-time undo; teardown's own undo must not re-pin.

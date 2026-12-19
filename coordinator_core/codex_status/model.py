@@ -352,8 +352,13 @@ def repriceable_threads(state: dict) -> set[str]:
     return {sid for key, sid in state.get("pending_unpriced", {}).items() if known(key, sid)}
 
 
+def own_thread(state: dict) -> str:
+    """The thread whose usage is this session's own: the thread the hook's own transcript carried, else the session id."""
+    return state.get("own_thread") or state["root"]
+
+
 def descendants(state: dict) -> set[str]:
-    selected = {state["root"]}
+    selected = {state["root"], own_thread(state)}
     while True:
         added = {sid for sid, row in state["threads"].items() if row.get("parent") in selected}
         if added <= selected:
@@ -362,7 +367,7 @@ def descendants(state: dict) -> set[str]:
 
 
 def summary(state: dict, alias: str | None = None) -> dict:
-    root = thread(state, state["root"])
+    root = thread(state, own_thread(state))
     included = descendants(state)
     rows = [row for sid, row in state["threads"].items() if sid in included]
     overlap = False
@@ -433,3 +438,48 @@ def summary(state: dict, alias: str | None = None) -> dict:
             "backlog_complete": state.get("backlog_complete", False),
             "rate_provenance": {m: RATE_PROVENANCE.get(model_family(m), {"basis": "legacy engine price table" if model_family(m) else "unpriced; no known model rate"})
                                 for m in {model for r in rows for model in [r.get("model"), *r.get("observed_models", [])]} if m}}
+
+
+def missing_inputs(state: dict, value: dict, searched: str) -> list[str]:
+    """Why context or cost is unknown, from the current state only; empty when both are known.
+
+    `searched` names the Codex sessions directory a missing rollout was looked for in.
+    """
+    context_missing = value.get("context_percent") is None
+    cost_missing = not value.get("priced_events")
+    if not (context_missing or cost_missing):
+        return []
+    own = own_thread(state)
+    included = descendants(state)
+    rows = {sid: row for sid, row in state["threads"].items() if sid in included}
+    seen = any(row.get("observations") or row.get("unpriced_events") for row in rows.values())
+    read = seen or any(source.get("thread_id") in included for source in state["files"].values())
+    reasons = []
+    if not read:
+        reasons.append(f"no rollout found for thread {own}; looked in {searched} (today's and yesterday's "
+                       "directories) and the registered transcripts; pass --rollout")
+    others = sorted(sid for sid, row in state["threads"].items()
+                    if sid not in included and (row.get("observations") or row.get("unpriced_events")))
+    if others:
+        reasons.append(f"usage found only under thread {', '.join(others)}, not this session's own thread {own}")
+    if read and not seen:
+        reasons.append(f"rollout read but it has no usage row yet (thread {own})")
+    if seen and cost_missing:
+        models = set(state.get("pending_models", {}).values())
+        models |= {m for row in rows.values() for m in row.get("observed_models", [])}
+        found = False
+        for model in sorted(models, key=str):
+            found = True
+            if not model:
+                reasons.append("usage read but no model id was recorded for it")
+            elif not model_family(model):
+                reasons.append(f"usage read but model id {model} has no price in the price table")
+            else:
+                tiers = {row.get("speed") for row in rows.values()} - {None}
+                reasons.append(f"usage read but the service tier {', '.join(sorted(map(str, tiers))) or 'default'} "
+                               f"has no price for {model}")
+        if not found:
+            reasons.append("usage read but no event could be priced")
+    if seen and context_missing:
+        reasons.append("usage read but it reports no context window")
+    return reasons

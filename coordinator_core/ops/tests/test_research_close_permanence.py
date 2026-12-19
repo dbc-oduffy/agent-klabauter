@@ -135,12 +135,15 @@ def test_a_repo_with_no_roots_file_refuses_a_permanent_run(repo, scratch):
     assert (repo / _SIZING).read_bytes() == before and not (repo / "docs").exists()
 
 
-def test_a_legacy_string_permanent_root_refuses_naming_the_key(repo, scratch):
+@pytest.mark.parametrize("audience", ["client", "internal"])
+def test_a_string_permanent_root_serves_every_audience(repo, scratch, audience):
     _declare(repo, "docs/reference/research")
-    before = _sizing(repo, "permanent", "internal")
+    _sizing(repo, "permanent", audience)
     out = _close(repo, scratch)
-    assert out["exit_code"] == 1 and "permanent_root" in out["error"], out
-    assert (repo / _SIZING).read_bytes() == before and not (repo / "docs").exists()
+    assert out["exit_code"] == 0 and out["committed"] is True, out
+    target = f"docs/reference/research/topic/{datetime.date.today().isoformat()}-topic"
+    assert out["promoted"]["target"] == target
+    assert (repo / target / "outputs" / "final.md").read_text() == "final body\n"
 
 
 def test_a_permanent_run_with_no_audience_refuses_before_any_write(repo, scratch):
@@ -183,6 +186,7 @@ def test_a_promotion_failure_keeps_the_close_commit_and_a_rerun_promotes_without
     assert "different content" in failed["promote_error"]
     close_sha = failed["committed_close"]
     assert close_sha and _git(repo, "rev-parse", "HEAD") == close_sha
+    assert failed["committed"] is True and failed["sha"] == close_sha and failed["exit_code"] == 1
     assert not (repo / target / "provenance.yaml").exists()
     _git(repo, "rm", "-q", f"{target}/outputs/final.md")
     _git(repo, "commit", "-q", "-m", "clear the conflict")

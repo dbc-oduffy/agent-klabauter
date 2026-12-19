@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 
 MEMBER = {"box": "mac-mini", "host": "mac-mini.local", "user": "example-operator"}
 ALIAS = "um01-macmini"
+_REAL_AUTOLINK = member_box._autolink()
 
 
 class _Mem:
@@ -31,11 +32,11 @@ def _ssh_g(argv, **kw) -> "CompletedProcess[str]":
 
 
 def _wire(monkeypatch, aliases) -> None:
-    real = member_box._autolink()
+    real = _REAL_AUTOLINK
     al = SimpleNamespace(
         far_boxes_status=lambda roster: (aliases, None),
         member_alias=lambda roster, box, host, aliases, run=None: real.member_alias(
-            roster, box, host, aliases, run=_ssh_g
+            roster, box, host, aliases, hosts={a: real._host_key(MEMBER["host"]) for a in aliases}, run=_ssh_g, entries=[]
         ),
         machine_local_key=lambda *a, **k: None,
         ssh_identity_file=lambda *a, **k: None,

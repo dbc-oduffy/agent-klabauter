@@ -13,7 +13,11 @@ Negative-spec:
 """
 from __future__ import annotations
 
+import collections
+import copy
+import hashlib
 import re
+import threading
 from pathlib import Path
 from typing import Optional
 
@@ -48,12 +52,46 @@ def gate_text(
     `sizing` (repo-relative sizing path) and `run_id` (a `state/warp/<run_id>` directory) add
     that sizing's and run's PM verbatims to the register for this call. A refusal carries
     `citation_defects` and `legal_outcomes`: fulfil the verbatim or halt with `protest_pm_verbatim`.
+
+    The reply is served from a process cache keyed on root, text sha, sizing, run id and path, and
+    valid while every file the verdict read keeps its (mtime_ns, size); never expired by time. A
+    verdict whose read failed, stalled or raised is not cached.
     """
     root = Path(worktree_root)
     sizing_path = contained_path(root / sizing, [root]) if sizing else None
     run_dir = contained_path(root / record_homes.home_rel("warp") / run_id, [root]) if run_id else None
-    rulings = store.load_with_verbatims(root, sizing_path=sizing_path, run_dir=run_dir)
-    return detect(text, rulings, root, path=path)
+    key = (str(root), hashlib.sha256(text.encode("utf-8")).hexdigest(), sizing, run_id, path)
+    state = store.state_signature(root)
+    with _LOCK:
+        entry = _VERDICTS.get(key)
+        if entry is not None:
+            _VERDICTS.move_to_end(key)
+    if entry is not None and entry[0] == state and _files_unchanged(entry[1]):
+        return copy.deepcopy(entry[2])
+    with store.recording() as log:
+        rulings = store.load_with_verbatims(root, sizing_path=sizing_path, run_dir=run_dir)
+        reply = detect(text, rulings, root, path=path)
+    if not log.failed and store.state_signature(root) == state and _files_unchanged(log.sigs):
+        with _LOCK:
+            _VERDICTS[key] = (state, dict(log.sigs), copy.deepcopy(reply))
+            _VERDICTS.move_to_end(key)
+            while len(_VERDICTS) > _MAX_VERDICTS:
+                _VERDICTS.popitem(last=False)
+    return reply
+
+
+_MAX_VERDICTS = 64
+_LOCK = threading.Lock()
+# key -> (register state signature, {path: signature or None} of every other file read, reply)
+_VERDICTS: "collections.OrderedDict[tuple, tuple[tuple, dict, dict]]" = collections.OrderedDict()
+
+
+def _files_unchanged(sigs: dict) -> bool:
+    """True when every recorded file still has the signature taken before it was read."""
+    try:
+        return all(store.path_signature(p) == s for p, s in sigs.items())
+    except OSError:
+        return False
 
 
 @register_op("rulings.gate", params_schema=_SCHEMA)

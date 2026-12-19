@@ -7175,6 +7175,11 @@ class _ServerContext:
     def _boot_warm_test_index(self) -> None:
         """Build or refresh the persisted reverify test index off the op path, so a review.reverify
         list call finds it hot; one that arrives mid-build waits on this build instead of starting its own."""
+        from coordinator_core import quiet_window
+
+        if quiet_window.held("boot test-index warm") is not None:
+            self.__dict__["_boot_warm_owed"] = True
+            return
         try:
             from coordinator_core.ops.review_tripwires import warm_recent_indexes
 
@@ -8609,6 +8614,22 @@ class _ServerContext:
         except Exception:  # noqa: BLE001 -- see docstring; a read failure is not a verdict
             return False
 
+    def _quiet_window_tick(self) -> Optional[str]:
+        """The open quiet window's hold line, read once per idle tick; logged once per window, not per tick. Starts the
+        boot test-index warm that a window left owed, from the first tick after the window ends."""
+        from coordinator_core import quiet_window
+
+        line = quiet_window.held("idle-tick background work")
+        if line != self.__dict__.get("_quiet_window_logged"):
+            self.__dict__["_quiet_window_logged"] = line
+            if line:
+                import logging
+
+                logging.getLogger(__name__).info("%s", line)
+        if line is None and self.__dict__.pop("_boot_warm_owed", False):
+            threading.Thread(target=self._boot_warm_test_index, name="warm-test-index", daemon=True).start()
+        return line
+
     def _idle_tick(self) -> None:
         """One watchdog poll: record why (if this poll is the one that
         demotes) before handing off to `idle.demote_if_idle`, which owns
@@ -8642,6 +8663,7 @@ class _ServerContext:
             if recovery_roots.eligible(root, registered) and _idle_workable(root, exclusion_checked=True)
         ]
         idle_work_repos = _idle_work_repos(self.served_repos())
+        quiet = self._quiet_window_tick()
         from coordinator_core.git.call_io_scope import call_io_scope
 
         with host_session_registry.tick_scope(), call_io_scope():
@@ -8654,14 +8676,14 @@ class _ServerContext:
                 import importlib
 
                 catchup = importlib.import_module("coordinator_core.cartography.atlas_catchup")
-                if catchup.on_idle_tick(idle_work_repos):
+                if quiet is None and catchup.on_idle_tick(idle_work_repos):
                     idle.mark_invocation()
             except Exception:  # noqa: BLE001 -- no atlas catch-up failure may escape the tick
                 import logging
 
                 logging.getLogger(__name__).warning("atlas catch-up tick failed", exc_info=True)
             try:
-                if self._land_resume_tick():
+                if quiet is None and self._land_resume_tick():
                     idle.mark_invocation()
             except Exception:  # noqa: BLE001 -- no land-resume failure may escape the tick
                 if not self.__dict__.get("_land_resume_tick_logged"):
@@ -8721,7 +8743,7 @@ class _ServerContext:
                 import importlib
 
                 maintenance_tick = importlib.import_module("coordinator_core.git.maintenance_tick")
-                if maintenance_tick.on_idle_tick(idle_work_repos):
+                if quiet is None and maintenance_tick.on_idle_tick(idle_work_repos):
                     idle.mark_invocation()
             except Exception:  # noqa: BLE001 -- no git-maintenance failure may escape the tick
                 import logging
@@ -8759,9 +8781,10 @@ class _ServerContext:
             in_flight_count=self.drain_outstanding,
             ctx_shutdown=self._ctx_shutdown,
         )
-        push_cadence.on_idle_tick(
-            served_repos=lambda: _idle_work_repos(push_cadence.registry_sweep_repos(self.served_repos()))
-        )
+        if quiet is None:
+            push_cadence.on_idle_tick(
+                served_repos=lambda: _idle_work_repos(push_cadence.registry_sweep_repos(self.served_repos()))
+            )
         try:
             _pool_view = {
                 "size": _dispatch_pool_size(),

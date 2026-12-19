@@ -120,6 +120,6 @@ def _session_peer_roster(params: dict, repo_root: Optional[Path] = None) -> dict
     override = params.get("repo_root") if isinstance(params, dict) else None
     target_root = override if isinstance(override, str) and override else None
 
-    rows = peer_roster.build_roster(target_root, discovery=True)
+    rows = peer_roster.build_roster(target_root, discovery=True, roles=False)
 
     return {"scope": SCOPE, "rows": [_row_to_dict(row) for row in rows]}

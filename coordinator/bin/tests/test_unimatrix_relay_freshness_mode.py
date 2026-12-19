@@ -42,6 +42,19 @@ def test_engine_exception_is_a_refusal_not_a_raise():
     assert load().freshness(run=boom, box_id="b") == {"ok": False, "reason": "freshness_failed:RuntimeError"}
 
 
+def test_failed_verify_or_installer_error_is_a_refresh_failed_refusal():
+    bad_verify = {"verify": {"ok": False, "failures": [{"path": "p", "reason": "r"}]}}
+    bad_installer = {"installer_errors": {"unimatrix_install_scripts": "boom"}}
+    for result in (bad_verify, bad_installer):
+        reply = load().freshness(run=lambda do_fetch, r=result: r, box_id="b")
+        assert reply == {"ok": False, "reason": "refresh_failed", "result": result}
+
+
+def test_ok_verify_stays_an_ok_reply():
+    result = {"verify": {"ok": True, "failures": []}, "installer_errors": {}}
+    assert load().freshness(run=lambda do_fetch: result, box_id="b")["ok"] is True
+
+
 def _run_main(monkeypatch, capsys):
     relay = load()
     monkeypatch.setenv("SSH_ORIGINAL_COMMAND", "freshness")

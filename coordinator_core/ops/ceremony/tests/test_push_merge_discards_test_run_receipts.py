@@ -50,15 +50,15 @@ def test_dirty_receipt_the_merge_changes_no_longer_blocks_the_merge(tmp_path: Pa
     assert _git(["status", "--porcelain"], repo).strip() == ""
 
 
-def test_dirty_non_receipt_path_the_merge_changes_still_declines(tmp_path: Path) -> None:
+def test_dirty_non_receipt_path_the_merge_changes_is_published_without_the_worktree(tmp_path: Path) -> None:
     repo = _setup(tmp_path, "docs/note.md", "docs/note.md")
     (repo / "docs/note.md").write_text("local edit", encoding="utf-8")
     head_before = _git(["rev-parse", "HEAD"], repo).strip()
 
     code, reason = push_mod._rebase_onto_fetched_ref(repo, "origin/work/x", "work/x")
 
-    assert code != 0
-    assert reason.startswith("merge recovery declined, nothing touched: ")
+    assert code == 0, reason
+    assert reason.startswith(push_mod._PUBLISHED_WITHOUT_WORKTREE)
     assert _git(["rev-parse", "HEAD"], repo).strip() == head_before
     assert (repo / "docs/note.md").read_text(encoding="utf-8") == "local edit"
 

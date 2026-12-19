@@ -76,6 +76,7 @@ def stubbed(mod, monkeypatch):
         ("_run_probe_launch_chain", "_LAUNCH_CHAIN_PROBE"),
         ("_run_probe_warm_residency", "_WARM_RESIDENCY_PROBE"),
         ("_run_probe_warm_generation", "_WARM_GENERATION_PROBE"),
+        ("_run_probe_warm_http_refusal", "_WARM_HTTP_REFUSAL_PROBE"),
         ("_run_probe_warm_route_share", "_WARM_ROUTE_SHARE_PROBE"),
         ("_run_probe_warm_roundtrip", "_WARM_ROUNDTRIP_PROBE"),
         ("_run_probe_machine_profile", "_MACHINE_PROFILE_PROBE"),

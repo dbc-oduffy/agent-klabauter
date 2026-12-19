@@ -52,8 +52,8 @@ def test_map_rows_are_well_formed() -> None:
 
 
 def test_every_raw_python_entry_is_mapped() -> None:
-    assert len(RAW_ROWS) == 46
-    assert len(RAW_OPS) == 44
+    assert len(RAW_ROWS) == 47
+    assert len(RAW_OPS) == 45
 
 
 def test_op_names_follow_script_names() -> None:
@@ -71,7 +71,7 @@ def test_statuses_match_entry_kind() -> None:
 
 def test_txt_lists_the_unique_raw_ops_exactly() -> None:
     assert NAMES == RAW_OPS
-    assert len(set(NAMES)) == 44
+    assert len(set(NAMES)) == 45
 
 
 @pytest.mark.parametrize("op", sorted(ALL_OP_ROWS))

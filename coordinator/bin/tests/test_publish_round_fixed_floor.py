@@ -3,6 +3,8 @@ one toplevel probe per directory, one `ls-files` per row, and a logged door-rebu
 from __future__ import annotations
 
 import errno
+import os
+import shutil
 import importlib.util
 import subprocess
 import sys
@@ -133,7 +135,7 @@ def test_without_a_warm_mirror_the_round_mirror_clones_from_the_remote(monkeypat
     assert [c[-2] for c in calls if c[0] == "clone"] == [bare.as_uri()]
 
 
-def test_a_warm_mirror_that_cannot_reach_the_remote_tip_falls_back_to_the_remote_clone(monkeypatch, tmp_path):
+def test_a_diverged_warm_mirror_is_forced_onto_the_remote_tip_by_one_warm_clone(monkeypatch, tmp_path):
     from coordinator_core import publish_round
 
     seed, bare, warm = _origin_with_warm_mirror(tmp_path)
@@ -153,6 +155,21 @@ def test_a_warm_mirror_that_cannot_reach_the_remote_tip_falls_back_to_the_remote
         dest = publish_round.mirror_dest("klab")
         assert _git("rev-parse", "HEAD", cwd=dest) == tip
         assert not (dest / "local-only.txt").exists()
+
+    assert [c[-2] for c in calls if c[0] == "clone"] == [str(warm)]
+
+
+def test_an_unusable_warm_mirror_falls_back_to_the_remote_clone(monkeypatch, tmp_path):
+    from coordinator_core import publish_round
+
+    _seed, bare, warm = _origin_with_warm_mirror(tmp_path)
+    shutil.rmtree(warm / ".git" / "objects")
+    _registry(monkeypatch, tmp_path, bare.as_uri(), warm)
+    calls = _record_streaming(monkeypatch)
+
+    with publish_round.round_dir():
+        publish._clone_round_mirrors(["klab"], None)
+        assert (publish_round.mirror_dest("klab") / "a.txt").is_file()
 
     assert [c[-2] for c in calls if c[0] == "clone"] == [str(warm), bare.as_uri()]
 
@@ -177,19 +194,20 @@ def _extracted_tree(tmp_path: Path) -> Path:
     return tree
 
 
-def test_a_cross_volume_store_adopt_lands_by_copy_and_the_next_round_hits(monkeypatch, tmp_path, capsys):
+def test_a_cross_volume_store_adopt_lands_by_copy_and_the_next_round_hits(monkeypatch, tmp_path):
     from coordinator_core.percolate.shadow_store import ShadowStore
 
     store = ShadowStore(tmp_path / "top", root=tmp_path / "store")
     key = store.key(tmp_path / "top", "a" * 40, ["x"])
     _cross_volume_replace(monkeypatch, store.root)
 
-    entry = publish._adopt_into_store(store, key, _extracted_tree(tmp_path))
+    extracted = _extracted_tree(tmp_path)
+
+    entry = store.adopt(key, extracted)
 
     assert store.lookup(key) == entry
     assert (entry / "sub" / "f.txt").read_text(encoding="utf-8") == "f\n"
-    out = capsys.readouterr().out
-    assert "store adopt by copy" in out and "store adopt skipped" not in out
+    assert not extracted.exists()
     assert not [p for p in store.root.iterdir() if p.name.startswith(".adopt-copy-")]
 
 
@@ -206,7 +224,7 @@ def test_a_non_volume_adopt_failure_is_still_refused(monkeypatch, tmp_path):
     monkeypatch.setattr(shadow_store.os, "replace", denied)
 
     with pytest.raises(ShadowStoreError):
-        publish._adopt_into_store(store, key, _extracted_tree(tmp_path))
+        store.adopt(key, _extracted_tree(tmp_path))
     assert store.lookup(key) is None
 
 
@@ -295,3 +313,49 @@ def test_a_door_current_at_head_is_not_rebuilt_and_a_stale_one_is(monkeypatch, t
 
     monkeypatch.setattr(publish, "_validate_door_artifact_stamps", stale)
     assert publish._door_current_at_head(repo, union, "sha:abc") is False
+
+
+@pytest.mark.parametrize("case", ["behind", "ahead", "diverged"])
+def test_the_warm_seed_clone_writes_no_worktree_and_ends_clean_at_the_remote_tip(monkeypatch, tmp_path, case):
+    from coordinator_core import publish_round
+
+    seed, bare, warm = _origin_with_warm_mirror(tmp_path)
+    if case in ("ahead", "diverged"):
+        (warm / "local-only.txt").write_text("x\n", encoding="utf-8")
+        _git("add", "-A", cwd=warm)
+        _git("commit", "-q", "-m", "local", cwd=warm)
+    if case in ("behind", "diverged"):
+        (seed / "b.txt").write_text("b\n", encoding="utf-8")
+        _git("add", "-A", cwd=seed)
+        _git("commit", "-q", "-m", "two", cwd=seed)
+        _git("push", "-q", str(bare), "candidate", cwd=seed)
+    tip = _git("rev-parse", f"refs/heads/candidate", cwd=bare)
+    _registry(monkeypatch, tmp_path, bare.as_uri(), warm)
+    seen: "list[tuple[tuple[str, ...], dict]]" = []
+    after_clone: "list[list[str]]" = []
+    real = publish._run_git_streaming
+
+    def recording(*args, **kwargs):
+        seen.append((args, kwargs))
+        proc = real(*args, **kwargs)
+        if args[0] == "clone":
+            dest_ = Path(args[-1])
+            after_clone.append([p.name for p in dest_.iterdir() if p.name != ".git"])
+        return proc
+
+    monkeypatch.setattr(publish, "_run_git_streaming", recording)
+
+    with publish_round.round_dir():
+        publish._clone_round_mirrors(["klab"], None)
+        dest = publish_round.mirror_dest("klab")
+        assert _git("rev-parse", "HEAD", cwd=dest) == tip
+        assert _git("status", "--porcelain", cwd=dest) == ""
+        assert (dest / "a.txt").is_file() and not (dest / "local-only.txt").exists()
+        assert _git("config", "checkout.workers", cwd=dest) == str(max(1, (os.cpu_count() or 2) // 2))
+
+    assert after_clone == [[]]
+    steps = [args for args, _kw in seen]
+    assert "--no-checkout" in steps[0]
+    assert [s[2] for s in steps[1:]] == ["remote", "fetch", "checkout"]
+    assert not any("reset" in s for s in steps)
+    assert all(kw.get("growth_root") == Path(args[-1] if args[0] == "clone" else args[1]) for args, kw in seen)

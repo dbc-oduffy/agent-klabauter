@@ -78,7 +78,7 @@ def test_status_confirms_when_a_far_receipt_matches_the_wire_digest(monkeypatch,
     seen = []
     monkeypatch.setattr(us, "_far_receipts", lambda remote, ref, since: seen.append((remote, ref, since)) or [{"digest": DIGEST, "at": 1}])
     out = _status(capsys)
-    assert out.startswith("confirmed") and "machine-a" in out
+    assert out.startswith("handed to machine-a") and "no app receipt" in out
     assert seen[0][:2] == ("op@machine-a.local", "grok-example")
     resolved = [r for r in _journal(_env) if r["kind"] == "far-confirm-resolved"]
     assert [r["outcome"] for r in resolved] == ["confirmed"] and resolved[0]["receipt"]["digest"] == DIGEST
@@ -93,7 +93,7 @@ def test_a_resolved_row_short_circuits_the_far_query(monkeypatch, capsys) -> Non
         raise AssertionError("the far relay was asked again")
 
     monkeypatch.setattr(us, "_far_receipts", boom)
-    assert _status(capsys).startswith("confirmed")
+    assert _status(capsys).startswith("handed to machine-a")
 
 
 def test_no_matching_row_before_the_deadline_stays_unconfirmed(monkeypatch, capsys, _env) -> None:
@@ -123,4 +123,4 @@ def test_a_far_query_that_cannot_run_is_never_confirmed_or_failed_even_past_the_
 def test_status_by_wire_digest_resolves_the_same_row(monkeypatch, capsys) -> None:
     _unconfirmed_send(capsys)
     monkeypatch.setattr(us, "_far_receipts", lambda *a: [{"digest": DIGEST}])
-    assert _status(capsys, DIGEST).startswith("confirmed")
+    assert _status(capsys, DIGEST).startswith("handed to machine-a")

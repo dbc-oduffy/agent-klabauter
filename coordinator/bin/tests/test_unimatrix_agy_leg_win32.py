@@ -184,7 +184,16 @@ def test_leg_stamps_its_proc_start_into_its_own_record_only(tmp_path, monkeypatc
     assert json.loads(rec.read_text())["procStart"] == leg._roster().proc_start(os.getpid())
 
 
-def test_sessionstart_register_upserts_an_agy_peer_row(tmp_path, monkeypatch):
+@pytest.fixture
+def enrolling_em(monkeypatch):
+    """session_role enrolls only on positive EM evidence; the subagent refusal is pinned in test_unimatrix_no_subagent_enrollment_ratchet."""
+    monkeypatch.syspath_prepend(str(BIN))
+    import _unimatrix.session_role as session_role
+    monkeypatch.setattr(session_role, "may_enroll", lambda host, payload: True)
+    monkeypatch.setattr(session_role, "peer_role", lambda host, payload, *a, **k: "em")
+
+
+def test_sessionstart_register_upserts_an_agy_peer_row(tmp_path, monkeypatch, enrolling_em):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
     monkeypatch.delenv("ANTIGRAVITY_CSRF_TOKEN", raising=False)
     monkeypatch.delenv("ANTIGRAVITY_LS_ADDRESS", raising=False)
@@ -210,7 +219,7 @@ def test_sessionstart_register_upserts_an_agy_peer_row(tmp_path, monkeypatch):
     assert len(again["peers"] if isinstance(again, dict) else again) == 1
 
 
-def test_sessionstart_peer_binding_failure_never_unregisters(tmp_path, monkeypatch):
+def test_sessionstart_peer_binding_failure_never_unregisters(tmp_path, monkeypatch, enrolling_em):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
     monkeypatch.delenv("ANTIGRAVITY_CSRF_TOKEN", raising=False)
     monkeypatch.delenv("ANTIGRAVITY_LS_ADDRESS", raising=False)

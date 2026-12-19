@@ -29,6 +29,7 @@ from coordinator_core.temp_layout import (
     OWNER_SIGNAL_LEASE,
     OWNER_SIGNAL_PID,
     PYTEST_KEPT_MARKER,
+    REAP_DIRNAME,
     RUN_TEMP_DIRNAME,
     SCOPE_FLEET,
     SCOPE_REPO,
@@ -341,6 +342,11 @@ class _Reaper:
         for run in self.children(pytest_dir, dirs_only=True):
             if run.is_symlink():
                 continue
+            if run.name == REAP_DIRNAME:
+                # invariant: a run is renamed in here to be deleted, so it has no age test and is never sized
+                for tombstone in self.children(run):
+                    self.remove(tombstone)
+                continue
             age = self.age(run)
             if age is None:
                 continue
@@ -481,15 +487,32 @@ def sweep_coordinator_roots(
     return reaper.report
 
 
+QUIET_WINDOW_RECHECK_SECS = 60.0
+
+
 def sweep_loop(
     *,
     stop: Optional[threading.Event] = None,
     interval_secs: float = INTERVAL_SECS,
+    stamp: Optional[Path] = None,
     **sweep_kwargs,
 ) -> None:
-    """Sweep once now, then every ``interval_secs`` until ``stop`` is set."""
+    """Sweep, then again every ``interval_secs`` until ``stop`` is set.
+
+    The first sweep runs at once, or, when ``stamp`` records a sweep begun under ``interval_secs`` ago, once
+    that interval is up: the supervisor is replaced on every engine roll, many times an hour on a busy day.
+    """
     stop = stop or threading.Event()
+    if stamp is not None:
+        stop.wait(_secs_until_due(stamp, interval_secs))
     while not stop.is_set():
+        from coordinator_core import quiet_window
+
+        if quiet_window.held("pytest basetemp sweep") is not None:
+            stop.wait(min(interval_secs, QUIET_WINDOW_RECHECK_SECS))
+            continue
+        if stamp is not None:
+            _mark_swept(stamp)
         report = sweep_once(**sweep_kwargs)
         if report["removed"] or report["failed"]:
             _log(f"removed {len(report['removed'])}, kept {report['kept']}, failed {len(report['failed'])}")
@@ -499,8 +522,30 @@ def sweep_loop(
         stop.wait(interval_secs)
 
 
+def _secs_until_due(stamp: Path, interval_secs: float) -> float:
+    """Seconds left of the interval since ``stamp``; 0 when it is absent, or dated ahead of the clock."""
+    try:
+        since = time.time() - stamp.stat().st_mtime
+    except OSError:
+        return 0.0
+    return max(0.0, interval_secs - since) if since >= 0 else 0.0
+
+
+def _mark_swept(stamp: Path) -> None:
+    try:
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.touch()
+    except OSError as exc:
+        _log(f"sweep stamp not written: {exc!r}")
+
+
 def start_sweeper() -> threading.Thread:
     """Start the sweep loop on a daemon thread and return it."""
-    t = threading.Thread(target=sweep_loop, daemon=True, name="warm-pytest-basetemp-sweep")
+    from coordinator_core.warm import breadcrumb
+
+    t = threading.Thread(
+        target=sweep_loop, kwargs={"stamp": breadcrumb.svc_dir().parent / "basetemp-sweep.stamp"},
+        daemon=True, name="warm-pytest-basetemp-sweep",
+    )
     t.start()
     return t

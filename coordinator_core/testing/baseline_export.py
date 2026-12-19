@@ -15,6 +15,7 @@ import json
 import os
 import re
 import signal
+import stat
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -266,8 +267,15 @@ def _is_link(path: str) -> bool:
 
 
 def _make_writable(path: str) -> None:
+    """Add only the owner bits a delete or rewrite needs, and only when missing.
+
+    trap: a file here may be a hardlink of a live tree's file, so any other mode change lands there too.
+    """
     with contextlib.suppress(OSError):
-        os.chmod(path, os.stat(path).st_mode | 0o700)
+        mode = stat.S_IMODE(os.stat(path).st_mode)
+        want = mode | (0o700 if os.path.isdir(path) else 0o200)
+        if want != mode:
+            os.chmod(path, want)
 
 
 def _retry_writable(fn, path: str) -> None:

@@ -284,3 +284,65 @@ def test_since_floor_newer_than_the_record_excludes_it(tmp_path: Path) -> None:
 @pytest.mark.parametrize("did", ["d-close-tail-args", "d-run-wsc-tail", "d-release-plan-claim", "d-tail"])
 def test_dr358_kill_residue_stays_unmapped(did) -> None:
     assert gate.leg_of({"id": did}) is None
+
+
+PLAN_A = "docs/plans/a.md"
+PLAN_B = "docs/plans/b.md"
+DLV_B = "dlv-bbbb"
+
+
+def _dlv_plan(root, rel, dlv, *, stamp=True, status="implemented") -> None:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stamp_line = "review_stamp: {verdict: PASS}\n" if stamp else ""
+    path.write_text(f"---\nstatus: {status}\ndeliverable_id: {dlv}\n{stamp_line}---\n\n# p\n", encoding="utf-8")
+
+
+def _scoped(root, ds, plan_rel=PLAN_B, dlv=DLV_B):
+    return gate.compute_run_close_gate(
+        root, SID, ds, governing_plan_rel=plan_rel, since=None, workstream_scoped=True, deliverable_id=dlv
+    )
+
+
+def test_scoped_gate_does_not_let_run_a_discharge_run_bs_directives(tmp_path: Path) -> None:
+    _dlv_plan(tmp_path, PLAN_A, "dlv-aaaa")
+    _dlv_plan(tmp_path, PLAN_B, DLV_B)
+    _record(tmp_path, "run-a", plan_rel=PLAN_A, batons=("a.md",), entry=None, legs=("review", "post-close"))
+    ds = _ds("d-run-review-brightline-gate", "d-ceremony-reindex")
+    payload = _scoped(tmp_path, ds)
+    assert set(_stamps(ds).values()) == {None}
+    assert payload["out_of_workstream_runs"] == ["run-a"] and payload["own_runs"] == []
+    unscoped = _ds("d-run-review-brightline-gate", "d-ceremony-reindex")
+    _run(tmp_path, unscoped, plan_rel=PLAN_B)
+    assert set(_stamps(unscoped).values()) == {"run-a"}
+
+
+def test_scoped_gate_credits_own_close_by_plan_or_by_deliverable_id(tmp_path: Path) -> None:
+    _dlv_plan(tmp_path, PLAN_A, "dlv-aaaa")
+    _dlv_plan(tmp_path, PLAN_B, DLV_B)
+    _dlv_plan(tmp_path, "docs/plans/archive/b-old.md", DLV_B)
+    _record(tmp_path, "run-a", plan_rel=PLAN_A, batons=("a.md",), entry=None, legs=("post-close",))
+    _record(tmp_path, "run-b", plan_rel=PLAN_B, batons=("b.md",), entry=None, legs=("review",))
+    _record(tmp_path, "run-old", plan_rel="docs/plans/archive/b-old.md", batons=("o.md",), entry=None,
+            legs=("post-close",))
+    ds = _ds("d-run-review-brightline-gate", "d-ceremony-reindex")
+    payload = _scoped(tmp_path, ds)
+    assert _stamps(ds) == {"d-run-review-brightline-gate": "run-b", "d-ceremony-reindex": "run-old"}
+    assert sorted(payload["own_runs"]) == ["run-b", "run-old"]
+    assert payload["out_of_workstream_runs"] == ["run-a"]
+    assert sorted(payload["run_ids"]) == ["run-b", "run-old"]
+
+
+def test_scoped_gate_lists_run_less_entry_as_unattributed_and_discharges_nothing(tmp_path: Path) -> None:
+    folder = tmp_path / "archive" / "completed" / "202610"
+    folder.mkdir(parents=True)
+    entry = folder / f"20261013-adhoc-{SID[-6:]}.md"
+    entry.write_text(f"---\nauthored_by: {SID}\ntitle: t\nnature: shipped\n---\n\nProse.\n", encoding="utf-8")
+    rel = f"archive/completed/202610/{entry.name}"
+    ds = _ds("d-complete-entry")
+    payload = _scoped(tmp_path, ds)
+    assert _stamps(ds) == {"d-complete-entry": None}
+    assert payload["unattributed_runs"] == [rel] and payload["own_runs"] == []
+    plain = _ds("d-complete-entry")
+    unscoped = _run(tmp_path, plain, plan_rel=None)
+    assert _stamps(plain) == {"d-complete-entry": rel} and "own_runs" not in unscoped

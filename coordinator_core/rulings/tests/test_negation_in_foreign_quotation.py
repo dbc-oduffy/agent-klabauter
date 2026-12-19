@@ -73,3 +73,30 @@ def test_a_cited_id_with_a_negation_in_its_clause_still_contradicts(tmp_path, te
 def test_a_negation_inside_a_quotation_beside_a_cited_id_is_not_counted(tmp_path):
     out = detect(f'PM said "I don\'t like known failures" and cites {ID_R.id}.', [ID_R], tmp_path)
     assert out["verdict"] == "pass"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'PM: "fix the underlying cause" for two red tests that do not match the committed source.',
+        'Relayed ask, PM verbatim "fix the underlying cause", two fitgate tests fail and were not caused by this branch.',
+        'Two tests that were never updated are red, and the PM said "fix the underlying cause".',
+        'Per the PM "fix the underlying cause" of tests reading source without the new field.',
+    ],
+)
+def test_a_negation_describing_the_work_beside_the_quoted_ruling_passes(tmp_path, text):
+    assert detect(text, [R], tmp_path)["verdict"] == "pass"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'We will not, in this run, "fix the underlying cause".',
+        '"fix the underlying cause" is not in this plan.',
+        'The PM order "fix the underlying cause" is rejected here.',
+        'The PM said "fix the underlying cause" and we drop that.',
+        'The PM said "fix the underlying cause", but this plan does not do it.',
+    ],
+)
+def test_a_negation_that_applies_to_the_quoted_ruling_still_contradicts(tmp_path, text):
+    assert detect(text, [R], tmp_path)["verdict"] == "refuse", text

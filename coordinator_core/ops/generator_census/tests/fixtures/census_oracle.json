@@ -443,15 +443,6 @@
     "verdict": null
   },
   {
-    "detail": "coordinator_core/bash_guards/chain_arrival_ledger.py declares runtime-ledger: MUTATES ['state/chain-arrival-ledger/**/chain-arrival-ledger.jsonl*'] matches no tracked path (no staleness contract)",
-    "generator": "coordinator_core/bash_guards/chain_arrival_ledger.py",
-    "mutates": [
-      "state/chain-arrival-ledger/**/chain-arrival-ledger.jsonl*"
-    ],
-    "pairs": [],
-    "verdict": "MUTATES_DECLARED"
-  },
-  {
     "detail": "coordinator_core/bash_guards/commit_tripwires.py declares GENERATES = [] (declared-empty, no artifacts)",
     "generator": "coordinator_core/bash_guards/commit_tripwires.py",
     "mutates": [],

@@ -27,6 +27,7 @@ only at module top (land_run cold-import pin); the readers are imported lazily.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import re
@@ -343,11 +344,15 @@ def co_declared_peer_holds(
 ) -> list:
     """`_co_declared_peer_holds` with the landing paths bound as the wanted set, so every sibling
     spine read inside the gate answers only the rows touching them."""
+    from coordinator_core.git import call_io_scope
     from coordinator_core.session import liveness
 
     paths = list(landing_paths)
+    # invariant: a caller's open call_io_scope is kept (a nested one would shadow it); otherwise this call opens one so each
+    # sibling's `_live_peer_run` tail and run files are read once however many scans weigh the run
+    io_scope = contextlib.nullcontext() if call_io_scope.scope_open() else call_io_scope.call_io_scope()
     # invariant: one registry snapshot serves every sibling's liveness probe in this call (a per-probe TTL re-read costs ~1.2s on a 5k-row registry)
-    with liveness.session_snapshot_scope(), _spine_wanted({_norm(p) for p in paths if p} - {""}):
+    with io_scope, liveness.session_snapshot_scope(), _spine_wanted({_norm(p) for p in paths if p} - {""}):
         return _co_declared_peer_holds(
             worktree_root, own_run_id, paths, own_declared, own_plan=own_plan, minted_before=minted_before,
         )

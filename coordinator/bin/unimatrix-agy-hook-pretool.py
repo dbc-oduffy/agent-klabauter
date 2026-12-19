@@ -35,6 +35,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from pathlib import Path
 
 HOOK_WALL_SECS = 1.0
@@ -318,8 +319,22 @@ RUNG_TTL_SECS = 6 * 3600
 _ROWS = {}  # invariant: claimed path -> {"conv", "state", "rows": [{"id", "line", "marker", "outcome"}]}; outcome: unemitted | emitted | skip-printed | invalid
 
 
+def _leg_module() -> "types.ModuleType":
+    """The leg script, loaded once on its own cache so the log writer never depends on `load_sibling`."""
+    mod = _SIBLINGS.get("_leg-log-writer")
+    if mod is None:
+        spec = importlib.util.spec_from_file_location("unimatrix_agy_leg_log_writer", HERE / "unimatrix-agy-leg.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _SIBLINGS["_leg-log-writer"] = mod
+    return mod
+
+
 def log_hook(conv, event, state=None) -> None:
     """One `HH:MM:SS hook <event>` line in the conversation's leg log; never raises.
+
+    The append goes through the leg's `append_log`: the same flock and the same LOG_MAX_BYTES hard cap
+    (the 1 MiB spool cap), so a log over the cap, legacy files included, resets on its next append.
 
     Spool lines: `drain <n> ids=<id>:<emitted|skip-printed|unemitted>,... bytes=<reply bytes>`,
     `drop <id> reason=<why>` (one per row not emitted) and `owner-refused <reason>`."""
@@ -327,7 +342,7 @@ def log_hook(conv, event, state=None) -> None:
         if isinstance(conv, str) and CONV_RE.match(conv):
             folder = state or state_dir()
             folder.mkdir(parents=True, exist_ok=True)
-            load_sibling("unimatrix-agy-leg").append_log(
+            _leg_module().append_log(
                 folder / f"{conv}.log", f"hook {event}", allow_create=lambda: not _proven_child(conv),
             )
     except Exception:

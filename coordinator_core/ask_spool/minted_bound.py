@@ -437,8 +437,9 @@ def _sweep_minted_blocker_waiters(repo_root: str, now: float) -> None:
 
 def _run_sweeps(repo_root: str, now: float) -> None:
     from coordinator_core.ask_spool import drain
+    from coordinator_core.ops import warp_run_deliverable as wrd
 
-    with _one_listing_per_tick():
+    with wrd.one_listing_per_sweep(), _one_listing_per_tick():
         drain._sweep_minted_without_dispatch(repo_root, now)
         drain._sweep_stalled_launcher_children(repo_root, now)
         _sweep_ended_blocker_waiters(repo_root, now)
@@ -487,17 +488,20 @@ def _planned_action(root: Path, run_id: str, stage: dict, cause: str, entry: Opt
 
 def classify_tree(root: Path, now: float, engine_boot_epoch: Optional[float] = None) -> list:
     """`[{run_id, stage, idle_s, cause, witness, action}]` for each over-bound minted or in-flight run; reads only."""
-    with _one_listing_per_tick():
-        rows = _classify_tree(root, now, engine_boot_epoch)
-    for w in _minted_blocker_waiters(Path(root), now):
-        rows.append({
-            "run_id": w["waiter"],
-            "stage": "minted",
-            "idle_s": w["age_s"],
-            "cause": "minted_blocker_unstarted",
-            "witness": w["blocker"],
-            "action": MINTED_BLOCKER_ACTION,
-        })
+    from coordinator_core.ops import warp_run_deliverable as wrd
+
+    with wrd.one_listing_per_sweep():
+        with _one_listing_per_tick():
+            rows = _classify_tree(root, now, engine_boot_epoch)
+        for w in _minted_blocker_waiters(Path(root), now):
+            rows.append({
+                "run_id": w["waiter"],
+                "stage": "minted",
+                "idle_s": w["age_s"],
+                "cause": "minted_blocker_unstarted",
+                "witness": w["blocker"],
+                "action": MINTED_BLOCKER_ACTION,
+            })
     return rows
 
 
@@ -509,14 +513,13 @@ def _classify_tree(root: Path, now: float, engine_boot_epoch: Optional[float]) -
     out: list = []
     spool: Optional[dict] = None
     bound = drain.MINTED_DISPATCH_DEADLINE_SECONDS
-    try:
-        with os.scandir(root / RECORD_DIR_ROOT) as it:
-            names = [
-                e.name for e in it
-                if drain._SAFE_NAME.match(e.name) and e.is_dir() and bound <= now - e.stat().st_mtime <= drain.MINTED_SWEEP_LOOKBACK_SECONDS
-            ]
-    except OSError:
+    listed = wrd.listing(root / RECORD_DIR_ROOT)
+    if listed is None:
         return out
+    names = [
+        e.name for e in listed
+        if e.is_dir and drain._SAFE_NAME.match(e.name) and bound <= now - e.mtime <= drain.MINTED_SWEEP_LOOKBACK_SECONDS
+    ]
     for run_id in sorted(names):
         try:
             stage = read_run_stage(root, run_id) or {}

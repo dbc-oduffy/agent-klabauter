@@ -145,6 +145,51 @@ def test_a_failed_rename_rolls_everything_back_and_is_not_retried(tmp_path, monk
     staged_root.discard(staged)
 
 
+def _in_use(winerror):
+    exc = PermissionError(13, "in use")
+    exc.winerror = winerror
+    return exc
+
+
+@pytest.mark.parametrize("winerror", [5, 32, 33])
+def test_a_unit_briefly_in_use_on_windows_is_swapped_after_a_retry(tmp_path, monkeypatch, winerror):
+    root = _live(tmp_path)
+    staged = staged_root.stage_tree(root, [_w("pkg/a.py", "A1\n")], [])
+    real, refused = os.rename, []
+
+    def rename(src, dst, *a, **k):
+        if len(refused) < 3 and Path(src) == root / "pkg":
+            refused.append(src)
+            raise _in_use(winerror)
+        return real(src, dst, *a, **k)
+
+    monkeypatch.setattr(os, "rename", rename)
+    monkeypatch.setattr(staged_root.time, "sleep", lambda _s: None)
+    grave = staged_root.swap_root(staged, root)
+    assert len(refused) == 3 and (root / "pkg" / "a.py").read_text() == "A1\n"
+    staged_root.discard(grave)
+
+
+def test_a_unit_that_stays_in_use_is_rolled_back_at_the_deadline(tmp_path, monkeypatch):
+    root = _live(tmp_path)
+    before = _snapshot(root)
+    staged = staged_root.stage_tree(root, [_w("bin/run.sh", "R1\n"), _w("pkg/a.py", "A1\n")], [])
+    real = os.rename
+
+    def rename(src, dst, *a, **k):
+        if Path(src) == root / "pkg":
+            raise _in_use(32)
+        return real(src, dst, *a, **k)
+
+    monkeypatch.setattr(os, "rename", rename)
+    monkeypatch.setattr(staged_root, "_IN_USE_DEADLINE_S", 0.1)
+    with pytest.raises(staged_root.SwapError, match="pkg"):
+        staged_root.swap_root(staged, root)
+    monkeypatch.undo()
+    assert _snapshot(root) == before
+    staged_root.discard(staged)
+
+
 @pytest.mark.parametrize("rel", [".git/config", "../escape.txt", "/abs.txt", "pkg/../../x"])
 def test_paths_that_leave_the_root_or_name_git_are_refused(tmp_path, rel):
     root = _live(tmp_path)

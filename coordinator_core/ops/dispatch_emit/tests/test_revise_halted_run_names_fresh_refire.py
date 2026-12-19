@@ -141,3 +141,38 @@ def test_a_held_run_writes_no_marker(tmp_path: Path) -> None:
     out = _revise(root)
     assert "error" in out or out.get("held") is True
     assert not (record_dir(root, RUN) / halted_run.HALTED_FILE).exists()
+
+
+def _bind_research(root, research) -> None:
+    doc = yaml.safe_load((root / REL).read_text(encoding="utf-8"))
+    doc["research"] = research
+    (root / REL).write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+
+
+def test_a_halted_run_bound_to_a_research_sizing_names_the_sizing_form(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    _record_relayed_ask(root)
+    _bind_research(root, {"value_class": "scouts", "appetite": "medium", "questions": ["Alpha?"]})
+    halted_run.write_halt_marker(record_dir(root, RUN), halted="stalled", sizing_rel=REL)
+    out = _revise(root)
+    assert out["next"]["kind"] == "refire"
+    assert _named_args(out["next"]["call"]) == {"sizing": REL}
+    assert out["next"]["call"] == fire_command(REL)
+
+
+def test_a_research_sizing_refire_keeps_stop_after_plan(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    _record_relayed_ask(root)
+    _bind_research(root, {"value_class": "scouts", "appetite": "medium"})
+    halted_run.write_halt_marker(record_dir(root, RUN), halted="stalled", sizing_rel=REL)
+    assert _named_args(_revise(root, stop_after="plan")["next"]["call"]) == {"sizing": REL, "stop_after": "plan"}
+
+
+def test_a_build_or_unreadable_sizing_keeps_the_ask_form(tmp_path: Path) -> None:
+    """A sizing with no research block, a missing sizing and no sizing at all keep the ask form."""
+    root = _repo(tmp_path)
+    _record_relayed_ask(root)
+    dir_ = record_dir(root, RUN)
+    want = {"ask": ASK, "source": "relayed", "resume_run_id": RUN, "resume_in_place": True}
+    for sizing_rel in (REL, "state/sizings/missing.yaml", None):
+        assert _named_args(rl._named_refire_call(dir_, RUN, None, root, sizing_rel)) == want

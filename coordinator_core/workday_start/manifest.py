@@ -161,8 +161,12 @@ def structural_index_refresh_admitted(repo_root: Path) -> tuple[int, str]:
     Exit 4 (HOLD) or any admit failure skips the launch and says so; the refresh never runs unadmitted.
     The refresh CLI starts the detached wrapper and returns at once (`--timeout 0`).
     """
+    from coordinator_core import quiet_window
     from coordinator_core.ops.ceremony import post_close_admission
 
+    window_line = quiet_window.held("structural-index refresh")
+    if window_line:
+        return 0, f"structural-index: {window_line}; index may be stale"
     peak_gib = post_close_admission.DECLARED_PEAK_MB["structural-index"] / 1024
     try:
         admit = _run_windowless(

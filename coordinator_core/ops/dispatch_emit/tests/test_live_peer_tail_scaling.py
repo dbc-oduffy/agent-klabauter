@@ -45,6 +45,89 @@ def test_the_stage_record_is_read_once_per_live_sibling(tmp_path: Path, monkeypa
     assert large <= 18 + 2
 
 
+def _opens_and_tails(tmp_path: Path, monkeypatch, count: int) -> tuple:
+    import builtins
+    import io
+
+    from coordinator_core.ops import warp_run_deliverable
+
+    root = tmp_path / f"opens{count}"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    _live_siblings(root, count)
+    opens: dict = {"run.json": 0, "manifest.json": 0}
+    real_open = io.open
+
+    def counting(file, *a, **k):
+        name = Path(str(file)).name if isinstance(file, (str, bytes, Path)) or hasattr(file, "__fspath__") else ""
+        if name in opens:
+            opens[name] += 1
+        return real_open(file, *a, **k)
+
+    tails: list = []
+    real_tail = warp_run_deliverable._live_peer_checks
+    with monkeypatch.context() as m:
+        m.setattr(warp_run_deliverable, "_live_peer_checks", lambda r, run_id, *a: tails.append(run_id) or real_tail(r, run_id, *a))
+        m.setattr(io, "open", counting)
+        m.setattr(builtins, "open", counting)
+        assert peer_hunk_gate.co_declared_peer_holds(root, "ask-own", [PATH], [PATH]) == []
+    return opens, len(tails)
+
+
+def test_each_sibling_is_weighed_once_and_its_run_files_are_opened_a_bounded_number_of_times(tmp_path: Path, monkeypatch) -> None:
+    # invariant: the liveness tail answers once per sibling per call, and run.json / manifest.json opens grow by a constant per sibling
+    small, small_tails = _opens_and_tails(tmp_path, monkeypatch, 6)
+    large, large_tails = _opens_and_tails(tmp_path, monkeypatch, 18)
+    assert small_tails <= 6 and large_tails <= 18
+    for name, per_sibling in (("run.json", 2), ("manifest.json", 2)):
+        assert small[name] <= per_sibling * 6, (name, small)
+        assert large[name] <= per_sibling * 18, (name, large)
+        assert large[name] - small[name] <= per_sibling * 12, (name, small, large)
+
+
+def _bump(path: Path) -> None:
+    import os
+
+    st = os.stat(path)
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 10_000_000))
+
+
+def _fresh_root(tmp_path: Path, name: str, count: int) -> Path:
+    root = tmp_path / name
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    _live_siblings(root, count)
+    return root
+
+
+def test_a_spine_run_json_or_first_manifest_changed_between_two_calls_is_seen_by_the_second(tmp_path: Path) -> None:
+    import json
+
+    root = _fresh_root(tmp_path, "changes", 4)
+    run_ids = sorted(p.name for p in (root / "state" / "warp").iterdir())
+    gate = lambda: peer_hunk_gate.co_declared_peer_holds(root, "ask-own", [PATH], [PATH])  # noqa: E731
+    assert gate() == []
+    plan0 = root / "docs" / "plans" / "p0.md"  # a sibling's spine now names the landing path
+    plan0.write_bytes(_plan(_row("C0", "pkg/own0.py", PATH)).encode("utf-8"))
+    _bump(plan0)
+    assert gate() == [(PATH, run_ids[0])]
+    plan0.write_bytes(_plan(_row("C0", "pkg/own0.py")).encode("utf-8"))
+    _bump(plan0)
+    assert gate() == []
+    run1 = root / "state" / "warp" / run_ids[1]  # run.json re-pointed at another sizing whose plan names it
+    (root / "state" / "sizings" / "other.yaml").write_text('plan: "docs/plans/other.md"\n', encoding="utf-8")
+    (root / "docs" / "plans" / "other.md").write_bytes(_plan(_row("C0", PATH)).encode("utf-8"))
+    (run1 / "run.json").write_text(json.dumps({"sizing_rel": "state/sizings/other.yaml"}), encoding="utf-8")
+    _bump(run1 / "run.json")
+    assert gate() == [(PATH, run_ids[1])]
+    (run1 / "run.json").write_text(json.dumps({"sizing_rel": f"state/sizings/{run_ids[1]}.yaml"}), encoding="utf-8")
+    _bump(run1 / "run.json")
+    assert gate() == []
+    run2 = root / "state" / "warp" / run_ids[2]  # the first manifest of a sibling that had only a spine
+    (run2 / "manifest.json").write_text(json.dumps({"rows": [{"writes": [PATH]}]}), encoding="utf-8")
+    assert gate() == [(PATH, run_ids[2])]
+
+
 def _registry_snapshots(tmp_path: Path, monkeypatch, count: int) -> int:
     from coordinator_core.session import harness_registry, liveness
 

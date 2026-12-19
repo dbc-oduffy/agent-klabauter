@@ -153,7 +153,7 @@ TRACE_REQUEST_KEY = "trace_guards"
 TRACE_RESULT_KEY = "guards_evaluated"
 
 #: Legs `evaluate_payload_json` times around its guard loop; every other leg name is a guard that ran.
-_NON_GUARD_LEGS = frozenset({"claims", "chain_arrival", "chain_build", "disarm_status"})
+_NON_GUARD_LEGS = frozenset({"claims", "chain_build", "disarm_status"})
 
 
 def _evaluate_traced(raw: str, **kwargs: Any) -> tuple:

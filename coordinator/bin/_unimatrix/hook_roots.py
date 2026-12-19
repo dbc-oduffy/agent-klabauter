@@ -6,6 +6,7 @@ checkout when it runs. In-process and spawn-free; stdlib only.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 ENGINE_KEY = "repos.agent_klabauter"
@@ -85,3 +86,14 @@ def effective_engine_root(script_file, explicit=None) -> Path:
     if explicit and Path(explicit).is_dir():
         return Path(explicit)
     return hook_engine_root(script_file)
+
+
+def place_engine_root_on_path(root) -> str:
+    """Pin `root` at `sys.path[0]`, moving it there when already present, and return it.
+
+    Trap: an `if root not in sys.path` insert does nothing when the root sits later on the path, and the
+    current directory's own tree wins the import."""
+    text = str(root)
+    if not sys.path or sys.path[0] != text:
+        sys.path[:] = [text] + [p for p in sys.path if p != text]
+    return text

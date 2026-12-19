@@ -100,3 +100,34 @@ def test_every_positive_allowlist_entry_resolves(
         f"silently stale, or split-version if a sibling row into the same mirror "
         f"still publishes. Either restore the path or drop the entry."
     )
+
+
+#: Top-level `coordinator_core` modules and packages the engine row deliberately does not publish.
+_WITHHELD_ENGINE_NAMES = {
+    "directive_cli_arity.py",
+    "fact_contract_gate",
+    "message_register",
+    "publish",
+    "test_cross_repo_memo_premise_pin.py",
+    "test_data_root_agent_klabauter_corpus.py",
+    "test_wire_paths_separator_agent_klabauter_corpus.py",
+}
+
+
+def test_every_top_level_engine_module_is_published_or_named_as_withheld():
+    """A new module missing from the row publishes importers that raise ImportError at the call."""
+    engine = _REPO_ROOT / "coordinator_core"
+    (entries,) = [
+        row.split("|")[_FIELD_ALLOWLIST].split(",")
+        for row in _TARGETS_FILE.read_text(encoding="utf-8").splitlines()
+        if row.startswith("agent-klabauter|")
+    ]
+    admitted = {entry.split("/")[0] for entry in entries if not entry.startswith("!")}
+    on_disk = {
+        path.name
+        for path in engine.iterdir()
+        if path.suffix == ".py" or (path.is_dir() and (path / "__init__.py").is_file())
+    }
+    assert "quiet_window.py" in admitted
+    assert sorted(on_disk - admitted - _WITHHELD_ENGINE_NAMES) == []
+    assert sorted(_WITHHELD_ENGINE_NAMES & admitted) == []

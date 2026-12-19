@@ -139,6 +139,7 @@ from coordinator_core.ops.review_findings_ledger import LedgerError, targets_add
 from coordinator_core.ops.dispatch_emit.request_validation import Field, validate_params
 from coordinator_core.ops.dispatch_emit import halt_tree_evict, kept_work, requirements_ledger, resume_snapshot, row_returns, sibling_split
 from coordinator_core.ops.dispatch_emit.land_run import _DELIVERED_REPORT_RE, _UNDELIVERED_REPORT_RE
+from coordinator_core.ops.dispatch_emit.selected_rows_contract import FENCE_KEY
 from coordinator_core.ops.dispatch_emit.self_dr_discharge import discharge_clauses
 from coordinator_core.ops.dispatch_emit.sizing_fire import ARM_XS, OUTSIDE_CREDIT_REASON, SizingFireRefused, load_sizing, resolve_arm, sizing_memo
 from coordinator_core.ops.dispatch_emit.spine_read import (
@@ -2518,6 +2519,21 @@ def _replan_pending(root: Path, run_id: str, plan_posix: str, prior: str = "") -
     return promises_replan(root, run_id, plan_posix, (prior,) if prior else ())
 
 
+def _carried_fence(record: Path) -> Optional[list]:
+    """The write fence of a selected-rows stage this restage replaces, unchanged; None for any other run.
+
+    invariant: the fence never grows with the restaged rows, so a restage cannot widen an approved selection."""
+    try:
+        stage = json.loads((record / "run-stage.json").read_text(encoding="utf-8"))
+        prior = json.loads((record / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not (isinstance(stage, dict) and stage.get(FENCE_KEY) and isinstance(prior, dict)):
+        return None
+    fence = prior.get(FENCE_KEY)
+    return fence if isinstance(fence, list) else None
+
+
 def _in_sizing_memo(fn):
     """Run `fn` inside one `sizing_memo` scope: the sizing its stage re-reads is parsed once."""
 
@@ -3513,6 +3529,9 @@ def stage(
         payload = manifest_payload(root, manifest, run_id, write_entry_baseline=write_entry_baseline)
         if prime_review:
             payload["prime_review"] = dict(prime_review)
+        fence = None if exact_rows else _carried_fence(record)
+        if fence is not None:
+            payload[FENCE_KEY] = fence
         reply_sidecar.write_reply(root, record / "manifest.json", payload)
     from coordinator_core.ops.dispatch_emit import stage_dirt_snapshot
 

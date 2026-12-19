@@ -103,6 +103,7 @@ def guard_run() -> Iterator[None]:
         _active = None
         for memo in _memos.values():
             memo.save()
+        _save_binary_verdicts()
 
 
 def invalidate() -> None:
@@ -121,13 +122,82 @@ def cached_walk(key: object, produce: "Callable[[], Iterator[Path]]") -> "Iterat
     return iter(paths)
 
 
-def cached_binary_verdict(path: Path, probe: "Callable[[Path], bool]") -> bool:
-    """`probe(path)`, remembered for the run so several walks over one tree sniff each file once."""
+_BINARY_VERDICTS = "binary-verdicts.keys"
+#: The verdict file is append-only; past this size the next save starts it afresh (a cache, so a reset only re-sniffs).
+_BINARY_VERDICTS_MAX_BYTES = 8 * 1024 * 1024
+_binary_known: "Optional[dict[str, bool]]" = None
+_binary_new: "dict[str, bool]" = {}
+
+
+def _binary_verdicts() -> "dict[str, bool]":
+    """Persisted content-identity -> binary verdict; loaded lazily, an unreadable file is empty."""
+    global _binary_known
+    if _binary_known is None:
+        _binary_known = {}
+        directory = _memo_dir()
+        if directory is not None:
+            try:
+                for line in (directory / _BINARY_VERDICTS).read_text(encoding="utf-8").splitlines():
+                    key, _, flag = line.rpartition("\t")
+                    if key and flag in ("0", "1"):
+                        _binary_known[key] = flag == "1"
+            except (OSError, ValueError):
+                pass
+    return _binary_known
+
+
+def _binary_identity(path: Path, sha: "Optional[str]") -> "Optional[str]":
+    """Key that survives a new staging root: the source blob sha, else one stat. Never the staging path."""
+    if sha:
+        return "sha:" + sha
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return f"st:{path.name}:{st.st_size}:{st.st_mtime_ns}:{st.st_dev}:{st.st_ino}"
+
+
+def _save_binary_verdicts() -> None:
+    global _binary_new
+    if not _binary_new:
+        return
+    pending, _binary_new = _binary_new, {}
+    directory = _memo_dir()
+    if directory is None:
+        return
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        target = directory / _BINARY_VERDICTS
+        if target.exists() and target.stat().st_size > _BINARY_VERDICTS_MAX_BYTES:
+            target.unlink()
+        with open(target, "a", encoding="utf-8", newline="\n") as handle:
+            handle.write("".join(f"{key}\t{int(flag)}\n" for key, flag in pending.items()))
+    except OSError:
+        pass
+
+
+def cached_binary_verdict(
+    path: Path, probe: "Callable[[Path], bool]", sha: "Optional[str]" = None
+) -> bool:
+    """`probe(path)`, remembered for the run (by path) and across rounds (by content identity).
+
+    `sha` is the source blob sha when the caller has one; without it the identity is the
+    file's name, size, mtime_ns, device and inode, which hits only where staging is
+    hardlink-seeded. A file that cannot be statted is probed and never persisted."""
     if _active is None:
         return probe(path)
     verdict = _active.binary.get(path)
+    if verdict is not None:
+        return verdict
+    identity = _binary_identity(path, sha)
+    if identity is not None:
+        verdict = _binary_verdicts().get(identity)
     if verdict is None:
-        verdict = _active.binary[path] = probe(path)
+        verdict = probe(path)
+        if identity is not None:
+            _binary_verdicts()[identity] = verdict
+            _binary_new[identity] = verdict
+    _active.binary[path] = verdict
     return verdict
 
 

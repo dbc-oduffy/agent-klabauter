@@ -37,8 +37,25 @@ _router_module: Any = None
 
 
 def _via_router(row: dict) -> bool:
-    """True for a local row sent through the unimatrix-send router: claude, or any row with a Unimatrix address."""
-    return (row.get("kind") or "claude") == "claude" or bool(row.get("unimatrix_address"))
+    """True for a local row sent through the unimatrix-send router: claude, a row with a Unimatrix address, or a ``peer-`` face row."""
+    return (
+        (row.get("kind") or "claude") == "claude"
+        or bool(row.get("unimatrix_address"))
+        or _is_face_row(row)
+    )
+
+
+def _is_face_row(row: dict) -> bool:
+    """True for a local row held only by its ``peer-`` router face (a Grok with no real session row)."""
+    return str(row.get("session_id") or "").startswith(roll_call.ROUTER_FACE_PREFIX)
+
+
+def _ask_for(row: dict, text: str) -> str:
+    """The ask for one routed row. A face row replies under its own name: its session id is not the row's."""
+    ask = roll_call.localize_ask(text, row.get("kind") or (None if row.get("via") else "claude"))
+    if not row.get("via") and _is_face_row(row) and row.get("name"):
+        ask += f"\n\nReply with session_key = {row['name']} (your roll call row's name), not your own session id."
+    return ask
 
 
 def _local_target(row: dict) -> str:
@@ -310,7 +327,7 @@ def deliver(
                 target = row.get("unimatrix_address") or row.get("name") or ""
             else:
                 target = _local_target(row)
-            ask = roll_call.localize_ask(text, row.get("kind") or (None if row.get("via") else "claude"))
+            ask = _ask_for(row, text)
             outcome = _router_outcome((router or router_send)(target, ask, roll_call_id))
         except Exception as exc:  # noqa: BLE001 -- one bad send never stops the rest
             outcome = {"ok": False, "reason": f"router_failed:{type(exc).__name__}:{exc}", "state": "failed"}

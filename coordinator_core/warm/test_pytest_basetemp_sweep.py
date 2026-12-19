@@ -353,3 +353,73 @@ def test_expiry_inside_one_big_tree_stops_midway_keeps_age_and_resumes(tmp_path)
     assert abs(tree.stat().st_mtime - (NOW - 2 * DAY)) < 2
     _coord(tmp_path)
     assert not tree.exists()
+
+
+def test_tombstoned_runs_are_removed_at_any_age_and_never_sized(tmp_path, monkeypatch):
+    reap = tmp_path / "coordinator" / "repo-1" / "pytest" / ".reap"
+    for name in ("111-aaaaaa", "222-bbbbbb.18f"):
+        (reap / name / "deep").mkdir(parents=True)
+        (reap / name / "deep" / "f").write_text("x")
+    sized = []
+    monkeypatch.setattr(sw, "_tree_bytes", lambda path, expired: sized.append(path) or 0)
+    sw.sweep_coordinator_roots(
+        temp_root=str(tmp_path), pid_alive=lambda p: True, sleep=lambda s: None, size_budget_bytes=1
+    )
+    assert list(reap.iterdir()) == [] and sized == []
+
+
+def test_a_restarted_supervisor_waits_out_the_interval_of_the_last_sweep(tmp_path, monkeypatch):
+    stamp = tmp_path / "svc" / "sweep.stamp"
+    sweeps, waits = [], []
+    monkeypatch.setattr(sw, "sweep_once", lambda **kw: sweeps.append(1) or {"removed": [], "failed": [], "kept": 0})
+    monkeypatch.setattr(sw, "sweep_coordinator_roots", lambda **kw: {"removed": [], "failed": []})
+
+    class Stop:
+        def __init__(self, after):
+            self.after = after
+
+        def is_set(self):
+            return len(waits) >= self.after
+
+        def wait(self, secs):
+            waits.append(secs)
+
+    sw.sweep_loop(stop=Stop(2), interval_secs=3600, stamp=stamp)
+    assert len(sweeps) == 1 and waits == [0.0, 3600] and stamp.is_file()
+
+    waits.clear()
+    sw.sweep_loop(stop=Stop(1), interval_secs=3600, stamp=stamp)
+    assert len(sweeps) == 1 and 3500 < waits[0] <= 3600
+
+    os.utime(stamp, (OLD, OLD))
+    waits.clear()
+    sw.sweep_loop(stop=Stop(2), interval_secs=3600, stamp=stamp)
+    assert len(sweeps) == 2 and waits[0] == 0.0
+
+
+def test_an_open_quiet_window_skips_the_sweep_marks_no_stamp_and_rechecks_within_a_minute(tmp_path, monkeypatch):
+    from coordinator_core import quiet_window
+
+    state = {"open": True}
+    monkeypatch.setattr(quiet_window, "held", lambda work, now=None: "held" if state["open"] else None)
+    sweeps: list = []
+    monkeypatch.setattr(sw, "sweep_once", lambda **kw: sweeps.append(1) or {"removed": [], "failed": [], "kept": 0})
+    monkeypatch.setattr(sw, "sweep_coordinator_roots", lambda **kw: {"removed": [], "failed": []})
+    waits: list = []
+
+    class Stop:
+        def __init__(self, after):
+            self.after = after
+
+        def is_set(self):
+            return len(waits) >= self.after
+
+        def wait(self, secs):
+            waits.append(secs)
+            if len(waits) == 2:
+                state["open"] = False
+
+    stamp = tmp_path / "stamp"
+    sw.sweep_loop(stop=Stop(3), interval_secs=3600, stamp=stamp)
+    assert waits[0] == 0.0 and waits[1] == sw.QUIET_WINDOW_RECHECK_SECS
+    assert len(sweeps) == 1 and stamp.is_file()

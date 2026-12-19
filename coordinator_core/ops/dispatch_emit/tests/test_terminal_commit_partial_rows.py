@@ -228,12 +228,11 @@ def test_gate_blocked_partial_row_in_the_reviewed_slice_commits_and_regrades(rep
     "review",
     [
         _passed_review(slice_files=("other.py",)),
-        _passed_review(delivery={"verdict": "FAIL", "product_files": 1}),
         _passed_review(integration={"sidecar": "s", "unresolved": ["F1"], "confinement_violations": 0}),
         _passed_review(integration={"sidecar": "s", "unresolved": [], "confinement_violations": 2}),
         _REVIEWED,
     ],
-    ids=["file-outside-slice", "delivery-fail", "unresolved", "confinement", "no-prep"],
+    ids=["file-outside-slice", "unresolved", "confinement", "no-prep"],
 )
 def test_gate_blocked_partial_row_stays_withheld_without_a_passing_covering_review(repo, review):
     out = _call_with(repo, _run(repo, _GATE_PARTIAL), review)
@@ -246,5 +245,6 @@ def test_gate_blocked_partial_row_stays_withheld_without_a_passing_covering_revi
 def test_partial_row_without_the_gate_blocker_line_is_not_regraded(repo):
     prose = "PARTIAL: edits done\nNot done: tsc red from files OUTSIDE my footprint\n"
     out = _call_with(repo, _run(repo, prose), _passed_review())
-    assert out["nothing_to_commit"] is True
+    assert out["partial_committed"] == ["C1"]
+    assert out["chunks_committed"] == []
     assert "regraded" not in out

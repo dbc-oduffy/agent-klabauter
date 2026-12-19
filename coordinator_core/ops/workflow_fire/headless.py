@@ -875,7 +875,7 @@ def _invoke_source(op: str, params: dict, repo: str, artifacts: Path, timeout: f
             )
         reply = json.loads(response_bytes)
     if 'error' in reply:
-        raise RuntimeError(json.dumps(reply['error']))
+        raise RuntimeError(f'engine op {op} failed: ' + json.dumps(reply['error']))
     return reply['result']
 
 
@@ -1972,6 +1972,8 @@ def _halt_failed_fire(record: dict, result, error: str, driven: list | None = No
 
     try:
         ids = failed_fire_halt.failed_run_ids(result, record.get('script_path'))
+        if not ids and isinstance(record.get('run_id'), str):
+            ids.append(record['run_id'])
         ids += [r for r in (driven or []) if r not in ids]
         commits: dict = {}
         cause = failed_fire_halt.stage_pending_cause(result)
@@ -2135,6 +2137,7 @@ def _preflight_failed(record_path: Path, record: dict, exc: Exception, *,
                   outcome_basis='headless preflight failed before execution')
     record['notify_owner_released'] = True
     _release_admission(record)
+    _halt_failed_fire(record, None, record['error'])
     _save_record(record_path, record)
     if driver_exit is not None:
         _write_driver_receipt(record_path, record, *driver_exit)
@@ -2298,7 +2301,7 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
         args_path.write_text(json.dumps(record.get('args', {})), encoding='utf-8')
         with (artifacts / 'runtime.stderr').open('w', encoding='utf-8') as stderr:
             process = subprocess.Popen([shutil.which('node'), str(Path(__file__).with_name('runtime.mjs')), str(script), str(args_path),
-                                        '--expected-sha', record['script_sha256'], *private_flag],
+                                        '--expected-sha', record['script_sha256'], '--backend', record['backend'], *private_flag],
                                        cwd=record['repo_root'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                        stderr=stderr, text=True, encoding='utf-8', **kwargs)
             timer_budget = _remaining_work() if bound is not None else max(.1, deadline - time.monotonic())
@@ -2757,7 +2760,7 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                 terminal, error = False, None
                 process = subprocess.Popen(
                     [shutil.which('node'), str(Path(__file__).with_name('runtime.mjs')),
-                     staged_binding['script_path'], str(args_path), '--staged-sha', twin_sha, *private_flag],
+                     staged_binding['script_path'], str(args_path), '--staged-sha', twin_sha, '--backend', record['backend'], *private_flag],
                     cwd=record['repo_root'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=stderr, text=True, encoding='utf-8', **kwargs)
                 stage_budget = _remaining_work() if bound is not None else max(.1, deadline - time.monotonic())

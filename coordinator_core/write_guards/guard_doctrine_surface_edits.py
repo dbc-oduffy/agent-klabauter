@@ -947,6 +947,8 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
     basename = os.path.basename(target)
     if rules:
+        if _caller_is_subagent(payload):
+            return _subagent_deny(payload)
         if sentinel_present(payload.get("cwd") or "", (target,)):
             return _advisory_envelope(
                 _admit_advisory(payload, target), _surface_advisory(target_raw, False), _rot_text(rot), growth

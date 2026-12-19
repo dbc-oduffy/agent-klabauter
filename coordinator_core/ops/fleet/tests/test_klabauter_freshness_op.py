@@ -60,6 +60,9 @@ def world(tmp_path, monkeypatch):
         lambda: (_ for _ in ()).throw(RuntimeError("no engine root")),
     )
     monkeypatch.setattr(
+        apply, "verify_installed_stamps", lambda *_a: {"ok": True, "failures": [], "skipped": [], "engine_stamp": "s"}
+    )
+    monkeypatch.setattr(
         apply,
         "apply_freshness",
         functools.partial(apply.apply_freshness, live_runs=lambda: 0, installers={}, hostname="boxy"),
@@ -141,3 +144,40 @@ def test_explicit_checkout_bypasses_resolution(world, monkeypatch):
     res = op.run_freshness(checkout=world["box"])
 
     assert res["action"] == kf.ACTION_FAST_FORWARD
+
+
+def _failed_roll(monkeypatch, world, *, installer_errors=None, verify=None):
+    _resolve_to(monkeypatch, "published", world["box"])
+    result = {"installer_errors": installer_errors or {}, "verify": verify}
+    monkeypatch.setattr(op, "run_freshness", lambda do_fetch=True, checkout=None: result)
+    return result
+
+
+def test_handler_raises_naming_each_failing_path_when_verify_fails(world, monkeypatch):
+    verify = {"ok": False, "failures": [{"path": "/h/unimatrix/unimatrix-send.py", "reason": "differs"},
+                                        {"path": "/h/bin/x.provenance.json", "reason": "drift"}]}
+    _failed_roll(monkeypatch, world, verify=verify)
+    with pytest.raises(op.RollRefreshFailed) as exc:
+        _handler({})
+    assert "/h/unimatrix/unimatrix-send.py" in str(exc.value) and "/h/bin/x.provenance.json" in str(exc.value)
+
+
+def test_handler_raises_on_installer_errors_alone(world, monkeypatch):
+    _failed_roll(monkeypatch, world, installer_errors={kf.INSTALLER_UNIMATRIX: "OSError: read-only"})
+    with pytest.raises(op.RollRefreshFailed, match="read-only"):
+        _handler({})
+
+
+def test_handler_returns_the_dict_when_clean_or_unverified(world, monkeypatch):
+    result = _failed_roll(monkeypatch, world, verify={"ok": True, "failures": []})
+    assert _handler({}) is result
+    result["verify"] = None
+    assert _handler({}) is result
+
+
+def test_run_freshness_itself_never_raises_on_a_failed_verify(world, monkeypatch):
+    monkeypatch.setattr(
+        apply, "verify_installed_stamps", lambda *_a: {"ok": False, "failures": [{"path": "p", "reason": "r"}]}
+    )
+    res = op.run_freshness(checkout=world["box"])
+    assert res["verify"]["ok"] is False

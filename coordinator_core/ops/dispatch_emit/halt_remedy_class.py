@@ -96,6 +96,7 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     # A zero-run collection failed importing an untracked module a parked or halted peer run owns; a red-fix leg cannot
     # land the peer's module, so the halt record carries the named next action (land the owner or both runs jointly).
     "held_by_owning_run": (MECHANICAL, "halt-record-carries-refire-next-action"),
+    "research_close_failed": (MECHANICAL, "halt-record-carries-close-call"),
     "mirror_busy": (MECHANICAL, "wait-for-mirror-slot-then-retest"),
     "cross_repo_owner_red": (DECISION, None),
     "co_tenant_wait": (MECHANICAL, "wait-for-co-tenant-then-retest"),

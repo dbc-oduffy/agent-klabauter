@@ -108,6 +108,7 @@ from __future__ import annotations
 import os
 import shutil
 import stat as stat_module
+import sys
 from pathlib import Path, PureWindowsPath
 from typing import Iterable, List, Sequence, Union
 
@@ -733,3 +734,25 @@ def run_forwarding(argv: Sequence[str], *, stdout: object = None, stderr: object
         raise subprocess.CalledProcessError(proc.returncode, argv, proc.stdout, proc.stderr)
 
     return proc
+
+
+BACKGROUND_NICE = 10
+
+
+def lower_child_priority(pid: int) -> None:
+    """Drop a just-spawned test leg's CPU priority (nice 10; BelowNormal on Windows); its later children inherit it.
+
+    Call it before the child starts workers. A child already at or below that priority is left alone, and a
+    failure leaves the child running as it was. CPU only: lowered I/O priority makes Windows file creation
+    about 30 times slower."""
+    try:
+        if sys.platform == "win32":
+            import psutil
+
+            child = psutil.Process(pid)
+            if child.nice() not in (psutil.IDLE_PRIORITY_CLASS, psutil.BELOW_NORMAL_PRIORITY_CLASS):
+                child.nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
+        elif os.getpriority(os.PRIO_PROCESS, pid) < BACKGROUND_NICE:
+            os.setpriority(os.PRIO_PROCESS, pid, BACKGROUND_NICE)
+    except Exception:  # noqa: BLE001 -- priority is a courtesy to the box, never a gate on the run
+        pass

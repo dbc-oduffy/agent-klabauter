@@ -32,6 +32,7 @@ import jsonschema
 from coordinator_core.agent_pipe.start_context import (agy_omits_mcp, depth_reduction, depth_reduction_env, profile_for,
                                                        reduction, reduction_env)
 from coordinator_core.codex_runner import transcript_record
+from coordinator_core.session import worker_pointers
 from coordinator_core.codex_runner.agy import AgyUnavailable, resolve_agy
 from coordinator_core.codex_runner.agy_spawn_env import AgyHomeContext, cleanup_agy_child, shape_agy_child
 from coordinator_core.codex_runner.grok import GrokUnavailable, resolve_grok
@@ -466,6 +467,7 @@ def _attempt_recorder(artifact_dir: Path, records: list, attempt: int, ident: tu
         records.append({"attempt": attempt, "pid": pid, "birth": _child_birth(pid),
                         "launch_id": ident[0] if ident else None, "generation": ident[1] if ident else None})
         (artifact_dir / "attempts.json").write_text(json.dumps(records), encoding="utf-8")
+        worker_pointers.write_pointer(artifact_dir, worker_pointers.KIND_PID, pid)
         if inner:
             inner(pid)
     return record
@@ -2204,6 +2206,7 @@ def _save_process(artifact_dir: Path, proc, backend: str, options: dict, request
             "omitted_mcp": agy_home_ctx.omitted_mcp,
         }
     (artifact_dir / "process.json").write_text(json.dumps(receipt), encoding="utf-8")
+    worker_pointers.write_pointer(artifact_dir, worker_pointers.KIND_SESSION, receipt.get("native_thread_id"))
     _record_terminal_receipt(receipt, proc, birth)
     return receipt
 
@@ -2635,6 +2638,7 @@ def run_agent(
     last = artifact_dir / "last.txt"
     # A reused directory must not let stale successful output mask a failure.
     last.unlink(missing_ok=True)
+    worker_pointers.remove_pointers_for(artifact_dir)
     (artifact_dir / "process.json").unlink(missing_ok=True)
     (artifact_dir / 'private-cli.json').unlink(missing_ok=True)
     (artifact_dir / 'attempts.json').unlink(missing_ok=True)

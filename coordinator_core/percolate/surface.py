@@ -124,14 +124,21 @@ def has_include_extension(path: Path, include_extensions: list[str]) -> bool:
     return any(fnmatch.fnmatch(name, pattern) for pattern in include_extensions)
 
 
-def sniff_shebang(path: Path, shebang_prefixes: list[str]) -> bool:
+def sniff_shebang(path: Path, shebang_prefixes: list[str], data: bytes | None = None) -> bool:
+    """Whether the file's first line is a `#!` line naming one of `shebang_prefixes`.
+
+    `data`, the file's bytes, is read instead of opening `path`."""
     if not shebang_prefixes:
         return False
-    try:
-        with path.open('r', encoding='utf-8', errors='ignore') as f:
-            first_line = f.readline()
-    except OSError:
-        return False
+    if data is not None:
+        ends = [i for i in (data.find(b'\n'), data.find(b'\r')) if i >= 0]
+        first_line = data[:min(ends)].decode('utf-8', errors='ignore') + '\n' if ends else data.decode('utf-8', errors='ignore')
+    else:
+        try:
+            with path.open('r', encoding='utf-8', errors='ignore') as f:
+                first_line = f.readline()
+        except OSError:
+            return False
 
     if not first_line.startswith(_SHEBANG_PREFIX):
         return False
@@ -142,7 +149,19 @@ def is_probably_binary(path: Path) -> bool:
     return guard_cache.cached_binary_verdict(path, _sniff_binary)
 
 
+#: Count of binary-verdict sniffs (`_sniff_binary` calls) in this process.
+BINARY_SNIFFS = 0
+
+
+def reset_binary_sniffs() -> None:
+    """Zero `BINARY_SNIFFS`."""
+    global BINARY_SNIFFS
+    BINARY_SNIFFS = 0
+
+
 def _sniff_binary(path: Path) -> bool:
+    global BINARY_SNIFFS
+    BINARY_SNIFFS += 1
     try:
         with path.open('rb') as f:
             chunk = f.read(_BINARY_SNIFF_CHUNK_SIZE)
@@ -412,8 +431,13 @@ def is_in_surface(
     exclude_globs: list[str] | None = None,
     narrow_to_include_extensions: bool = False,
     include_basenames: list[str] | None = None,
+    data: bytes | None = None,
 ) -> bool:
     """Decide whether a single file `path` (under `root`) is in the percolation surface.
+
+    `data`, when given, is the file's bytes: the binary verdict (the first
+    `_BINARY_SNIFF_CHUNK_SIZE` bytes hold a NUL) and the shebang line come from it and the
+    file is not opened. Every other exclusion applies unchanged.
 
     ADMISSION-INVERTED default (§ module docstring): a file is in-surface unless
     excluded (symlink, exclude_prefixes, exclude_basenames/exclude_globs, or content-
@@ -442,10 +466,12 @@ def is_in_surface(
     exclude_globs = exclude_globs or []
     include_basenames = include_basenames or []
 
-    if _is_excluded(path, path.relative_to(root).as_posix(), exclude_prefixes, exclude_basenames, exclude_globs):
+    if _is_excluded(
+        path, path.relative_to(root).as_posix(), exclude_prefixes, exclude_basenames, exclude_globs, data
+    ):
         return False
     return _is_admitted(
-        path, include_extensions, shebang_prefixes, narrow_to_include_extensions, include_basenames
+        path, include_extensions, shebang_prefixes, narrow_to_include_extensions, include_basenames, data
     )
 
 
@@ -455,6 +481,7 @@ def _is_excluded(
     exclude_prefixes: list[str],
     exclude_basenames: list[str],
     exclude_globs: list[str],
+    data: bytes | None = None,
 ) -> bool:
     """The exclusion half of `is_in_surface`: symlink, exclude-prefix, basename/glob, binary."""
     if path.is_symlink():
@@ -463,6 +490,8 @@ def _is_excluded(
         return True
     if matches_exclude_basename(path, exclude_basenames, exclude_globs):
         return True
+    if data is not None:
+        return b'\x00' in data[:_BINARY_SNIFF_CHUNK_SIZE]
     return is_probably_binary(path)
 
 
@@ -472,6 +501,7 @@ def _is_admitted(
     shebang_prefixes: list[str],
     narrow_to_include_extensions: bool,
     include_basenames: list[str],
+    data: bytes | None = None,
 ) -> bool:
     """The admission half of `is_in_surface`, run on a file that survived `_is_excluded`."""
     if not narrow_to_include_extensions:
@@ -479,7 +509,7 @@ def _is_admitted(
 
     if has_include_extension(path, include_extensions):
         return True
-    if path.suffix == '' and sniff_shebang(path, shebang_prefixes):
+    if path.suffix == '' and sniff_shebang(path, shebang_prefixes, data):
         return True
     if path.name in include_basenames:
         return True

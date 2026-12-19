@@ -457,12 +457,52 @@ def _stamp_plan_implemented(
     return {"plan_status": "implemented"}
 
 
-def _subject(contributing: list, fallback: str) -> str:
-    ids = ", ".join(c.id for c in contributing)
-    titles = "; ".join(c.title for c in contributing if c.title.strip())
+def _split_named_rows(contributing: list, in_commit=None, report_text=None) -> tuple:
+    """``(named, not_done)``. ``in_commit`` None keeps every row. A row is named when a path in
+    ``in_commit`` is its own, or a shared path its report mentions. No qualifier keeps every row."""
+    rows = list(contributing)
+    if in_commit is None or len(rows) < 2:
+        return rows, []
+    declared_by: dict = {}
+    for c in rows:
+        for p in c.paths:
+            declared_by.setdefault(p, set()).add(c.id)
+
+    def own_change(c) -> bool:
+        text = None
+        for p in c.paths:
+            if p not in in_commit:
+                continue
+            if len(declared_by.get(p, ())) < 2:
+                return True
+            if text is None:
+                text = (report_text(c) if report_text is not None else None) or ""
+            if p in text:
+                return True
+        bounds = [q.rstrip("/") + "/" for q in getattr(c, "prefixes", ())]
+        return any(p.startswith(b) for p in in_commit for b in bounds)
+
+    named = [c for c in rows if own_change(c)]
+    if not named:
+        return rows, []
+    return named, [c for c in rows if c not in named]
+
+
+def _subject(contributing: list, fallback: str, in_commit=None, report_text=None) -> str:
+    named, _not_done = _split_named_rows(contributing, in_commit, report_text)
+    ids = ", ".join(c.id for c in named)
+    titles = "; ".join(c.title for c in named if c.title.strip())
     if not ids:
         return fallback
     return f"{ids}: {titles}" if titles else ids
+
+
+def _not_done_paragraph(contributing: list, in_commit=None, report_text=None) -> Optional[str]:
+    """Body line naming contributing rows the subject leaves out, or None when it names every row."""
+    _named, not_done = _split_named_rows(contributing, in_commit, report_text)
+    if not not_done:
+        return None
+    return "Not done in this commit (no changed path of their own): " + ", ".join(c.id for c in not_done)
 
 
 def _regenerate_landing_allowlist(worktree_root: Path, paths: list) -> Optional[str]:

@@ -229,7 +229,7 @@ _HELD_DRAIN: list = []
 def held_response(payload: dict) -> tuple:
     """Return held context and its final-response receipt writer, if supported.
 
-    invariant: the claim renames each spool row to `.hooked`, so the router records the delivery and never re-sends it."""
+    invariant: the claim renames each spool row to `.claimed`; only claim.settle() after the answer is written makes it `.hooked`, which the router records as the delivery. A caller that cannot write the answer calls claim.release()."""
     if payload.get("agent_id") or payload.get("parent_session_id"):
         return '', None
     try:
@@ -250,10 +250,36 @@ def held_response(payload: dict) -> tuple:
         return '', None
 
 
-def held_drain(payload: dict) -> str:
-    """Return held context when it is the complete hook response."""
+def settle_claim(claim) -> None:
+    """Mark `claim`'s rows read once their answer is written; a no-op for None or a claim without settle(); never raises."""
+    try:
+        getattr(claim, 'settle', lambda: None)()
+    except Exception:  # noqa: BLE001 -- settling never breaks a hook
+        pass
+
+
+def release_claim(claim) -> None:
+    """Hand `claim`'s rows back to pending when their answer was not written; a no-op for None or a claim without release(); never raises."""
+    try:
+        getattr(claim, 'release', lambda: None)()
+    except Exception:  # noqa: BLE001 -- releasing never breaks a hook
+        pass
+
+
+def held_drain(payload: dict, claims: 'list | None' = None) -> str:
+    """Return held context when it is the complete hook response.
+
+    With `claims` a list, the claim is appended for the caller to settle_claim() after the answer is written; without it the rows settle at once, for a caller that has no later write point."""
     text, receipt = held_response(payload)
-    return '' if receipt is not None and receipt(text) is False else text
+    if receipt is not None and receipt(text) is False:
+        release_claim(receipt)
+        return ''
+    if claims is not None:
+        if receipt is not None:
+            claims.append(receipt)
+    else:
+        settle_claim(receipt)
+    return text
 
 
 def with_held(output: dict, held: str) -> dict:
@@ -267,9 +293,10 @@ def with_held(output: dict, held: str) -> dict:
 
 
 def settle_held(output: dict, held: str, receipt) -> dict:
-    """Persist the final response correlation before returning additionalContext."""
+    """Persist the final response correlation before returning additionalContext; a refused receipt releases the claim and drops `held`."""
     response = with_held(output, held)
     if receipt is not None and receipt(response['hookSpecificOutput']['additionalContext']) is False:
+        release_claim(receipt)
         return output
     return response
 
@@ -308,16 +335,26 @@ def main(argv: 'list[str] | None' = None) -> int:
             held, receipt = held_response(payload)
         output, notices = handle(root, event, payload, dict(os.environ))
         output = settle_held(output, held, receipt)
-        held, receipt = '', None
         for notice in notices:
             sys.stderr.write(f'{notice}\n')
-        sys.stdout.write(json.dumps(output) + '\n')
-        return 0
+        line = json.dumps(output) + '\n'
     except BaseException as exc:  # noqa: BLE001 -- a hook must never break the session
         text = _degrade_text(exc)
         sys.stderr.write(f'external session context unavailable: degraded: {text}\n')
-        sys.stdout.write(json.dumps(settle_held({'systemMessage': f'{HOOK}: degraded: {text}'}, held, receipt)) + '\n')
+        line = json.dumps(settle_held({'systemMessage': f'{HOOK}: degraded: {text}'}, held, receipt)) + '\n'
+    return write_answer(line, receipt)
+
+
+def write_answer(line: str, claim) -> int:
+    """Write the hook answer `line` to stdout and flush, then settle `claim`'s rows; a write that fails releases them. Returns 0 either way (a broken pipe is not a hook failure)."""
+    try:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+    except BaseException:  # noqa: BLE001 -- the answer was not written, so the text is still unread
+        release_claim(claim)
         return 0
+    settle_claim(claim)
+    return 0
 
 
 if __name__ == '__main__':

@@ -764,14 +764,15 @@ def _reverse_edge_plan(repo_root: Path, sizing: dict, sizing_rel: str) -> Option
     """Repo-relative path of the plan plan-blitz would target for the sizing's baton id, when that plan is in an
     accepted status and its `sizing_object:` names the sizing; the last in sorted path order, else None.
 
-    Reads the baton named by the sizing and globs `docs/plans` for that id in process: no git spawn, no plan-tree scan.
+    Reads the baton named by the sizing and stats the dated plan paths for that id in process (`_baton_plan_paths`):
+    no git spawn, no glob, no plan-tree scan.
     A sizing without a readable `baton:` yields None.
     """
     from coordinator_core.ops.dispatch_emit.extant_work import ACCEPTED_PLAN_STATUSES
 
     root = Path(repo_root)
     want = _fold_rel(sizing_rel)
-    for path in _baton_plan_paths(root, sizing):
+    for path in _baton_plan_paths(root, sizing, sizing_rel):
         if _fold_rel(_plan_fm(path, "sizing_object")) == want and _fold_rel(_plan_fm(path, "status")) in ACCEPTED_PLAN_STATUSES:
             return path.relative_to(root).as_posix()
     return None
@@ -792,19 +793,54 @@ def _plan_fm(path: Path, key: str) -> Optional[str]:
     return read_fm_field_unquoted(split.fm_text, key) if split else None
 
 
-def _baton_plan_paths(root: Path, sizing: Mapping) -> "list[Path]":
-    """Plan files under `docs/plans` named for the sizing's baton id (`id:` else `handoff_id:`), last in sorted order first.
+_PLAN_SCAN_DAYS = 400
+_LEADING_DATE_RE = re.compile(r"^\s*(\d{4})-(\d{2})-(\d{2})")
 
-    Empty when the sizing has no readable `baton:` or the id is not a plain token.
+
+def _leading_date(*texts: object) -> "Optional[datetime.date]":
+    """The first calendar date any of `texts` starts with (`YYYY-MM-DD`), else None."""
+    import datetime
+
+    for text in texts:
+        found = _LEADING_DATE_RE.match(str(text or ""))
+        if found:
+            try:
+                return datetime.date(*(int(g) for g in found.groups()))
+            except ValueError:
+                continue
+    return None
+
+
+def _baton_plan_paths(root: Path, sizing: Mapping, sizing_rel: str = "") -> "list[Path]":
+    """Plan files `docs/plans/[<YYYY-MM>/]<YYYY-MM-DD>-<baton id>.md` (id: `id:` else `handoff_id:`), last in sorted order first.
+
+    One stat per day and form, from the day before the baton's date (`created:`, else its file name's date
+    prefix, else the sizing's) to tomorrow, at most `_PLAN_SCAN_DAYS` days past that date; no directory is listed.
+    Empty when the sizing has no readable `baton:`, the id is not a plain token or no date is known.
     """
+    import datetime
+
     baton = _fold_rel(sizing.get("baton"))
     if not baton or baton.startswith("/") or ":" in baton or ".." in baton.split("/"):
         return []
     baton_id = _fold_rel(_plan_fm(root / baton, "id")) or _fold_rel(_plan_fm(root / baton, "handoff_id"))
     if not baton_id or "/" in baton_id or any(c in baton_id for c in "*?[]"):
         return []
+    anchor = _leading_date(_plan_fm(root / baton, "created"), Path(baton).name, Path(_fold_rel(sizing_rel)).name)
+    if anchor is None:
+        return []
+    one_day = datetime.timedelta(days=1)
+    last = min(datetime.date.today() + one_day, anchor + datetime.timedelta(days=_PLAN_SCAN_DAYS))
     plans = root / "docs" / "plans"
-    return sorted({*plans.glob(f"*-{baton_id}.md"), *plans.glob(f"*/*-{baton_id}.md")}, reverse=True)
+    found: set = set()
+    day = anchor - one_day
+    while day <= last:
+        name = f"{day.isoformat()}-{baton_id}.md"
+        for path in (plans / name, plans / name[:7] / name):
+            if path.is_file():
+                found.add(path)
+        day += one_day
+    return sorted(found, reverse=True)
 
 
 def _own_stamped_plan(repo_root: Path, sizing: Mapping, sizing_rel: str) -> "Optional[str] | GateVerdict":
@@ -817,7 +853,7 @@ def _own_stamped_plan(repo_root: Path, sizing: Mapping, sizing_rel: str) -> "Opt
     root = Path(repo_root)
     want = _fold_rel(sizing_rel)
     deliverable = _fold_rel(sizing.get("deliverable_id"))
-    for path in _baton_plan_paths(root, sizing):
+    for path in _baton_plan_paths(root, sizing, sizing_rel):
         rel = path.relative_to(root).as_posix()
         if _fold_rel(_plan_fm(path, "status")) in _PLAN_ENDED_STATUSES:
             continue
@@ -862,7 +898,8 @@ def _baton_belongs_to_sizing(repo_root: Path, sizing: dict, sizing_rel: str, bat
 
 def _newest_run_binding(repo_root: Path, sizing_rel: str, skip: Optional[str]) -> Optional[str]:
     """The newest `warp-<stem>-*` / `ask-*` run id binding `sizing_rel`, other than `skip` and any
-    `orphan_pending` fire; None when there is none. One scandir per record root; `ask-*` dirs are
+    `orphan_pending` fire; None when there is none. A dated sizing reads its runs from `halted_run.bound_runs` and
+    checks each name under both roots by exact path; an undated one scans each root once. `ask-*` dirs are
     read only when stamped on or after the sizing filename's date."""
     from pathlib import PurePosixPath
 
@@ -876,31 +913,46 @@ def _newest_run_binding(repo_root: Path, sizing_rel: str, skip: Optional[str]) -
     floor = "".join(dated.groups()) if dated else None
     prefix = f"warp-{stem}-"
     best: Optional[tuple[str, str, Path]] = None
+
+    def consider(name: str, path: Path) -> None:
+        nonlocal best
+        if name == skip or not safe_id(name):
+            return
+        if name.startswith(prefix):
+            stamp = name[len(prefix):]
+        elif name.startswith("ask-") and floor is not None:
+            stamp = name[4:]
+            if stamp[:8] < floor:
+                return
+        else:
+            return
+        if len(stamp) != 22 or (best is not None and stamp <= best[0]):
+            return
+        if not name.startswith(prefix) and (_read_json_object(path / "run.json") or {}).get("sizing_rel") != norm:
+            return
+        marker = oa._read_marker(path)
+        if marker and marker.get("halted") == oa.ORPHAN_PENDING:
+            return
+        best = (stamp, name, path)
+
+    if floor is not None:
+        from coordinator_core.ops.dispatch_emit.halted_run import bound_runs
+
+        for name in bound_runs(Path(repo_root), norm):
+            for rel in oa._ROOTS:
+                path = repo_root / rel / name
+                try:
+                    if path.is_dir():
+                        consider(name, path)
+                except OSError:
+                    continue
+        return best[1] if best else None
     for rel in oa._ROOTS:
         try:
             with os.scandir(repo_root / rel) as it:
                 for entry in it:
-                    name = entry.name
-                    if name == skip or not entry.is_dir() or not safe_id(name):
-                        continue
-                    if name.startswith(prefix):
-                        stamp = name[len(prefix):]
-                    elif name.startswith("ask-") and floor is not None:
-                        stamp = name[4:]
-                        if stamp[:8] < floor:
-                            continue
-                    else:
-                        continue
-                    if len(stamp) != 22 or (best is not None and stamp <= best[0]):
-                        continue
-                    if not name.startswith(prefix) and (
-                        (_read_json_object(Path(entry.path) / "run.json") or {}).get("sizing_rel") != norm
-                    ):
-                        continue
-                    marker = oa._read_marker(Path(entry.path))
-                    if marker and marker.get("halted") == oa.ORPHAN_PENDING:
-                        continue
-                    best = (stamp, name, Path(entry.path))
+                    if entry.is_dir():
+                        consider(entry.name, Path(entry.path))
         except OSError:
             continue
     return best[1] if best else None
@@ -2458,19 +2510,9 @@ def _stored_root(stored: dict, key: str, fallback: Path) -> Path:
 
 
 def _has_deferral_record(root: Path, pmh) -> bool:
-    """True when any run dir under `root` holds a deferral file; a stat per dir, never a JSON read.
-
-    The warm gate drains on every call, so the common no-deferral case must not open and parse one file per
-    run dir. An unreadable record dir counts as present, leaving the full read to decide.
-    """
-    base = Path(root) / pmh.RECORD_DIR_ROOT
-    try:
-        with os.scandir(base) as entries:
-            return any(os.path.exists(os.path.join(e.path, pmh.DEFERRAL_NAME)) for e in entries)
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return True
+    """True when the checkout may hold a deferral record: one read of its pointer directory (`pmh.has_deferral`), never a
+    listing of the run dirs once the checkout is adopted. An unreadable pointer or record dir counts as present."""
+    return pmh.has_deferral(root)
 
 
 def _drain_one_deferred_halt(root: Path, repo_root: Path, main_root: Optional[Path] = None) -> dict:

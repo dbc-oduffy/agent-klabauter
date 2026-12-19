@@ -94,7 +94,6 @@ def test_discard_retries_a_partial_removal(tmp_path, monkeypatch):
 
 def test_main_leaves_no_staging_after_a_successful_run(tmp_path, monkeypatch):
     dest = _dest(tmp_path)
-    monkeypatch.setattr(publish, "lower_process_priority_self", lambda: None)
 
     def fake_main(_argv):
         publish._create_publish_staging_dir(dest)
@@ -108,7 +107,6 @@ def test_main_leaves_no_staging_after_a_successful_run(tmp_path, monkeypatch):
 
 def test_main_leaves_no_staging_after_a_failed_run(tmp_path, monkeypatch):
     dest = _dest(tmp_path)
-    monkeypatch.setattr(publish, "lower_process_priority_self", lambda: None)
 
     def fake_main(_argv):
         _fill_readonly(publish._create_publish_staging_dir(dest))

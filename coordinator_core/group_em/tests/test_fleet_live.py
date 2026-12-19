@@ -347,48 +347,54 @@ def test_class_fields_survive_a_down_box_as_maxima_and_render(tmp_path):
     assert again["far"]["cores_by_class"] == {"p": 2, "e": 3} and again["far"]["free_cores_by_class"] is None
 
 
-def _specs(home, **data):
-    (home / "state").mkdir(exist_ok=True)
-    (home / "state" / "box-specs.json").write_text(json.dumps(data), "utf-8")
+def _roster(monkeypatch, *members):
+    """Patch the signed-membership roster: each member is ``(box_id, [names])``."""
+    from coordinator_core.group_em import member_box
+
+    monkeypatch.setattr(member_box, "member_roster",
+                        lambda home=None, run=None: [{"box_id": b, "names": list(n)} for b, n in members])
 
 
-def test_known_boxes_adds_each_box_specs_peer_once_and_folds_the_local_box(tmp_path, monkeypatch):
+NO_ROUTE = {"ok": False, "reason": "no_member_route:no_member"}
+
+
+@pytest.fixture(autouse=True)
+def _no_real_member_route(monkeypatch):
+    monkeypatch.setattr(box_transport, "query_specs_member", lambda box, names, **k: dict(NO_ROUTE))
+
+
+def test_known_boxes_adds_each_member_once_and_folds_the_local_box(tmp_path, monkeypatch):
     home = _home(tmp_path, monkeypatch)
     monkeypatch.setattr(fl.socket, "gethostname", lambda: "machine-a")
     local = box_registry.local_box_id(home)
     _reg(home, "machine-a", str(home), "u@machine-a.local", 5)
     _reg(home, "Mac-mini", "/far/root", "u@Mac-mini.local", 4)
-    _specs(home, peers=["Machine-b", "mac-mini.local", "gipsy-windows", "Machine-a", "Machine-b"],
-           boxes={"gipsy": {}})
+    _roster(monkeypatch, ("Machine-b", ["Machine-b", "Machine-b.local"]), ("Mac-mini", ["Mac-mini", "mac-mini.local"]),
+            ("gipsy-windows", ["gipsy", "gipsy-windows", "gipsy.local"]), ("machine-a", ["machine-a"]))
     boxes = fl.known_boxes(home)
     ids = [b["box_id"] for b in boxes]
     assert sorted(ids) == sorted([local, "Mac-mini", "Machine-b", "gipsy-windows"])
     assert len(set(ids)) == len(ids)
     assert {b["box_id"]: b.get("roster_only") for b in boxes if b.get("roster_only")} == {
         "Machine-b": True, "gipsy-windows": True}
+    gipsy = next(b for b in boxes if b["box_id"] == "gipsy-windows")
+    assert "gipsy" in gipsy["aliases"] and gipsy["alias"] == "gipsy-windows"
 
 
-def test_box_specs_roster_falls_back_to_boxes_keys_and_missing_file_is_empty(tmp_path):
-    assert fl.box_specs_roster(tmp_path) == []
-    _specs(tmp_path, boxes={"a": {}, "b": {}})
-    assert fl.box_specs_roster(tmp_path) == ["a", "b"]
-    (tmp_path / "state" / "box-specs.json").write_text("{", "utf-8")
-    assert fl.box_specs_roster(tmp_path) == []
-
-
-def test_a_roster_box_with_no_route_is_an_unreachable_row_not_a_dropped_one(tmp_path, monkeypatch):
+def test_a_roster_box_nobody_can_route_is_an_error_row_with_no_power_on_line(tmp_path, monkeypatch):
     home = _home(tmp_path, monkeypatch)
     local = box_registry.local_box_id(home)
-    _specs(home, peers=["Machine-b"])
+    _roster(monkeypatch, ("Machine-b", ["Machine-b"]))
     calls = []
     rows = fl.gather(fl.known_boxes(home), timeout=1.0, invoke=lambda *a, **k: calls.append(a) or {"ok": True},
                      cache_path=tmp_path / "c" / "c.json", local_sample=lambda: _fresh(local), local_id=local,
                      now=1000.0)
     by = _by(rows)
     assert sorted(by) == sorted([local, "Machine-b"]) and calls == []
-    assert by["Machine-b"]["state"] == "unreachable" and by["Machine-b"]["alias"] == "machine-b"
+    assert by["Machine-b"]["state"] == "error" and by["Machine-b"]["alias"] == "machine-b"
+    assert by["Machine-b"]["reason"].startswith("no_member_route")
     assert by[local]["state"] == "ok"
-    assert fl.power_on_items(rows) == ["power it on? Machine-b is UNREACHABLE (last seen never)"]
+    assert fl.power_on_items(rows) == []
 
 
 MAC_REC = {"box_id": "Mac-mini", "transport": {"kind": "ssh", "host": "mac-mini-lan", "relay_key": "/keys/unimatrix"}}
@@ -406,13 +412,13 @@ def _relay_specs(reply, calls=None):
     return lambda rec, timeout: box_transport.query_specs(rec, runner=runner, timeout=timeout)
 
 
-def _gather_far(rec, tmp_path, specs=None, box_specs=None, now=MAC_EPOCH + 5):
-    def invoke(box, op, params, timeout):
+def _gather_far(rec, tmp_path, specs=None, member_specs=None, invoke=None, now=MAC_EPOCH + 5):
+    def no_invoke(box, op, params, timeout):
         raise AssertionError("a relay or roster row never runs the capacity op")
 
-    return _by(fl.gather([rec], timeout=1.0, invoke=invoke, cache_path=tmp_path / "c.json",
+    return _by(fl.gather([rec], timeout=1.0, invoke=invoke or no_invoke, cache_path=tmp_path / "c.json",
                          local_sample=lambda: _fresh("me"), local_id="me", now=now, specs=specs,
-                         box_specs=box_specs))
+                         member_specs=member_specs))
 
 
 def test_a_relay_key_box_reads_its_own_maxima_over_the_specs_route(tmp_path, monkeypatch):
@@ -485,26 +491,133 @@ SPECS_ENTRY = {"box": "Machine-b", "ram_gb": 24.0, "ram_available_gb": 8.0, "cpu
                "gpu": "Apple M5 Pro", "sampled_at": "2026-11-28T23:47:17+00:00"}
 
 
-def test_a_roster_box_with_a_fresh_box_specs_sample_renders_its_maxima(tmp_path, monkeypatch):
+def _member(reply, names=("Machine-b",)):
+    """A ``member_specs`` stub answering ``reply``; ``calls`` records ``(box, names)``."""
+    calls = []
+
+    def member_specs(box, name_list, timeout=None, **k):
+        calls.append((box, list(name_list)))
+        return {"ok": True, "reply": reply, "names": list(names)}
+
+    member_specs.calls = calls
+    return member_specs
+
+
+def _failing(res):
+    calls = []
+
+    def member_specs(box, name_list, timeout=None, **k):
+        calls.append(name_list)
+        return dict(res)
+
+    member_specs.calls = calls
+    return member_specs
+
+
+def _down(res):
+    return lambda box, op, params, timeout: dict(res)
+
+
+def test_a_roster_box_that_answers_is_ok_over_the_member_route(tmp_path):
+    member = _member(SPECS_ENTRY)
+    row = _gather_far(ROSTER, tmp_path, member_specs=member, now=MAC_EPOCH)["Machine-b"]
+    assert row["state"] == "ok" and row["maxima_source"] == "relay_specs" and row.get("reason") is None
+    assert row["cores"] == 15 and row["ram_total_mb"] == 24 * 1024
+    assert member.calls == [({"box_id": "Machine-b"}, ["Machine-b", "machine-b"])]
+
+
+def test_an_old_box_specs_file_changes_no_row_and_no_power_on_line(tmp_path, monkeypatch):
     home = _home(tmp_path, monkeypatch)
-    _specs(home, boxes={"Machine-b": SPECS_ENTRY})
-    row = _gather_far(ROSTER, tmp_path, now=MAC_EPOCH)["Machine-b"]
-    assert row["state"] == "ok" and row["maxima_source"] == "box_specs"
-    assert row["cores"] == 15 and row["ram_total_mb"] == 24 * 1024 and row["last_seen"] == MAC_EPOCH - 1
+    (home / "state").mkdir(exist_ok=True)
+    (home / "state" / "box-specs.json").write_text(json.dumps({"peers": ["Machine-b", "ghost"], "boxes": {
+        "Machine-b": {**SPECS_ENTRY, "sampled_at": "2026-01-01T00:00:00+00:00"}}}), "utf-8")
+    up = _gather_far(ROSTER, tmp_path, member_specs=_member(SPECS_ENTRY), now=MAC_EPOCH)["Machine-b"]
+    assert up["state"] == "ok"
+    ghost = {"box_id": "ghost", "alias": "ghost", "roster_only": True}
+    rows = fl.gather([ghost], timeout=1.0, invoke=_down({"ok": False}), cache_path=tmp_path / "g.json",
+                     local_sample=lambda: _fresh("me"), local_id="me", now=MAC_EPOCH, member_specs=_failing(NO_ROUTE))
+    assert _by(rows)["ghost"]["state"] == "error" and fl.power_on_items(rows) == []
+    assert not [r for r in rows if r.get("reason") == "box_specs_stale"]
 
 
-def test_a_roster_box_with_an_error_entry_is_unreachable_with_that_error(tmp_path):
-    row = _gather_far(ROSTER, tmp_path, box_specs={"Machine-b": {"box": "Machine-b", "error": "ssh specs timed out"}})["Machine-b"]
-    assert row["state"] == "unreachable" and row["reason"] == "ssh specs timed out" and row["cores"] is None
+GIPSY_LAN = {"box_id": "gipsy-lan", "transport": {"kind": "ssh", "host": "example-operator@192.168.0.144"}}
+GIPSY_REPLY = {**SPECS_ENTRY, "box": "gipsy", "cpu_cores": 24, "ram_gb": 91.5}
+REFUSED = {"ok": False, "reason": "ssh_exit_255", "stderr": "example-operator@192.168.0.144: Permission denied (publickey)."}
 
 
-def test_a_roster_box_with_an_old_sample_is_stale_and_keeps_its_maxima(tmp_path):
-    row = _gather_far(ROSTER, tmp_path, box_specs={"machine-b": SPECS_ENTRY}, now=MAC_EPOCH + fl.BOX_SPECS_FRESH_S + 60)[
-        "Machine-b"]
-    assert row["state"] == "unreachable" and row["reason"] == "box_specs_stale"
-    assert row["cores"] == 15 and row["maxima_source"] == "box_specs" and row["last_seen"] == MAC_EPOCH - 1
+def test_a_registry_route_refused_falls_back_to_the_member_route_and_reads_ok(tmp_path):
+    member = _member(GIPSY_REPLY, names=("gipsy", "gipsy-windows"))
+    row = _gather_far(GIPSY_LAN, tmp_path, invoke=_down(REFUSED), member_specs=member, now=MAC_EPOCH)["gipsy-lan"]
+    assert row["state"] == "ok" and row["cores"] == 24 and row["maxima_source"] == "relay_specs"
+    assert len(member.calls) == 1
 
 
-def test_a_roster_box_with_no_box_specs_entry_stays_no_route(tmp_path):
-    row = _gather_far(ROSTER, tmp_path, box_specs={})["Machine-b"]
-    assert row["state"] == "unreachable" and row["reason"] == "no_route"
+def test_members_sharing_a_dial_name_add_no_second_row_and_accept_the_shared_reply(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch)
+    _roster(monkeypatch, ("gipsy-windows", ["gipsy", "gipsy-windows", "gipsy.local"]))
+    boxes = fl.known_boxes(home)
+    assert [b["box_id"] for b in boxes if b.get("roster_only")] == ["gipsy-windows"]
+    rec = next(b for b in boxes if b.get("roster_only"))
+    ok = _gather_far(rec, tmp_path, member_specs=_member({**GIPSY_REPLY, "box": "gipsy"}, names=rec["aliases"]),
+                     now=MAC_EPOCH)["gipsy-windows"]
+    assert ok["state"] == "ok"
+    bad = _gather_far(rec, tmp_path, member_specs=_member({**GIPSY_REPLY, "box": "machine-a"}, names=rec["aliases"]),
+                      now=MAC_EPOCH)["gipsy-windows"]
+    assert bad["state"] == "error" and bad["reason"] == "wrong_box" and bad["cpu_pct"] is None
+
+
+@pytest.mark.parametrize("res,state,power", [
+    ({"ok": False, "reason": "ssh_exit_255", "stderr": "ssh: Could not resolve hostname x"}, "unreachable", True),
+    ({"ok": False, "reason": "ssh_timeout"}, "timed_out", True),
+    ({"ok": False, "reason": "ssh_exit_255", "stderr": "Permission denied (publickey)"}, "error", False),
+    ({"ok": False, "reason": "ssh_exit_255", "stderr": "Connection refused"}, "error", False),
+    ({"ok": False, "reason": "ssh_exit_1", "stderr": "boom"}, "error", False),
+    ({"ok": False, "reason": "bad_reply"}, "error", False),
+    ({"ok": False, "reason": "no_member_route:no_member"}, "error", False),
+    ({"ok": False, "reason": "not_ssh_transport"}, "error", False),
+    ({"ok": False, "reason": "no_invoke_path"}, "error", False),
+    ({"ok": False, "reason": "ssh_absent"}, "error", False),
+    ({"ok": False, "reason": "box_busy"}, "busy", False),
+    ({"ok": False, "reason": "rate_limited"}, "busy", False),
+    ({"ok": False, "reason": "ssh_spawn_failed:OSError"}, "error", False),
+    ({"ok": False, "reason": "some_new_reason"}, "error", False),
+    ({"ok": False, "reason": "ssh_unreachable"}, "unreachable", True),
+])
+def test_each_failure_reason_maps_to_one_state_and_only_a_failed_connection_asks_for_power(tmp_path, res, state, power):
+    rows = fl.gather([ROSTER], timeout=1.0, invoke=_down({"ok": False}), cache_path=tmp_path / "c.json",
+                     local_sample=lambda: _fresh("me"), local_id="me", now=1000.0, member_specs=_failing(res))
+    row = _by(rows)["Machine-b"]
+    assert row["state"] == state and row["reason"] == res["reason"]
+    assert bool(fl.power_on_items(rows)) is power
+
+
+def test_a_refused_registry_leg_plus_an_unresolved_member_name_is_error_with_no_power_on_line(tmp_path):
+    unresolved = {"ok": False, "reason": "ssh_exit_255", "stderr": "ssh: Could not resolve hostname gipsy"}
+    rows = fl.gather([GIPSY_LAN], timeout=1.0, invoke=_down(REFUSED), cache_path=tmp_path / "c.json",
+                     local_sample=lambda: _fresh("me"), local_id="me", now=1000.0, member_specs=_failing(unresolved))
+    row = _by(rows)["gipsy-lan"]
+    assert row["state"] == "error" and row["reason"] == "ssh_exit_255; unimatrix ssh_exit_255"
+    assert fl.power_on_items(rows) == []
+
+
+def test_a_registry_leg_that_never_connected_and_a_member_leg_that_timed_out_is_timed_out(tmp_path):
+    rows = fl.gather([GIPSY_LAN], timeout=1.0, invoke=_down({"ok": False, "reason": "ssh_exit_255", "stderr": "No route"}),
+                     cache_path=tmp_path / "c.json", local_sample=lambda: _fresh("me"), local_id="me", now=1000.0,
+                     member_specs=_failing({"ok": False, "reason": "ssh_timeout"}))
+    assert _by(rows)["gipsy-lan"]["state"] == "timed_out"
+    assert len(fl.power_on_items(rows)) == 1
+
+
+def test_no_member_route_leaves_the_registry_leg_alone(tmp_path):
+    rows = fl.gather([GIPSY_LAN], timeout=1.0, invoke=_down(REFUSED), cache_path=tmp_path / "c.json",
+                     local_sample=lambda: _fresh("me"), local_id="me", now=1000.0, member_specs=_failing(NO_ROUTE))
+    row = _by(rows)["gipsy-lan"]
+    assert row["state"] == "error" and row["reason"] == "ssh_exit_255"
+
+
+@pytest.mark.parametrize("res", [{"ok": False, "reason": "box_busy"}, {"ok": False, "reason": "remote_error"}])
+def test_busy_and_op_missing_do_not_trigger_the_member_fallback(tmp_path, res):
+    member = _failing(NO_ROUTE)
+    rows = fl.gather([GIPSY_LAN], timeout=1.0, invoke=_down(res), cache_path=tmp_path / "c.json",
+                     local_sample=lambda: _fresh("me"), local_id="me", now=1000.0, member_specs=member)
+    assert _by(rows)["gipsy-lan"]["state"] in ("busy", "op_missing") and member.calls == []

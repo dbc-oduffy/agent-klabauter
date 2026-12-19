@@ -610,20 +610,64 @@ def one_listing_per_sweep() -> Iterator[None]:
         _SWEEP_LISTINGS.reset(token)
 
 
-def _recent_dir_names(base: Path, now: float, bound: float) -> set:
-    """Names of the subdirectories of `base` whose mtime is within `bound` of `now`; empty when unreadable."""
+@dataclass(frozen=True)
+class ListedEntry:
+    """One entry of a `listing`: its name, whether it is a directory, and its mtime in seconds and nanoseconds."""
+
+    name: str
+    is_dir: bool
+    mtime: float
+    mtime_ns: int
+
+
+def listing(base: Path) -> Optional[list]:
+    """Every entry of `base` as `ListedEntry`, files included; None when `base` is unreadable.
+
+    Contract: inside `one_listing_per_sweep()` the directory is read once per block and shared by every caller; with no open block
+    it is read afresh. An entry that vanishes mid-scan is skipped."""
     cache = _SWEEP_LISTINGS.get()
-    key = str(base)
+    key = os.path.normpath(os.fspath(base))
     if cache is not None and key in cache:
-        return {name for name, mtime in cache[key] if now - mtime <= bound}
+        return cache[key]
+    out = []
     try:
         with os.scandir(base) as entries:
-            listing = [(e.name, e.stat().st_mtime) for e in entries if e.is_dir()]
+            for e in entries:
+                try:
+                    st = e.stat()
+                    out.append(ListedEntry(e.name, e.is_dir(), st.st_mtime, st.st_mtime_ns))
+                except OSError:
+                    continue
     except OSError:
-        return set()
+        return None
     if cache is not None:
-        cache[key] = listing
-    return {name for name, mtime in listing if now - mtime <= bound}
+        cache[key] = out
+    return out
+
+
+def forget_listing(base: Path) -> None:
+    """Drop the open block's cached listing of `base`, so its next read lists afresh. A no-op outside a block."""
+    cache = _SWEEP_LISTINGS.get()
+    if cache is not None:
+        cache.pop(os.path.normpath(os.fspath(base)), None)
+
+
+@contextlib.contextmanager
+def uncached_listings() -> Iterator[None]:
+    """Within the block, listings read afresh and cache nothing; the enclosing block's cache is restored on exit."""
+    token = _SWEEP_LISTINGS.set(None)
+    try:
+        yield
+    finally:
+        _SWEEP_LISTINGS.reset(token)
+
+
+def _recent_dir_names(base: Path, now: float, bound: float) -> set:
+    """Names of the subdirectories of `base` whose mtime is within `bound` of `now`; empty when unreadable."""
+    entries = listing(base)
+    if entries is None:
+        return set()
+    return {e.name for e in entries if e.is_dir and now - e.mtime <= bound}
 
 
 def _chained_research_run(root: Path, run_id: str, ask_sizing: str) -> Optional[str]:

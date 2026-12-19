@@ -562,6 +562,25 @@ def test_unconfirmed_far_key_is_not_resent_on_rerun(tmp_path):
     assert calls == []
 
 
+def test_a_grok_face_row_is_routed_and_told_the_session_key_to_reply_with(tmp_path):
+    local = [
+        {"session_id": "peer-grok-g.box-1", "name": "grok-g", "kind": "grok", "unimatrix_address": "grok-g"},
+        {"session_id": "peer-grok-h.box-2", "name": "grok-h", "kind": "grok", "unimatrix_address": None},
+        {"session_id": "real-grok-3", "name": "grok-r", "kind": "grok", "unimatrix_address": "grok-r"},
+        {"session_id": "c1", "name": "c", "kind": "claude", "unimatrix_address": "c-addr"},
+    ]
+    path, _ = _local_open(tmp_path, local)
+    router = _Router()
+    bridged = []
+    roll_call_deliver.deliver(path, router=router, now=0.0, route=lambda m: bridged.append(m), resolve=lambda n: {})
+    sent = dict(router.calls)
+    assert bridged == []
+    assert "session_key = grok-g" in sent["grok-g"]
+    assert "session_key = grok-h" in sent["grok-h"]
+    assert "session_key = grok-r" not in sent["grok-r"]
+    assert "session_key = c" not in sent["c-addr"]
+
+
 def test_each_row_gets_its_own_harness_step_one(tmp_path):
     text = roll_call.render_ask(RC)
     local = [

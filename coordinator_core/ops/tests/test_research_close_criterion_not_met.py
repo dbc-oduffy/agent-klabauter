@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
+from coordinator_core.ops import refusal_brief
 from coordinator_core.ops.research_close import _handler
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -69,6 +73,9 @@ def test_open_register_rows_halt_the_close_keep_the_block_and_commit_the_outputs
     assert out["committed"] is True and out["deliverable"] is False
     assert out["research_block_dropped"] is False
     assert [r["id"] for r in out["open_rows"]] == ["T18"]
+    shown = refusal_brief.brief(out)
+    assert "T18" in shown["fact"] and "met_by" in shown["next"]
+    assert shown["committed"] is True and shown["sha"] == out["sha"]
     assert out["next_action"]["op"] == "engine-ask refire" and _REL in out["next_action"]["fire"]
     assert p.read_bytes() == before and "research:" in p.read_text()
     assert out["paths"] and _git(repo, "ls-files", out["trail"]) == out["trail"]
@@ -81,6 +88,31 @@ def test_settled_register_still_closes_green_and_drops_the_block(repo, scratch):
     assert out["exit_code"] == 0 and out["research_block_dropped"] is True, out
     assert "halted" not in out and "open_rows" not in out
     assert "research:" not in p.read_text()
+
+
+def _cli(repo: Path, params: dict, cwd: Path) -> dict:
+    """The close through ``python -m coordinator_core.invoke`` from outside the repo; the stdout JSON."""
+    engine_root = Path(__file__).resolve().parents[3]
+    env = {**os.environ, "PYTHONPATH": str(engine_root)}
+    r = subprocess.run(
+        [sys.executable, "-m", "coordinator_core.invoke", "research.close", json.dumps(params),
+         "--repo", str(repo), "--allow-unstamped-dispatch"],
+        cwd=cwd, env=env, capture_output=True, text=True, creationflags=_NOWIN, timeout=300,
+    )
+    return json.loads(r.stdout)
+
+
+def test_the_cli_names_the_landed_commit_and_the_open_row_not_a_missing_record(repo, scratch, tmp_path):
+    _sizing(repo, _OPEN)
+    params = {
+        "scratch_dir": str(scratch), "tier": "corpus", "run_id": "r1", "topic_slug": "topic",
+        "outputs": ["synthesis.md"], "sizing": _REL,
+    }
+    shown = _cli(repo, params, tmp_path)
+    assert shown["refused"] == "criterion_not_met" and shown["committed"] is True, shown
+    assert shown["sha"] == _git(repo, "rev-parse", "HEAD") and len(shown["sha"]) == 40
+    assert "T18" in shown["fact"]
+    assert "not written" not in json.dumps(shown) and "refusal-fact-missing" not in json.dumps(shown)
 
 
 def test_a_reclose_after_the_halt_stays_halted_and_adds_no_commit(repo, scratch):

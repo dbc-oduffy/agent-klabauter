@@ -37,6 +37,13 @@ START_TURN_FALLBACK_S = 300.0
 STARTABLE_SURFACE_MAX = 3
 HALT_NOT_ACTIONABLE_PREFIXES = ("[holding for session", "Reminder ")
 _UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
+#: `recovery_retired` statuses of a minted recovery whose obstruction can never clear; each notice carries run_id, attempts, cause and one remedy.
+OWN_RUN_ENDED_BEFORE_LAUNCH = "own_run_ended_before_launch"
+RECOVERY_WITNESS_VOID = "recovery_witness_void"
+OBSTRUCTION_NEVER_CLEARED = "obstruction_never_cleared"
+UNCLEARABLE_RETIRED = (OWN_RUN_ENDED_BEFORE_LAUNCH, RECOVERY_WITNESS_VOID, OBSTRUCTION_NEVER_CLEARED)
+#: Notice status of an owed entry retired because its run's work already landed; the notice carries run_id and evidence.
+LANDED_NOT_REFIRED = "landed_not_refired"
 
 
 def notices_dir(repo_root: str) -> str:
@@ -509,6 +516,15 @@ def _start_call(repo_root: Optional[str], run_id: str) -> Optional[str]:
     )
 
 
+def _entry_start_call(n: dict) -> str:
+    """`Workflow(...)` call naming the queued entry's own `script_path`; a `resume-` launcher takes no args, any other script the `dispatch.minted_run` start args."""
+    script = str(n.get("script_path") or "")
+    if script.rsplit("/", 1)[-1].startswith("resume-"):
+        return "Workflow({scriptPath: %s})" % json.dumps(script)
+    start = json.dumps({"run_id": n["run_id"], "action": "start"}, separators=(",", ":"))
+    return "Workflow({scriptPath: %s, args: <fire_args of dispatch.minted_run %s>})" % (json.dumps(script), start)
+
+
 def _start_route(repo_root: Optional[str], run_id: str) -> str:
     """The start call for a minted run: its `Workflow(...)` call when the script exists, else the bare `dispatch.minted_run` start."""
     start = json.dumps({"run_id": run_id, "action": "start"}, separators=(",", ":"))
@@ -528,12 +544,24 @@ def _line(n: dict, repo_root: Optional[str] = None) -> str:
         return "Launch confirmation is blocked for spooled ask %s, run %s. %s. Check the run's ownership records before retrying." % (
             n["spool_id"], n["run_id"], n["error"],
         )
+    if status == LANDED_NOT_REFIRED:
+        return "Your spooled ask %s, run %s, was not started again: its work already landed (%s)." % (
+            n["spool_id"], n["run_id"], n.get("evidence"),
+        )
+    if status in UNCLEARABLE_RETIRED:
+        remedies = n.get("remedies")
+        remedy = remedies[0] if isinstance(remedies, list) and remedies else "re-ask the sizing"
+        return "Your spooled ask %s, run %s, was retired after %s attempt(s) (%s): %s. Remedy: %s" % (
+            n["spool_id"], n["run_id"], n.get("attempts"), status, n.get("cause"), remedy,
+        )
     if status == "halted":
         return "Your run %s was halted (%s): %s" % (n["run_id"], n.get("halted"), n.get("reason"))
     if status == "never_launched":
         age = n.get("age_s")
         mins = "%d min" % round(age / 60) if isinstance(age, (int, float)) else "over 15 min"
         return "Your ask %s was minted %s ago and never launched; it was %s." % (n["run_id"], mins, n.get("action"))
+    if status == "unstarted" and n.get("start_unproven"):
+        return "Your run %s is queued and no driver has started it. Start it: %s" % (n["run_id"], _entry_start_call(n))
     if status == "unstarted":
         stage = run_disposition(repo_root, n["run_id"]) if repo_root else None
         if stage and stage != "minted":

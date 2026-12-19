@@ -1,0 +1,1 @@
+{"hook_event_name": "PreToolUse", "session_id": "c1-parity", "cwd": "/placeholder-rewritten-by-the-check", "tool_name": "WebSearch", "tool_input": {"query": "x"}, "transcript_path": "/nonexistent"}

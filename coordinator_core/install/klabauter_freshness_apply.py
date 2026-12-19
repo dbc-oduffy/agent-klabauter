@@ -22,6 +22,8 @@ from coordinator_core.install.write_surface import StaticClause, WriteSurfaceDec
 
 UNIMATRIX_INSTALLER_RELPATH = ("coordinator", "bin", "unimatrix-install.py")
 UNIMATRIX_DEST_DIRNAME = "unimatrix"
+UNIMATRIX_SEND_SCRIPT = "unimatrix-send.py"
+UNIMATRIX_ROUTER_SCRIPT = "unimatrix-peer-router.py"
 
 
 @dataclass
@@ -39,6 +41,7 @@ class FreshnessResult:
     installer_errors: dict = field(default_factory=dict)
     stale_installs: list = field(default_factory=list)
     router: Optional[dict] = None  # restart result {"stopped", "old_pid", "new_pid"}; None when no restart ran
+    verify: Optional[dict] = None  # verify_installed_stamps() result; None when no verification ran
     surfaced: bool = False
     fetch_error: str = ""
 
@@ -180,6 +183,9 @@ def unimatrix_stale(checkout: Path, settings_home: Path) -> tuple:
         )
     except Exception:
         return ()
+    send = getattr(module, "SEND_SCRIPT", UNIMATRIX_SEND_SCRIPT)
+    if (dest / send).is_file() and send not in wanted:
+        wanted.append(send)
     wanted += [
         p.relative_to(src).as_posix()
         for p in sorted((src / "_unimatrix").rglob("*.py"))
@@ -203,6 +209,68 @@ def _router_stale(checkout: Path, settings_home: Path) -> bool:
         return False
 
 
+def verify_installed_stamps(checkout: Path, settings_home: Path) -> dict:
+    """Check the installed Unimatrix copies and launcher against the ROLLED `checkout`.
+
+    Returns {"ok", "failures": [{"path", "reason"}], "skipped", "engine_stamp"}. The reference is
+    `checkout`'s own `coordinator_core/_engine_stamp`, never `coordinator_engine_root()`. Installed
+    scripts are compared by bytes (byte equality to a stamped checkout is their stamp identity);
+    the launcher by its provenance record. `skipped` lists checks not applicable (no unimatrix
+    destination dir on the box).
+    """
+    from coordinator_core.install import door_install
+
+    checkout, settings_home = Path(checkout), Path(settings_home)
+    failures: list = []
+    skipped: list = []
+
+    def fail(path: object, reason: str) -> None:
+        failures.append({"path": str(path), "reason": reason})
+
+    stamp_path = checkout / "coordinator_core" / "_engine_stamp"
+    try:
+        engine_stamp = stamp_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        engine_stamp = ""
+    if not engine_stamp:
+        fail(stamp_path, "rolled checkout has no readable, non-empty engine stamp")
+
+    dest = settings_home / UNIMATRIX_DEST_DIRNAME
+    src = checkout / "coordinator" / "bin"
+    if dest.is_dir():
+        for name in (UNIMATRIX_SEND_SCRIPT, UNIMATRIX_ROUTER_SCRIPT):
+            want, have = _digest(src / name), _digest(dest / name)
+            if want is None:
+                fail(src / name, "rolled checkout source script unreadable")
+            elif have is None:
+                fail(dest / name, "installed script absent or unreadable")
+            elif have != want:
+                fail(dest / name, "installed script differs from the rolled checkout")
+        try:
+            module = _load_unimatrix_installer(checkout)
+            if module.router_is_live(dest) and module.router_runs_stale_code(dest):
+                fail(dest / UNIMATRIX_ROUTER_SCRIPT, "live router runs code other than the installed closure")
+        except Exception as exc:
+            fail(dest, f"router state unverifiable: {type(exc).__name__}: {exc}")
+    else:
+        skipped.append("unimatrix")
+
+    bin_dst = settings_home / "bin"
+    record_path = door_install.installed_provenance_path(bin_dst)
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        record = None
+    if not isinstance(record, dict) or not record.get("engine_stamp"):
+        fail(record_path, "launcher provenance record absent, unreadable or carries no engine stamp")
+    elif engine_stamp:
+        drift = door_install.launcher_engine_stamp_drift(bin_dst, checkout)
+        if drift is not None:
+            fail(record_path, drift)
+
+    return {"ok": not failures, "failures": failures, "skipped": skipped, "engine_stamp": engine_stamp}
+
+
 def _vendored_lib(checkout: Path) -> tuple:
     try:
         return tuple(_load_unimatrix_installer(checkout).VENDORED_LIB)
@@ -211,13 +279,31 @@ def _vendored_lib(checkout: Path) -> tuple:
 
 
 def _run_unimatrix(checkout: Path, settings_home: Path, engine_root: Optional[Path]) -> dict:
-    """Refresh the installed copy and restart a live router on other code: {"copied", "router"}."""
+    """Refresh the installed copy and restart a live router on other code: {"copied", "router"}.
+
+    A box with no installed unimatrix dir is never seeded: returns `skipped`. The optional
+    send script is copied when already installed, and a live router is restarted whenever
+    anything was copied.
+    """
+    dest = Path(settings_home) / UNIMATRIX_DEST_DIRNAME
+    if not dest.is_dir():
+        return {"copied": [], "router": None, "skipped": "unimatrix not installed"}
     module = _load_unimatrix_installer(checkout)
-    return module.refresh_installed_copy(
-        Path(checkout) / "coordinator" / "bin",
-        Path(settings_home) / UNIMATRIX_DEST_DIRNAME,
-        lambda _line: None,
-    )
+    src = Path(checkout) / "coordinator" / "bin"
+    say = lambda _line: None  # noqa: E731
+    out = module.refresh_installed_copy(src, dest, say)
+    send = getattr(module, "SEND_SCRIPT", UNIMATRIX_SEND_SCRIPT)
+    if (dest / send).is_file() and (src / send).is_file():
+        module._copy_if_changed(src / send, dest / send, out["copied"].append)
+    if out["copied"] and out.get("router") is None and module.router_is_live(dest):
+        out["router"] = module.restart_installed_router(dest, say) or {}
+    return out
+
+
+def _run_launcher(checkout: Path, settings_home: Path, engine_root: Optional[Path]) -> None:
+    from coordinator_core.install import door_install
+
+    door_install.install_door(Path(settings_home) / "bin", Path(checkout))
 
 
 def refresh_unimatrix_if_stale(checkout: Path, settings_home: Path) -> Optional[dict]:
@@ -254,6 +340,7 @@ DEFAULT_INSTALLERS: Mapping[str, Callable[[Path, Path, Optional[Path]], object]]
     kf.INSTALLER_UNIMATRIX: _run_unimatrix,
     kf.INSTALLER_BIN_SHIMS: _run_bin_shims,
     kf.INSTALLER_CURRENCY_CACHE: _run_currency_cache,
+    kf.INSTALLER_LAUNCHER: _run_launcher,
 }
 
 
@@ -296,7 +383,9 @@ def apply_freshness(
     behind, clean, non-diverged tree with no engine leg in flight (staged runs between legs
     do not block it). Dirty and diverged trees surface once per `SurfacedKey`. Stale
     installed unimatrix copies are
-    re-installed on every verdict except `deferred_live_run`, ref moved or not.
+    re-installed on every verdict except `deferred_live_run`, ref moved or not; a moved ref always
+    runs the unimatrix and launcher installers. Every verdict but `deferred_live_run` ends with
+    `result.verify`. Installer failures are recorded, never raised.
     """
     checkout, settings_home = Path(checkout), Path(settings_home)
     installers = DEFAULT_INSTALLERS if installers is None else installers
@@ -345,6 +434,10 @@ def apply_freshness(
                 else ()
             )
             to_run = list(kf.installers_for(result.changed_paths, lib))
+            if result.moved:
+                forced = (kf.INSTALLER_UNIMATRIX, kf.INSTALLER_LAUNCHER)
+                to_run = [n for n in forced if n not in to_run] + to_run
+                to_run.sort(key=lambda n: n != kf.INSTALLER_UNIMATRIX)
 
     if verdict.action != kf.ACTION_DEFERRED_LIVE_RUN and kf.INSTALLER_UNIMATRIX not in to_run:
         result.stale_installs = list(unimatrix_stale(checkout, settings_home))
@@ -366,6 +459,16 @@ def apply_freshness(
     # (installers_run carries that): a fleet reader takes a non-empty list as "this box runs old code".
     if kf.INSTALLER_UNIMATRIX in to_run:
         result.stale_installs = list(unimatrix_stale(checkout, settings_home))
+    if verdict.action != kf.ACTION_DEFERRED_LIVE_RUN:
+        try:
+            result.verify = verify_installed_stamps(checkout, settings_home)
+        except Exception as exc:
+            result.verify = {
+                "ok": False,
+                "failures": [{"path": str(checkout), "reason": f"verify raised {type(exc).__name__}: {exc}"}],
+                "skipped": [],
+                "engine_stamp": "",
+            }
 
     state = kf.surfaced_state_for(verdict.action)
     if state is None:

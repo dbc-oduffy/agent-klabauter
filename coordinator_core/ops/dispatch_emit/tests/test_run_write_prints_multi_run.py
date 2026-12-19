@@ -362,6 +362,36 @@ def test_a_workflow_of_an_ended_run_is_not_given_to_a_live_one(tmp_path: Path, m
     assert run_write_prints.resolve_run(tmp_path, "S1", "c2", "free.txt") is None
 
 
+def test_an_agent_of_a_shared_launcher_belongs_to_the_sibling_its_own_prompt_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One launcher workflow hosts every run of a multi-ask submission, so all their agents share one folder."""
+    _two_runs(tmp_path, monkeypatch)
+    parent = json.dumps({"runs": [{"run_id": A}, {"run_id": B}]})
+    for run in (A, B):
+        (record_dir(tmp_path, run) / "parent.json").write_text(parent, encoding="utf-8")
+    _workflow(
+        tmp_path, monkeypatch, "wf_1",
+        ("a1", f"stage run {A}"), ("b1", f"stage run {B}"), ("b2", f"execute a row of {B}"), ("x", "edit the file"),
+    )
+
+    assert run_write_prints.resolve_run(tmp_path, "S1", "b2", "free.txt") == B
+    assert run_write_prints.resolve_run(tmp_path, "S1", "a1", "free.txt") == A
+    assert run_write_prints.workflow_owner(tmp_path, "S1", "x", [A, B]) is None  # no sibling named: no guess
+
+
+def test_a_resumed_sibling_alone_in_its_workflow_still_owns_an_agent_that_names_no_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _two_runs(tmp_path, monkeypatch)
+    (record_dir(tmp_path, B) / "parent.json").write_text(
+        json.dumps({"runs": [{"run_id": A}, {"run_id": B}]}), encoding="utf-8"
+    )
+    _workflow(tmp_path, monkeypatch, "wf_2", ("b1", f"stage run {B}"), ("b2", "edit the file"))
+
+    assert run_write_prints.resolve_run(tmp_path, "S1", "b2", "free.txt") == B
+
+
 def _own_edit_hook(root: Path, agent: str, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.write_guards import _repo_root, record_run_own_edit
 

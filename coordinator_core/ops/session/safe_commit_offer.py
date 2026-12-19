@@ -1983,7 +1983,7 @@ async def _commit_group(
     message = apply_missing_trailers(
         message, worktree_root, group["paths"], session_id_override=session_id
     )
-    if land_intent._held is not None:
+    if land_intent.current() is not None:
         land_intent.mark(
             land_intent.PHASE_COMMITTING,
             base=head_sha(worktree_root, fresh=True),

@@ -903,10 +903,11 @@ def _holdings(
     """Live process/grant holdings; valid linked allocations share their active parent's pool.
 
     A START's holding pids and its optional ``cgroup`` (a delegated systemd cgroup the holder launched)
-    are one reservation: the declared peak is netted once by the summed measured RSS of all of them,
-    carried on the first holding pid's row; the other pids' rows carry 0 bytes. A cgroup's pids come from
-    ``cgroup_pids_fn`` (or are measured whole by ``cgroup_rss_fn``) and a pid or cgroup credited to one
-    row is never credited to another.
+    are one reservation: the summed measured RSS of all of them, carried on the first holding pid's
+    row; the other pids' rows carry 0 bytes. ``_pool_net_bytes`` on that first row is the declared
+    peak net of the same RSS, for parent-pool credit only, and is not part of the reservation sum.
+    A cgroup's pids come from ``cgroup_pids_fn`` (or are measured whole by ``cgroup_rss_fn``) and a
+    pid or cgroup credited to one row is never credited to another.
 
     A START carrying the ``slot_id`` of a live slot grant of the same session is bound to that grant:
     its holding pids (and cgroup) are credited to the grant row (declared peak minus their RSS, floored
@@ -1002,13 +1003,17 @@ def _holdings(
                 image = None
             if index != 0:
                 held = 0.0
+                pool_net = 0.0
             elif bound is None:
-                held = max(0.0, peak - used)
+                held = max(0.0, used)
+                pool_net = max(0.0, peak - used)
             else:
                 held = max(0.0, peak - bound["_grant_mb"])
+                pool_net = held
             out.append({
                 "session_id": line.get("session_id"), "run": line.get("run"), "pid": pid,
-                "image": image, "bytes": int(held * 1024 * 1024), "ts": line.get("ts"),
+                "image": image, "bytes": int(held * 1024 * 1024),
+                "_pool_net_bytes": int(pool_net * 1024 * 1024), "ts": line.get("ts"),
             })
     for row in grants:
         if "_used_mb" in row:
@@ -1074,10 +1079,11 @@ def reserved_bytes(
     path, rss_fn=tree_rss_mb, alive_fn=pid_alive, create_time_fn=pid_create_time,
     image_fn=pid_image, now_fn=None, **grant_fns,
 ) -> int:
-    """Sum over holding START pids with no matching END of max(0, declared peak - tree RSS), in bytes.
+    """Sum over holding START pids with no matching END of their measured RSS, in bytes.
 
-    A START's pids and its optional ``cgroup`` are netted once together (``_holdings``); the RSS of a
-    delegated cgroup is never both charged against the reservation and counted separately.
+    A START's pids and its optional ``cgroup`` are one reservation (``_holdings``); the RSS of a
+    delegated cgroup is never credited to a second row. Parent-pool credit still uses the declared
+    peak net of that RSS (``_pool_net_bytes``), not this sum.
 
     Plus the full declared peak of each unexpired slot grant (``slot_grants_dir``) whose
     (grantee session, run) has no START or END row and that ``_grant_holdings`` does not find
@@ -1205,7 +1211,7 @@ def top_holders(
 
     rows = _holdings(path, rss_fn, alive_fn, create_time_fn, image_fn, now_fn or time.time, **grant_fns)
     top = sorted(rows, key=lambda r: r["bytes"], reverse=True)[:limit]
-    return [{k: v for k, v in r.items() if k != "ts"} for r in top]
+    return [{k: v for k, v in r.items() if k not in ("ts", "_pool_net_bytes")} for r in top]
 
 
 def compact_admission(
@@ -1628,7 +1634,9 @@ def _parent_pool_credit(admission_path, rows, selection, peak_mb, pid, reserved_
     if len(parent_rows) != 1:
         raise ValueError("parent pool reservation/RSS evidence is missing or ambiguous")
     counted = _counts_toward_admission(parent_rows[0], now())
-    return min(parent_rows[0]["bytes"], int(peak_mb * 1024**2)) if counted else 0, {
+    # invariant: parent-pool credit stays declared peak net of measured RSS, not the RSS reservation
+    net = parent_rows[0]["_pool_net_bytes"]
+    return min(net, int(peak_mb * 1024**2)) if counted else 0, {
         "pool_session_id": parent_key[0], "pool_run": parent_key[1],
         "pool_peak_mb": capacity, "allocated_peak_mb": allocated + peak_mb,
         "remaining_peak_mb": capacity - allocated - peak_mb,
@@ -1737,7 +1745,7 @@ def admit_net_of_reserved(
     """``admit`` against ``status`` less ``reserved`` bytes, the verdict carrying measured available, reserved and commit headroom as three separate fields.
 
     ``measured_avail_bytes`` is the host's own reading before any reservation, ``reserved_bytes`` the
-    signed-reservation remainder (already netted by live use), ``commit_headroom_bytes`` the commit
+    live reservation (measured RSS for a holding START; a slot grant stays its declared peak net of bound RSS), ``commit_headroom_bytes`` the commit
     limit less measured commit use; only ``commit_ok`` is judged against commit.
     """
     import dataclasses

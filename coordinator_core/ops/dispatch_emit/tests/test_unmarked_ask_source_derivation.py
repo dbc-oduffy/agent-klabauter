@@ -150,7 +150,7 @@ def _held_run(repo, monkeypatch: pytest.MonkeyPatch, held_source: str | None) ->
         "run_id": run_id, "ask_sha256": op.ask_identity_hash("add a thing"),
         "minted_at": time.time(), "script_path": str(script),
     }
-    monkeypatch.setattr(run_token, "held_records", lambda root: [record])
+    monkeypatch.setattr(run_token, "held_records_for", lambda root, **_k: [record])
     monkeypatch.setattr(warp_live, "_launch_dirs", lambda *a, **k: [])
     monkeypatch.setattr(warp_live, "_unfired", lambda *a, **k: True)
     return run_id

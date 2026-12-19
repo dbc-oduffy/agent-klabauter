@@ -81,8 +81,22 @@ RATE_PROVENANCE["gpt-6.2-astra"] = {
     "effective_from": None,
 }
 
+# GPT-6.3 Astra read from the OpenAI pricing page 2026-12-19: Standard $8 in / $0.40 cached / $10 30m
+# cache write / $20 12h cache write / $40 out per 1M; >272K prompt $16 / $0.80 / $20 / $40 / $60.
+# Fast 2x, Batch 0.5x. The page lists no Flex and the model page lists no Ultrafast: both stay unpriced.
+PRICES["gpt-6.3-astra"] = {
+    "input": 8.0, "output": 40.0, "cache_read_mult": 0.05,
+    "tier_prompt_tokens": 272_000, "tier_input": 16.0, "tier_output": 60.0,
+    "fast_multiplier": 2.0, "batch_multiplier": 0.5,
+}
+RATE_PROVENANCE["gpt-6.3-astra"] = {
+    "source": "https://developers.openai.com/api/docs/pricing",
+    "verified_at": "2026-12-19", "basis": "API-equivalent estimate; Standard, Fast and Batch; not an invoice",
+    "effective_from": None,
+}
+
 # Standard text rate card checked 2026-11-24. Retention is a subset of all writes.
-for _family in ("gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol", "gpt-6-luna"):
+for _family in ("gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol", "gpt-6-luna"):
     PRICES[_family]["cache_write_12h_mult"] = 2.5
 
 # Gemini 3.8 Flash standard paid tier through 2026-12-31; Google schedules $1.50/$7.50 (cache read

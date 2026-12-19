@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import atomic_append
-from coordinator_core.bash_guards import chain_arrival_ledger as cal
+from coordinator_core import guard_advisory_counter as gac
 from coordinator_core.hooks import postuse_advisory_dispatch as pad
 from coordinator_core.ops.dispatch_emit import op as emit_op
 
@@ -89,12 +89,19 @@ def test_workflow_run_record_unfrozen_write_still_lands(tmp_path):
     assert json.loads(path.read_text(encoding="utf-8")) == {"run_id": "r2", "args": {"k": 1}}
 
 
-def test_chain_arrival_blocked_fs_returns_to_caller(tmp_path, monkeypatch):
+def test_advisory_fire_blocked_fs_returns_to_caller(tmp_path, monkeypatch):
     gate = _Gate()
-    monkeypatch.setattr(cal, "settings_home", lambda: tmp_path)
-    monkeypatch.setattr(cal, "_rotate_if_oversize", lambda path: gate.hold())
+    monkeypatch.setattr(gac, "resolve_git_root_cheap", lambda cwd: str(tmp_path))
+    real_mkdir = Path.mkdir
+
+    def _mkdir(self, *args, **kwargs):
+        if self.name == "sess-freeze":
+            gate.hold()
+        return real_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", _mkdir)
     try:
-        out, elapsed = _timed(lambda: cal.record_chain_arrival("sess-freeze", True, cwd=str(tmp_path)))
+        out, elapsed = _timed(lambda: gac.record_advisory_fire("g", "sess-freeze", cwd=str(tmp_path)))
         assert gate.entered.wait(HOLD_CEILING_SECS)
         assert out is None
         assert elapsed < CALLER_BOUND_SECS
@@ -102,11 +109,11 @@ def test_chain_arrival_blocked_fs_returns_to_caller(tmp_path, monkeypatch):
         gate.release.set()
 
 
-def test_chain_arrival_unfrozen_write_still_lands(tmp_path, monkeypatch):
-    monkeypatch.setattr(cal, "settings_home", lambda: tmp_path)
-    cal.record_chain_arrival("sess-ok", False, cwd=str(tmp_path))
-    ledger = tmp_path / "state" / "chain-arrival-ledger" / "sess-ok" / "chain-arrival-ledger.jsonl"
-    assert json.loads(ledger.read_text(encoding="utf-8").splitlines()[0])["session_id"] == "sess-ok"
+def test_advisory_fire_unfrozen_write_still_lands(tmp_path, monkeypatch):
+    monkeypatch.setattr(gac, "resolve_git_root_cheap", lambda cwd: str(tmp_path))
+    gac.record_advisory_fire("g", "sess-ok", cwd=str(tmp_path))
+    ledger = Path(gac._share_dir(str(tmp_path), "sess-ok")) / "advisory-fire-counts.jsonl"
+    assert json.loads(ledger.read_text(encoding="utf-8").splitlines()[0])["guard"] == "g"
 
 
 @pytest.mark.deliberate_wall_clock(reason="raising the typed error inside the caller deadline on a frozen write is the behaviour under test")

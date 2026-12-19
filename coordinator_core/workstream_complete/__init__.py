@@ -336,6 +336,7 @@ from coordinator_core.workstream_complete import judgments as _judgments
 from coordinator_core.workstream_complete import review_scale_inputs as _review_scale_inputs
 from coordinator_core.workstream_complete import run_close_gate as _run_close_gate
 from coordinator_core.workstream_complete import session_history as _session_history
+from coordinator_core.workstream_complete import workstream_scope as _workstream_scope
 
 EXIT_OK = 0
 EXIT_BUSINESS_FAIL = 1
@@ -349,6 +350,10 @@ class TransportFailure(Exception):
     bin script could not be located/loaded. Caught at the CLI boundary
     (`main`) and degraded to `EXIT_TRANSPORT_FAIL`, matching
     `pickup_assemble`'s own transport-failure contract."""
+
+
+class WorkstreamCommitsRefused(TransportFailure):
+    """`--commits` named a sha that is not one of this session's own commits (or matched several)."""
 
 
 class SessionIdentityUnresolved(Exception):
@@ -511,6 +516,7 @@ FREE_VALUE_KEYS: tuple[str, ...] = (
     "shared_schema_touched",
     "surface_count",
     "unattributable_files",
+    "workstream_commits",
     *decision_keys.COMPLETION_KEY_ALIASES,
 )
 
@@ -2983,7 +2989,8 @@ def _compute_review_receipt_gate(
         f"{[d.as_posix() for d in sidecar_dirs]} (missing, blank, wrong agent "
         "type, or outside the claim window) — dispatch a reviewer "
         "(coordinator_core.reviewer_vocabulary.CLOSE_RECEIPT_REVIEWERS) and let it "
-        f"finish before reaching status: {target_status!r}"
+        f"finish before reaching status: {target_status!r}; a Codex reviewer is dispatched "
+        "with `coordinator-invoke codex_runner.start` (mode: named-review), which writes the receipt"
     )
     from coordinator_core.review_trail.sweep_tombstone import swept_sidecars
 
@@ -5160,6 +5167,54 @@ def _scope_gate_to_plan_runs(
     return scoped, out_of_scope
 
 
+def _claimed_commits(decisions: Mapping[str, Any]) -> Optional[list[str]]:
+    """`decisions["workstream_commits"]` as a sha list; None when `--commits` was not passed (an
+    empty list is an answer, not an absence)."""
+    raw = decisions.get("workstream_commits")
+    if raw is None:
+        return None
+    items = raw.replace(",", " ").split() if isinstance(raw, str) else [str(x).strip() for x in raw]
+    return [x for x in items if x]
+
+
+def _workstream_deliverable_id(governing_plan, handoff_deliverable_id: str) -> str:
+    """The workstream's id: the governing plan's `deliverable_id`, else the consumed handoff's.
+
+    Read off the plan text directly: `_coded_chunk_refs` returns "" for a plan with no `coded` row."""
+    plan_id = ""
+    if governing_plan is not None:
+        try:
+            text = Path(governing_plan.path).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError, AttributeError, TypeError):
+            text = ""
+        if text:
+            from coordinator_core.ops.dispatch_emit.commit_request import plan_deliverable_id
+
+            plan_id = plan_deliverable_id(text) or ""
+    return plan_id or (handoff_deliverable_id or "")
+
+
+def _unattributed_reviewable_shas(scope: "_workstream_scope.WorkstreamScope") -> list[str]:
+    """Unattributed commits touching a path `_reviewable_row` accepts; record-only ones are not."""
+    return [c.sha for c in scope.unattributed if any(_reviewable_row(f.path) for f in c.files)]
+
+
+def _workstream_scope_payload(
+    scope: "_workstream_scope.WorkstreamScope", deliverable_id: str, run_close_payload: Mapping[str, Any]
+) -> dict[str, Any]:
+    """`gates.workstream_scope`: the verdict and the commits and runs each class holds."""
+    return {
+        "verdict": scope.verdict,
+        "deliverable_id": deliverable_id,
+        "own_commits": [c.sha for c in scope.own],
+        "out_of_workstream_commits": [c.sha for c in scope.out_of_workstream],
+        "unattributed_commits": [c.sha for c in scope.unattributed],
+        "own_runs": list(run_close_payload.get("own_runs") or []),
+        "out_of_workstream_runs": list(run_close_payload.get("out_of_workstream_runs") or []),
+        "unattributed_runs": list(run_close_payload.get("unattributed_runs") or []),
+    }
+
+
 def brief(
     decisions: Optional[dict[str, Any]] = None,
     repo_root: Optional[Path] = None,
@@ -5221,6 +5276,22 @@ def brief(
     governing_plan, governing_plan_source = directives_lessons_plan.resolve_governing_plan_with_source(
         root, decisions, handoff_governing_plan_field, handoff_deliverable_id, gate.sid
     )
+    # The workstream's own commits: every reader of `history` below (directives, review scale, ship
+    # stamp, close commits) sees the scoped set. `history` stays the whole session until here.
+    workstream_deliverable_id = _workstream_deliverable_id(governing_plan, handoff_deliverable_id)
+    claimed_commits = _claimed_commits(decisions)
+    workstream_scope = _workstream_scope.scope_history(
+        history,
+        deliverable_id=workstream_deliverable_id,
+        coded_refs=_coded_chunk_refs(governing_plan)[0],
+        claimed=claimed_commits,
+    )
+    if workstream_scope.unknown_claims:
+        raise WorkstreamCommitsRefused(
+            "--commits names no single commit of this session's own: "
+            + ", ".join(workstream_scope.unknown_claims)
+        )
+    history = workstream_scope.history
     # AC1/AC2/AC4 — the seven row-4/5/6 inputs are caller-supplied `decisions`
     # facts, never assembler-computed (brief() is read-only and budgeted; see
     # this plan's Anti-scope on git subprocess calls). Absent means
@@ -5489,6 +5560,24 @@ def brief(
                     "attribution is incomplete, so a permissive scale is not issued."
                 )
 
+    # Unattributed work cannot shrink a review silently: with `--plan` alone, an unattributed commit on
+    # a reviewable surface withholds a permissive scale. `--commits` is the EM's statement of ownership.
+    if (
+        review_scale_decision.resolved
+        and review_scale_decision.partition_mandatory is False
+        and decisions.get("commit_count") is None
+        and workstream_scope.verdict == _workstream_scope.VERDICT_SCOPED
+        and claimed_commits is None
+    ):
+        withheld_shas = _unattributed_reviewable_shas(workstream_scope)
+        if withheld_shas:
+            review_scale_decision = directives_review._unresolved(
+                f"{len(withheld_shas)} unattributed commit(s) in this session touch a reviewable "
+                f"surface ({', '.join(s[:10] for s in withheld_shas)}) and carry no Deliverable-Id. "
+                "Ownership is incomplete, so a permissive scale is not issued; name the workstream's "
+                "commits with --commits to state ownership."
+            )
+
     judgment_points: list[dict[str, Any]] = []
     session_shape_jp = build_session_shape_judgment_point(gate)
     if session_shape_jp:
@@ -5748,6 +5837,8 @@ def brief(
         directives,
         governing_plan_rel=governing_plan.rel if governing_plan else None,
         since=_run_close_gate.session_birth_floor(root, gate.sid) if gate.sid else None,
+        workstream_scoped=workstream_scope.verdict == _workstream_scope.VERDICT_SCOPED,
+        deliverable_id=workstream_deliverable_id,
     )
 
     _asked_judgment_points, _reported_judgment_points = partition_reportable(
@@ -5988,6 +6079,9 @@ def brief(
             "owned_uncommitted": owned_uncommitted_payload,
             "unstamped_run_batons": unstamped_run_batons_payload,
             "run_close": run_close_payload,
+            "workstream_scope": _workstream_scope_payload(
+                workstream_scope, workstream_deliverable_id, run_close_payload
+            ),
             "plugin_cli_reachability": _plugin_cli_payload,
         },
         directives=directives,
@@ -6005,7 +6099,7 @@ def brief(
 
 
 _PLAN_FLAG = "--plan"
-_USAGE_TAIL = "[--plan <path>] [--decisions <json> | --decisions-file <path>]"
+_USAGE_TAIL = "[--plan <path>] [--commits <sha,sha>] [--decisions <json> | --decisions-file <path>]"
 
 
 def take_plan_flag(argv: list[str]) -> tuple[list[str], Optional[str], Optional[str]]:
@@ -6038,6 +6132,45 @@ def merge_plan_flag(decisions: Optional[dict[str, Any]], plan: Optional[str]) ->
         return decisions
     merged = dict(decisions or {})
     merged.setdefault("governing_plan_path", plan)
+    return merged
+
+
+_COMMITS_FLAG = "--commits"
+
+
+def take_commits_flag(argv: list[str]) -> tuple[list[str], Optional[list[str]], Optional[str]]:
+    """Splits `--commits <sha,sha>` / `--commits=<sha,sha>` out of `argv`: `(rest, shas, error)`.
+    Repeats accumulate. The value feeds `decisions["workstream_commits"]`."""
+    rest: list[str] = []
+    shas: Optional[list[str]] = None
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok == _COMMITS_FLAG:
+            if i + 1 >= len(argv) or not argv[i + 1]:
+                return rest, None, f"{_COMMITS_FLAG} requires a sha list"
+            value = argv[i + 1]
+            i += 2
+        elif tok.startswith(_COMMITS_FLAG + "="):
+            value = tok.split("=", 1)[1]
+            i += 1
+        else:
+            rest.append(tok)
+            i += 1
+            continue
+        parts = [p for p in value.replace(",", " ").split() if p]
+        if not parts:
+            return rest, None, f"{_COMMITS_FLAG} requires a sha list"
+        shas = (shas or []) + parts
+    return rest, shas, None
+
+
+def merge_commits_flag(decisions: Optional[dict[str, Any]], shas: Optional[list[str]]) -> Optional[dict[str, Any]]:
+    """Never overrides a `workstream_commits` the decisions payload already carries."""
+    if shas is None:
+        return decisions
+    merged = dict(decisions or {})
+    merged.setdefault("workstream_commits", shas)
     return merged
 
 
@@ -6107,6 +6240,10 @@ def _main_brief(rest: list[str]) -> int:
     if plan_error is not None:
         print(f"workstream-complete-assemble: {plan_error}", file=sys.stderr)
         return EXIT_USAGE
+    rest, commits_arg, commits_error = take_commits_flag(rest)
+    if commits_error is not None:
+        print(f"workstream-complete-assemble: {commits_error}", file=sys.stderr)
+        return EXIT_USAGE
     conflict = detect_conflicting_payload_channels(rest)
     if conflict is not None:
         print(f"workstream-complete-assemble: {conflict}", file=sys.stderr)
@@ -6124,9 +6261,12 @@ def _main_brief(rest: list[str]) -> int:
             print(f"workstream-complete-assemble: unrecognized argument {tok!r}", file=sys.stderr)
             return EXIT_USAGE
 
-    decisions = merge_plan_flag(decisions, plan_arg) or {}
+    decisions = merge_commits_flag(merge_plan_flag(decisions, plan_arg), commits_arg) or {}
     try:
         decision_object = brief(decisions, commit=True)
+    except WorkstreamCommitsRefused as exc:
+        print(f"workstream-complete-assemble: {exc}", file=sys.stderr)
+        return EXIT_USAGE
     except SessionIdentityUnresolved as exc:
         # Ahead of the TransportFailure arm and of the structural backstop
         # below, both of which would swallow this into a message telling the

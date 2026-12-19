@@ -1,0 +1,1 @@
+{"hook_event_name": "PostToolUse", "session_id": "c1-parity", "cwd": "/placeholder-rewritten-by-the-check", "tool_name": "Agent", "tool_input": {"subagent_type": "coordinator:executor", "prompt": "x"}, "transcript_path": "/nonexistent", "tool_response": {"output": "ok"}}

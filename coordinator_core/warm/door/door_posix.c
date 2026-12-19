@@ -2246,8 +2246,97 @@ static int issued_host_submit(const char *address, int argc, char **argv) {
 }
 #endif
 
+#define DOOR_WHEN_APPLIES_PREFIX "--when-applies="
+
+/* `--when-applies=<legs> -- <command> [args]`: starts the command with the original stdin bytes only when
+ * door_when_applies says a named leg could apply. Resolves no engine root and dials nothing. Returns the
+ * command's exit status (128+signal when killed), 0 for a skipped payload, 1 for a malformed argv. */
+static int door_when_applies_main(int argc, char **argv) {
+    const char *legs = argv[1] + (sizeof(DOOR_WHEN_APPLIES_PREFIX) - 1);
+    if (argc < 4 || strcmp(argv[2], "--") != 0) {
+        fputs("coordinator-door: --when-applies needs `-- <command>` after it\n", stderr);
+        return 1;
+    }
+    char **cmd = argv + 3;
+
+    buf_t payload;
+    int have_buf = buf_init(&payload, 4096);
+    int complete = have_buf;
+    int at_eof = 0;
+    char chunk[8192];
+    while (have_buf && payload.len < DOOR_STDIN_MAX_BYTES) {
+        long n = door_stdin_read_chunk(NULL, chunk, sizeof chunk);
+        if (n < 0) { complete = 0; break; }
+        if (n == 0) { at_eof = 1; break; }
+        if (!buf_append(&payload, chunk, (size_t)n)) { complete = 0; break; }
+    }
+    if (!at_eof) complete = 0;
+
+    if (complete && !door_when_applies(legs, payload.data, payload.len)) {
+        free(payload.data);
+        return 0;
+    }
+    if (have_buf) {
+        g_hook_payload = payload.data;
+        g_hook_payload_len = payload.len;
+    }
+
+    int in_pipe[2];
+    pid_t pid = 0;
+    int rc = -1;
+    if (pipe(in_pipe) == 0) {
+        posix_spawn_file_actions_t actions;
+        posix_spawnattr_t attr;
+        int actions_ok = posix_spawn_file_actions_init(&actions) == 0;
+        int attr_ok = posix_spawnattr_init(&attr) == 0;
+        if (actions_ok) {
+            posix_spawn_file_actions_adddup2(&actions, in_pipe[0], STDIN_FILENO);
+            posix_spawn_file_actions_addclose(&actions, in_pipe[0]);
+            posix_spawn_file_actions_addclose(&actions, in_pipe[1]);
+        }
+        if (attr_ok) {
+            sigset_t default_signals;
+            sigemptyset(&default_signals);
+            sigaddset(&default_signals, SIGPIPE);
+            if (posix_spawnattr_setsigdefault(&attr, &default_signals) != 0 ||
+                posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGDEF) != 0) {
+                posix_spawnattr_destroy(&attr);
+                attr_ok = 0;
+            }
+        }
+        if (actions_ok) {
+            door_wd_disarm();
+            rc = posix_spawnp(&pid, cmd[0], &actions, attr_ok ? &attr : NULL, cmd, environ);
+            posix_spawn_file_actions_destroy(&actions);
+        }
+        if (attr_ok) posix_spawnattr_destroy(&attr);
+        close(in_pipe[0]);
+        if (rc != 0) close(in_pipe[1]);
+    }
+    if (rc != 0) {
+        return emit_hook_pass_loudly("coordinator-door: the --when-applies command could not be started");
+    }
+
+    int writing = 1;
+    if (have_buf && payload.len > 0) writing = write_all_fd(in_pipe[1], payload.data, payload.len);
+    while (writing && !at_eof) {
+        long n = door_stdin_read_chunk(NULL, chunk, sizeof chunk);
+        if (n <= 0) break;
+        writing = write_all_fd(in_pipe[1], chunk, (size_t)n);
+    }
+    close(in_pipe[1]);
+
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) return 1;
+    }
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    return 1;
+}
+
 int main(int argc, char **argv) {
-    
+
     signal(SIGPIPE, SIG_IGN);
     door_enter_leg("start");
     door_wd_arm(door_wd_seconds("COORDINATOR_DOOR_TEST_CALL_S", DOOR_CALL_DEADLINE_S));
@@ -2265,6 +2354,10 @@ int main(int argc, char **argv) {
         g_door_hook_mode = flag_stdin_hook || door_stdin_mode_is_hook();
     }
     g_call_started_ms = monotonic_ms();
+
+    if (argc > 1 && strncmp(argv[1], DOOR_WHEN_APPLIES_PREFIX, sizeof(DOOR_WHEN_APPLIES_PREFIX) - 1) == 0) {
+        return door_when_applies_main(argc, argv);
+    }
 
     /* THE READ ITSELF, gated on the flag above and nowhere else -- an
      * ordinary caller (mode not declared) never reaches this block, so its

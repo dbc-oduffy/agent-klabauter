@@ -23,6 +23,7 @@ PHASE_COMMITTED = "committed"
 
 # The record this worker process is advancing: (journal_dir, dispatch_key, record).
 # One keyed op runs per pool worker at a time; `record` always replaces it.
+# trap: an op that records nothing leaves the previous op's record here; read it through `current`.
 _held: Optional[tuple] = None
 
 
@@ -77,6 +78,17 @@ def record(
         return False
     _held = (journal, key, body)
     return True
+
+
+def current() -> Optional[tuple]:
+    """The held record when the dispatch now running wrote it, else None: a warm worker keeps the
+    last op's record, which may name another run in another repository."""
+    from coordinator_core.warm import dispatch_fence
+
+    running = dispatch_fence.current_dispatch()
+    if _held is None or running is None or running[1] != _held[1]:
+        return None
+    return _held
 
 
 def mark(

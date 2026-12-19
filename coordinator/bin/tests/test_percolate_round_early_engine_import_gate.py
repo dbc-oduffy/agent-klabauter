@@ -65,6 +65,7 @@ def scene(tmp_path, monkeypatch):
     clone_stub = SimpleNamespace(
         default_cache_root=lambda: tmp_path / "chain",
         materialise_commit_clone=lambda repo, sha, cache: exports.append(sha) or src,
+        fill_paths=lambda clone, rels: [],
     )
     monkeypatch.setattr(_mod, "_commit_clone_module", lambda: clone_stub)
     return SimpleNamespace(src=src, mirror=mirror, shipped=shipped, exports=exports)
@@ -84,6 +85,60 @@ def test_a_bad_changed_module_is_refused_by_name(scene):
 
     assert refusal and "consumer" in refusal and "missing_name" in refusal
     assert scene.exports == [scene.shipped]
+
+
+@pytest.fixture()
+def real_clone(scene, tmp_path, monkeypatch):
+    """`scene` probed through the real commit clone, which starts out holding no engine module."""
+    spec = importlib.util.spec_from_file_location("commit_clone_early_gate", _BIN_DIR / "lib" / "commit_clone.py")
+    clones = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, clones)
+    spec.loader.exec_module(clones)
+    monkeypatch.setattr(clones, "default_cache_root", lambda: tmp_path / "clones")
+    monkeypatch.setattr(_mod, "_commit_clone_module", lambda: clones)
+    return scene
+
+
+def test_a_bad_changed_module_the_partial_clone_lacks_is_still_refused(real_clone):
+    passed: list = []
+    refusal = _mod._early_engine_import_refusal(
+        str(real_clone.src), real_clone.shipped, None, mirror=real_clone.mirror, passed=passed
+    )
+    assert refusal and "missing_name" in refusal and passed == []
+
+
+def test_an_engine_module_named_like_a_test_is_found_in_the_partial_clone(real_clone):
+    _write(real_clone.src, "coordinator_core/test_reach.py", "from coordinator_core.provider import helper\n")
+    _write(real_clone.src, _CONSUMER, "from coordinator_core.test_reach import helper\n")
+    _git(real_clone.src, "add", ".")
+    _git(real_clone.src, "commit", "-qm", "fixed")
+    sha = _git(real_clone.src, "rev-parse", "HEAD")
+    passed: list = []
+    refusal = _mod._early_engine_import_refusal(
+        str(real_clone.src), sha, None, mirror=real_clone.mirror, passed=passed
+    )
+    assert refusal is None and passed == [sha]
+
+
+def test_a_clone_that_cannot_be_filled_refuses(real_clone, monkeypatch):
+    def broken(clone, rels):
+        raise RuntimeError("git refused")
+
+    monkeypatch.setattr(_mod._commit_clone_module(), "fill_paths", broken)
+    refusal = _refusal(real_clone)
+    assert refusal and "nothing was probed" in refusal
+
+
+def test_a_source_without_an_engine_leaves_the_late_gate_on(scene):
+    _git(scene.src, "rm", "-rqf", "coordinator_core")
+    _write(scene.src, "README.md", "x\n")
+    _git(scene.src, "add", ".")
+    _git(scene.src, "commit", "-qm", "no engine")
+    passed: list = []
+    refusal = _mod._early_engine_import_refusal(
+        str(scene.src), _git(scene.src, "rev-parse", "HEAD"), None, mirror=scene.mirror, passed=passed
+    )
+    assert refusal is None and passed == []
 
 
 def test_a_withheld_path_is_not_probed(scene):
@@ -179,8 +234,8 @@ def cli(monkeypatch, tmp_path):
     withholding = SimpleNamespace(refusal=None, paths={}, walk_base=None, toplevel=None)
 
     monkeypatch.setattr(_mod, "_resolve_percolate_root", lambda override: str(tmp_path))
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(tmp_path / "src"))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(tmp_path / "dest"))
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root, *_a, **_k: str(tmp_path / "src"))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root, *_a, **_k: str(tmp_path / "dest"))
     monkeypatch.setattr(_mod, "_bootstrap_engine", lambda: None)
     monkeypatch.setattr(_mod, "_resolve_shipped_sha", lambda repo, ref: "a" * 40)
     monkeypatch.setattr(_mod, "_fold_bar_refusal", lambda *a, **k: None)

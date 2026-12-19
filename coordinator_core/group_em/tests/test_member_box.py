@@ -249,3 +249,131 @@ def test_issuer_pin_name_skips_the_membership_read_for_a_named_issuer_pinned_und
     assert mem.calls == 1
     assert member_box.issuer_pin_name("mac-mini", tmp_path) == "mac-mini"
     assert mem.calls == 2
+
+
+GIPSY = {"box": "gipsy", "host": "gipsy.local", "user": "example-operator"}
+GIPSY_WIN = {"box": "gipsy-windows", "host": "gipsy.local", "user": "example-operator"}
+MINI = {"box": "Mac-mini", "host": "Mac-mini.local", "user": "example-operator"}
+
+
+class _RouteAutolink:
+    """autolink stand-in: ``matching`` maps a member host to the aliases it finds; ``log`` records the lookups."""
+
+    ALIAS_RE = __import__("re").compile(r"[A-Za-z0-9_][A-Za-z0-9._@-]{0,63}")
+
+    def __init__(self, far=(), config=(), matching=None, keys=None) -> None:
+        self.far, self.config, self.matching = list(far), list(config), matching or {}
+        self.keys = keys or {}
+        self.log: list = []
+
+    def machine_local_key(self, roster, alias, run=None):
+        return None
+
+    def ssh_identity_file(self, roster, alias, run=None):
+        return None
+
+    def far_boxes_status(self, roster, guard=False):
+        return self.far, None
+
+    def ssh_config_aliases(self, path=None, depth=0):
+        return self.config
+
+    def matching_aliases(self, roster, host, aliases, hosts=None, run=None, entries=None):
+        self.log.append(("matching", host, list(aliases)))
+        for alias in aliases:
+            if alias in self.matching.get(host, ()):
+                yield alias
+
+    def resolve_key(self, roster, alias, local_fn=None, ssh_fn=None, via=None):
+        self.log.append(("key", alias))
+        return self.keys.get(alias, "/keys/relay")
+
+
+@pytest.fixture
+def routed(monkeypatch: pytest.MonkeyPatch):
+    def wire(members, **kw):
+        mem, al = _Mem(list(members)), _RouteAutolink(**kw)
+        monkeypatch.setattr(member_box, "_membership", lambda: mem)
+        monkeypatch.setattr(member_box, "_autolink", lambda: al)
+        monkeypatch.setattr(member_box, "_roster", lambda: object())
+        return mem, al
+
+    return wire
+
+
+def test_member_roster_folds_members_sharing_a_dial_name_into_one_box(tmp_path: Path, routed) -> None:
+    routed([GIPSY, GIPSY_WIN, MEMBER])
+    roster = member_box.member_roster(home=tmp_path)
+    assert [r["box_id"] for r in roster] == ["gipsy-windows", "machine-b"]
+    assert set(roster[0]["names"]) == {"gipsy", "gipsy-windows", "gipsy.local"}
+
+
+def test_member_roster_carries_the_legacy_mini_id_and_is_empty_when_unverifiable(tmp_path: Path, routed) -> None:
+    routed([MINI])
+    (row,) = member_box.member_roster(home=tmp_path)
+    assert "box-65fdb5b0" in row["names"] and "Mac-mini" in row["names"]
+    routed([], )
+    assert member_box.member_roster(home=tmp_path) == []
+    mem, _ = routed([MINI])
+    mem.error = "bad signature"
+    assert member_box.member_roster(home=tmp_path) == []
+
+
+def test_routes_are_membership_name_then_alias_and_alias_lookup_is_lazy(tmp_path: Path, routed) -> None:
+    _, al = routed([GIPSY, GIPSY_WIN], config=["gipsy"], matching={"gipsy.local": ["gipsy"]})
+    routes = member_box.member_routes(["gipsy-windows", "gipsy"], home=tmp_path)
+    first = next(routes)
+    assert first == {"host": "example-operator@gipsy.local", "key": "/keys/relay", "names": ["gipsy-windows", "gipsy"]}
+    assert not [e for e in al.log if e[0] == "matching"]
+    second = next(routes)
+    assert second["host"] == "example-operator@gipsy" and second["key"] == "/keys/relay"
+    assert ("key", "gipsy") in al.log
+    assert list(routes) == []
+
+
+def test_unverifiable_membership_and_unlisted_name_raise_lookup_error(tmp_path: Path, routed) -> None:
+    mem, _ = routed([MEMBER])
+    with pytest.raises(LookupError, match="not_a_member"):
+        next(member_box.member_routes(["nobody"], home=tmp_path))
+    mem.error = "bad signature"
+    with pytest.raises(LookupError, match="membership_unverified:bad signature"):
+        next(member_box.member_routes(["machine-b"], home=tmp_path))
+    routed([])
+    with pytest.raises(LookupError, match="no_snapshot"):
+        next(member_box.member_routes(["machine-b"], home=tmp_path))
+
+
+def test_ip_literal_host_and_option_like_or_control_key_give_no_route(tmp_path: Path, routed) -> None:
+    routed([{"box": "lit", "host": "192.168.0.144", "user": "example-operator"}])
+    with pytest.raises(LookupError, match="no_usable_route"):
+        next(member_box.member_routes(["lit"], home=tmp_path))
+    routed([MEMBER], keys={"example-operator@machine-b.local": "-oProxyCommand=x"})
+    with pytest.raises(LookupError, match="no_usable_route"):
+        next(member_box.member_routes(["machine-b"], home=tmp_path))
+    routed([MEMBER], keys={"example-operator@machine-b.local": "/k/unimatrix_control_machine_b"})
+    with pytest.raises(LookupError, match="no_usable_route"):
+        next(member_box.member_routes(["machine-b"], home=tmp_path))
+
+
+def test_control_aliases_and_foreign_user_aliases_never_become_routes(tmp_path: Path, routed) -> None:
+    aliases = ["unimatrix-control-machine-b", "example-operator@unimatrix-control-machine-b", "mallory@machine-b", "example-operator@dp"]
+    _, al = routed([MEMBER], config=aliases, matching={"machine-b.local": aliases})
+    hosts = [r["host"] for r in member_box.member_routes(["machine-b"], home=tmp_path)]
+    assert hosts == ["example-operator@machine-b.local", "example-operator@dp"]
+    (_, _, offered), = [e for e in al.log if e[0] == "matching"]
+    assert all("unimatrix-control-" not in a and not a.startswith("mallory@") for a in offered)
+
+
+def test_routes_do_not_write_the_registry(tmp_path: Path, routed) -> None:
+    routed([MEMBER], config=["dp"], matching={"machine-b.local": ["dp"]})
+    directory = box_registry._group_em_dir(tmp_path)
+    before = box_registry.read_boxes(directory)
+    list(member_box.member_routes(["machine-b"], home=tmp_path))
+    member_box.member_roster(home=tmp_path)
+    assert box_registry.read_boxes(directory) == before == []
+
+
+def test_a_legacy_member_id_resolves_to_its_member_route(tmp_path: Path, routed) -> None:
+    routed([MINI])
+    (route,) = list(member_box.member_routes(["box-65fdb5b0"], home=tmp_path))
+    assert route["host"] == "example-operator@Mac-mini.local"

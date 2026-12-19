@@ -70,7 +70,8 @@ def test_a_refire_after_an_abandoned_successor_resumes_the_original_id(tmp_path,
 
 def test_a_deferred_reap_id_refuses_the_refire_naming_the_remedy(tmp_path, monkeypatch):
     root = _world(tmp_path)
-    marker = root / RECORD_DIR_ROOT / SUCCESSOR / minted_run.DEFERRED_MARKER
+    marker = minted_run._deferred_marker_path(root, SUCCESSOR)
+    marker.parent.mkdir(parents=True, exist_ok=True)
     _put(marker, {"run_id": SUCCESSOR, "witness": "live-workflow", "sizing_rel": SIZING_REL})
     monkeypatch.setattr(minted_run, "_stage_live", lambda r, run_id: True)
     emit = _Emit()

@@ -219,8 +219,8 @@ def ensure_ws_daemon(codex, port_file, popen=subprocess.Popen, live=ws_live, sle
             return port, False
         reap_dead_port_files(target.parent, target, live)
         port = alloc()
-        flags = (getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-                 | getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        # trap: DETACHED_PROCESS cancels CREATE_NO_WINDOW, so each process the daemon starts opens a visible console.
+        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
         daemon_env = {k: v for k, v in (os.environ if env is None else env).items() if k != EXPECTED_MODEL_ENV}
         popen(ws_daemon_argv(codex, port, concurrency), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
               stderr=subprocess.DEVNULL, env=daemon_env, cwd=cwd, **({"creationflags": flags} if flags else {}))

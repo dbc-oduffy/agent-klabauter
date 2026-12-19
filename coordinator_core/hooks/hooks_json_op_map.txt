@@ -24,6 +24,7 @@ hooks.postusefailure_cross_repo_memo_remediate
 hooks.postusefailure_path_fault_advisory
 hooks.pretooluse_config_abs_path_guard
 hooks.preuse_agent_dispatch
+hooks.preuse_bash_bulk_cpu_priority
 hooks.preuse_monitor_dispatch
 hooks.preuse_search_rag_hint
 hooks.preuse_sendmessage_dispatch

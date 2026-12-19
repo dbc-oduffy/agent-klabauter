@@ -70,7 +70,6 @@ Cap: 300 B. Over-cap or record-pasting sites at this HEAD: 4 of 68 (plus `bin:gr
 | pretooluse:bash:inprocess-search | 212 | 1/1 | ok |  |
 | pretooluse:bash:plumbing-and-loops | 442 | 1/1 | pointer | over-cap |
 | pretooluse:bash:rewrite-repo-root-search | 173 | 1/1 | ok |  |
-| pretooluse:bash:sed-range-read-advise | 146 | 1/1 | ok |  |
 | pretooluse:hooks.block_ungranted_opus_subagent:check | 258 | 1/1 | ok |  |
 | pretooluse:hooks.enforce_agent_dispatch_mode:_handler | 154 | 1/1 | ok |  |
 | pretooluse:hooks.nudge_workflow_authoring_trampoline:_handler | 201 | 1/1 | ok |  |

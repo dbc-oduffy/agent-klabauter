@@ -51,7 +51,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Iterable, Iterator, Optional
 
 from coordinator_core.ipc import register_op
 from coordinator_core.lifecycle import main_worktree_root
@@ -1174,14 +1174,15 @@ def chained_child(repo_root: Path, run_id: str, accept=None) -> Optional[str]:
     """Run id of the first run whose ``run.json`` ``chain_parent`` is ``run_id`` (and that ``accept`` admits, when given), else None. Trap: only
     warp dirs dated on or after the ask are opened: a chained child's id need not embed the ask's hash
     (6 of 15 real children do not), but it is minted after the ask."""
+    from coordinator_core.ops import warp_run_deliverable as wrd
     from coordinator_core.session import record_homes
 
     stamp = run_id.split("-")[1][:8] if run_id.count("-") >= 2 else ""
     since = f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]}" if stamp.isdigit() and len(stamp) == 8 else ""
-    try:
-        names = sorted(e.name for e in os.scandir(record_homes.home_dir(str(repo_root), "warp")) if e.name != run_id and (not since or e.name[5:15] >= since))
-    except OSError:
+    entries = wrd.listing(Path(record_homes.home_dir(str(repo_root), "warp")))
+    if entries is None:
         return None
+    names = sorted(e.name for e in entries if e.name != run_id and (not since or e.name[5:15] >= since))
     for name in names:
         key = (str(repo_root), name)
         if key in _CHAIN_PARENT_CACHE:
@@ -1322,8 +1323,25 @@ def deferred_abandon_remedy(run_id: str, witness: str) -> str:
     )
 
 
+DEFERRED_DIR = "deferred-abandons"
+
+
+def _deferred_dir(repo_root: Path) -> Optional[Path]:
+    """`<engine_record_dir>/deferred-abandons`, the home of the markers; None when the repo has no record dir."""
+    from coordinator_core.ops.dispatch_emit.engine_record_home import engine_record_dir
+
+    home = engine_record_dir(Path(repo_root))
+    return None if home is None else home / DEFERRED_DIR
+
+
+def _legacy_marker_path(repo_root: Path, run_id: str) -> Path:
+    return Path(repo_root) / RECORD_DIR_ROOT / run_id / DEFERRED_MARKER
+
+
 def _deferred_marker_path(repo_root: Path, run_id: str) -> Path:
-    return repo_root / RECORD_DIR_ROOT / run_id / DEFERRED_MARKER
+    """Where a marker is written: the marker dir, or the run dir when the repo has no record dir."""
+    home = _deferred_dir(repo_root)
+    return _legacy_marker_path(repo_root, run_id) if home is None else home / f"{run_id}.json"
 
 
 def _write_deferred_abandon(repo_root: Path, run_id: str, witness: str, skip_reason: Optional[str]) -> bool:
@@ -1345,21 +1363,54 @@ def _write_deferred_abandon(repo_root: Path, run_id: str, witness: str, skip_rea
 
 
 def _clear_deferred_abandon(repo_root: Path, run_id: str) -> None:
-    try:
-        _deferred_marker_path(repo_root, run_id).unlink(missing_ok=True)
-    except OSError:
-        pass
+    """Remove the marker (new place and any run-dir one), then the marker dir when it is empty."""
+    for path in (_deferred_marker_path(repo_root, run_id), _legacy_marker_path(repo_root, run_id)):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    home = _deferred_dir(repo_root)
+    if home is not None:
+        try:
+            home.rmdir()
+        except OSError:
+            pass
 
 
 def read_deferred_abandon(repo_root: Path, run_id: str) -> Optional[dict]:
-    """The recorded deferred-abandon marker of ``run_id``, else None (absent or unreadable)."""
+    """The recorded deferred-abandon marker of ``run_id`` (the marker dir first, then the run dir an older engine wrote), else None (absent or unreadable)."""
     import json
 
-    try:
-        data = json.loads(_deferred_marker_path(repo_root, run_id).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
+    for path in (_deferred_marker_path(repo_root, run_id), _legacy_marker_path(repo_root, run_id)):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict):
+            return data
+    return None
+
+
+def adopt_legacy_deferred(repo_root: Path, run_ids: Iterable[str]) -> int:
+    """Move the run-dir markers of ``run_ids`` to the marker dir; the count moved. A run dir the caller did not name is not read."""
+    home = _deferred_dir(repo_root)
+    if home is None:
+        return 0
+    moved = 0
+    for run_id in run_ids:
+        old = _legacy_marker_path(repo_root, run_id)
+        try:
+            text = old.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        try:
+            home.mkdir(parents=True, exist_ok=True)
+            (home / f"{run_id}.json").write_text(text, encoding="utf-8")
+            old.unlink(missing_ok=True)
+        except OSError:
+            continue
+        moved += 1
+    return moved
 
 
 def reconcile_deferred_abandon(repo_root: Path, run_id: str) -> Optional[dict]:
@@ -1399,9 +1450,12 @@ def unreconciled_deferred_abandon_of_sizing(repo_root: Path, sizing_rel: str) ->
     from coordinator_core.ops.dispatch_emit import run_token
 
     rel = run_token.normalize_sizing_rel(Path(repo_root), sizing_rel) or sizing_rel
+    home = _deferred_dir(Path(repo_root))
+    if home is None or not home.is_dir():
+        return None
     try:
-        with os.scandir(Path(repo_root) / RECORD_DIR_ROOT) as it:
-            entries = [e.name for e in it if e.is_dir() and os.path.exists(os.path.join(e.path, DEFERRED_MARKER))]
+        with os.scandir(home) as it:
+            entries = [e.name[: -len(".json")] for e in it if e.name.endswith(".json") and e.is_file()]
     except OSError:
         return None
     for name in sorted(entries):

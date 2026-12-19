@@ -25,6 +25,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_land_run_product import (  # 
     _tree,
     repo,
 )
+from coordinator_core.warm import dispatch_fence
 from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -94,6 +95,7 @@ def test_a_deadline_after_the_commit_phase_began_enqueues_nothing(repo, queue, m
 
     monkeypatch.setattr(land_run, "_dispatch_mode", committing)
     monkeypatch.setattr(land_intent, "_held", None)
+    monkeypatch.setattr(dispatch_fence, "_holder", ("claims", "k"))
 
     out = _land(repo)
 

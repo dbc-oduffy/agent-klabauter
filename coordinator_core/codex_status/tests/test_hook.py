@@ -818,3 +818,40 @@ def test_workflow_event_updates_title_from_cache_without_collecting_usage(tmp_pa
     monkeypatch.setattr(hook, "apply_title", apply)
     assert hook.handle({"session_id":SID, "cwd":str(tmp_path)}, hook.WORKFLOW_PROGRESS)["updated"]
     assert "wf run-a Review" in seen[0]
+
+
+def _astra_rollout(tmp_path: Path, thread: str, *, parent: str | None = None) -> Path:
+    from coordinator_core.codex_status.tests.test_status import metadata, context, usage, write
+    path = tmp_path / f"rollout-2026-12-19T01-00-00-{thread}.jsonl"
+    write(path, [metadata(thread, parent), context("t1", "gpt-6.3-astra"), usage(200_000, 100_000, 10_000)])
+    return path
+
+
+def _stop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, event: str = "Stop", **extra) -> dict:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.setattr(hook, "apply_title", lambda v, cwd, **kw: {"updated": False, "reason": "x"})
+    return hook.handle({"session_id": V4_SID, "cwd": str(tmp_path), **extra}, event)["snapshot"]
+
+
+def test_stop_whose_session_id_differs_from_its_transcript_thread_prices_that_transcript(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rollout = _astra_rollout(tmp_path, V7_THREAD)
+    shown = _stop(tmp_path, monkeypatch, transcript_path=str(rollout))
+    # 100k uncached input at $8, 100k cached at $0.40 and 10k output at $40 per 1M tokens.
+    assert shown["usd"] == pytest.approx(100_000 * 8 / 1e6 + 100_000 * 0.4 / 1e6 + 10_000 * 40 / 1e6)
+    assert shown["priced_events"] == 1 and shown["model"] == "gpt-6.3-astra" and shown["effort"] == "medium"
+    assert shown["context_percent"] is not None and "missing_inputs" not in shown
+    assert shown["thread_id"] == V7_THREAD
+    later = _stop(tmp_path, monkeypatch, hook.WORKFLOW_PROGRESS)
+    assert later["usd"] == shown["usd"] and later["context_percent"] == shown["context_percent"]
+    assert later["model"] == "gpt-6.3-astra"
+    plain = _stop(tmp_path, monkeypatch)
+    assert plain["usd"] == shown["usd"] and "missing_inputs" not in plain
+
+
+def test_a_subagent_transcript_is_never_the_sessions_own_usage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    child = _astra_rollout(tmp_path, V7_THREAD, parent="01a1b63c-040a-76f2-a9b9-929d9a0d0001")
+    for key in ("transcript_path", "agent_transcript_path"):
+        (tmp_path / key).mkdir()
+        shown = _stop(tmp_path / key, monkeypatch, **{key: str(child)})
+        assert shown["priced_events"] == 0 and shown["usd"] == 0.0
+        assert any(V7_THREAD in reason for reason in shown["missing_inputs"])

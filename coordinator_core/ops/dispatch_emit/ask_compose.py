@@ -797,6 +797,19 @@ def _unique_stager(stager: Stager, sink: dict) -> Stager:
     return staged
 
 
+#: The baton ids of the gate reply the compose built in-process, which `_staging_scope` could not see at entry; `_hoist_stage` slots them too.
+_COMPOSED_GATE_BATON: contextvars.ContextVar[tuple] = contextvars.ContextVar("ask_composed_gate_baton", default=())
+
+
+def _run_extra_values(kwargs: dict[str, Any]) -> tuple:
+    """The sizing's file stem and the baton's deliverable id, id and path (from `baton` and `gate_reply`): per-run strings the script embeds beside `_RUN_VALUE_KEYS`; `_hoist_stage` slots them so one shape's hoist is computed once."""
+    sizing = kwargs.get("sizing_rel")
+    stem = sizing.replace(chr(92), "/").rsplit("/", 1)[-1].rsplit(".", 1)[0] if isinstance(sizing, str) else None
+    gate = kwargs.get("gate_reply")
+    batons = [b for b in (kwargs.get("baton"), gate.get("baton") if isinstance(gate, dict) else None) if isinstance(b, dict)]
+    return (stem, *(b.get(k) for b in batons for k in ("deliverableId", "id", "path")))
+
+
 def _staging_scope(fn: Callable[..., str]) -> Callable[..., str]:
     """Clear `_ACTIVE_STAGER` for the call, so one compose never stages through another's sink."""
 
@@ -804,14 +817,17 @@ def _staging_scope(fn: Callable[..., str]) -> Callable[..., str]:
     def inner(*args: Any, **kwargs: Any) -> str:
         token = _ACTIVE_STAGER.set(None)
         sink_token = _ACTIVE_SINK.set(None)
-        values = _RUN_VALUES.set(tuple(kwargs.get(k) for k in _RUN_VALUE_KEYS))
-        session = _halt_refire.RESUME_SESSION_ID.set(kwargs.get("session_id"))
+        values = _RUN_VALUES.set(tuple(kwargs.get(k) for k in _RUN_VALUE_KEYS) + _run_extra_values(kwargs))
+        composed = _COMPOSED_GATE_BATON.set(())
+        session =_halt_refire.RESUME_SESSION_ID.set(kwargs.get("session_id"))
         xs_min = _XS_MINIMAL.set(False)
         try:
-            return fn(*args, **kwargs)
+            with _emit._em_family.family_scope():
+                return fn(*args, **kwargs)
         finally:
             _XS_MINIMAL.reset(xs_min)
             _halt_refire.RESUME_SESSION_ID.reset(session)
+            _COMPOSED_GATE_BATON.reset(composed)
             _RUN_VALUES.reset(values)
             _ACTIVE_SINK.reset(sink_token)
             _ACTIVE_STAGER.reset(token)
@@ -2004,7 +2020,8 @@ _LEDGER_ITEMS_RULES = (
     "(bug_close), or " + INSTALLED_BUILD_PROOF_ACT + " (an EM-run proof on the installed build that needs "
     "land + publish + reinstall, so it cannot exist before the commit); the terminal commit writes all three "
     "lifecycle acts -- named in "
-    "post_commit_acts from (" + ", ".join(POST_COMMIT_ACTS) + "); the run's change is uncommitted "
+    "post_commit_acts from (" + ", ".join(POST_COMMIT_ACTS) + "); an untrack row's paths are still tracked "
+    "until the landing, so grade it post_commit with index_untrack, never not_met; the run's change is uncommitted "
     "by design, so such an act is never a reason for 'not_met'; a TEST leg that completed zero tests "
     "(tests_run 0, any zero_run_cause) proves nothing: every item a test clause proves is 'not_met', never "
     "stall_only. A TEST verdict with tests_run above 0 and importer_overrun proves the edited-file items for the "
@@ -6091,11 +6108,16 @@ def _fire_tier_js() -> str:
     return f"({json.dumps(_emit._TSHIRT_TO_REVIEW_TIER, sort_keys=True)}[_gate?.tshirt] ?? 'full')"
 
 
-# A no-change refusal is a no-op halt (envelope-exempt in halt_refire); the paths it meant to land ride along.
+# A no-change refusal is a no-op halt, or a partial-delivery halt when a row is incomplete and its files are on
+# disk (both envelope-exempt in halt_refire); the paths it meant to land ride along.
 _NO_CHANGE_HALT_JS = (
     f"if (_halted?.refused === {_lit(NO_CHANGE_REFUSAL)}) {{ Object.assign(_halted, {{ halted: 'no-op', "
     f"{MEANT_TO_LAND_KEY}: _commit?.{MEANT_TO_LAND_KEY} ?? null, "
-    f"{DIRTY_BEFORE_RUN_KEY}: _commit?.{DIRTY_BEFORE_RUN_KEY} ?? null }}); }} "
+    f"{DIRTY_BEFORE_RUN_KEY}: _commit?.{DIRTY_BEFORE_RUN_KEY} ?? null }}); "
+    f"const _pdFiles = Array.isArray(_commit?.{DIRTY_BEFORE_RUN_KEY}) ? _commit.{DIRTY_BEFORE_RUN_KEY}.filter((p) => typeof p === 'string') : []; "
+    "if (_pdFiles.length && typeof _incompleteChunks !== 'undefined' && Array.isArray(_incompleteChunks) && _incompleteChunks.length) "
+    "Object.assign(_halted, { halted: 'partial-delivery', "
+    "reason: 'partial delivery: declared files are on disk and not committed: ' + _pdFiles.join(', '), files: _pdFiles }); } "
 )
 # The commit leg's refusal code plus its error text (the overlay verdict and detail ride in `error`).
 _COMMIT_HALT_REASON_JS = (
@@ -9536,6 +9558,9 @@ def compose_ask_script(
                 },
                 sizing_rel=sizing_rel,
             )
+        _composed_baton = (_composed_gate or {}).get("baton")
+        if isinstance(_composed_baton, dict):
+            _COMPOSED_GATE_BATON.set(tuple(_composed_baton.get(k) for k in ("deliverableId", "id", "path")))
         _gate_call = f"await {_gate_verdict_call(stage_act=not coordination_sized, composed=_composed_gate)}"
         if launcher_child:
             _gate_call = f"_STAGED_RESUME ? {_gate_seed_js} : ({_gate_call})"
@@ -13784,6 +13809,8 @@ def _share_brief_precedence(script: str) -> str:
 
 _SLOT_MARK = "\u2063"
 _SLOT_REF = re.compile(_SLOT_MARK + r"(\d+)" + _SLOT_MARK)
+#: A staged body's file name (`ask_staged_prompts.compact_staging`): a hash of the body, so it differs whenever the body embeds a per-run value.
+_STAGED_NAME_REF = re.compile(r"(?<=')p-[0-9a-f]{16}(?=')")
 _STAGE_MEMO: dict[tuple, str] = {}
 _STAGE_MEMO_MAX = 6
 
@@ -13984,9 +14011,12 @@ def _hoist_stage(script: str) -> str:
     and a hit costs one substitution. Placeholders are the same on a hit and a miss, so the output never
     depends on what was cached.
     """
-    slots = _run_value_slots(_RUN_VALUES.get())
+    values = _RUN_VALUES.get() + _COMPOSED_GATE_BATON.get()
+    slots = _run_value_slots(values)
     if not slots or _SLOT_MARK in script:
         return _hoist_stage_passes(script)
+    for ordinal, name in enumerate(dict.fromkeys(_STAGED_NAME_REF.findall(script))):
+        slots.setdefault(name, len(values) * 4 + 1 + ordinal)
     pattern = re.compile("|".join(re.escape(f) for f in sorted(slots, key=len, reverse=True)))
     normalised = pattern.sub(lambda m: f"{_SLOT_MARK}{slots[m.group(0)]}{_SLOT_MARK}", script)
     spelling = {n: form for form, n in slots.items()}
@@ -14215,6 +14245,10 @@ def _hoist_shared_js(b: list[str], slot: int) -> None:
     b[slot] = decls
 
 
+#: Bytes the binding of agent types may add after compose; an unhoisted script within this of the runner cap is hoisted.
+_BIND_GROWTH_MARGIN_BYTES = 4096
+
+
 def _finish_script(
     b: list[str],
     manifest_rel: str,
@@ -14223,7 +14257,53 @@ def _finish_script(
     chatty: bool = False,
     repo_roots: Sequence[str] = (),
 ) -> str:
-    """The script text from its composed body lines, refused over the Workflow runner's byte cap."""
+    """The script text from its composed body lines, refused over the Workflow runner's byte cap.
+
+    A pass with `HOIST_ENABLED` off that goes over the runner cap, or within `_BIND_GROWTH_MARGIN_BYTES` of it, is run
+    again once from the same body lines with it on (restored on every exit); the unhoisted text is never hoisted. Raises
+    the hoisted pass's `_OverCap` when that is still over.
+    """
+    args = (b, manifest_rel, description, phase_titles, chatty, repo_roots)
+    if _prompt_fragments.HOIST_ENABLED:
+        return _finish_script_pass(*args)[0]
+    runner_cap = _emit.runner_byte_cap()
+    sink = _ACTIVE_SINK.get()
+    entry = dict(sink) if sink is not None else None
+    unhoisted: Optional[str] = None
+    try:
+        unhoisted, total = _finish_script_pass(*args)
+        if runner_cap is None or total <= runner_cap - _BIND_GROWTH_MARGIN_BYTES:
+            return unhoisted
+    except _OverCap as exc:
+        if runner_cap is None or exc.usable is not None:
+            raise
+    kept = dict(sink) if sink is not None else None
+    if sink is not None and entry is not None:
+        sink.clear()
+        sink.update(entry)
+    _prompt_fragments.HOIST_ENABLED = True
+    try:
+        return _finish_script_pass(*args)[0]
+    except _OverCap:
+        if unhoisted is None:
+            raise
+        if sink is not None and kept is not None:
+            sink.clear()
+            sink.update(kept)
+        return unhoisted
+    finally:
+        _prompt_fragments.HOIST_ENABLED = False
+
+
+def _finish_script_pass(
+    b: list[str],
+    manifest_rel: str,
+    description: str,
+    phase_titles: list[str],
+    chatty: bool = False,
+    repo_roots: Sequence[str] = (),
+) -> tuple[str, int]:
+    """`(script, delivered byte count)` from the composed body lines, refused over the Workflow runner's byte cap."""
     if _XS_MINIMAL.get():
         b = _xs_prune_agent_sites(b)
     meta = with_fanout(_emit._meta_block("warp-ask", description, phase_titles, chatty=chatty), composed_fanout(b))
@@ -14282,7 +14362,7 @@ def _finish_script(
     if exceeds_runner or (can_stage_more and total > min(cap, _compose_size.ASK_SCRIPT_CEILING_BYTES)):
         usable = None if exceeds_runner else (total, script)
         raise _OverCap(_compose_size.cap_refusal(total, cap, _body_components(meta, b)), usable, script)
-    return script
+    return script, total
 
 
 _RESIDUAL_MIN_BODY_BYTES = 40
@@ -14907,6 +14987,8 @@ def _append_docs_and_commit(
         "      else if (_incompleteChunks.length > 0 || _blockedChunks.length > 0) { "
         "_nextAction = { kind: 'revise_and_refire', op: 'workflow.revise', params: { run_id: _runId, "
         "note: 'landed with rows open: ' + [...new Set([..._incompleteChunks, ..._blockedChunks])].join(', ')"
+        " + ((Array.isArray(_commit.partial_committed) && _commit.partial_committed.length) "
+        "? '; partial delivery landed: ' + _commit.partial_committed.join(', ') : '')"
         + (f", stop_after: {_lit(stop_after)}" if stop_after == STOP_AFTER_PLAN else "")
         + " }, "
         "close: _commit.close ?? null, fire: _commit.close?.siblings?.released ?? [] }; "
