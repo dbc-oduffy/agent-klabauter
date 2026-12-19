@@ -121,35 +121,76 @@ def _spine_rows(plan_text: str) -> list[dict]:
     return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
 
 
+def _note_paths(root: Path, note: str) -> list[str]:
+    """Repo-relative paths `note` asks to change: tokens of the edit-verb clauses (cut at the first negation)
+    that resolve to an existing or about-to-be-created file, plus every "widen to" target, by the ledger's
+    own resolvers. A path cited without an edit verb, and a force-loaded instruction file named without
+    "widen to", is never named."""
+    from coordinator_core.ops.dispatch_emit.sizing_xs_mint import _CLAUSE_SPLIT, _EDIT_VERB
+
+    clauses = [kept for kept in (rl._NEGATION.split(c, 1)[0] for c in _CLAUSE_SPLIT.split(note)) if _EDIT_VERB.search(kept)]
+    tracked = rl._TrackedIndex(root)
+    explicit = rl._paths_named(root, [m.group(1) for m in rl._WIDEN_TO.finditer(note.replace("\\", "/"))], tracked=tracked)
+    cited: list[str] = []
+    for clause in clauses:
+        for token in rl.path_tokens(clause):
+            if not any(ch.isalnum() or ch == "_" for ch in token):
+                continue
+            rel = rl._resolve_in_tree(root, token, tracked, new_file=True)
+            if rel is not None and not rl._is_force_loaded(rel):
+                cited.append(rel)
+    return list(dict.fromkeys([*cited, *explicit]))
+
+
+def _covers(row: dict, widened: list[str], path: str) -> bool:
+    """True when `path` is one of the row's `writes`, under one of its `writes_under`, or a widen recorded for it."""
+    if path in widened or path in (row.get("writes") or ()):
+        return True
+    return any(isinstance(d, str) and d and path.startswith(d.rstrip("/") + "/") for d in row.get("writes_under") or ())
+
+
 def unexecuted_notes(root: Path, run_id: str, plan_text: str) -> list[dict]:
     """`[{id, text, kind: "note"}]` for the run's live revise notes (its own and its `resumed_from`
     chain's) that no spine row of `plan_text` executes, oldest first, `id` the `_note_key`. A note is
-    executed once a row's body carries `revise-note: <key>`, or the note names that row's id or one of
-    its `writes` (the kept-work rule that sends such a row back to run). Keyed by note, never by sizing."""
-    from coordinator_core.ops.dispatch_emit import run_notes
+    executed once a row's body carries `revise-note: <key>`, or an executor-owned row's footprint covers
+    it (`_executes`: every path the note names, the row's recorded widens counted). A note naming work
+    no single executor row covers, or an EM-owed row's id, is owed. Keyed by note, never by sizing."""
+    from coordinator_core.ops.dispatch_emit import in_run_widen, run_notes
 
     rows = _spine_rows(plan_text)
+    try:
+        widened = in_run_widen.widened_by_row(rl.run_dir(root, run_id))
+    except (rl.LedgerRefused, OSError, ValueError):
+        widened = {}
     out: list[dict] = []
     for entry in sorted(run_notes.live(rl.carried_notes(root, run_id)), key=lambda e: e["at"]):
         key = _note_key(entry, run_id)
         marker = re.compile(re.escape(NOTE_ROW_MARKER + key) + r"(?![A-Za-z0-9_:])")
         text = entry["note"]
-        if any(_executes(row, marker, text) for row in rows):
+        named = _note_paths(root, text)
+        if any(_executes(row, marker, text, named, widened.get(str(row.get("id") or ""), [])) for row in rows):
             continue
         out.append({"id": key, "text": text, "kind": NOTE_KIND})
     return out
 
 
-def _executes(row: dict, marker: "re.Pattern[str]", note: str) -> bool:
+def _executes(row: dict, marker: "re.Pattern[str]", note: str, named: list[str], widened: list[str]) -> bool:
+    """The marker alone executes `note`. Otherwise only an executor-owned row can: the note names the row's id
+    or one of its `writes` and every path in `named` (the note's edit targets) is in the row's footprint; a
+    note that names no edit target but cites the row's id or a write is executed too, so a citation is never owed."""
     if marker.search(str(row.get("body") or "")):
         return True
+    from coordinator_core.ops.dispatch_emit.em_only_act import row_is_em_performed
+
+    if row_is_em_performed(row):
+        return False
     row_id = str(row.get("id") or "")
-    if row_id and re.search(r"(?<![A-Za-z0-9_])" + re.escape(row_id) + r"(?![A-Za-z0-9_])", note):
-        return True
-    return any(
+    names_row = bool(row_id) and re.search(r"(?<![A-Za-z0-9_])" + re.escape(row_id) + r"(?![A-Za-z0-9_])", note) is not None
+    cites_write = any(
         isinstance(w, str) and w and re.search(r"(?<![A-Za-z0-9_./-])" + re.escape(w) + r"(?![A-Za-z0-9_])", note)
         for w in row.get("writes") or ()
     )
+    return all(_covers(row, widened, p) for p in named) and bool(named or names_row or cites_write)
 
 
 @register_op(PENDING_REVISIONS_OP)
@@ -248,8 +289,9 @@ def _pending_register(params: dict, repo_root: Optional[Path]) -> dict:
 def promises_replan(root: Path, run_id: str, plan_rel: str, prior_runs: tuple[str, ...] = ()) -> bool:
     """True when `run_id`, or a run in its resume chain (`prior_runs` and every run its run.json links
     over `resumed_from`, `chain_parent` and `supersedes`), holds a persisted register row its plan
-    (`plan_rel`) has not claimed: the absorb tail replans for it. Notes and pin drift promise no
-    replan; an unreadable run, plan or register answers False."""
+    (`plan_rel`) has not claimed, or when `run_id` holds a live revise note no executor row covers
+    (`unexecuted_notes`, read once): the absorb tail replans for either. Pin drift promises no replan;
+    an unreadable run, plan or register answers False."""
     chain = [run_id]
     linked: list = []
     try:
@@ -269,7 +311,8 @@ def promises_replan(root: Path, run_id: str, plan_rel: str, prior_runs: tuple[st
         reply = _pending_register({"run_id": rid, "plan": plan_rel}, root)
         if "error" not in reply and reply.get("rows"):
             return True
-    return False
+    plan = _run_plan(root, {"run_id": run_id, "plan": plan_rel})
+    return plan is not None and bool(unexecuted_notes(root, run_id, plan[1]))
 
 
 def _claim_rows_text(plan_text: str, ids: list[str], register: rr.Register) -> str:
@@ -376,7 +419,12 @@ def absorb_tail_js(
         "unique id, a title, declared `writes`, and `depends_on` only on rows already landed. "
         f"A row whose kind is `{NOTE_KIND}` is a revise note, not a register row: its spine row's `body` "
         f"begins with the line `{NOTE_ROW_MARKER}<its id>` followed by the note text verbatim, and its "
-        "`writes` are the repo paths the note names. Then "
+        "`writes` are the repo paths the note names. A note that names an EM-owed row's id (`em_run` true, or "
+        "an EM-owned `agent_type`) flips that row instead of adding one: "
+        f"`{invoke} plan.tasks.mutate` verb stamp (params plan_path={plan_path}, updates "
+        "[{id, agent_type: coordinator:executor, em_run: null, writes: <its writes plus the note's paths>, "
+        f"body: <its body plus a first line `{NOTE_ROW_MARKER}<note id>`>}}]), and reply it in `added`; a note "
+        "path that is edit-guarded (`edit_guarded.is_edit_guarded`) never flips the row, which stays EM-owed. Then "
         f"run `{invoke} {CLAIM_ROWS_OP}` once, when any row is not a note, with params "
         f'{{"plan":"{plan_path}","rows":[<the register row ids, never a note id>]}}. '
         'Reply `{added: [{id, title, writes}]}` for the rows you added. Edit nothing else; never '

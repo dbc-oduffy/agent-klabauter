@@ -115,10 +115,10 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _PORTABLE_PATH = _REPO_ROOT / "setup" / "publish-targets.portable"
 _DECLARATIONS_PATH = _REPO_ROOT / "setup" / "publish-allowlist-declarations.yaml"
 
-#: `--check --ref <sha>`: the commit whose portable, declarations and tracked set
-#: are compared, so a publish pinned to that commit is not judged against a peer's
-#: uncommitted working-tree edit. Python sources parsed for bin-deny derivation
-#: are still read from the working tree.
+#: `--ref <sha>`: the commit whose portable, declarations and tracked set are read,
+#: so neither a check nor a regen sees a peer's uncommitted working-tree edit or
+#: staged index change. A regen still writes the portable to the working tree.
+#: Python sources parsed for bin-deny derivation are still read from the working tree.
 _SOURCE_REF: Optional[str] = None
 
 
@@ -777,7 +777,7 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--ref",
         metavar="COMMIT",
-        help="with --check: judge the portable, declarations and tracked set as of COMMIT",
+        help="read the portable, declarations and tracked set as of COMMIT (check and regen)",
     )
     parser.add_argument(
         "--repo-root",
@@ -786,8 +786,6 @@ def main(argv=None) -> int:
         help="derive and write against the tree at DIR instead of the one holding this script",
     )
     args = parser.parse_args(argv)
-    if args.ref and not args.check:
-        parser.error("--ref requires --check")
     global _SOURCE_REF, _REPO_ROOT, _PORTABLE_PATH, _DECLARATIONS_PATH
     if args.repo_root:
         _REPO_ROOT = args.repo_root.resolve()

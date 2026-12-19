@@ -237,15 +237,23 @@ class CommitOutcome(NamedTuple):
     #: Landed paths whose worktree could not be reconciled with the landing and stayed
     #: byte-identical. A report, never a rollback: the commit stands.
     sync_refused: Tuple[str, ...] = ()
+    #: Landed paths whose worktree held an ended run's superseded draft: the draft was kept under
+    #: that run's record dir and the worktree now holds the landed blob.
+    superseded_draft_reclaimed: Tuple[str, ...] = ()
 
 
 def sync_report(outcome: object) -> Dict[str, object]:
     """Reply fragment for a landing whose worktree sync refused paths: `worktree_sync_refused`
-    plus `sync_incomplete: true`; empty when nothing was refused. A report, never a deny."""
+    plus `sync_incomplete: true`, and `superseded_draft_reclaimed` for reclaimed drafts; empty when
+    neither applies. A report, never a deny."""
     refused = list(getattr(outcome, "sync_refused", ()) or ())
-    if not refused:
-        return {}
-    return {"worktree_sync_refused": refused, "sync_incomplete": True}
+    reclaimed = list(getattr(outcome, "superseded_draft_reclaimed", ()) or ())
+    report: Dict[str, object] = {}
+    if reclaimed:
+        report["superseded_draft_reclaimed"] = reclaimed
+    if refused:
+        report.update({"worktree_sync_refused": refused, "sync_incomplete": True})
+    return report
 
 
 class BlobDrift(NamedTuple):
@@ -2393,16 +2401,24 @@ def commit_paths(
     left_alone: Tuple[str, ...] = tuple(skip_worktree_paths)
     rebased: Tuple[str, ...] = ()
     sync_refused: Tuple[str, ...] = ()
+    superseded_reclaimed: Tuple[str, ...] = ()
     if publish_error is None and sync_plan:
         # The pass's attribute reads and index snapshot are reused: the sync's check-in resolvers
         # would otherwise re-open every attribute file and re-parse the index per landed path.
         token = call_io_scope._SCOPE.set(pass_io_scope)
         try:
             fast_equal = _fingerprint_confirmed(root, sync_plan, worktree_fingerprint)
-            synced = sync_landed_paths(
-                repo, {p: v for p, v in sync_plan.items() if p not in fast_equal}
+            from coordinator_core.ops.dispatch_emit.superseded_draft import reclaim
+
+            to_sync, reclaimed = reclaim(
+                root, resolve_git_common_dir(repo),
+                {p: v for p, v in sync_plan.items() if p not in fast_equal},
             )
-            synced = synced._replace(head_equal=tuple(fast_equal) + synced.head_equal)
+            superseded_reclaimed = tuple(reclaimed)
+            synced = sync_landed_paths(repo, to_sync)
+            synced = synced._replace(
+                head_equal=tuple(fast_equal) + superseded_reclaimed + synced.head_equal
+            )
             already = tuple(
                 p for p in synced.refused
                 if _landed_hunks_already_in_worktree(repo, p, *sync_plan[p])
@@ -2431,6 +2447,7 @@ def commit_paths(
         left_alone=left_alone,
         rebased=rebased,
         sync_refused=sync_refused,
+        superseded_draft_reclaimed=superseded_reclaimed,
         sha=commit_sha,
         staged_preferred=tuple(staged_preferred),
         worktree_over_staged=tuple(worktree_over_staged),

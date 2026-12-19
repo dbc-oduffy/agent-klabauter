@@ -9,6 +9,7 @@ us = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(us)
 
 FAR = "claude-unreal-holode-codex-gipsy-4.gipsy"
+FAR_PRINTED = "claude-unreal-holode-codex-gipsy-4-gipsy"  # --list prints a Claude row as <repo>-<id>-<box slug>
 MISS = {"ok": False, "miss": True, "error": f"no session is registered under the name {FAR}", "peers": []}
 
 
@@ -66,8 +67,8 @@ def _list_rows(monkeypatch, capsys, *agents):
 
 def test_list_keeps_an_unprobed_unregistered_off_box_row_session(monkeypatch, capsys):
     rows = _list_rows(monkeypatch, capsys, FAR_ROW, LOCAL_ROW)
-    assert rows[FAR][4] == "session"
-    assert rows["mac-claude"][4] != "unreachable"
+    assert rows[FAR_PRINTED][4] == "session"
+    assert rows["mac-claude-mac"][4] != "unreachable"
 
 
 def test_list_marks_an_off_box_row_unreachable_after_its_own_send_missed(monkeypatch, capsys):
@@ -75,8 +76,8 @@ def test_list_marks_an_off_box_row_unreachable_after_its_own_send_missed(monkeyp
     assert _send(monkeypatch, _Router(_listing(FAR_ROW), MISS)) == 1
     capsys.readouterr()
     rows = _list_rows(monkeypatch, capsys, FAR_ROW, LOCAL_ROW)
-    assert rows[FAR][4] == "unreachable"
-    assert rows["mac-claude"][4] != "unreachable"
+    assert rows[FAR_PRINTED][4] == "unreachable"
+    assert rows["mac-claude-mac"][4] != "unreachable"
 
 
 def test_a_send_miss_marks_only_that_exact_name_unreachable(monkeypatch, capsys):
@@ -85,7 +86,7 @@ def test_a_send_miss_marks_only_that_exact_name_unreachable(monkeypatch, capsys)
     capsys.readouterr()
     other = {**FAR_ROW, "name": "claude-other.gipsy"}
     rows = _list_rows(monkeypatch, capsys, FAR_ROW, other)
-    assert rows[FAR][4] == "unreachable" and rows["claude-other.gipsy"][4] == "session"
+    assert rows[FAR_PRINTED][4] == "unreachable" and rows["claude-other-gipsy"][4] == "session"
 
 
 def test_a_send_miss_older_than_the_recency_window_no_longer_marks_unreachable(monkeypatch, capsys):
@@ -94,17 +95,17 @@ def test_a_send_miss_older_than_the_recency_window_no_longer_marks_unreachable(m
     capsys.readouterr()
     real = us.time.time
     monkeypatch.setattr(us.time, "time", lambda: real() + 365 * 86400)
-    assert _list_rows(monkeypatch, capsys, FAR_ROW)[FAR][4] == "session"
+    assert _list_rows(monkeypatch, capsys, FAR_ROW)[FAR_PRINTED][4] == "session"
 
 
 def test_a_later_accepted_send_clears_the_miss_so_the_row_is_session_again(monkeypatch, capsys):
     _gem(monkeypatch, "vacant", [])
     assert _send(monkeypatch, _Router(_listing(FAR_ROW), MISS)) == 1
-    assert _list_rows(monkeypatch, capsys, FAR_ROW)[FAR][4] == "unreachable"
+    assert _list_rows(monkeypatch, capsys, FAR_ROW)[FAR_PRINTED][4] == "unreachable"
     ok = {"ok": True, "queued": True, "msg_id": "m1"}
     assert _send(monkeypatch, _Router(_listing(FAR_ROW), ok)) == 0
     capsys.readouterr()
-    assert _list_rows(monkeypatch, capsys, FAR_ROW)[FAR][4] == "session"
+    assert _list_rows(monkeypatch, capsys, FAR_ROW)[FAR_PRINTED][4] == "session"
 
 
 def test_list_keeps_a_registered_off_box_peer_ready(monkeypatch, capsys):
@@ -161,7 +162,7 @@ def test_list_keeps_stale_and_mirror_only_far_rows_off_unreachable(monkeypatch, 
     monkeypatch.setattr(us, "_router", lambda: _Router(_listing(stale, mirror)))
     assert us.main(["--list"]) == 0
     rows = {ln.split("\t")[0]: ln.split("\t") for ln in capsys.readouterr().out.split("\n") if "\t" in ln}
-    assert rows["far-stale"][4] == "stale" and rows["far-mirror"][4] == "mirror-only"
+    assert rows["far-stale-gipsy"][4] == "stale" and rows["far-mirror-gipsy"][4] == "mirror-only"
 
 
 def test_typed_off_box_miss_emits_no_parent_notice(monkeypatch, capsys):

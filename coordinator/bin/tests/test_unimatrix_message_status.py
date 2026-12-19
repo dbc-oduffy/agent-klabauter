@@ -365,3 +365,29 @@ def test_a_router_sent_journal_row_reports_handed_after_the_log_window_rolls_pas
     got = ms.lookup(SENT_MID, home)
     assert got["state"] == "handed" and got["route"] == "relay"
     assert "unknown" not in ms.describe(got)
+
+
+def _far_rows(*extra):
+    pending = {"kind": ms.FAR_CONFIRM_PENDING, "msg_id": "m-far", "wire_digest": DIGEST, "box": "machine-a", "started": 1.0}
+    return [pending, *extra]
+
+
+def test_a_pending_far_confirm_row_reads_delivery_unconfirmed_never_a_relay_failure(home):
+    _deliveries(home, _far_rows())
+    got = ms.lookup("m-far", home)
+    assert got["route"] == "far-confirm" and got["state"] == "unknown" and "far_attempts" not in got
+    assert ms.describe(got).startswith("delivery unconfirmed")
+
+
+def test_a_resolved_far_confirm_row_outranks_its_pending_row_by_id_and_digest(home):
+    _deliveries(home, _far_rows({"kind": ms.FAR_CONFIRM_RESOLVED, "msg_id": "m-far", "wire_digest": DIGEST,
+                                 "box": "machine-a", "outcome": "confirmed"}))
+    for key in ("m-far", DIGEST):
+        assert ms.describe(ms.lookup(key, home)).startswith("confirmed")
+
+
+def test_a_failed_far_confirm_row_reads_failed(home):
+    _deliveries(home, _far_rows({"kind": ms.FAR_CONFIRM_RESOLVED, "msg_id": "m-far", "wire_digest": DIGEST,
+                                 "box": "machine-a", "outcome": "failed", "deadline": 300}))
+    got = ms.lookup("m-far", home)
+    assert got["state"] == "not_handed" and ms.describe(got).startswith("failed")

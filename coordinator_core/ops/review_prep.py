@@ -3087,6 +3087,7 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
         declared_pins = list(paths)
         paths = [*paths, *undeclared]
     else:
+        declared_pins = []
         undeclared = []
         unclaimed_dirt = []
         negative = []
@@ -3135,6 +3136,11 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
     own_deltas = _OwnDeltas({}, [], [])
     foreign_withheld: List[str] = []
     unfrozen: Dict[str, Tuple[str, List[str]]] = {}
+    declared_set = {str(p).removeprefix(":(literal)").replace("\\", "/") for p in declared_pins}
+
+    def _declared(p: object) -> bool:
+        return str(p).removeprefix(":(literal)").replace("\\", "/") in declared_set
+
     if run_id:
         from coordinator_core.ops.dispatch_emit.measured_rev import _withheld_paths
 
@@ -3154,6 +3160,8 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
             foreign_withheld = sorted(foreign_only(repo_root, run_id, sorted(held), held=held))
         if foreign_withheld:
             for p in foreign_withheld:
+                if not _declared(p):
+                    continue
                 unfrozen[p] = ("every hunk is withheld by a halted peer's claim", [held[p]] if held.get(p) else [])
             paths = [p for p in paths if str(p) not in foreign_withheld]
             held_by_peer = {p: v for p, v in held_by_peer.items() if p not in foreign_withheld}
@@ -3183,6 +3191,7 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
             )
             for p in evidence if _inside_repo(p)
             for outcome, owner in views[p].named if outcome in failures
+            if _declared(p)
         }
         if failed_peer_views and any(_inside_repo(str(p)) and not is_record_path(str(p)) for p in paths):
             return _unfrozen_reply(failed_peer_views, shared_hunks)
@@ -3195,6 +3204,8 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
         own_hunk_bytes = {p: v.view for p, v in views.items() if v.view is not None}
         if gone:
             for p in sorted(gone):
+                if not _declared(p):
+                    continue
                 owners = {o for _, o in views[p].named if o} if p in views else set()
                 owners |= set(evidence.get(p, ())) | ({held[p]} if held.get(p) else set())
                 cause = (
@@ -3250,6 +3261,8 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
             "review_skip": {"kind": EMPTY_DIFF_VERDICT, "paths": [str(p) for p in paths]},
         }
     for p in own_deltas.failed:
+        if not _declared(p):
+            continue
         unfrozen.setdefault(str(p), ("the run's own delta could not be named", []))
     if "slices" in reply and not reply.get("error") and not reply.get("slices") and not reply.get("verdict"):
         skip = reply.get("review_skip")

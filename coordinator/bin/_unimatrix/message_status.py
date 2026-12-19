@@ -15,6 +15,8 @@ from _unimatrix.adapters import vibe
 CODEX_OUTCOMES = "codex-outcomes.jsonl"
 DELIVERIES = "deliveries.jsonl"
 AFTER_ACK_OUTCOMES = "after-ack-outcomes.jsonl"
+FAR_CONFIRM_PENDING = "far-confirm-pending"  # deliveries.jsonl `kind` of an unconfirmed far send awaiting its far receipt
+FAR_CONFIRM_RESOLVED = "far-confirm-resolved"  # `kind` of the row that settles it: `outcome` confirmed or failed
 NO_NATIVE_RECEIPT = "returned no native receipt"
 SETTINGS_HOME_KEY = "COORDINATOR_SETTINGS_HOME"
 
@@ -151,9 +153,32 @@ def _relay_state(row) -> tuple:
     return "unknown", "failed"
 
 
+def far_confirm_rows(key, home) -> tuple:
+    """`(pending, resolved)`: the latest far-confirmation rows in deliveries.jsonl for the message id or wire digest `key`, None for an absent one.
+
+    `unimatrix-send.py` writes the pending row when a far send printed `unconfirmed:` and the resolved row (`outcome` `confirmed` or `failed`) when `--status` settles it."""
+    path = deliveries_path(home)
+    found = {FAR_CONFIRM_PENDING: None, FAR_CONFIRM_RESOLVED: None}
+    for row in _rows(path, key):
+        if row.get("kind") in found and key in (row.get("msg_id"), row.get("wire_digest")):
+            found[row["kind"]] = row
+    return found[FAR_CONFIRM_PENDING], found[FAR_CONFIRM_RESOLVED]
+
+
+def _far_confirm_candidates(key, home) -> list:
+    pending, resolved = far_confirm_rows(key, home)
+    path = deliveries_path(home)
+    if resolved and resolved.get("outcome") in ("confirmed", "failed"):
+        state = "queued" if resolved["outcome"] == "confirmed" else "not_handed"
+        return [(state, "far-confirm", f"{path} ({FAR_CONFIRM_RESOLVED})", resolved)]
+    if pending:
+        return [("unknown", "far-confirm", f"{path} ({FAR_CONFIRM_PENDING})", pending)]
+    return []
+
+
 def _relay_candidates(key, home) -> list:
     path = deliveries_path(home)
-    rows = _rows(path, key)
+    rows = [row for row in _rows(path, key) if row.get("kind") not in (FAR_CONFIRM_PENDING, FAR_CONFIRM_RESOLVED)]
     exact = [row for row in rows if row.get("msg_id") == key]
     matches = exact
     if not exact and len(key) == 64 and all(char in "0123456789abcdef" for char in key):
@@ -297,6 +322,14 @@ def describe(result) -> str:
     A Codex-route `queued` or `not_handed` result appends its `CODEX_STAGE_WORDS` stage after a colon, so queued, handed, aged, echoed and expired rows read differently."""
     state = result.get("state", "unknown")
     detail = result.get("detail") or {}
+    if result.get("route") == "far-confirm":
+        box = detail.get("box") or "the far box"
+        if detail.get("outcome") == "confirmed":
+            return f"confirmed: the far relay on {box} enqueued it (receipt matches wire digest {detail.get('wire_digest')})"
+        if detail.get("outcome") == "failed":
+            return (f"failed: not enqueued on {box}: no far receipt matched wire digest {detail.get('wire_digest')} "
+                    f"within {detail.get('deadline')}s of the send")
+        return f"delivery unconfirmed: no far receipt from {box} yet for wire digest {detail.get('wire_digest')}"
     if state == "handed" and result.get("far_box"):
         return f"handed to {result['far_box']}, seen not observable from this box"
     if result.get("remote_outcome"):
@@ -347,7 +380,7 @@ def lookup(key, settings_home=None) -> dict:
     best = None
     local_acceptance = None
     far_attempts = {}
-    for source in (_seen_candidates, _vibe_candidates, _relay_candidates, _codex_candidates, _muse_candidates, _after_ack_candidates, _router_log_candidates):
+    for source in (_seen_candidates, _vibe_candidates, _relay_candidates, _far_confirm_candidates, _codex_candidates, _muse_candidates, _after_ack_candidates, _router_log_candidates):
         try:
             candidates = source(key, home)
         except OSError:

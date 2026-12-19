@@ -2919,7 +2919,9 @@ class _EmitWrites:
 
 
 _CALLER_CWD_KEY = "_caller_cwd"
-_CALLER_RELATIVE_KEYS = ("plan_path", "plan", "inventory_path", "sizing_path", "output_path", "out_path")
+_CALLER_RELATIVE_KEYS = (
+    "plan_path", "plan", "inventory_path", "sizing_path", "from_sizing", "profile_dir", "output_path", "out_path",
+)
 
 
 def _caller_root(params: dict, repo_root: Optional[Path]) -> Optional[Path]:

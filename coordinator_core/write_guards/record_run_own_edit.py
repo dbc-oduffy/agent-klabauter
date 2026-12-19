@@ -4,9 +4,11 @@ Appends each Write/Edit/MultiEdit a subagent makes for a live warp run to that r
 (``ops.dispatch_emit.own_edit_journal``), so a halt can rebuild the run's own delta of a shared path
 from the hunks the run wrote rather than from a worktree snapshot.
 
+A payload with no agent_id (an edit made in the session itself) is credited to agent ``em``: it is journaled
+when ``resolve_run`` finds the run, else logged as a miss for the session's candidate runs.
 The run is resolved by ``run_write_prints.resolve_run`` (session_id + agent_id + path, or the payload's
 ``run_id`` run link, which credits a leg of a session that neither minted nor drives a live run); a payload with
-no subagent, no unique live run, or a path outside the repo records nothing. Each entry carries the
+no session, no unique live run, or a path outside the repo records nothing. Each entry carries the
 resolved ``run_id`` and the editing ``agent_id``. The guard always returns
 None: it never denies and never adds context. NotebookEdit is not matched, so a notebook path has no
 journal entry. A write by an agent of a known run (a linked run, a live run the session owns, or a run whose
@@ -31,6 +33,7 @@ MATCHERS = ["Write", "Edit", "MultiEdit"]
 PRIORITY = 1
 MISS_FILE = "own-edit-misses.jsonl"
 MISS_KIND = "own-edit-miss"
+EM_AGENT = "em"
 
 
 def _relative(root: Path, file_path: str) -> Optional[str]:
@@ -99,9 +102,9 @@ def check(payload: dict) -> None:
     """Journal the call's edits for the live run the subagent writes for; always returns None."""
     try:
         session_id = payload.get("session_id") or ""
-        agent_id = payload.get("agent_id") or ""
+        agent_id = payload.get("agent_id") or EM_AGENT
         tool_input = payload.get("tool_input")
-        if not (session_id and agent_id and isinstance(tool_input, dict)):
+        if not (session_id and isinstance(tool_input, dict)):
             return None
         from coordinator_core.write_guards import _repo_root
 

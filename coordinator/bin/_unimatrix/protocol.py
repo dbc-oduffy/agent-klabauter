@@ -147,11 +147,19 @@ def minted_name(row, memo=None) -> str:
     name = name if isinstance(name, str) else ""
     if not _is_claude_row(row) or row.get("nameSource") in (None, "derived"):
         return name
+    projection = _folder_hex_projection(row)
     for key in (str(row.get("sessionId") or ""), _process_key(row)):
         remembered = memo.get(key) if isinstance(memo, dict) and key else None
-        if isinstance(remembered, str) and safe_alias(remembered):
+        if isinstance(remembered, str) and safe_alias(remembered) and not _minted_for_another_session(remembered, row, projection):
             return remembered
-    return _folder_hex_projection(row) or name
+    return projection or name
+
+
+def _minted_for_another_session(remembered, row, projection) -> bool:
+    """True when `remembered` ends in 4 hex digits that are not this row's sessionId prefix while the row has a computed projection: a stored name minted for another session id never beats the computed `<folder>-<4 hex>`."""
+    hexes = re.sub(r"[^0-9a-f]", "", str(row.get("sessionId") or "").lower())[:4]
+    tail = re.search(r"-([0-9a-f]{4})$", remembered)
+    return bool(projection and tail and len(hexes) == 4 and tail.group(1) != hexes)
 
 
 def auto_title_address(row) -> str:
@@ -192,6 +200,8 @@ def record_minted(state_dir, rows) -> dict:
             continue
         sid, name = row.get("sessionId"), row.get("name")
         if not (isinstance(name, str) and safe_alias(name)):
+            continue
+        if _minted_for_another_session(name, row, _folder_hex_projection(row)):
             continue
         for key in (sid if isinstance(sid, str) else "", _process_key(row)):
             if key and memo.get(key) != name:

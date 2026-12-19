@@ -82,8 +82,41 @@ def test_a_session_with_no_run_appends_nothing(repo: Path, monkeypatch: pytest.M
     monkeypatch.setattr(run_token, "live_records", lambda root: iter([{"run_id": RUN, "session_id": "OTHER"}]))
     assert record_run_own_edit.check(_payload(repo, "Edit", tool_input)) is None
     monkeypatch.setattr(run_token, "live_records", lambda root: iter([{"run_id": RUN, "session_id": "S1"}]))
-    assert record_run_own_edit.check(_payload(repo, "Edit", tool_input, agent_id="")) is None
     assert record_run_own_edit.check(_payload(repo, "Edit", tool_input, session_id="")) is None
+    assert _journal(repo) == {}
+    assert _misses(repo) == []
+
+
+def test_an_edit_with_no_agent_id_is_journaled_under_em_for_the_sessions_run(repo: Path) -> None:
+    tool_input = {"file_path": str(repo / "a.py"), "old_string": "x = 1", "new_string": "x = 2"}
+
+    assert record_run_own_edit.check(_payload(repo, "Edit", tool_input, agent_id="")) is None
+
+    [entry] = _journal(repo)["a.py"]
+    assert (entry["run_id"], entry["agent_id"], entry["new"]) == (RUN, "em", "x = 2")
+
+
+def test_an_edit_with_no_agent_id_for_an_unresolvable_run_logs_a_miss(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tool_input = {"file_path": str(repo / "a.py"), "old_string": "x", "new_string": "y"}
+    monkeypatch.setattr(run_token, "live_records", lambda root: iter([]))
+
+    assert record_run_own_edit.check(_payload(repo, "Edit", tool_input, agent_id="", run_id=RUN)) is None
+
+    assert _journal(repo) == {}
+    [miss] = _misses(repo)
+    assert (miss["miss"], miss["run_id"], miss["path"], miss["agent_id"]) == ("own-edit-miss", RUN, "a.py", "em")
+
+
+def test_an_edit_with_no_agent_id_and_no_run_anywhere_appends_nothing(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tool_input = {"file_path": str(repo / "a.py"), "old_string": "x", "new_string": "y"}
+    monkeypatch.setattr(run_token, "live_records", lambda root: iter([{"run_id": RUN, "session_id": "OTHER"}]))
+
+    assert record_run_own_edit.check(_payload(repo, "Edit", tool_input, agent_id="")) is None
+
     assert _journal(repo) == {}
     assert _misses(repo) == []
 

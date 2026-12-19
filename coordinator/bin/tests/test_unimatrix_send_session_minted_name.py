@@ -30,6 +30,43 @@ def test_send_session_accepts_the_minted_name_the_roster_published(relay):
     assert relay._REACHED["session"] == SID
 
 
+def _protocol():
+    import sys
+
+    if str(BIN) not in sys.path:
+        sys.path.insert(0, str(BIN))
+    from _unimatrix import protocol
+
+    return protocol
+
+
+MINT_SID = "d0b591a0-cf5a-4ec5-a326-e3503f3165a6"
+
+
+def _retitled_row(sid=MINT_SID):
+    return {"name": "Some title", "nameSource": "user", "sessionId": sid, "cwd": "/work/agent-klabauter", "pid": 4242}
+
+
+def test_a_stored_entry_minted_for_another_session_id_loses_to_the_computed_name():
+    protocol = _protocol()
+    row = _retitled_row()
+    assert protocol.minted_name(row, {MINT_SID: "agent-klabauter-8017"}) == "agent-klabauter-d0b5"
+
+
+def test_a_stored_entry_for_the_same_session_id_is_kept():
+    protocol = _protocol()
+    assert protocol.minted_name(_retitled_row(), {MINT_SID: "agent-klabauter-d0b5"}) == "agent-klabauter-d0b5"
+    assert protocol.minted_name(_retitled_row(), {MINT_SID: "agent-klabauter-custom"}) == "agent-klabauter-custom"
+
+
+def test_record_minted_never_persists_an_entry_for_a_different_session_id(tmp_path):
+    protocol = _protocol()
+    stale = {"name": "agent-klabauter-8017", "nameSource": "derived", "sessionId": MINT_SID, "cwd": "/work/agent-klabauter", "pid": 4242}
+    assert protocol.record_minted(tmp_path, [stale]) == {}
+    good = {**stale, "name": "agent-klabauter-d0b5"}
+    assert protocol.record_minted(tmp_path, [good])[MINT_SID] == "agent-klabauter-d0b5"
+
+
 def test_send_session_still_refuses_another_sessions_name(relay):
     with pytest.raises(SystemExit) as refused:
         relay._session_path(11, expected_name_digest=relay.name_digest("agent-klabauter-c6"))

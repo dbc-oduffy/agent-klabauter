@@ -60,15 +60,22 @@ def sync(root: Path, plan: Mapping) -> dict:
     plan = {rel: pair for rel, pair in plan.items() if not _is_landed_blob(root, rel, pair[1])}
     if not plan:
         return {}
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.ops.dispatch_emit.superseded_draft import reclaim
+
+    plan, reclaimed = reclaim(root, resolve_git_common_dir(root), plan)
     outcome = sync_landed_paths(root, plan)
     already = tuple(p for p in outcome.refused if gc._landed_hunks_already_in_worktree(root, p, *plan[p]))
-    if outcome.head_equal:
+    equal = [*reclaimed, *outcome.head_equal]
+    if equal:
         try:
-            gc.refresh_stat_in_process(root, list(outcome.head_equal))
+            gc.refresh_stat_in_process(root, equal)
         except Exception:  # noqa: BLE001 -- a stale stat only makes git re-hash; the landing stands
             pass
     refused = tuple(p for p in outcome.refused if p not in already)
     reply: dict = {}
+    if reclaimed:
+        reply["superseded_draft_reclaimed"] = reclaimed
     rebased = [*outcome.rebased, *already]
     if rebased:
         reply["worktree_rebased"] = rebased

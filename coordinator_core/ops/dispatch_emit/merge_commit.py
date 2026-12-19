@@ -250,8 +250,12 @@ def _fold_dirty(repo: _Repo, dirty: list, entries: dict, snapshot: dict) -> tupl
             unfoldable.append(rel)
             continue
         plan[rel] = entries[rel]
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.ops.dispatch_emit.superseded_draft import reclaim
+
+    plan, reclaimed = reclaim(repo.root, resolve_git_common_dir(repo.root), plan)
     outcome = sync_landed_paths(repo.root, plan)
-    folded = [*outcome.head_equal, *outcome.rebased]
+    folded = [*reclaimed, *outcome.head_equal, *outcome.rebased]
     for rel in folded:
         try:
             snapshot[rel][1] = _current_bytes(repo.root / rel)

@@ -270,7 +270,11 @@ def mirror_orphaned(d):
 
 
 FAR_SEEN_FIELD = "unimatrixFarSeen"
-FAR_SEEN_MAX_AGE_SECONDS = 5 * POLL_SECONDS
+# external-constraint: the far link is a jittery LAN (ping 25-150ms) whose roster fetch has taken 3-7s and, on a
+# bad stretch, failed several polls running; a mirror keeps its last-known route this long after the last poll
+# that confirmed it, so a send in that stretch still resolves the name. A successful poll re-stamps every live
+# row each POLL_SECONDS and drops an ended session's mirror at once, so the window only outlasts failed fetches.
+FAR_SEEN_MAX_AGE_SECONDS = 40 * POLL_SECONDS
 AGY_FACE_GRACE_SECONDS = 5 * POLL_SECONDS
 
 
@@ -1585,13 +1589,20 @@ class RosterRefused(OSError):
         super().__init__(f"roster rc={rc}" + (f": {detail}" if detail else ""))
 
 
+# external-constraint: the far `roster` verb answers in 3-7s over the LAN link (ping 25-150ms) and the sshd banner
+# can lag past 5s on a jittery stretch; the connect budget covers the worst observed banner (15s) and the
+# subprocess budget sits above the worst observed round trip (7s) plus one redial (15s), with margin.
+ROSTER_CONNECT_TIMEOUT_SECONDS = 15
+ROSTER_RUN_TIMEOUT_SECONDS = 30
+
+
 def _roster_once(remote, key, tunnel_remote) -> list:
     ensure_key_loaded(key)
     remote = pick_remote(remote, tunnel_remote, key=key)
     # Direct: the poll keeps its own Windows redial cap (`_capped_fetch`); POSIX shares the box's ControlMaster.
     r = _box_mux().for_remote(remote, key=key, direct=True, mux_options=lambda h: mux_options(h, key),
-                              extra=["-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5",
-                                     "-o", "ServerAliveCountMax=2"]).run("roster", timeout=20)
+                              extra=["-o", f"ConnectTimeout={ROSTER_CONNECT_TIMEOUT_SECONDS}", "-o", "ServerAliveInterval=5",
+                                     "-o", "ServerAliveCountMax=2"]).run("roster", timeout=ROSTER_RUN_TIMEOUT_SECONDS)
     if r.returncode:
         err = r.stderr.decode("utf-8", "replace").strip().splitlines()
         raise RosterRefused(r.returncode, err[-1][:200] if err else "")

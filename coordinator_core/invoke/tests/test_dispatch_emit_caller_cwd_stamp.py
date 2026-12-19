@@ -58,6 +58,23 @@ def test_request_root_outranks_a_subdirectory_cwd(tmp_path):
     assert out["sizing_path"] == str(tmp_path / SIZING)
 
 
+@pytest.mark.parametrize("key", ["from_sizing", "profile_dir"])
+def test_relative_from_sizing_and_profile_dir_anchor_on_the_caller_cwd(tmp_path, monkeypatch, key):
+    got = _run(monkeypatch, tmp_path, "dispatch.emit", {key: SIZING})
+    assert op._anchor_relative_paths(got)[key] == str(tmp_path / SIZING)
+
+
+@pytest.mark.parametrize("key", ["from_sizing", "profile_dir"])
+def test_absolute_from_sizing_and_profile_dir_stay_as_given(tmp_path, key):
+    absolute = str(tmp_path / "elsewhere" / "x.yaml")
+    assert op._anchor_relative_paths({key: absolute, "_caller_cwd": str(tmp_path)})[key] == absolute
+
+
+def test_recorded_verbatim_path_params_are_not_anchored(tmp_path):
+    params = {"preamble_path": "p.md", "box_terms_path": "t.json", "_caller_cwd": str(tmp_path)}
+    assert op._anchor_relative_paths(params) == params
+
+
 @pytest.mark.parametrize("op_name", ["ping"])
 def test_other_none_scoped_op_gets_no_stamp(tmp_path, monkeypatch, op_name):
     got = _run(monkeypatch, tmp_path, op_name, {})

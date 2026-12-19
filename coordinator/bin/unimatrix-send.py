@@ -24,6 +24,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import sys
 import time
 import uuid
@@ -84,6 +85,11 @@ def _session_entries() -> list:
 # Longer than the bridge's one far leg (`unimatrix-bridge.py :: _ssh_relay` runs with timeout=30): the
 # bridge writes its deliveries row only after that leg, so a shorter wait reports a cold leg as undelivered.
 RELAY_SETTLE_SECONDS = 35
+# external-constraint: a cold far leg (ssh connect up to 10s, one bridge leg of 30s, retried on a jittery link)
+# can enqueue at the far relay several minutes after the send; `--status` calls an unmatched receipt `failed`
+# only this long after the pending row's `started`. Distinct from RELAY_SETTLE_SECONDS, which bounds the send's own wait.
+FAR_CONFIRM_DEADLINE_SECONDS = 300
+FAR_RECEIPTS_QUERY_SECONDS = 45  # external-constraint: the far `receipts` verb takes 3-7s over the LAN link; ssh may add a redial
 # A mirror row may lack its host (`unimatrixRemote`) yet still carry the far-socket field or a box label.
 _MIRROR_FIELDS = ("unimatrixRemote", "macSocketPath", "unimatrixMirror")
 
@@ -224,6 +230,74 @@ def relay_outcome(name, since, receipt, wait=None, sleep=time.sleep, now=time.mo
         if now() >= deadline:
             return None
         sleep(0.25)
+
+
+def _far_receipts(remote, ref, since) -> "list | None":
+    """The far relay's `receipts <ref> <since>` rows over the roster's own ssh channel to `remote`; None when the query cannot run or its reply is not `{"ok": true, "rows": [...]}`."""
+    try:
+        roster = _sibling("unimatrix-roster.py", "unimatrix_roster_send")
+        key = roster.default_key()
+        roster.ensure_key_loaded(key)
+        channel = roster._box_mux().for_remote(remote, key=key, direct=True, mux_options=lambda h: roster.mux_options(h, key),
+                                               extra=["-o", "ConnectTimeout=10"])
+        done = channel.run(f"receipts {shlex.quote(str(ref))} {since:.0f}", timeout=FAR_RECEIPTS_QUERY_SECONDS)
+        if done.returncode:
+            return None
+        reply = json.loads(done.stdout)
+    except Exception:  # fail closed: a query that cannot run leaves the send unconfirmed
+        return None
+    rows = reply.get("rows") if isinstance(reply, dict) and reply.get("ok") is True else None
+    return rows if isinstance(rows, list) else None
+
+
+def _journal_far_confirm(row) -> bool:
+    """Append `row` to this box's deliveries.jsonl; False when the journal cannot be written."""
+    try:
+        roster = _sibling("unimatrix-roster.py", "unimatrix_roster_send")
+        _core_module("journal").append(_core_module("message_status").deliveries_path(roster.delivery_settings_home()), row)
+        return True
+    except (OSError, TimeoutError):
+        return False
+
+
+def _resolve_far_confirm(key) -> None:
+    """Resolve a pending far-confirmation row for `key` into a resolved row, once.
+
+    Asks the far relay only while no resolved row exists. A receipt matching the wire digest is `confirmed`;
+    no match is `failed` only past FAR_CONFIRM_DEADLINE_SECONDS from the row's `started`; a query that cannot run changes nothing."""
+    status = _core_module("message_status")
+    roster = _sibling("unimatrix-roster.py", "unimatrix_roster_send")
+    pending, resolved = status.far_confirm_rows(key, roster.delivery_settings_home())
+    if resolved or not pending:
+        return
+    started = pending.get("started")
+    if not isinstance(started, (int, float)) or not pending.get("remote") or not pending.get("session_ref"):
+        return
+    rows = _far_receipts(pending["remote"], pending["session_ref"], started - 60)
+    if rows is None:
+        return
+    base = {"kind": status.FAR_CONFIRM_RESOLVED, "msg_id": pending.get("msg_id"), "wire_digest": pending.get("wire_digest"),
+            "box": pending.get("box"), "at": time.time()}
+    match = next((r for r in rows if isinstance(r, dict) and r.get("digest") == pending.get("wire_digest")), None)
+    if match is not None:
+        _journal_far_confirm({**base, "outcome": "confirmed", "receipt": match})
+    elif time.time() - started >= FAR_CONFIRM_DEADLINE_SECONDS:
+        _journal_far_confirm({**base, "outcome": "failed", "deadline": FAR_CONFIRM_DEADLINE_SECONDS})
+
+
+def _pending_far_confirm(resp, shown, to_mirror_name, started, before_send) -> bool:
+    """Write the pending far-confirmation row for an unconfirmed far send; False (nothing written) when the reply lacks a msg_id or wire digest or the mirror entry lacks its far host."""
+    msg_id, digest = resp.get("msg_id"), resp.get("wire_digest")
+    if not (isinstance(msg_id, str) and msg_id and isinstance(digest, str) and digest):
+        return False
+    entry = next((e for e in [*_session_entries(), *before_send] if e.get("name") == to_mirror_name), None)
+    remote = entry.get("unimatrixRemote") if entry else None
+    if not isinstance(remote, str) or not remote:
+        return False
+    return _journal_far_confirm({
+        "kind": _core_module("message_status").FAR_CONFIRM_PENDING, "msg_id": msg_id, "wire_digest": digest,
+        "box": entry.get("unimatrixBox") or shown.partition(".")[2] or None, "remote": remote,
+        "session_ref": shown.partition(".")[0], "started": started, "at": time.time()})
 
 
 def _missing_evidence(mirror_name, receipt) -> str:
@@ -710,6 +784,9 @@ def _member_ip_hosts():
     return out
 
 
+_DASHED_IP_LABEL = re.compile(r"\d{1,3}-\d{1,3}-\d{1,3}-\d{1,3}")
+
+
 def _mirror_origin_box(entry) -> str:
     """The box a pushed mirror's session runs on: the label after the first dot of its `unimatrixMirrorName`; '' when `entry` is no pushed mirror or its mirror name carries none.
 
@@ -717,7 +794,13 @@ def _mirror_origin_box(entry) -> str:
     if not isinstance(entry, dict) or entry.get("unimatrixMirror") is not True:
         return ""
     label = str(entry.get("unimatrixMirrorName") or "").partition(".")[2]
-    return _core_module("paths").box_id(label) if label else ""
+    if not label and _DASHED_IP_LABEL.fullmatch(str(entry.get("name") or "").rpartition(".")[2]):
+        label = str(entry["name"]).rpartition(".")[2]  # a mirror pushed over an IP alias: that alias is its origin
+    if not label:
+        return ""
+    if _DASHED_IP_LABEL.fullmatch(label):
+        return _core_module("paths").box_id(label.replace("-", "."), _member_ip_hosts())
+    return _core_module("paths").box_id(label)
 
 
 def _owning_box(name, box, local_box, entry=None) -> str:
@@ -846,6 +929,29 @@ def _typed_off_box_miss(r, ctl, to, error) -> str:
         route = _relay_route()
         _record_send_miss(to)
         return f"unreachable: {to}: {error}; relay route: {route}"
+    except Exception:
+        return ""
+
+
+def _dropped_mirror_miss(to, error) -> str:
+    """The `unreachable:` line for a miss on a name typed with a verified far member's box label whose roster mirror is absent; '' for any other name.
+
+    invariant: a name for a far box is never answered with this box's agent list."""
+    try:
+        label = to.partition(".")[2]
+        if not label:
+            return ""
+        box_id = _core_module("paths").box_id
+        box = box_id(label)
+        if box == box_id(_sibling("unimatrix-peer-contract.py", "unimatrix_peer_contract_send").local_box()):
+            return ""
+        roster = _sibling("unimatrix-roster.py", "unimatrix_roster_send")
+        members = _sibling("unimatrix-membership.py", "unimatrix_membership_send").verified_members(roster.settings_home())
+        if box not in {box_id(m["host"]) for m in members}:
+            return ""
+        _record_send_miss(to)
+        return (f"unreachable: {to}: no roster mirror for box {box} (its roster fetch dropped; {error}); "
+                f"run {_doctor_command()} for the link diagnosis")
     except Exception:
         return ""
 
@@ -1091,6 +1197,8 @@ def _vibe_shaped_reply(resp) -> bool:
 def _print_status(msg_id) -> int:
     """Print the furthest observed state of a message id or wire digest over every route, with the route and evidence file when one proves it; an id nothing proves prints `unknown`. Always exits 0."""
     status = _core_module("message_status")
+    if isinstance(msg_id, str) and msg_id.strip():
+        _resolve_far_confirm(msg_id.strip())
     result = status.lookup(msg_id)
     line = status.describe(result)
     if result.get("evidence"):
@@ -1191,6 +1299,22 @@ def _print_unreachable(e, ctl) -> int:
     return 1
 
 
+def _one_row_per_session(reachable, agents, entries) -> list:
+    """`reachable` with one name per session id, keeping the row stamped this-box (else the first listed); names with no session entry are never collapsed."""
+    if not any("." in str(n) for n in reachable):
+        return list(reachable)
+    sid_of = {e.get("name"): e.get("sessionId") for e in entries() if e.get("sessionId")}
+    keep = {}
+    for name in reachable:
+        sid = sid_of.get(name)
+        if not sid:
+            continue
+        if sid not in keep or (agents[name].get("this_box") is True and agents[keep[sid]].get("this_box") is not True):
+            keep[sid] = name
+    kept = set(keep.values())
+    return [n for n in reachable if n not in sid_of or n in kept]
+
+
 def _resolve_roster(resp) -> "dict | None":
     """The --list reply resolved into reachable names, router rows, owning boxes, printed names, peers and pending cells; None when the reply lacks 'reachable'."""
     reachable = resp.get("reachable")
@@ -1206,6 +1330,13 @@ def _resolve_roster(resp) -> "dict | None":
     def mirror_entry(name) -> "dict | None":
         return next((e for e in entries() if e.get("name") == name), None) if "." in str(name) else None
     agents = {name: _router_row_for(name, agents, entries, local) for name in reachable}
+    contract = _sibling("unimatrix-peer-contract.py", "unimatrix_peer_contract_send")
+    if any(contract.is_ip_literal(str(row.get("box", ""))) for row in agents.values()):
+        ip_hosts = _member_ip_hosts()
+        agents = {name: ({**row, "box": contract.box_id(row["box"], ip_hosts)}
+                         if contract.is_ip_literal(str(row.get("box", ""))) else row)
+                  for name, row in agents.items()}
+    reachable = _one_row_per_session(reachable, agents, entries)
     owners = {name: _owning_box(name, agents[name].get("box", "-"), local, mirror_entry(name))
               for name in reachable}
     return {"reachable": reachable, "agents": agents, "owners": owners, "local": local, "entries": entries,
@@ -1413,6 +1544,27 @@ def _resend(r, ctl, msg_id) -> int:
     return 0
 
 
+def _route_rank(entry) -> int:
+    """0 for a session's own registry entry, 1 for a far entry read over ssh, 2 for a pushed mirror."""
+    return 2 if entry.get("unimatrixMirror") is True else 1 if entry.get("unimatrixRemote") else 0
+
+
+def superseded_route_warning(to, entries) -> str:
+    """A warning line when `to` names a route to a session that a better live route also reaches, else ''.
+
+    The better route is the session's own entry, else its direct far entry, else a mirror; ties warn nothing.
+    `entries` is one `_session_entries()` snapshot."""
+    mine = next((e for e in entries if e.get("name") == to and e.get("sessionId")), None)
+    if mine is None:
+        return ""
+    rivals = [e for e in entries if e.get("sessionId") == mine["sessionId"] and e.get("name") != to
+              and _route_rank(e) < _route_rank(mine)]
+    if not rivals:
+        return ""
+    live = min(rivals, key=lambda e: (_route_rank(e), str(e.get("name"))))["name"]
+    return f"warning: {to} is a superseded route to session {str(mine['sessionId'])[:8]}; its live route is {live}"
+
+
 def _send_one_reply(r, ctl, to, text, seen, sender_from="", *, engine_notice=False) -> int:
     """The send itself: prints the receipt line and appends the router's reply to `seen`; `sender_from` names an anonymous cli sender so replies reach its inbox."""
     started = time.time() - 1  # one second of slack: the bridge stamps `at` on its own clock read, after ours
@@ -1421,6 +1573,8 @@ def _send_one_reply(r, ctl, to, text, seen, sender_from="", *, engine_notice=Fal
     to_mirror_name = _mirror_name(to)
     # trap: a send the router folds may unmirror the roster entry; the snapshot keeps it findable after the reply.
     before_send = _session_entries() if not to_mirror_name else []
+    if superseded := superseded_route_warning(to, before_send or _session_entries()):
+        print(superseded, file=sys.stderr)
     if engine_notice:
         req = {"op": "send", "to": to, "text": text, "as": "agent-klabauter-engine", "engine_notice": True}
     else:
@@ -1458,6 +1612,9 @@ def _send_one_reply(r, ctl, to, text, seen, sender_from="", *, engine_notice=Fal
             return 0
         if resp.get("miss") is True and (typed := _typed_off_box_miss(r, ctl, to, error)):
             print(typed, file=sys.stderr)
+            return 1
+        if resp.get("miss") is True and not to_mirror_name and (dropped := _dropped_mirror_miss(to, error)):
+            print(dropped, file=sys.stderr)
             return 1
         if req.get("run") and req.get("row"):
             try:
@@ -1516,12 +1673,16 @@ def _send_one_reply(r, ctl, to, text, seen, sender_from="", *, engine_notice=Fal
             to_mirror_name = resp["reached"]
         outcome = relay_outcome(to_mirror_name, started, resp) if to_mirror_name else {"ok": True}
         if outcome is None:
-            print(f"unconfirmed: {shown}: no far ingest ack within {RELAY_SETTLE_SECONDS}s "
-                  f"({_missing_evidence(to_mirror_name, resp)}); receiver enqueue: "
-                  "unknown (a cold leg can outlast this wait). Ask the receiving box's relay: "
-                  f"`receipts {shown.partition('.')[0]} {started - 60:.0f}` lists a row per message it enqueued "
-                  f"for comparison with wire digest {resp.get('wire_digest') or 'unavailable'}; verify before resending",
-                  file=sys.stderr)
+            head = (f"unconfirmed: {shown}: no far ingest ack within {RELAY_SETTLE_SECONDS}s "
+                    f"({_missing_evidence(to_mirror_name, resp)}); receiver enqueue: "
+                    "unknown (a cold leg can outlast this wait). ")
+            if _pending_far_confirm(resp, shown, to_mirror_name, started, before_send):
+                print(head + f"check with: unimatrix-send.py --status {resp['msg_id']}; verify before resending", file=sys.stderr)
+            else:
+                print(head + "Ask the receiving box's relay: "
+                      f"`receipts {shown.partition('.')[0]} {started - 60:.0f}` lists a row per message it enqueued "
+                      f"for comparison with wire digest {resp.get('wire_digest') or 'unavailable'}; verify before resending",
+                      file=sys.stderr)
             return 1
         elif not outcome.get("ok"):
             state = enqueue_state(outcome)

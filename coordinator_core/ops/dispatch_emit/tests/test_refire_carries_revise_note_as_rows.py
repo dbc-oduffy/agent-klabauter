@@ -151,3 +151,24 @@ def test_the_tail_prompt_tells_the_author_to_mark_note_rows_and_not_claim_them()
     js = ra.absorb_tail_js(plan_path=PLAN, run_id=RUN)
 
     assert ra.NOTE_ROW_MARKER in js and "never a note id" in js
+
+
+def test_the_tail_prompt_flips_an_em_owed_row_through_the_stamp_verb():
+    js = ra.absorb_tail_js(plan_path=PLAN, run_id=RUN)
+
+    assert "verb stamp" in js and "coordinator:executor" in js and "stays EM-owed" in js
+
+
+def test_a_note_naming_a_rows_path_and_a_path_no_row_writes_is_owed(tmp_path, monkeypatch):
+    root = _repo(tmp_path)
+    op = "coordinator_core/ops/dispatch_emit/op.py"
+    (root / op).parent.mkdir(parents=True)
+    (root / op).write_text("x = 1\n", encoding="utf-8")
+    monkeypatch.setattr(rl._TrackedIndex, "paths", lambda self: frozenset({op}))
+    _spine(root)
+
+    _note(root, f"edit {op}")
+    assert _owed(_pending(root)) == []  # every named path is in the row's writes
+
+    _note(root, f"edit {op} and create coordinator_core/ops/dispatch_emit/brand_new.py")
+    assert [r["id"] for r in _owed(_pending(root))] == ["N2"]
