@@ -1014,9 +1014,11 @@ class HeldReply(str):
     """HELD_REPLY that also names the held message's router id in `msg_id`, so the sender can --status it; compares equal to HELD_REPLY."""
 
     msg_id: "str | None" = None
+    wake: dict = {}  # the idle-wake receipt (`idle`, `woke`) of the turn the hold flushed into, when one reported before the reply
 
 
 INFLIGHT_AGE_BOUND_S = 900  # sized above a Codex turn gap; the doctor's undrained bound reads it
+WAKE_RECEIPT_WAIT_S = 1.0  # how long a held reply waits for the idle-wake receipt of the turn its flush started
 HOLD_BOUND_S = 120  # how long a held message waits before the mid-turn steer attempt
 HOOK_POLL_S = 10.0  # how often a TUI peer's held message is re-checked for a hook claim after the hold bound, until INFLIGHT_AGE_BOUND_S
 HOOK_CLAIM_POLL_S = 1.0  # how often a held message's spool row is checked for a hook claim inside the bound wait
@@ -3419,7 +3421,7 @@ class Router:
             return {"ok": False, "error": str(reply).strip()}
         out = {"ok": True, "resent": mid, "to": peer}
         if reply == HELD_REPLY:
-            out.update({"held": True, **self.codex_pending(peer)})
+            out.update({"held": True, **self.codex_pending(peer), **getattr(reply, "wake", {})})
         elif isinstance(reply, dict):
             out.update({k: v for k, v in reply.items() if k in ("injected", "queued", "steered", "msg_id")})
         return out
@@ -3930,7 +3932,8 @@ class Router:
             if isinstance(reply, dict) and reply.get("written") is True and "reply" not in reply:
                 return {"ok": True, "written": True, "msg_id": reply.get("msg_id")}
             if reply == HELD_REPLY:
-                return {"ok": True, "held": True, "msg_id": getattr(reply, "msg_id", None), **self.codex_pending(peer)}
+                return {"ok": True, "held": True, "msg_id": getattr(reply, "msg_id", None), **self.codex_pending(peer),
+                        **getattr(reply, "wake", {})}
             if not_handed(reply):
                 return {"ok": False, "error": str(reply).strip()}
             if vendor == "codex":
@@ -3966,6 +3969,9 @@ class Router:
         """Project safe legacy aliases and the native target onto one peer, never retarget."""
         if not isinstance(address, str):
             return None
+        if address in self.refused_codex_addresses:
+            raise ValueError('Codex target is not an independently sendable root')
+        address = self._local_face_name(address) or address
         if address in self.refused_codex_addresses:
             raise ValueError('Codex target is not an independently sendable root')
         matches = [name for name, peer in self.peers.items()
@@ -4681,6 +4687,31 @@ class Router:
             self._note_evidence(box, item["msgs"], "HARVESTED")
         self.log("HARVESTED", peer, ids, str(reply).strip()[:200])  # held senders get no routed reply
 
+    def _on_idle_wake(self, peer, item, receipt) -> None:
+        """Keep the adapter's idle-wake `receipt` on `item`, release a held reply waiting on it, and journal a `woken` row per message when it woke the thread."""
+        item.update(idle_wake=receipt)
+        arrived = item.get("idle_wake_event")
+        if arrived is not None:
+            arrived.set()
+        if isinstance(receipt, dict) and (receipt.get("woke") or {}).get("woke") is True:
+            self._journal_codex(peer, [m["id"] for m in item["msgs"]], "woken")
+
+    async def _held_wake(self, peer, msg) -> dict:
+        """The idle-wake receipt of the item that just took held `msg` out of the hold, else {}.
+
+        Waits up to WAKE_RECEIPT_WAIT_S for the adapter's receipt; the reply never claims a wake the adapter did not report."""
+        box = self.outbox.get(peer)
+        item = box["inflight"] if box is not None else None
+        if item is None or not any(m is msg for m in item["msgs"]):
+            return {}
+        if "idle_wake" not in item:
+            arrived = item.setdefault("idle_wake_event", asyncio.Event())
+            try:
+                await asyncio.wait_for(arrived.wait(), WAKE_RECEIPT_WAIT_S)
+            except asyncio.TimeoutError:
+                return {}
+        return dict(item.get("idle_wake") or {})
+
     async def _run_codex_item(self, peer, item, on_queued=None) -> str:
         """Run `item` through the Codex adapter and return its reply.
 
@@ -4690,7 +4721,7 @@ class Router:
         self._drain_orphans(peer)
         p = {**box["p"], "on_queued": on_queued, "on_echoed": lambda: self._on_echo(peer, item),
              "on_turn_boundary": lambda: self._on_turn_boundary(peer, item),
-             "on_idle_wake": lambda receipt: item.update(idle_wake=receipt),
+             "on_idle_wake": lambda receipt: self._on_idle_wake(peer, item, receipt),
              "on_client_id": lambda client_id: item.__setitem__("client_message_id", client_id)}
         ids = [m["id"] for m in item["msgs"]]
         try:
@@ -4813,6 +4844,8 @@ class Router:
                             self._schedule_bound_check(peer, msg)
                         held_reply = HeldReply(HELD_REPLY)
                         held_reply.msg_id = msg_id
+                        if msg["flushed"].is_set():
+                            held_reply.wake = await self._held_wake(peer, msg)
                         return held_reply
                     item = {"msgs": [msg], "text": text, "echoed": False, "started": time.time(),
                             "received": msg["received"]}

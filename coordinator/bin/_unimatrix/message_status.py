@@ -22,7 +22,7 @@ SETTINGS_HOME_KEY = "COORDINATOR_SETTINGS_HOME"
 
 RANK = observed_state.RANK
 CODEX_EVENT_STATE = {
-    "enqueued": "queued", "held": "queued", "injected": "queued",
+    "enqueued": "queued", "held": "queued", "injected": "queued", "woken": "queued",
     "harvested": "replied", "failed": "not_handed", "delivered-hook": "queued",
 }
 
@@ -41,6 +41,7 @@ CODEX_STAGE_WORDS = {  # `{peer}` is filled by describe from the row's peer; onl
     "enqueued": "waiting for {peer}'s next turn, handed to the Codex app-server queue, no echo yet",
     "held": "waiting for {peer}'s next turn, held at the router behind an earlier Codex item, no echo yet",
     "aged": "waiting for {peer}'s next turn, pending past the router's age bound, no echo yet; not a failure, a later echo moves it on",
+    "woken": "the router woke {peer} to take it, no echo yet",
     "echoed": "echoed into the Codex session at the leg's turn",
     "late": "echoed into the Codex session at a later turn, after the router's age bound",
     "drained": "drained by {peer}'s PostToolUse hook into the model's turn, the receiver's own receipt not yet observed",
@@ -309,6 +310,8 @@ def codex_stage(row) -> "str | None":
         return "expired" if outcome == HELD_EXPIRED_RESTART else "lost"
     if event == "delivered-hook":
         return "drained"
+    if event == "woken":
+        return "woken"
     if event == "held":
         return "aged" if outcome.startswith(AGED_PREFIX) else "held"
     if event == "injected":
@@ -416,6 +419,9 @@ def lookup(key, settings_home=None) -> dict:
                 continue
             if local_handoff and best and best[0] == "not_handed" and best[1] in ("after-ack", "codex"):
                 continue
+            if (route == "codex" and best and best[1] == "codex" and best[0] == state
+                    and codex_stage(best[3]) == "woken" and codex_stage(detail) in ("enqueued", "held", "aged")):
+                continue  # a later held or aged row never masks the wake; only an echo supersedes it
             if best is None or RANK[state] >= RANK[best[0]] or (
                     route == "after-ack" and state == "not_handed" and RANK[best[0]] <= RANK["handed"]) or (
                     route == "codex" and codex_stage(detail) == "expired" and RANK[best[0]] <= RANK["queued"]):

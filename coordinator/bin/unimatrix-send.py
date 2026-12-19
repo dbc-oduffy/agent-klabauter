@@ -466,7 +466,9 @@ def held_line(to, resp, callers=None) -> str:
                    for k, v in sorted(every.items()) if str(v).startswith(_LATE_OUTCOME_PREFIX))
     if when:
         when += f"; stays tracked to the {_router().INFLIGHT_AGE_BOUND_S}s inflight bound, a late echo reads delivered"
-    return f"held for {to}: {resp.get('pending', 0)} pending, oldest {_age(resp.get('oldest_age_s') or 0)}{when}{failed}{late}"
+    woke = resp.get("woke") if isinstance(resp.get("woke"), dict) else {}
+    waking = "waking, " if woke.get("woke") is True else ""
+    return f"{waking}held for {to}: {resp.get('pending', 0)} pending, oldest {_age(resp.get('oldest_age_s') or 0)}{when}{failed}{late}"
 
 
 def _undelivered(pending) -> "tuple[int, float, int]":

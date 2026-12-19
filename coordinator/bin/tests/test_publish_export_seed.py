@@ -481,3 +481,75 @@ def test_export_includes_bin_lib_and_rejects_v1_marker(tmp_path: Path, monkeypat
     assert not publish._export_is_complete(dest, sha_bin)
     rebuilt = publish._export_engine_at_ref(repo, sha1)
     assert publish._export_is_complete(rebuilt, sha1)
+
+
+_WIN_CMDLINE_MAX = 32767  # external-constraint: CreateProcess's lpCommandLine cap
+
+
+def test_a_kept_closure_pathspec_at_its_real_size_never_rides_argv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Witness: Machine-a round 20261219T030013Z, WinError 206 in _seed_shadow_from_store's git diff, with the
+    # ~17k-path kept closure from 27d0564d09 on the command line.
+    publish._bootstrap_engine()
+    from coordinator_core import temp_layout
+    from coordinator_core.percolate.shadow_store import COMPLETE_MARKER
+
+    monkeypatch.setattr(temp_layout, "managed_tempdir", lambda: tmp_path / "managed")
+    (tmp_path / "managed").mkdir()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _run(repo, "init", "-q")
+    sha1 = _commit(repo, {"keep/a.py": "A1\n", "keep/gone.py": "x\n", "other/o.py": "O1\n"}, "one")
+    sha2 = _commit(repo, {"keep/a.py": "A2\n", "keep/gone.py": None, "keep/n.py": "N\n", "other/o.py": "O2\n"}, "two")
+    pathspec = sorted(["keep/a.py", "keep/gone.py", "keep/n.py"] + [f"pkg/m{i:05d}/mod.py" for i in range(17000)])
+    assert sum(len(p) + 1 for p in pathspec) > _WIN_CMDLINE_MAX
+
+    store_root = tmp_path / "store"
+    prev = store_root / "entry1"
+    prev.mkdir(parents=True)
+    (prev / "keep").mkdir()
+    (prev / "keep" / "a.py").write_text("A1\n", encoding="utf-8")
+    (prev / "keep" / "gone.py").write_text("x\n", encoding="utf-8")
+    (prev / COMPLETE_MARKER).write_text("k1", encoding="utf-8")
+    (prev / publish._SHADOW_SOURCE_NAME).write_text(
+        publish.json.dumps({"sha": sha1, "pathspec": pathspec, "withheld": False}), encoding="utf-8")
+
+    class _Store:
+        root = store_root
+
+    real_run = subprocess.run
+
+    def windows_run(argv, *a, **k):
+        if sum(len(str(x)) + 1 for x in argv) > _WIN_CMDLINE_MAX:
+            raise FileNotFoundError(206, "The filename or extension is too long")
+        return real_run(argv, *a, **k)
+
+    monkeypatch.setattr(publish.subprocess, "run", windows_run)
+    seeded = publish._seed_shadow_from_store(_Store(), repo, sha2, pathspec)
+    assert seeded is not None
+    assert _tree(seeded) == {"keep/a.py": b"A2\n", "keep/n.py": b"N\n"}
+
+
+def test_a_seed_diff_that_cannot_spawn_falls_back_to_full_extraction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    publish._bootstrap_engine()
+    from coordinator_core.percolate.shadow_store import COMPLETE_MARKER
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _run(repo, "init", "-q")
+    sha1 = _commit(repo, {"keep/a.py": "A1\n"}, "one")
+    sha2 = _commit(repo, {"keep/a.py": "A2\n"}, "two")
+    prev = tmp_path / "store" / "entry1"
+    (prev / "keep").mkdir(parents=True)
+    (prev / COMPLETE_MARKER).write_text("k1", encoding="utf-8")
+    (prev / publish._SHADOW_SOURCE_NAME).write_text(
+        publish.json.dumps({"sha": sha1, "pathspec": ["keep"], "withheld": False}), encoding="utf-8")
+
+    class _Store:
+        root = tmp_path / "store"
+
+    def no_spawn(*a, **k):
+        raise FileNotFoundError(206, "The filename or extension is too long")
+
+    monkeypatch.setattr(publish.subprocess, "run", no_spawn)
+    assert publish._seed_shadow_from_store(_Store(), repo, sha2, ["keep"]) is None
+    assert prev.is_dir()
