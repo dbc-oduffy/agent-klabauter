@@ -4824,10 +4824,14 @@ def _end_refused_run(root: Path, run_id: str) -> None:
         logging.getLogger(__name__).warning("ending refused run %s failed", run_id, exc_info=True)
 
 
-def _record_belt_halt(root: Path, run_id: str, params: dict, reason: str) -> None:
+def _record_belt_halt(root: Path, run_id: str, params: dict, reason: str, belt: Optional[dict] = None) -> dict:
     """A belt-refused stage leaves `halted.json` with a refire `next_action`, so refire/resume/abandon have a marker even
-    when the script's own halt commit is skipped. Never raises: the refusal reply stands."""
+    when the script's own halt commit is skipped. A `research_leg` refusal's marker carries `belt_commissions_open`,
+    the open ids, and an exit `next_action` naming the commission mark op (`belt_halt_fields`). Returns the
+    `belt_halt_fields` it recorded (`{"belt_commissions_open": False}` when none could be derived). Never raises: the refusal reply stands."""
+    fields: dict = {"belt_commissions_open": False}
     try:
+        from coordinator_core.ops.dispatch_emit import research_leg_answer_route
         from coordinator_core.ops.dispatch_emit.ask_contract import HALT_REFUSAL, refire_next_action_for
 
         sizing_rel = (
@@ -4837,15 +4841,87 @@ def _record_belt_halt(root: Path, run_id: str, params: dict, reason: str) -> Non
             refire_next_action_for(HALT_REFUSAL, run_id=run_id, sizing_rel=sizing_rel, detail=f"stage refused: {reason}")
             if sizing_rel else None
         )
+        record = record_dir(root, run_id)
+        try:
+            prior = halted_run.read_strict(record)
+        except ValueError:
+            prior = None
+        fields = research_leg_answer_route.belt_halt_fields(belt, run_id=run_id, run_dir=record, prior_halt=prior)
+        extra = dict(fields)
+        action = extra.pop("next_action", None) or action
         halted_run.write_halt_marker(
-            record_dir(root, run_id), halted=HALT_REFUSAL, sizing_rel=sizing_rel or None,
+            record, halted=HALT_REFUSAL, sizing_rel=sizing_rel or None,
             plan_rel=params.get("plan_path") or None, reason=f"stage refused: {reason}", next_action=action,
+            extra=extra,
         )
     except Exception:  # noqa: BLE001 -- the refusal reply stands
         logging.getLogger(__name__).warning("recording belt halt for %s failed", run_id, exc_info=True)
+    return fields
 
 
-def _pre_stage_research_belt(root: Path, params: dict, plan_parse: Optional[_PlanParse]) -> Optional[dict]:
+def _open_belt_rows(belt: dict) -> list:
+    """The commission rows a belt reply still holds open: its `commissions`, else its `unanswered` flagged rows."""
+    for key in ("commissions", "unanswered"):
+        rows = belt.get(key)
+        if isinstance(rows, list) and any(isinstance(r, dict) and r.get("id") for r in rows):
+            return [r for r in rows if isinstance(r, dict) and r.get("id")]
+    return []
+
+
+def _auto_answer_belt(
+    root: Path, run_id: str, params: dict, plan_parse: Optional[_PlanParse], belt: Optional[dict], plan_rel: Optional[str],
+) -> Optional[dict]:
+    """Answer a `research_leg` belt reply's commissions from the run's corpus-basis, then re-gate once.
+
+    Every mark goes through the commission mark op, so a commission the plan names stays open. All open commissions
+    marked: the belt is re-gated with `research_belt_answers=true` and that reply returned (with `auto_answered`).
+    Some left open: the original reply narrowed to them. None marked: the reply unchanged. Never raises."""
+    if not isinstance(belt, dict) or belt.get("verdict") != "research_leg" or not _open_belt_rows(belt):
+        return belt
+    try:
+        from coordinator_core.ops.dispatch_emit import research_belt_basis_answer
+
+        done = research_belt_basis_answer.auto_answer_from_basis(root, run_id, belt, plan_rel)
+        if not done["marked"]:
+            return belt
+        if done["open"]:
+            keep = set(done["open"])
+            rows = [r for r in _open_belt_rows(belt) if str(r["id"]) in keep]
+            return {**belt, "commissions": rows, "gap_ids": [str(r["id"]) for r in rows], "auto_answered": done["marked"]}
+        regated = _pre_stage_research_belt(root, {**params, "research_belt_answers": True}, plan_parse)
+        return {**regated, "auto_answered": done["marked"]} if isinstance(regated, dict) else regated
+    except Exception:  # noqa: BLE001 -- the refusal of the unanswered belt stands
+        logging.getLogger(__name__).warning("auto-answering the belt of %s failed", run_id, exc_info=True)
+        return belt
+
+
+def _belt_refusal(root: Path, run_id: str, params: dict, belt: dict) -> dict:
+    """The refusal reply of a non-ok belt: `error`, `research_belt`, and for open commissions the answer route
+    (`next_action`), `belt_commissions_open`, `open_commission_ids` and (an unchanged refire) `refire_futile`."""
+    from coordinator_core.ops.dispatch_emit import research_leg_answer_route
+
+    reason = belt.get("message") or BELT_COMMISSIONS_OPEN
+    fields = _record_belt_halt(root, run_id, params, reason, belt)
+    reply: dict = {"error": reason, "research_belt": belt}
+    rows = _open_belt_rows(belt) if belt.get("verdict") == "research_leg" else []
+    if rows:
+        route = research_leg_answer_route.answer_route(
+            root, run_id, rows,
+            sizing_rel=params.get("sizing_path") or params.get("commit_sizing_path") or None,
+            plan_rel=params.get("plan_path") or None,
+        )
+        reply["error"] = f"{reason}: {route['detail']}"
+        reply["next_action"] = route
+    reply["belt_commissions_open"] = fields.get("belt_commissions_open") is True
+    for key in ("open_commission_ids", "refire_futile"):
+        if key in fields:
+            reply[key] = fields[key]
+    return reply
+
+
+def _pre_stage_research_belt(
+    root: Path, params: dict, plan_parse: Optional[_PlanParse], resolved: Optional[dict] = None,
+) -> Optional[dict]:
     from coordinator_core.ops.dispatch_emit import research_belts, ue_mandatory_belt
     from coordinator_core.ops.dispatch_emit.research_belt_gate_op import ANSWERS_DIR, FOUND_FILE, _gate
 
@@ -4871,6 +4947,8 @@ def _pre_stage_research_belt(root: Path, params: dict, plan_parse: Optional[_Pla
         plan_path = contained_path(root / plan_rel, [root])
         if plan_path is None or not plan_path.is_file():
             return None
+        if resolved is not None:
+            resolved["plan_rel"] = plan_rel
         plan_text = plan_parse.plan_text if plan_parse is not None else plan_path.read_text(encoding="utf-8")
         sizing_rel = _run_sizing_rel(commit_sizing_rel, plan_text)
         raw_rows = plan_parse.raw_by_id.values() if plan_parse is not None else load_rows(plan_text).rows
@@ -5006,13 +5084,14 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
     ledger_retired = params.get("retired_rows") if params.get("ledger_resume") is True else None
     try:
         with leg("research_belt"):
-            belt = _pre_stage_research_belt(root, params, plan_parse) if prior_dir is not None else None
+            belt, belt_plan = None, {}
+            if prior_dir is not None:
+                belt = _pre_stage_research_belt(root, params, plan_parse, belt_plan)
+                belt = _auto_answer_belt(root, run_id, params, plan_parse, belt, belt_plan.get("plan_rel"))
         if belt is not None and belt.get("verdict") != "ok":
             if belt.get("verdict") != "research_leg":
                 _end_refused_run(root, run_id)
-            reason = belt.get("message") or BELT_COMMISSIONS_OPEN
-            _record_belt_halt(root, run_id, params, reason)
-            return {"error": reason, "research_belt": belt}
+            return _belt_refusal(root, run_id, params, belt)
         stage(
             root,
             family_report=family_report,

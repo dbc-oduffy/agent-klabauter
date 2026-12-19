@@ -2467,7 +2467,7 @@ _ADOPT_STAGE_REPLY_HEAD_JS = (
     "    if (r.error && r.manifest_handle) { if (!soft && !_relayGap) _relayGap = "
     "'stage reply carries both error and manifest_handle'; return; }\n"
     "    if (r.error) { if (!soft && !_stageRefusal) { _stageRefusal = String(r.error); "
-    "_stageBeltOpen = r.research_belt?.verdict === 'research_leg'; "
+    "_stageBeltOpen = r.belt_commissions_open === true; "
     "if (Array.isArray(r.owed_em_ids) && r.owed_em_ids.length) _stageOwedEm = { ids: r.owed_em_ids.map(String), "
     "memo: Array.isArray(r.owed_memo_rows) ? r.owed_memo_rows : [], "
     "plan: typeof r.owed_plan === 'string' ? r.owed_plan : null }; "

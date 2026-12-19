@@ -163,6 +163,10 @@ def test_handler_resolves_the_sizing_from_the_common_dir_the_engine_passes(repo)
         "deliverable_id": "dlv-xs-abc123",
     }
     (repo / SIZING_REL).write_text(yaml.safe_dump(doc), encoding="utf-8", newline="\n")
+    from coordinator_core.ops.dispatch_emit import halted_withheld_index
+
+    halted_withheld_index.rebuild(repo)
+    halted_withheld_index.migrate_compact(repo)
     reply = read_stage_reply(repo, _handler(
         {"run_id": "gitrun", "sizing_path": SIZING_REL, "writes": ["pkg/a.py"]},
         repo_root=repo / ".git",

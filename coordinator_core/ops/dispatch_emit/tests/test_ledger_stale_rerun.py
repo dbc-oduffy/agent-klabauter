@@ -141,6 +141,14 @@ def test_non_python_writes_run_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(test_leg_run, "run", _fake_run(GREEN, calls))
     out = ledger_stale_rerun.rerun_stale_tests(tmp_path, tmp_path, RUN, ["README.md"])
     assert out["green"] is False and calls == []
+    assert "no python write" not in out["detail"]
+
+
+def test_a_written_pester_file_runs_where_a_markdown_write_runs_nothing(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(test_leg_run, "run", _fake_run(GREEN, calls))
+    out = ledger_stale_rerun.rerun_stale_tests(tmp_path, tmp_path, RUN, ["pkg/X.Tests.ps1", "README.md"])
+    assert out["green"] is True and calls[0][0] == ["pkg/X.Tests.ps1"]
 
 
 def test_a_crashing_leg_is_not_green(tmp_path, monkeypatch):

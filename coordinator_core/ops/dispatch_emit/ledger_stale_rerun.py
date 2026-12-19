@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -36,8 +37,52 @@ STALE_RERUN_MAX_WAITS = 2
 WAIT_POLL_S = 1.0
 
 
+_JS_TEST_RE = re.compile(r"(\.(test|spec)\.(js|jsx|ts|tsx|mjs|cjs)$)|(/__tests__/.+\.(js|jsx|ts|tsx|mjs|cjs)$)", re.IGNORECASE)
+
+#: Detail of the refusal for a row that writes no testable file and declares no test target.
+NO_TESTABLE_WRITE = (
+    "no testable write: the row writes no python, Pester (.Tests.ps1) or JS test file and declares no test target"
+)
+
+
+def _is_testable_write(path: str) -> bool:
+    """True for a python file, a Pester spec (`.Tests.ps1`) or a JS/TS test file."""
+    from coordinator_core.ops.pester_test_runner import is_pester_target
+
+    return path.endswith(".py") or is_pester_target(path) or bool(_JS_TEST_RE.search(path))
+
+
+def _declared_targets(root: Path, run_id: str) -> list[str]:
+    """The run's declared `test_targets` (manifest-declared and `workflow.revise`-supplied); empty when none are readable."""
+    found: list[str] = []
+    try:
+        from coordinator_core.ops import test_leg_run
+
+        found.extend(test_leg_run._leg_declared_targets(Path(root), run_id))
+    except Exception:  # noqa: BLE001 -- an unreadable manifest declares nothing
+        pass
+    try:
+        from coordinator_core.ops.dispatch_emit import run_test_targets
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        found.extend(run_test_targets.read([record_dir(Path(root), run_id)]))
+    except Exception:  # noqa: BLE001 -- no supplied-targets record declares nothing
+        pass
+    return found
+
+
+def _testable_writes(writes: Sequence[str], declared: Sequence[str] = ()) -> list[str]:
+    """The files a rerun can test: `.py`, `.Tests.ps1` and JS test writes, plus the run's `declared` test targets.
+
+    A declared target keeps its `::node` suffix; paths are normalised to forward slashes and deduped."""
+    out = {s for s in (str(w).replace("\\", "/") for w in writes) if _is_testable_write(s)}
+    out.update(s for s in (str(t).replace("\\", "/") for t in declared) if s and not s.startswith("-"))
+    return sorted(out)
+
+
 def _python_writes(writes: Sequence[str]) -> list[str]:
-    return sorted({str(w).replace("\\", "/") for w in writes if str(w).endswith(".py")})
+    """`_testable_writes` over the written paths alone (no declared targets); the name `land_run` still calls."""
+    return _testable_writes(writes)
 
 
 #: Characters of the test process's output a refusal carries as `stderr_tail`.
@@ -151,7 +196,7 @@ def _test_writes(py: Sequence[str]) -> list[str]:
     """The test files among python writes `py`."""
     from coordinator_core.ops.dispatch_emit.clean_overlay_verify import _is_test_path
 
-    return [w for w in py if _is_test_path(w)]
+    return [w for w in py if w.endswith(".py") and "::" not in w and _is_test_path(w)]
 
 
 def _collected_nothing(result: Mapping) -> bool:
@@ -178,9 +223,12 @@ def _is_process_error(result: Mapping) -> bool:
 def rerun_stale_tests(root: Path, run_dir: Path, run_id: str, writes: Sequence[str]) -> dict:
     """Run the tests scoped to `writes` and, when green, stamp a `test-leg.json` for `run_id`.
 
-    Returns `{"green": bool, "failing": [node ids], "detail": str}`. Contract: only `.py` writes are tested
-    (the touched tests and the direct importers of each touched module, run in the working tree). An empty touched leg falls back to named test files within the remaining
-    budget. A row with no python write has nothing to run and is not green. The leg record
+    Returns `{"green": bool, "failing": [node ids], "detail": str}`. Contract: the testable set is `_testable_writes`
+    (`.py`, `.Tests.ps1` and JS test writes plus the run's declared test targets). Python writes run as touched
+    (the touched tests and the direct importers of each touched module, run in the working tree); every other
+    testable file is handed to the leg as a target for its Pester or JS runner. An empty touched leg falls back to
+    named python test files within the remaining budget. A row with an empty testable set has nothing to run and
+    is not green; a leg that ran no test over the set is not green. The leg record
     lands at `measured_rev_record_path(root, run_id).parent`; `run_dir` names the run's working directory
     and is read only for the report. Never raises: any failure to measure is a not-green result.
     """
@@ -190,9 +238,11 @@ def rerun_stale_tests(root: Path, run_dir: Path, run_id: str, writes: Sequence[s
     from coordinator_core.ops.dispatch_emit.ledger_test_freshness import TESTS_RAN_AT_KEY
 
     root = Path(root)
-    py = _python_writes(writes)
+    py = _testable_writes(writes, _declared_targets(root, run_id))
     if not py:
-        return _refusal("no python write to test: a non-python row has no scoped test to rerun")
+        return _refusal(NO_TESTABLE_WRITE)
+    touched = [w for w in py if w.endswith(".py") and "::" not in w]
+    direct = [w for w in py if w not in touched]
     try:
         out = measured_rev_record_path(root, run_id).parent / landing_integrity.TEST_LEG_RECORD
         measured_at, head_at_start = test_leg_freshness.started_stamp(root, None)
@@ -200,8 +250,8 @@ def rerun_stale_tests(root: Path, run_dir: Path, run_id: str, writes: Sequence[s
 
         def _leg(budget_s: float) -> Mapping:
             return test_leg_run.run(
-                [], base_sha="HEAD", head_sha=None, base_export_out=None, budget_s=budget_s,
-                cwd=str(root), touched=py, run_id=run_id, declared_run=run_id,
+                list(direct), base_sha="HEAD", head_sha=None, base_export_out=None, budget_s=budget_s,
+                cwd=str(root), touched=touched, run_id=run_id, declared_run=run_id,
             )
 
         result = _leg(RERUN_BUDGET_S)
@@ -399,9 +449,9 @@ def rerun_deferred(
     the cause; a fresh child is started and that failure (never `pending`) is returned.
     """
     root = Path(root)
-    py = _python_writes(writes)
+    py = _testable_writes(writes, _declared_targets(root, run_id))
     if not py:
-        return _refusal("no python write to test: a non-python row has no scoped test to rerun")
+        return _refusal(NO_TESTABLE_WRITE)
     try:
         found = _usable_result(root, run_id, py)
         if found is not None:
@@ -447,9 +497,9 @@ def wait_for_result(root: Path, run_id: str, writes: Sequence[str], timeout_s: f
     `unfinished: True` and the cause in `detail`.
     """
     root = Path(root)
-    py = _python_writes(writes)
+    py = _testable_writes(writes, _declared_targets(root, run_id))
     if not py:
-        return {**_refusal("no python write to test: a non-python row has no scoped test to rerun"), "unfinished": True}
+        return {**_refusal(NO_TESTABLE_WRITE), "unfinished": True}
     deadline = time.monotonic() + max(float(timeout_s), 0.0)
     while True:
         marker = _read_json(_state_dir(root, run_id) / PENDING_NAME)
@@ -511,8 +561,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         result["error"] = result["detail"]
     try:
         finished_at = datetime.now(timezone.utc).isoformat()
-        outcome = {**result, "writes": _python_writes(args.writes), "started_at": started_at, "finished_at": finished_at}
-        if error is None and result.get("tests_run") is not None:
+        outcome = {**result, "writes": _testable_writes(args.writes, _declared_targets(root, args.run_id)),
+                   "started_at": started_at, "finished_at": finished_at}
+        ran = result.get("tests_run")
+        if error is None and isinstance(ran, int) and not isinstance(ran, bool) and ran >= 1:
             outcome["tests_ran_at"] = finished_at
         _write_json(state / RESULT_NAME, outcome)
     finally:

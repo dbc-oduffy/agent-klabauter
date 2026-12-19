@@ -26,12 +26,14 @@ import ast
 import contextlib
 import contextvars
 import hashlib
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -40,6 +42,7 @@ from pathlib import Path
 from typing import Callable, Collection, Mapping, Optional, Sequence
 
 from coordinator_core.ops import js_test_runner as jtr
+from coordinator_core.ops import pester_test_runner as ptr
 from coordinator_core.ops import reverify_base_measure, reverify_scope
 from coordinator_core.ops import test_path_resolve as tpr
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
@@ -1958,8 +1961,15 @@ def _run_retrying(targets: list[str], *, base_sha: Optional[str], head_sha: Opti
     nothing is the leg's red, never a halt cause here.
 
     JS/TS targets (`js_test_runner.is_js_target`) are split off first and run through the repo's declared
-    runner in `cwd`; the Python remainder takes the path below unchanged."""
-    js_targets = [t for t in targets if not t.startswith("-") and jtr.is_js_target(t)]
+    runner in `cwd`; the Python remainder takes the path below unchanged. Pester targets
+    (`pester_test_runner.is_pester_target`) are split off before that and run through Invoke-Pester in `cwd`."""
+    pester_targets = [t for t in targets if not t.startswith("-") and ptr.is_pester_target(t)]
+    if pester_targets:
+        return _run_with_pester(pester_targets, [t for t in targets if t not in pester_targets], base_sha=base_sha,
+                                head_sha=head_sha, base_export_out=base_export_out, budget_s=budget_s, cwd=cwd,
+                                touched=touched, run_id=run_id, measured=measured, measured_tree=measured_tree,
+                                declared_run=declared_run, removed=removed)
+    js_targets =[t for t in targets if not t.startswith("-") and jtr.is_js_target(t)]
     if js_targets:
         return _run_with_js(js_targets, [t for t in targets if t not in js_targets], base_sha=base_sha,
                             head_sha=head_sha, base_export_out=base_export_out, budget_s=budget_s, cwd=cwd,
@@ -2139,6 +2149,204 @@ def _run_with_js(js_targets: list[str], py_targets: list[str], *, budget_s: floa
             result["status"] = "error" if result.get("over_budget") else "fail"
     if touched:
         result["targets_run"] = [*result.get("targets_run", []), *js_targets]
+    result["elapsed_s"] = round(time.monotonic() - started, 3)
+    result["budget_s"] = budget_s
+    return result
+
+
+def _pester_norm(path: str) -> str:
+    """`path` as a posix, `./`-free string for comparing a spec file with a `touched` entry."""
+    text = str(path).replace("\\", "/")
+    while text.startswith("./"):
+        text = text[2:]
+    return text
+
+
+def _pester_group_root(target: Path, cwd: Path) -> Path:
+    """The owning directory root of a spec: the nearest ancestor below `cwd` holding `.git` or a `*.psd1`
+    module manifest, else `cwd`. Stat walks only."""
+    current = target.parent
+    while current != cwd and cwd in current.parents:
+        if (current / ".git").exists() or any(current.glob("*.psd1")):
+            return current
+        current = current.parent
+    return cwd
+
+
+def _pester_groups(targets: list[str], cwd: Path) -> tuple[list[tuple[Path, list[str]]], list[str]]:
+    """Split `targets` by owning directory root: `([(root, targets_relative_to_root)], missing_targets)`. A target
+    that does not exist under `cwd` is missing and joins no group."""
+    grouped: dict[Path, list[str]] = {}
+    missing: list[str] = []
+    for target in targets:
+        path = (cwd / target).resolve()
+        if not path.is_file():
+            missing.append(target)
+            continue
+        root = _pester_group_root(path, cwd) if cwd in path.parents else cwd
+        rel = path.relative_to(root).as_posix() if root in path.parents else str(path)
+        grouped.setdefault(root, []).append(rel)
+    return list(grouped.items()), missing
+
+
+def _pester_red_at_base(base_sha: str, cwd: Path, root: Path, rel_files: list[str],
+                        budget_s: float) -> Optional[set[str]]:
+    """The spec-relative failing ids of `rel_files` when run at `base_sha` (the owning `root` exported from git into
+    a temp dir and run there); None when the base could not be measured (export failed, runner infra, zero tests)."""
+    if budget_s <= 0:
+        return None
+    root_rel = root.relative_to(cwd).as_posix() or "."
+    flags = no_console_creationflags()
+    try:
+        archive = subprocess.run(["git", "-C", str(cwd), "archive", "--format=tar", base_sha, "--", root_rel],
+                                 capture_output=True, timeout=budget_s, **flags)
+        prefix = subprocess.run(["git", "-C", str(cwd), "rev-parse", "--show-prefix"], capture_output=True,
+                                text=True, timeout=30, **flags).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if archive.returncode != 0 or not archive.stdout:
+        return None
+    with tempfile.TemporaryDirectory(prefix="pester-base-") as holder:
+        try:
+            with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
+                tar.extractall(holder, filter="data")
+        except (tarfile.TarError, OSError):
+            return None
+        holder_path = Path(holder)
+        rel = "" if root_rel == "." else root_rel
+        base_root = next((c for c in (holder_path / rel, holder_path / prefix / rel) if (c / rel_files[0]).is_file()),
+                         None)
+        if base_root is None:
+            return None
+        ran = ptr.run(base_root, rel_files, budget_s)
+        parsed = ptr.parse_summary(f"{ran.get('stdout', '')}\n{ran.get('stderr', '')}")
+        if ran.get("infra") or parsed.get("infra") or not parsed.get("tests_run") or ran.get("rc") in (124, 75):
+            return None
+        return set(parsed["failing"])
+
+
+def _pester_leg(result: dict, pester_targets: list[str], cwd: str, budget_s: float, touched: Sequence[str],
+                base_sha: Optional[str] = None) -> None:
+    """Run `pester_targets` through Invoke-Pester in the live tree, one invocation per owning directory root, and
+    fold counts, failing ids and verdict into `result` (`pester_pass`, the `pester_runner` record). A runner that
+    ran zero tests and reported infra stamps `test_infra_failure`. With `base_sha`, a failing id whose spec file is
+    not in `touched` is rerun at base: red there lands in `pre_existing`, everything else in `new_red`."""
+    cwd_path = Path(cwd).resolve()
+    record: dict = {"in_place": True}
+    result["pester_runner"] = record
+    groups, missing = _pester_groups(pester_targets, cwd_path)
+    if missing:
+        result["missing_targets"] = [*result.get("missing_targets", []), *missing]
+        record["missing_targets"] = missing
+    if not groups:
+        result[ltt.ZERO_RUN_CAUSE_KEY] = ltt.ZERO_RUN_SELECTED_TEST_MISSING
+        result["summary"] = f"no Pester target exists under {cwd_path}: {', '.join(missing)}"
+        result["pester_pass"] = False
+        return
+    started = time.monotonic()
+    tests_before = result.get("tests_run", 0)
+    hard, infra = bool(missing), None
+    by_group: list[tuple[Path, list[str], list[str]]] = []
+    for index, (root, rel_targets) in enumerate(groups):
+        left = budget_s - (time.monotonic() - started)
+        if left <= 0:
+            record["skipped"] = "leg budget spent before the Pester runner started"
+            result["over_budget"] = True
+            hard = True
+            break
+        ran = ptr.run(root, rel_targets, left)
+        output = f"{ran.get('stdout', '')}\n{ran.get('stderr', '')}"
+        parsed = ptr.parse_summary(output)
+        message = ran.get("infra") or parsed.get("infra")
+        group_record = {"argv": ran["argv"], "rc": ran["rc"], "cwd": str(root), "targets": rel_targets}
+        if index == 0:
+            record.update(group_record)
+        record.setdefault("groups", []).append(group_record)
+        root_rel = root.relative_to(cwd_path).as_posix()
+        failing = [] if message or ran["rc"] == 124 else [
+            i if root_rel == "." else f"{root_rel}/{i}" for i in parsed.get("failing", [])]
+        total = 0 if message or ran["rc"] == 124 else parsed.get("tests_run", 0)
+        failed = 0 if message or ran["rc"] == 124 else parsed.get("failed", 0)
+        result["tests_run"] = result.get("tests_run", 0) + total
+        result["tests_failed"] = result.get("tests_failed", 0) + failed
+        result["failing"] = [*result["failing"], *failing]
+        if ran["rc"] == 124:
+            result["over_budget"] = True
+        if message:
+            infra = infra or message
+            result["failing_detail"] = [*result["failing_detail"], {"node_id": "pester_runner", "message": message}]
+            hard = True
+            continue
+        result["failing_detail"] = [*result["failing_detail"], *({"node_id": i, "message": "pester failed"}
+                                                                 for i in failing)]
+        if not failing and (failed or ran["rc"] != 0):
+            hard = True
+        if ran["rc"] != 0 and not failing:
+            tail = (ran.get("stdout", "") + ran.get("stderr", "")).strip()[-2000:]
+            result["failing_detail"] = [*result["failing_detail"], {"node_id": "pester_runner",
+                                                                    "message": f"exit {ran['rc']}: {tail}"}]
+        by_group.append((root, rel_targets, failing))
+    all_failing = [i for _, _, ids in by_group for i in ids]
+    pre_existing: list[str] = []
+    if base_sha and all_failing:
+        touched_files = {_pester_norm(t) for t in touched}
+        for root, _rel_targets, ids in by_group:
+            root_rel = root.relative_to(cwd_path).as_posix()
+            candidates = [i for i in ids if _pester_norm(i.split("::", 1)[0]) not in touched_files]
+            if not candidates:
+                continue
+            strip = "" if root_rel == "." else root_rel + "/"
+            files = list(dict.fromkeys(i[len(strip):].split("::", 1)[0] for i in candidates))
+            left = budget_s - (time.monotonic() - started)
+            at_base = _pester_red_at_base(base_sha, cwd_path, root, files, left)
+            if at_base is None:
+                record.setdefault("unverified_at_base", []).extend(candidates)
+                continue
+            pre_existing.extend(i for i in candidates if i[len(strip):] in at_base)
+        if pre_existing:
+            result["pre_existing"] = [*result.get("pre_existing", []), *pre_existing]
+            record["pre_existing"] = pre_existing
+    new_red = [i for i in all_failing if i not in pre_existing]
+    if touched or base_sha:
+        result["new_red"] = [*result.get("new_red", []), *new_red]
+    pester_pass = not hard and not new_red
+    if infra and result.get("tests_run", 0) == tests_before:
+        result[ltt.ZERO_RUN_CAUSE_KEY] = "test_infra_failure"
+        result["summary"] = infra
+    elif result.get("tests_run", 0) == tests_before and pester_pass and not missing:
+        result[ltt.ZERO_RUN_CAUSE_KEY] = ltt.ZERO_RUN_ZERO_COLLECTED
+        result["summary"] = "Pester ran zero tests"
+        pester_pass = False
+    result["pester_pass"] = pester_pass
+
+
+def _run_with_pester(pester_targets: list[str], rest_targets: list[str], *, budget_s: float, cwd: str,
+                     touched: Sequence[str], base_sha: Optional[str] = None, **kwargs) -> dict:
+    """The verdict for a leg holding Pester targets: the remainder (Python and JS, when it names a path) through
+    `run`, the Pester half through `_pester_leg` with the remaining budget; counts sum, and the leg passes only
+    when both halves do."""
+    started = time.monotonic()
+    has_rest = any(not t.startswith("-") for t in rest_targets)
+    if has_rest:
+        result = run(rest_targets, budget_s=budget_s, cwd=cwd, touched=touched, base_sha=base_sha, **kwargs)
+    else:
+        result = {"status_after": "pass", "status": "error", "failing": [], "failing_detail": [], "tests_run": 0,
+                  "tests_failed": 0, "over_budget": False}
+        if touched:
+            result.update(new_red=[], importer_targets=[], targets_run=[])
+    result.setdefault("pre_existing", [])
+    rest_pass = result.get("status_after") == "pass"
+    _pester_leg(result, pester_targets, cwd, budget_s - (time.monotonic() - started), touched, base_sha)
+    pester_pass = result.pop("pester_pass", False)
+    if rest_pass and pester_pass:
+        result["status_after"] = "pass"
+        result["status"] = "pass" if result["tests_run"] else "error"
+        result.pop(ltt.ZERO_RUN_CAUSE_KEY, None)
+    elif not pester_pass:
+        result["status_after"] = "fail"
+        result["status"] = "error" if result.get("over_budget") else "fail"
+    if touched:
+        result["targets_run"] = [*result.get("targets_run", []), *pester_targets]
     result["elapsed_s"] = round(time.monotonic() - started, 3)
     result["budget_s"] = budget_s
     return result

@@ -150,7 +150,7 @@ import subprocess
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.commenting import authorship
@@ -187,7 +187,7 @@ from coordinator_core.ops.review_tripwires import (
     walked_created,
 )
 from coordinator_core.ops.reverify_callers import callers_of, removed_symbols
-from coordinator_core.ops.reverify_scope import select_for_paths
+from coordinator_core.ops.reverify_scope import existing_at_head, select_for_paths
 from coordinator_core.pyimports import collect_imports, module_name_for_file, resolve_relative_module
 from coordinator_core.session.core import resolve_session_id
 from coordinator_core.session.declared_writes import declare_write
@@ -243,6 +243,17 @@ def prefix_belongs_to_run(slice_prefix: str, run_key: str, base: str) -> bool:
     return slice_prefix == tail or slice_prefix.endswith(f"-{tail}")
 
 
+def _only_existing_targets(repo_root: Path, picked: dict, own: Iterable[str]) -> dict:
+    """``picked`` with every selected test kept only when it is one of the run's own paths or a blob at HEAD
+    (one git spawn); a selection naming a path in neither is dropped."""
+    names = [*picked.get("owned", []), *picked.get("tripwires", [])]
+    keep = set(own) | existing_at_head(repo_root, names)
+    out = dict(picked)
+    for key in ("owned", "tripwires"):
+        out[key] = [p for p in picked.get(key, []) if p in keep]
+    return out
+
+
 def _inventory_without_snapshot(repo_root: Path, run_key: str, session: str, message: str) -> dict:
     """The list-mode reply when no snapshot exists: ``error`` stays None so the test leg runs, ``snapshot_missing`` and
     ``degraded`` name the gap, and the run's declared paths (when ``run_key`` names a readable run) stand in for the edits."""
@@ -265,6 +276,7 @@ def _inventory_without_snapshot(repo_root: Path, run_key: str, session: str, mes
                 tracked_test_bytes(repo_root, set(declared), scan_tokens(declared, leaves=False), imports),
                 namers=[], imports=imports,
             )
+            picked = _only_existing_targets(repo_root, picked, declared)
         except TripwireScanUnavailable as exc:
             scan_error = f"tripwire scan unavailable: {exc}"
     return {
@@ -1883,6 +1895,7 @@ def review_reverify(
                 namers=walkers,
                 imports=imports,
             )
+            picked = _only_existing_targets(repo_root, picked, skip_paths)
         except TripwireScanUnavailable as exc:
             picked = {"owned": [], "tripwires": [], "tripwires_not_selected": [], "notice": ""}
             scan_error = f"tripwire scan unavailable: {exc}"

@@ -10,7 +10,14 @@ from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops.dispatch_emit.tests._size_l_plan import build_size_l_plan, isolate_launch_dirs
 from coordinator_core.ops.dispatch_emit.tests.conftest import write_run_scripts
 from coordinator_core.ops.dispatch_emit.tests.test_ask_stage import PLAN, PLAN_REL, SIZING_REL
-from coordinator_core.ops.dispatch_emit.tests.test_research_belt_gate_op import _basis, _found
+from coordinator_core.ops.dispatch_emit.tests.test_research_belt_gate_op import _basis, _block, _found
+
+
+def uncovered_basis() -> str:
+    """A basis whose low D1 carries commission G1 and no recommended method: the corpus-basis covers nothing, so the commission stays open."""
+    return _basis(
+        decisions=(("D1", "low"),), commissions=(("G1", "D1"),), blocks={"D1": _block("low", gaps="thin", method=False)},
+    )
 
 
 _ADDON_DIR = "project-rag-ue-addon"  # the quoted whole token is what the publish transform leaves alone
@@ -172,7 +179,7 @@ def test_plan_stage_uses_declared_writes_and_carries_pending_commissions(tmp_pat
         json.dumps(_found(agent="tools:checker", sizing=SIZING_REL)), encoding="utf-8",
     )
     (output / "corpus-basis.md").write_text(
-        _basis(decisions=(("D1", "low"),), commissions=(("G1", "D1"),)), encoding="utf-8",
+        uncovered_basis(), encoding="utf-8",
     )
     params = {"run_id": "belt-stage", "plan_path": PLAN_REL, "commit_sizing_path": SIZING_REL}
     pending = ask_stage._handler(params, repo_root=tmp_path)
@@ -215,7 +222,7 @@ def test_plan_stage_honours_a_not_needed_mark_only_when_the_plan_does_not_name_t
         json.dumps(_found(agent="tools:checker", sizing=SIZING_REL)), encoding="utf-8",
     )
     (output / "corpus-basis.md").write_text(
-        _basis(decisions=(("D1", "low"),), commissions=(("G1", "D1"),)), encoding="utf-8",
+        uncovered_basis(), encoding="utf-8",
     )
     key = research_belt_gate_op._question_key({"plugin": "tools", "question": "q"})
     marks = record / "pre-planning" / "research-leg" / "dispositions.json"
@@ -249,7 +256,7 @@ def test_plan_stage_reissues_a_commission_its_lineage_parent_issued_and_never_an
         json.dumps(_found(agent="tools:checker", sizing=SIZING_REL)), encoding="utf-8",
     )
     (output / "corpus-basis.md").write_text(
-        _basis(decisions=(("D1", "low"),), commissions=(("G1", "D1"),)), encoding="utf-8",
+        uncovered_basis(), encoding="utf-8",
     )
     answers = record / "pre-planning" / "research-leg"
     answers.mkdir()
@@ -296,7 +303,7 @@ def _commission_stage(tmp_path, stage_belt):
         json.dumps(_found(agent="tools:checker", sizing=SIZING_REL)), encoding="utf-8",
     )
     (output / "corpus-basis.md").write_text(
-        _basis(decisions=(("D1", "low"),), commissions=(("G1", "D1"),)), encoding="utf-8",
+        uncovered_basis(), encoding="utf-8",
     )
     return record, {"run_id": "belt-stage", "plan_path": PLAN_REL, "commit_sizing_path": SIZING_REL}
 
@@ -346,9 +353,7 @@ def test_plan_stage_carries_a_precursor_answer_filed_only_under_its_id_instead_o
     assert not (record / "pre-planning" / "research-leg" / "issued.json").exists()
 
 
-def test_a_belt_refused_stage_writes_a_halt_marker_with_a_refire_next_action(tmp_path, stage_belt):
-    from coordinator_core.ops.dispatch_emit import halted_run
-
+def _commissioned_belt(tmp_path, stage_belt, basis):
     declaration, policy = stage_belt
     declaration.write_text(json.dumps({**policy, "output_contract": "json-and-basis"}), encoding="utf-8")
     plan = tmp_path / PLAN_REL
@@ -360,12 +365,45 @@ def test_a_belt_refused_stage_writes_a_halt_marker_with_a_refire_next_action(tmp
     (output / "research-found-material.json").write_text(
         json.dumps(_found(agent="tools:checker", sizing=SIZING_REL)), encoding="utf-8",
     )
-    (output / "corpus-basis.md").write_text(
-        _basis(decisions=(("D1", "low"),), commissions=(("G1", "D1"),)), encoding="utf-8",
-    )
-    reply = ask_stage._handler({"run_id": "belt-stage", "plan_path": PLAN_REL, "commit_sizing_path": SIZING_REL}, repo_root=tmp_path)
+    (output / "corpus-basis.md").write_text(basis, encoding="utf-8")
+    return record, {"run_id": "belt-stage", "plan_path": PLAN_REL, "commit_sizing_path": SIZING_REL}
+
+
+def test_a_belt_refused_stage_writes_a_halt_marker_agreeing_with_the_refusal(tmp_path, stage_belt):
+    from coordinator_core.ops.dispatch_emit import halt_refire, halted_run
+
+    record, params = _commissioned_belt(tmp_path, stage_belt, uncovered_basis())
+    reply = ask_stage._handler(params, repo_root=tmp_path)
     assert reply["research_belt"]["verdict"] == "research_leg", reply
     marker = halted_run.read_strict(record)
     assert marker["status"] == halted_run.STATUS_HALTED and marker["halted"] == "refusal", marker
-    assert marker["sizing_rel"] == SIZING_REL and marker["next_action"]["kind"] == "refire", marker
+    assert marker["sizing_rel"] == SIZING_REL, marker
     assert "research belt" in marker["reason"] or "commission" in marker["reason"]
+    assert marker["belt_commissions_open"] is True and reply["belt_commissions_open"] is True
+    assert marker["open_commission_ids"] == reply["open_commission_ids"] == ["tools/G1"]
+    assert halt_refire.is_exit_next_action(marker["next_action"]), marker
+    assert "dispatch.research_belt_commission_mark" in marker["next_action"]["call"]
+    assert "refire_futile" not in marker and "refire_futile" not in reply
+
+
+def test_a_commission_the_corpus_basis_covers_is_marked_and_the_stage_proceeds(tmp_path, stage_belt):
+    covered = _basis(decisions=(("D1", "low"),), commissions=(("G1", "D1"),))
+    record, params = _commissioned_belt(tmp_path, stage_belt, covered)
+    reply = ask_stage._handler(params, repo_root=tmp_path)
+    assert "error" not in reply and reply["research_belt"]["verdict"] == "ok", reply
+    assert [m["commission_id"] for m in reply["research_belt"]["auto_answered"]] == ["tools/G1"]
+    assert list((record / "pre-planning" / "research-leg" / "by-question").glob("*.json"))
+
+
+def test_a_commission_the_plan_names_is_never_marked_not_needed(tmp_path, stage_belt):
+    sourceless = _basis(
+        decisions=(("D1", "low"),), commissions=(("G1", "D1"),),
+        blocks={"D1": _block("low", gaps="thin", sources=False)},
+    )
+    record, params = _commissioned_belt(tmp_path, stage_belt, sourceless)
+    plan = tmp_path / PLAN_REL
+    plan.write_text(plan.read_text(encoding="utf-8") + "\nThis plan depends on D1 and tools/G1.\n", encoding="utf-8")
+    reply = ask_stage._handler(params, repo_root=tmp_path)
+    assert reply["research_belt"]["verdict"] == "research_leg", reply
+    assert reply["belt_commissions_open"] is True and reply["open_commission_ids"] == ["tools/G1"]
+    assert not (record / "pre-planning" / "research-leg" / "dispositions.json").exists()

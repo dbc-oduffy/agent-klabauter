@@ -35,7 +35,11 @@ TRIPWIRE_BOUND = 15
 _TEST_STEM_RE = re.compile(r"^test_(.+)\.py$")
 _JS_TEST_STEM_RE = re.compile(r"^(.+)\.(?:test|spec)\.[jt]sx?$")
 _JS_SOURCE_RE = re.compile(r"\.[jt]sx?$")
-_JS_TEST_PATHSPECS = ("*.test.[jt]s", "*.test.[jt]sx", "*.spec.[jt]s", "*.spec.[jt]sx")
+_PS_TEST_STEM_RE = re.compile(r"^(.+)\.Tests\.ps1$")
+_PS_SOURCE_RE = re.compile(r"\.ps1$")
+_JS_TEST_PATHSPECS = ("*.test.[jt]s", "*.test.[jt]sx", "*.spec.[jt]s", "*.spec.[jt]sx", "*.Tests.ps1")
+#: Index key prefix keeping Pester stems apart from Python and JS/TS stems.
+_PS_KEY = "ps1:"
 #: Index key prefix keeping JS/TS stems apart from Python stems.
 _JS_KEY = "js:"
 
@@ -53,7 +57,13 @@ def _changed_paths(repo_root: Path, base: str, head: str) -> List[str]:
 
 
 def _is_js_test_file(path: str) -> bool:
-    return bool(_JS_TEST_STEM_RE.match(PurePosixPath(path).name))
+    """True for a gate-free test file: JS/TS ``*.test|spec.[jt]sx?`` or Pester ``*.Tests.ps1``."""
+    name = PurePosixPath(path).name
+    return bool(_JS_TEST_STEM_RE.match(name) or _PS_TEST_STEM_RE.match(name))
+
+
+def _is_selectable_source(path: str) -> bool:
+    return path.endswith(".py") or bool(_JS_SOURCE_RE.search(path)) or bool(_PS_SOURCE_RE.search(path))
 
 
 def _is_test_file(path: str, testpaths: List[str]) -> bool:
@@ -136,6 +146,10 @@ def _stem_index(rels: Iterable[str], in_scope) -> Dict[str, List[str]]:
         if not rel:
             continue
         name = rel.rpartition("/")[2]
+        ps = _PS_TEST_STEM_RE.match(name)
+        if ps:
+            index.setdefault(_PS_KEY + ps.group(1), set()).add(rel)
+            continue
         js = _JS_TEST_STEM_RE.match(name)
         if js:
             index.setdefault(_JS_KEY + js.group(1), set()).add(rel)
@@ -148,6 +162,8 @@ def _stem_index(rels: Iterable[str], in_scope) -> Dict[str, List[str]]:
 
 def _mapped(index: Dict[str, List[str]], source: str) -> List[str]:
     stem = PurePosixPath(source).stem
+    if _PS_SOURCE_RE.search(source):
+        return index.get(_PS_KEY + stem, [])
     if _JS_SOURCE_RE.search(source):
         return index.get(_JS_KEY + stem, [])
     found = set(index.get(stem.replace("-", "_"), []))
@@ -296,7 +312,7 @@ def select_tests(repo_root: Path, base: str, head: str = "HEAD") -> dict:
     changed_src: Set[str] = set()
     index = _tracked_test_index(repo_root, testpaths)
     for path in changed:
-        if not (path.endswith(".py") or _JS_SOURCE_RE.search(path)):
+        if not _is_selectable_source(path):
             continue
         if _is_test_file(path, testpaths):
             tests.add(path)
@@ -424,7 +440,7 @@ def select_for_paths(
     touched: Set[str] = set()
     changed_src: Set[str] = set()
     for path in sorted({p for p in paths if p}):
-        if not (path.endswith(".py") or _JS_SOURCE_RE.search(path)) or not (root / path).is_file():
+        if not _is_selectable_source(path) or not (root / path).is_file():
             continue
         (touched if is_test(path) else changed_src).add(path)
     importers: Dict[str, Set[str]] = {}
@@ -481,6 +497,26 @@ def select_for_paths(
         "tripwires_not_selected": picked["tripwires_not_selected"],
         "notice": picked["notice"],
     }
+
+
+def existing_at_head(repo_root: Path, paths: Iterable[str]) -> Set[str]:
+    """Those of ``paths`` that name a non-directory entry in the ``HEAD`` tree, read in-process (no spawn).
+    An unreadable HEAD tree verifies nothing, so every path is returned: a selection is never dropped unverified."""
+    from coordinator_core.git.git_state import read_tree_spine
+
+    wanted = sorted({p for p in paths if p})
+    if not wanted:
+        return set()
+    spine = read_tree_spine(repo_root, wanted)
+    if spine is None:
+        return set(wanted)
+    found: Set[str] = set()
+    for p in wanted:
+        parent, _, name = p.rpartition("/")
+        entry = spine.get(parent, {}).get(name)
+        if entry is not None and entry[0] != 0o040000:
+            found.add(p)
+    return found
 
 
 def split_pre_existing(failing: Iterable[str], failing_at_base: Iterable[str]) -> dict:
