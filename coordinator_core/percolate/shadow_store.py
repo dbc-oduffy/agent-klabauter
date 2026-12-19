@@ -8,6 +8,7 @@ lease, and never deletes at all: it renames aside to ``.deleting-<pid>`` and ``r
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import errno
 import json
@@ -16,7 +17,7 @@ import shutil
 import time
 import uuid
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Iterator
 
 from coordinator_core.temp_layout import _coordinator_root, coordinator_temp_root
 
@@ -28,6 +29,12 @@ LEASE_S = 4 * 3600
 INCOMPLETE_MAX_AGE_S = 3600
 # How long an unmarked entry is presumed to be a concurrent adopter between its rename and marker write.
 _IN_FLIGHT_S = 60
+# How old a claim may be before its holder is presumed overrun and a waiter takes it over: how long
+# can one extraction legitimately run under heavy peer load (observed ~350s). Not `_IN_FLIGHT_S`, which
+# bounds adopt's rename window and would take over live extractions.
+CLAIM_BOUND_S = 1800
+_CLAIM_SUFFIX = ".claim"
+_CLAIM_POLL_S = 0.5
 _ENTRY_NAME_LEN = 16
 _DELETING_INFIX = ".deleting-"
 _STAGING_PREFIX = ".adopt-copy-"
@@ -87,6 +94,123 @@ class ShadowStore:
         except OSError:
             pass
         return entry
+
+    def claim_path(self, key: str) -> Path:
+        return self.root / (self.entry_path(key).name + _CLAIM_SUFFIX)
+
+    @staticmethod
+    def _read_claim(path: Path) -> dict | None:
+        """The claim record, or None when the file is absent, empty or unparseable."""
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return record if isinstance(record, dict) else None
+
+    def _claim_is_live(self, path: Path, record: dict | None, bound_s: float) -> bool:
+        """True while the holder's pid is alive and its claim is younger than `bound_s`."""
+        from coordinator_core.group_em.session_registry import pid_alive
+
+        if record is None:
+            return self._age_s(path) < _IN_FLIGHT_S
+        try:
+            age = time.time() - float(record.get("start", 0))
+        except (TypeError, ValueError):
+            return False
+        return pid_alive(record.get("pid")) and age <= bound_s
+
+    @staticmethod
+    def _create_claim(path: Path, token: str) -> bool:
+        """O_EXCL-create the claim file; False when one exists. Raises OSError on any other failure."""
+        try:
+            fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            return False
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps({"pid": os.getpid(), "start": time.time(), "token": token}))
+        return True
+
+    def _acquire_claim(self, path: Path, token: str, bound_s: float) -> bool:
+        """True when this process now holds the claim, False when a live peer does.
+
+        A dead-pid or over-bound claim is taken over under an O_EXCL ``.takeover`` guard file: the
+        holder of the guard re-checks the claim is still the stale one, renames it aside, and
+        creates a fresh one, so two waiters cannot both take it over.
+        """
+        self.root.mkdir(parents=True, exist_ok=True)
+        guard = path.with_name(path.name + ".takeover")
+        for _attempt in range(4):
+            if self._create_claim(path, token):
+                return True
+            if not path.exists():
+                continue
+            if self._claim_is_live(path, self._read_claim(path), bound_s):
+                return False
+            if not self._create_claim(guard, token):
+                if self._age_s(guard) > _IN_FLIGHT_S:
+                    self._unlink(guard)
+                    continue
+                return False
+            try:
+                record = self._read_claim(path)
+                if path.exists() and self._claim_is_live(path, record, bound_s):
+                    return False
+                aside = self.root / f"{path.name}.stale-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+                try:
+                    os.replace(path, aside)
+                except FileNotFoundError:
+                    pass
+                else:
+                    self._unlink(aside)
+                if self._create_claim(path, token):
+                    return True
+            finally:
+                self._unlink(guard)
+        return False
+
+    @staticmethod
+    def _unlink(path: Path) -> None:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+    def _release_claim(self, path: Path, token: str) -> None:
+        record = self._read_claim(path)
+        if record is not None and record.get("token") == token:
+            self._unlink(path)
+
+    @contextlib.contextmanager
+    def claim(self, key: str, bound_s: float = CLAIM_BOUND_S) -> Iterator[bool]:
+        """Single-flight claim on `key`'s extraction; yields True when the caller should extract.
+
+        Yields False only when a live peer (alive pid, claim younger than `bound_s`) holds it. Any
+        OSError taking the claim yields True with nothing to release, so a claim error never blocks
+        the caller. A held claim is released on exit, exceptions included.
+        """
+        path = self.claim_path(key)
+        token = uuid.uuid4().hex
+        held: bool | None
+        try:
+            held = self._acquire_claim(path, token, bound_s)
+        except OSError:
+            held = None
+        try:
+            yield held is not False
+        finally:
+            if held:
+                self._release_claim(path, token)
+
+    def wait_for(self, key: str, bound_s: float = CLAIM_BOUND_S, poll_s: float = _CLAIM_POLL_S) -> Path | None:
+        """Poll `lookup` until the entry exists (returned), or the claim is gone, dead or over `bound_s` old (None)."""
+        path = self.claim_path(key)
+        while True:
+            stored = self.lookup(key)
+            if stored is not None:
+                return stored
+            if not path.exists() or not self._claim_is_live(path, self._read_claim(path), bound_s):
+                return self.lookup(key)
+            time.sleep(poll_s)
 
     def adopt(self, key: str, extracted: Path) -> Path:
         """Move `extracted` into the store under `key` and return the entry.

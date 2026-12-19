@@ -8,6 +8,7 @@ listed path with the same attribution `land_run` uses (`run_hunk_claims.own_hunk
 
 from __future__ import annotations
 
+import functools
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional, Sequence
@@ -300,9 +301,10 @@ def tests_exercising_withheld_code(
         return {}
 
 
+@functools.lru_cache(maxsize=32)
 def _definitions(source: Optional[str]) -> tuple[set[str], dict[str, set[str]]]:
     """`(top-level def/class names, {function name: parameter names})` of `source`; empty when it
-    is absent or does not parse."""
+    is absent or does not parse. Memoised on the text: the result is shared, never mutate it."""
     import ast
 
     if not source:
@@ -347,6 +349,34 @@ def _new_definitions(live: Optional[str], head: Optional[str]) -> tuple[set[str]
     return live_names - head_names, new_params
 
 
+@functools.lru_cache(maxsize=32)
+def _scan_source(source: str) -> Optional[tuple]:
+    """`(tree, import nodes in walk order, attribute names, bare names, {(callee, keyword)})` of `source`, or None when it
+    does not parse. Memoised on the text: one consumer is judged against many producers. Read-only; never mutate."""
+    import ast
+
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return None
+    imports: list = []
+    attrs: set = set()
+    names: set = set()
+    call_kws: set = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.ImportFrom, ast.Import)):
+            imports.append(node)
+        elif isinstance(node, ast.Attribute):
+            attrs.add(node.attr)
+        elif isinstance(node, ast.Name):
+            names.add(node.id)
+        elif isinstance(node, ast.Call) and node.keywords:
+            fn = node.func
+            callee = fn.id if isinstance(fn, ast.Name) else fn.attr if isinstance(fn, ast.Attribute) else None
+            call_kws.update((callee or "", kw.arg) for kw in node.keywords if kw.arg)
+    return tree, imports, attrs, names, call_kws
+
+
 def uses_new_definition(
     source: str, module: str, new_names: set[str], new_params: dict[str, set[str]],
     package: Optional[str] = None, star: bool = False,
@@ -359,15 +389,15 @@ def uses_new_definition(
     (the safe side). `star=True` also judges a bare name use in a `from module import *` consumer."""
     import ast
 
-    try:
-        tree = ast.parse(source)
-    except (SyntaxError, ValueError):
+    scan = _scan_source(source)
+    if scan is None:
         return None
+    tree, import_nodes, attrs, names, call_kws = scan
     parent, _, leaf = module.rpartition(".")
     pkg_parts = package.split(".") if package else []
     imported = False
     starred = False
-    for node in ast.walk(tree):
+    for node in import_nodes:
         if isinstance(node, ast.ImportFrom):
             from_module = node.module
             if node.level:
@@ -386,6 +416,12 @@ def uses_new_definition(
         elif isinstance(node, ast.Import) and any(a.name == module for a in node.names):
             imported = True
     if not imported:
+        return None
+    if not (
+        attrs & new_names
+        or (star and starred and names & new_names)
+        or any(kw in new_params.get(callee, ()) for callee, kw in call_kws)
+    ):
         return None
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and node.attr in new_names:

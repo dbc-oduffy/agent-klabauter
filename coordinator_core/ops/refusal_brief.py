@@ -12,7 +12,7 @@ from typing import Any, Optional
 from coordinator_core.session import record_homes
 
 CEILING_BYTES = 400
-_FACT_KEYS = ("reason", "detail", "error")
+_FACT_KEYS = ("fact", "reason", "detail", "error")
 _NEXT_BUDGET = 200
 _RECORD_BUDGET = 90
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s")
@@ -97,6 +97,12 @@ def _next(reply: dict) -> Optional[str]:
         split = source.get("split")
         if isinstance(split, dict) and (parent_id := _str(split.get("parent_id"))) is not None:
             return f"dispatch.fire_next_sibling {json.dumps({'parent_id': parent_id}, separators=(',', ':'))}"
+    for source in (reply, halted_by if isinstance(halted_by, dict) else {}):
+        stated = source.get("next")
+        if (text := _str(stated)) is not None:
+            return _first_sentence(text)
+        if isinstance(stated, dict) and (why := _str(stated.get("none"))) is not None:
+            return f"none: {_first_line(why)}"
     for source in (reply, halted_by if isinstance(halted_by, dict) else {}):
         action = source.get("next_action")
         if isinstance(action, dict):

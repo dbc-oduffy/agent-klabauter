@@ -172,3 +172,47 @@ def test_a_turn_start_that_times_out_names_that_the_turn_may_have_started(seam):
     with pytest.raises(pc.TurnNotStarted, match="may have started"):
         asyncio.run(pc.codex_turn("/daemon.sock", THREAD, "reply-body", tui_held=True, timeout=0.05))
     assert seam["queued"] == []
+
+
+@pytest.fixture
+def idle_sink():
+    seen = []
+    token = pc.IDLE_WAKE_SINK.set(seen.append)
+    yield seen
+    pc.IDLE_WAKE_SINK.reset(token)
+
+
+def test_a_held_thread_with_no_private_session_server_reports_idle_not_woken_before_it_queues(seam, idle_sink):
+    seam["socket"] = None
+    order = []
+    assert _run(on_queued=lambda: order.append(("queued", len(idle_sink)))) == "queued-reply"
+    assert len(idle_sink) == 1 and idle_sink[0]["idle"] is True and idle_sink[0]["woke"]["woke"] is False
+    assert "no private session server" in idle_sink[0]["woke"]["reason"]
+    assert seam["queued"] == ["reply-body"]
+
+
+def test_an_unreachable_private_session_reports_idle_not_woken_with_a_reason(seam, idle_sink):
+    seam["connect_error"] = OSError("refused")
+    assert _run() == "queued-reply"
+    assert len(idle_sink) == 1 and idle_sink[0]["idle"] is True
+    assert idle_sink[0]["woke"]["woke"] is False and "unreachable" in idle_sink[0]["woke"]["reason"]
+
+
+def test_a_running_turn_is_not_reported_idle(seam, idle_sink):
+    seam["ws"] = FakeWs(status="inProgress")
+    assert _run() == "queued-reply"
+    assert idle_sink == []
+
+
+def test_a_started_turn_reports_woken_before_the_queued_callback_fires(seam, idle_sink):
+    seen_at_queued = []
+    assert _run(on_queued=lambda: seen_at_queued.append(list(idle_sink))) == "idle-reply-nonce"
+    assert idle_sink == [{"idle": True, "woke": {"woke": True, "vendor": "codex"}}]
+    assert seen_at_queued == [idle_sink]
+
+
+def test_a_failed_turn_start_stays_a_typed_failure_and_reports_nothing(seam, idle_sink):
+    seam["ws"] = FakeWs(start_error="thread not loaded")
+    with pytest.raises(pc.TurnNotStarted):
+        _run()
+    assert idle_sink == []

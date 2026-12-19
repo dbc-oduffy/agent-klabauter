@@ -1266,15 +1266,34 @@ async def _steer_active_turn(sock, thread_id, text) -> str | None:
             ws.writer.close()
 
 
+# Callable the caller sets; `codex_turn` calls it with {"idle": True, "woke": {...}} before the message is queued
+# or the turn starts, for a thread with no running turn, so the sender line says whether the recipient was woken.
+IDLE_WAKE_SINK = contextvars.ContextVar("unimatrix_peer_codex_idle_wake_sink", default=None)
+
+
+def _report_idle_wake(woke, reason=None) -> None:
+    """Hand the router `{"idle": True, "woke": {"woke": bool[, "vendor", "reason"]}}` for this delivery."""
+    sink = IDLE_WAKE_SINK.get()
+    if sink is None:
+        return
+    detail = {"woke": True, "vendor": "codex"} if woke else {"woke": False, "reason": reason}
+    try:
+        sink({"idle": True, "woke": detail})
+    except Exception:  # a witness failure never suppresses the delivery
+        pass
+
+
 class TurnNotStarted(RuntimeError):
     """A thread proven idle on its private session server refused or lost `turn/start`; nothing was queued."""
 
 
-async def start_idle_turn(sock, thread_id, text, timeout=None, on_queued=None, on_echoed=None) -> str | None:
+async def start_idle_turn(sock, thread_id, text, timeout=None, on_queued=None, on_echoed=None,
+                          outcome=None) -> str | None:
     """Start a turn on a thread whose private session server shows no running turn, and return the agent's text.
 
     None means the turn was not ours to start (no connection, or a turn is already running), so the caller keeps its
-    steer or queue route. Raises TurnNotStarted when the thread is idle but `turn/start` fails.
+    steer or queue route; a dict `outcome` gets `running` or `unreachable` set true to say which.
+    Raises TurnNotStarted when the thread is idle but `turn/start` fails.
     `on_queued` and `on_echoed` both fire as soon as `turn/start` returns: its acceptance is the echo here, so no
     item-start evidence is awaited before the held queue flushes.
     """
@@ -1284,8 +1303,12 @@ async def start_idle_turn(sock, thread_id, text, timeout=None, on_queued=None, o
             ws = await asyncio.wait_for(WsClient.connect(sock, path=_endpoint_path(sock)), 2)
             await _initialize_native(ws)
             if await _running_turn_id(ws, thread_id):
+                if outcome is not None:
+                    outcome["running"] = True
                 return None
         except (OSError, EOFError, ValueError, RuntimeError, KeyError, TypeError, asyncio.TimeoutError):
+            if outcome is not None:
+                outcome["unreachable"] = True
             return None
         try:
             started = await asyncio.wait_for(ws.call("turn/start", {
@@ -1334,10 +1357,21 @@ async def codex_turn(sock, thread_id, text, timeout=None, tui_held=False, on_que
                     if on_queued is not None:
                         on_queued()
                     return steered
-            started = await start_idle_turn(private, thread_id, text, timeout, on_queued=on_queued,
-                                            on_echoed=on_echoed)
+            outcome = {}
+
+            def woken() -> None:
+                _report_idle_wake(True)
+                if on_queued is not None:
+                    on_queued()
+
+            started = await start_idle_turn(private, thread_id, text, timeout, on_queued=woken,
+                                            on_echoed=on_echoed, outcome=outcome)
             if started is not None:
                 return started
+            if not outcome.get("running"):
+                _report_idle_wake(False, "private session server unreachable: no turn could be started")
+        else:
+            _report_idle_wake(False, "no private session server for this thread: no turn can be started")
         return await queue_turn(thread_id, text, timeout, on_queued=on_queued, on_echoed=on_echoed, sock=sock)
     if sys.platform == "win32":
         return await queue_or_exec(thread_id, text, timeout, on_queued=on_queued, on_echoed=on_echoed)

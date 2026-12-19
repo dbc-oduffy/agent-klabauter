@@ -28,7 +28,9 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tupl
 
 from coordinator_core.authoring_leaks import HeadView, LeakFinding, added_lines, normalize_path, run_owner
 from coordinator_core.authoring_leaks.module_attrs import AttrRef, attribute_refs, module_aliases
-from coordinator_core.pyimports import ImportRecord, collect_imports, module_name_for_file, resolve_relative_module
+from coordinator_core.pyimports import (
+    ImportRecord, collect_imports, import_test_is_type_checking, module_name_for_file, resolve_relative_module,
+)
 
 LandedText = Callable[[str], Optional[str]]
 
@@ -123,6 +125,33 @@ def _parse(text: str) -> Optional[ast.Module]:
         return ast.parse(text)
     except (SyntaxError, ValueError):
         return None
+
+
+_STMT_LISTS = ("body", "orelse", "finalbody", "handlers", "cases")
+
+
+def _import_records(tree: ast.AST) -> List[ImportRecord]:
+    """`collect_imports(tree)[0]` without visiting expressions: an import is a statement, so only statement lists
+    (body/orelse/finalbody/handlers/cases, in the node's field order) are walked. Same records in the same order; the
+    dynamic-import flag is not computed."""
+    out: List[ImportRecord] = []
+    stack: List[ast.AST] = [tree]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Import):
+            out.extend(ImportRecord(a.name, (), 0, node.lineno) for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            out.append(ImportRecord(node.module or "", tuple(a.name for a in node.names), node.level or 0, node.lineno))
+        elif isinstance(node, ast.If) and import_test_is_type_checking(node.test):
+            stack.extend(reversed(node.orelse))
+        else:
+            kids: List[ast.AST] = []
+            for field in _STMT_LISTS:
+                found = getattr(node, field, None)
+                if isinstance(found, list):
+                    kids.extend(found)
+            stack.extend(reversed(kids))
+    return out
 
 
 @functools.lru_cache(maxsize=64)
@@ -587,7 +616,7 @@ def _refresh(rel: str, st: _FileState, is_attr: bool) -> None:
     """Parse `st.text` once and recompute the file's own findings; `st.deps` records every path they consulted."""
     tree = _parse(st.text) if st.records is None or (is_attr and st.refs is None) else None
     if st.records is None:
-        st.records = collect_imports(tree)[0] if tree is not None and st.is_import else []
+        st.records = _import_records(tree) if tree is not None and st.is_import else []
     if is_attr and st.refs is None:
         st.refs = attribute_refs(tree, rel) if tree is not None else []
     refs = st.refs if is_attr and st.refs is not None else []

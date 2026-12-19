@@ -250,9 +250,10 @@ def track() -> Iterator[List[PhaseCost]]:
 class _Tee:
     """Duplicates writes to a stream and to the round log; the log never fails the round."""
 
-    def __init__(self, stream: IO[str], log: IO[str]) -> None:
+    def __init__(self, stream: IO[str], log: IO[str], log_path: str = "") -> None:
         self._stream = stream
         self._log = log
+        self.round_log_path = log_path
 
     def write(self, data: str) -> int:
         n = self._stream.write(data)
@@ -284,7 +285,9 @@ def round_log_path(repo_root: Path, label: str) -> Path:
 def tee_round_log(repo_root: Path, label: str) -> Iterator[Optional[Path]]:
     """Tee this process's stdout and stderr into the durable round log; yields its path (None if unwritable).
 
-    The path is exported in `ROUND_LOG_ENV` so a delegated child appends to the same file.
+    The path is exported in `ROUND_LOG_ENV` so a delegated child appends to the same file. A stream already
+    teed into this path (an in-process delegation inside the parent's tee) is left as is, so each line is
+    logged once; the check reads the stream's `round_log_path`, which holds across module copies.
     """
     try:
         path = round_log_path(repo_root, label)
@@ -296,7 +299,11 @@ def tee_round_log(repo_root: Path, label: str) -> Iterator[Optional[Path]]:
     prev_out, prev_err = sys.stdout, sys.stderr
     prev_env = os.environ.get(ROUND_LOG_ENV)
     os.environ[ROUND_LOG_ENV] = str(path)
-    sys.stdout, sys.stderr = _Tee(prev_out, log), _Tee(prev_err, log)
+    teed = lambda stream: getattr(stream, "round_log_path", None) == str(path)  # noqa: E731
+    if not teed(prev_out):
+        sys.stdout = _Tee(prev_out, log, str(path))
+    if not teed(prev_err):
+        sys.stderr = _Tee(prev_err, log, str(path))
     try:
         yield path
     finally:

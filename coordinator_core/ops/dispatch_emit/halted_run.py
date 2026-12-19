@@ -17,6 +17,7 @@ either rewrites it.
 from __future__ import annotations
 
 import atexit
+import bisect
 import contextlib
 import contextvars
 import hashlib
@@ -26,6 +27,7 @@ import queue
 import re
 import sys
 import threading
+import time
 from pathlib import Path, PurePosixPath
 from typing import Optional, Tuple
 
@@ -1015,17 +1017,51 @@ def bound_runs(repo_root: Path, sizing_rel: str) -> dict:
     return out
 
 
-def _warp_stamps(root: Path, prefix: str) -> list:
-    """Stamps of the `<prefix><stamp>` dirs under `root`, from one directory listing; [] on an unreadable root."""
-    stamps = []
+_LISTINGS: dict = {}  # str(record root) -> (root mtime_ns, sorted subdir names)
+_LISTINGS_CAP = 8
+_LISTING_SETTLE_NS = 2_000_000_000
+
+
+def _dir_names_with_prefix(root: Path, prefix: str) -> Optional[list]:
+    """Sorted names of the subdirs of `root` that start with `prefix`; None on an unreadable root.
+
+    The listing of a record root of 10k+ run dirs is the dominant cost of every lookup, so it is kept per
+    process keyed on the root's mtime (any create, rename or removal of an entry moves it) and a prefix is
+    answered by bisect. Trap: a listing is kept only once the mtime is `_LISTING_SETTLE_NS` older than now,
+    so a coarse-granularity filesystem cannot hide an entry created in the same tick."""
+    key = os.fspath(root)
     try:
-        with os.scandir(root) as it:
-            for entry in it:
-                if entry.name.startswith(prefix) and _STAMP.fullmatch(entry.name[len(prefix):]) and entry.is_dir():
-                    stamps.append(entry.name[len(prefix):])
+        mtime = os.stat(key).st_mtime_ns
     except OSError:
-        return []
-    return stamps
+        _LISTINGS.pop(key, None)
+        return None
+    held = _LISTINGS.get(key)
+    if held is not None and held[0] == mtime:
+        names = held[1]
+    else:
+        try:
+            with os.scandir(key) as it:
+                names = sorted(e.name for e in it if e.is_dir())
+        except OSError:
+            return None
+        if time.time_ns() - mtime >= _LISTING_SETTLE_NS:
+            if len(_LISTINGS) >= _LISTINGS_CAP and key not in _LISTINGS:
+                _LISTINGS.clear()
+            _LISTINGS[key] = (mtime, names)
+        else:
+            _LISTINGS.pop(key, None)
+    out = []
+    for i in range(bisect.bisect_left(names, prefix), len(names)):
+        if not names[i].startswith(prefix):
+            break
+        out.append(names[i])
+    return out
+
+
+def _warp_stamps(root: Path, prefix: str) -> list:
+    """Stamps of the `<prefix><stamp>` dirs under `root`, from the cached record-root listing; [] on an unreadable root."""
+    names = _dir_names_with_prefix(root, prefix)
+    return [n[len(prefix):] for n in names or () if _STAMP.fullmatch(n[len(prefix):])]
 
 
 def refused_path_entries(record_dir: Path, refused: Optional[list]) -> list:
@@ -1991,14 +2027,10 @@ def halted_run_for(repo_root: Path, sizing_rel: str) -> Optional[str]:
     norm = _norm(sizing_rel)
     prefix = f"warp-{PurePosixPath(norm).stem}-"
     root = Path(repo_root) / RECORD_DIR_ROOT
-    names = []
-    try:
-        with os.scandir(root) as it:
-            for entry in it:
-                if entry.name.startswith(prefix) and _STAMP.fullmatch(entry.name[len(prefix):]) and entry.is_dir():
-                    names.append(entry.name)
-    except OSError:
+    listed = _dir_names_with_prefix(root, prefix)
+    if listed is None:
         return None
+    names = [n for n in listed if _STAMP.fullmatch(n[len(prefix):])]
     skipped = 0
     for name in sorted(names, reverse=True):
         if not safe_id(name):

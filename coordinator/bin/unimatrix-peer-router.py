@@ -1845,11 +1845,15 @@ def default_adapters() -> dict:
         m = mod("unimatrix-peer-codex.py", "codex")
         token = m.CLIENT_ID_SINK.set(peer.get("on_client_id"))
         boundary_token = m.TURN_BOUNDARY_SINK.set(peer.get("on_turn_boundary"))
+        idle_sink = getattr(m, "IDLE_WAKE_SINK", None)
+        idle_token = idle_sink.set(peer.get("on_idle_wake")) if idle_sink is not None else None
         try:
             return await m.codex_turn(m.socket_path(), peer["target"], text, tui_held=bool(peer.get("tui")),
                                       on_queued=peer.get("on_queued"), on_echoed=peer.get("on_echoed"),
                                       cwd=peer.get("cwd"))
         finally:
+            if idle_token is not None:
+                idle_sink.reset(idle_token)
             m.TURN_BOUNDARY_SINK.reset(boundary_token)
             m.CLIENT_ID_SINK.reset(token)
 
@@ -4655,6 +4659,7 @@ class Router:
         self._drain_orphans(peer)
         p = {**box["p"], "on_queued": on_queued, "on_echoed": lambda: self._on_echo(peer, item),
              "on_turn_boundary": lambda: self._on_turn_boundary(peer, item),
+             "on_idle_wake": lambda receipt: item.update(idle_wake=receipt),
              "on_client_id": lambda client_id: item.__setitem__("client_message_id", client_id)}
         ids = [m["id"] for m in item["msgs"]]
         try:
@@ -4847,7 +4852,7 @@ class Router:
         msg_id = item["msgs"][0]["id"]
         kind = "injected" if item["echoed"] else "queued"
         self.log("DETACHED", peer, msg_id, kind)
-        return {kind: True, "msg_id": msg_id, "detached": True}
+        return {kind: True, "msg_id": msg_id, "detached": True, **(item.get("idle_wake") or {})}
 
     def thread_held(self, thread_id):
         """True while a process holds the Codex writer lock of `thread_id`, so a TUI owns the thread.

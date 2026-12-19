@@ -457,9 +457,10 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """
     from coordinator_core.git.call_io_scope import call_io_scope
     from coordinator_core.git.git_state import index_read_cache_scope
+    from coordinator_core.ops.dispatch_emit.land_run_refusal_shape import ensure_fact_and_next
 
     with call_io_scope(), index_read_cache_scope():
-        return _dispatch(params, repo_root)
+        return ensure_fact_and_next(_dispatch(params, repo_root), params)
 
 
 def _stamp_withheld_prints(root: Path, reply: object) -> None:
@@ -6303,7 +6304,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             deliverable_id_marker=None, deliverable_id_plan=plan_id,
         )
 
-    behind =upstream_behind.check(root, sibling_run_id, self_merge=False)
+    behind = upstream_behind.check(root, sibling_run_id, self_merge=False, fetch=False)
     land_ref_flag: Optional[dict] = None
     if behind.state == upstream_behind.DIVERGED:
         land_ref_flag = {

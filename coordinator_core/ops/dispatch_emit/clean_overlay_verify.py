@@ -1402,7 +1402,7 @@ def _own_delta_blob_bytes(root: Path, run_id: str, rel: str) -> Optional[bytes]:
         from coordinator_core.ops.dispatch_emit.hunk_provenance import recorded_own_delta
         from coordinator_core.ops.dispatch_emit.landing_integrity import _resumed_chain
 
-        chain = [run_id, *(r for r in _resumed_chain(root, run_id) if safe_id(r))]
+        chain = _own_chain_ids(root, run_id)
         blob = next((b for b in (recorded_own_delta(root, name).get(rel) for name in chain) if b), None)
         obj = read_object(resolve_git_common_dir(root), blob) if blob else None
         return obj[1] if obj is not None and obj[0] == "blob" else None
@@ -1844,7 +1844,7 @@ def _recorded_own_untracked(root: Path, run_id: str, rel: str) -> Optional[bytes
         from coordinator_core.ops.dispatch_emit.hunk_provenance import recorded_own_delta
         from coordinator_core.ops.dispatch_emit.landing_integrity import _resumed_chain
 
-        chain = [run_id, *(r for r in _resumed_chain(root, run_id) if safe_id(r))]
+        chain = _own_chain_ids(root, run_id)
         blob = next((b for b in (recorded_own_delta(root, name).get(rel) for name in chain) if b), None)
         obj = read_object(resolve_git_common_dir(root), blob) if blob else None
         return obj[1] if obj is not None and obj[0] == "blob" else None
@@ -4009,6 +4009,16 @@ def _journal_own_spans(root: Path, chain: Sequence[str], path: str, head: bytes,
     return spans
 
 
+def _own_chain_ids(root: Path, run_id: str) -> list:
+    """`[run_id, *resumed_from predecessors, *parent ask ids]`: the run ids whose records are this run's own. The parent ask
+    id (`hunk_provenance.parent_ask_ids`) records the run's own hunks, so it is self, never a peer. Never raises."""
+    from coordinator_core.ops.dispatch_emit.hunk_provenance import parent_ask_ids
+    from coordinator_core.ops.dispatch_emit.landing_integrity import _resumed_chain
+
+    chain = [run_id, *(r for r in _resumed_chain(root, run_id) if safe_id(r))]
+    return list(dict.fromkeys([*chain, *parent_ask_ids(root, run_id)]))
+
+
 def _peer_trimmed(
     root: Path, run_id: str, path: str, head: bytes, tree: bytes, kept_whole: Optional[list] = None,
 ) -> Optional[bytes]:
@@ -4034,7 +4044,7 @@ def _peer_trimmed(
     if not hunks:
         return None
     common = resolve_git_common_dir(root)
-    chain = [run_id, *(r for r in _resumed_chain(root, run_id) if safe_id(r))]
+    chain = _own_chain_ids(root, run_id)
     own = _own_blocks_of(root, common, path, head_keys, chain)
     journaled = _journal_own_spans(root, chain, path, head, head_keys, tree)
     if journaled:
@@ -4152,7 +4162,7 @@ def _recorded_delta_bytes(root: Path, run_id: str, path: str, head: bytes) -> Op
         if derived is not None and derived.image is not None and derived.image != head:
             print(f"[clean-export] advisory: {path} peer hunks cannot be split; verified as HEAD plus the run's own delta derived from the live tree ({derived.source})", file=sys.stderr)
             return derived.image
-        chain = [run_id, *(r for r in _resumed_chain(root, run_id) if safe_id(r))]
+        chain = _own_chain_ids(root, run_id)
         blob = next((b for b in (recorded_own_delta(root, name).get(path) for name in chain) if b), None)
         if not blob:
             return None
@@ -4180,7 +4190,7 @@ def _same_kept_as_peer(root: Path, run_id: str, path: str) -> Optional[bytes]:
     from coordinator_core.ops.dispatch_emit.kept_work import checkin_form
     from coordinator_core.ops.dispatch_emit.landing_integrity import _resumed_chain
 
-    chain = [run_id, *(r for r in _resumed_chain(root, run_id) if safe_id(r))]
+    chain = _own_chain_ids(root, run_id)
     mine: dict = {}
     for name in reversed(chain):
         mine.update(_kept_blobs(record_dir(root, name)))
@@ -4265,7 +4275,10 @@ def inseparable_peer_hunks(root: Path, run_id: str, paths: Sequence[str], merged
         head = heads.get(rel)
         try:
             tree = (root / rel).read_bytes()
-            peers = tuple(co_tenant_owner.peer_hunk_runs(root, rel, exclude_run_id=run_id))
+            from coordinator_core.ops.dispatch_emit.hunk_provenance import parent_ask_ids
+
+            own_ids = set(parent_ask_ids(root, run_id))
+            peers = tuple(p for p in co_tenant_owner.peer_hunk_runs(root, rel, exclude_run_id=run_id) if p not in own_ids)
             if head is None or tree == head or not peers:
                 continue
             kept: list = []

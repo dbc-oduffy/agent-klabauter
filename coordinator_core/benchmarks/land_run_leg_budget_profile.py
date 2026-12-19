@@ -58,10 +58,15 @@ warmed once first. `run_script_read_bar(workdir, cold=...)` is the same call for
 `coordinator_core/ops/dispatch_emit` plus a `docs/research` `.md`, peer-dirty paths alongside).
 
 `--real-record` replays a recorded run's land_run params (rebuilt from `run-outcome.json`, the
-manifest and `run-base` when `terminal-commit-params.json` is absent) in a throwaway `--shared` clone of the
-repo (its `state/warp` and `scratch/warp` record copied in) and stops at the `land_run.commit` leg
-boundary by raising `StopBeforeCommit`: nothing is committed, and the live tree is only read.
-Rows then carry a per-leg table (`legs`) and `land_deadline_halt`. The code under test is the tree
+manifest and `run-base` when `terminal-commit-params.json` is absent) in a throwaway fixture repo
+(the run's `doc_paths`, its `state/warp` and `scratch/warp` record, its measured-rev blobs and its bound
+sizing copied in, on the branch its script promised) and stops at the `land_run.commit` or
+`land_run_halt._land.commit` leg boundary by raising `StopBeforeCommit`: nothing is committed, and
+the live tree is only read. A record whose params carry `halted_by` replays the halted-run landing
+(`land_run_halt._land`). Rows then carry a per-leg table (`legs`) and `land_deadline_halt`; each
+`leg:<name>` row carries `process_time_ms` (own plus child CPU), `child_cpu_ms`, `spawns`, `reads`,
+`bytes_read` and `attribution.top_functions`; the `leg:authoring_leaks.import_closure.detect` row splits
+into `detect_pass_ms` (the `detect` call) and `detect_tail_ms` (the rest of the leg). The code under test is the tree
 this file sits in, so copying the file into a `git archive` of an older commit measures that
 commit against the same record (`--source-repo` names the live repo for the clone).
 """
@@ -121,6 +126,9 @@ LEG_SCRIPT_READ = "land_run.script_read"
 LEG_SCRIPT_LOCATE = "land_run.script_locate"  # a `land_deadline.mark`: runs to the script_read check
 LEG_INTEGRITY = "land_run.integrity"
 LEG_COMMIT = "land_run.commit"
+LEG_HALT_COMMIT = "land_run_halt._land.commit"  # the halted-run landing's commit boundary
+STOP_LEGS = frozenset({LEG_COMMIT, LEG_HALT_COMMIT})
+LEG_DETECT = "authoring_leaks.import_closure.detect"  # always listed: no census file holds its check
 LEG_DIRTY_SCAN = "land_run.dirty_scan"  # the mark that closes the script_read span
 LEG_RECEIPTS = "land_run.receipts"  # a `land_deadline.mark`, not a `check`: `_install` meters both
 SCRIPT_READ_BAR_BYTES = 372559  # the emitted script of live record ask-20261211T163436-1028da
@@ -198,6 +206,7 @@ class AxisRow:
     attribution: dict = field(default_factory=dict)
     reads: int = 0
     child_cpu_ms: float = 0.0
+    bytes_read: int = 0
 
 
 def sibling_run_id(i: int) -> str:
@@ -290,6 +299,8 @@ class Profiler:
         self.spawn_sites: dict = {}
         self.git_cmds: list = []
         self.own_marks: list = []
+        self.mark_extra: list = []  # parallel to `marks`: (cumulative child CPU ms, cumulative bytes read)
+        self.detect_calls: list = []
         self.ledger_legs: list = []
         self.commit_leg_reached = False
         self.start_ms = 0.0
@@ -323,8 +334,15 @@ class Profiler:
             self._active.disable()
             self._active = None
 
+    def _child_and_bytes(self, tree_ms: float) -> tuple:
+        from coordinator_core.git import commit
+
+        return max(0.0, tree_ms - time.process_time() * 1000.0), commit.bytes_read_total()
+
     def mark(self, leg: str) -> None:
-        self.marks.append((leg, self.tree_ms(), self.spawns, _ReadCounter.count))
+        tree = self.tree_ms()
+        self.marks.append((leg, tree, self.spawns, _ReadCounter.count))
+        self.mark_extra.append(self._child_and_bytes(tree))
         self.own_marks.append((leg, time.process_time() * 1000.0))
         if leg == LEG_SCRIPT_READ:
             self.in_span = True
@@ -342,7 +360,7 @@ class Profiler:
             self._profile_on(AXIS_READ_TO_INTEGRITY)
         elif leg == LEG_INTEGRITY:
             self._profile_off()
-        if leg == LEG_COMMIT:
+        if leg in STOP_LEGS:
             self.commit_leg_reached = True
             if self.stop_before_commit:
                 raise StopBeforeCommit(leg)
@@ -370,6 +388,19 @@ class Profiler:
             c["calls"] += 1
         return costs
 
+    def leg_extras(self, end_ms: float) -> dict:
+        """Per leg name: `child_cpu_ms` (descendant CPU) and `bytes_read` (worktree bytes the landing read)
+        from each check to the next (the last to `end_ms`), summed over repeat calls."""
+        extras: dict = {}
+        own = self.mark_extra + [(0.0, 0)] * (len(self.marks) - len(self.mark_extra))  # marks set without `mark` carry none
+        last = own[-1] if own else (0.0, 0)
+        end = (max(last[0], self._child_and_bytes(end_ms)[0]), last[1])  # bytes: the counter is unbound after the scope
+        for (leg, *_), (child, nbytes), (child2, nbytes2) in zip(self.marks, own, own[1:] + [end]):
+            e = extras.setdefault(leg, {"child_cpu_ms": 0.0, "bytes_read": 0})
+            e["child_cpu_ms"] = round(e["child_cpu_ms"] + max(0.0, child2 - child), 3)
+            e["bytes_read"] += max(0, nbytes2 - nbytes)
+        return extras
+
     @contextmanager
     def _axis_call(self, axis: str) -> Iterator[None]:
         """Record one call of `axis` (process ms, spawns, parses, reads) on exit and keep its own cProfile."""
@@ -386,11 +417,13 @@ class Profiler:
         try:
             yield
         finally:
-            prof.disable()
-            self._active = None
-            if outer is not None:
-                outer.enable()
-                self._active = outer
+            if self._active is prof:
+                prof.disable()
+                self._active = None
+                if outer is not None:
+                    outer.enable()
+                    self._active = outer
+            # else a leg mark fired inside the call and moved the open span to its own profile: that one stays active
             self.calls[axis].append(
                 {"process_time_ms": round(self.tree_ms() - t0, 3), "spawns": self.spawns - s0,
                  "spine_parses": self.parses.total - p0, "reads": _ReadCounter.count - r0}
@@ -415,6 +448,26 @@ class Profiler:
                 yield admitted
 
         return wrapper
+
+    def timed_detect(self, fn: Callable) -> Callable:
+        """Wrap `import_closure.detect`: one `detect_calls` entry per call (process ms including children, spawns),
+        with no profile switch, so the enclosing leg's cProfile still holds detect's functions."""
+
+        def wrapper(*a: object, **k: object) -> object:
+            t0, s0 = self.tree_ms(), self.spawns
+            try:
+                return fn(*a, **k)
+            finally:
+                self.detect_calls.append({"process_time_ms": round(self.tree_ms() - t0, 3), "spawns": self.spawns - s0})
+
+        return wrapper
+
+    def detect_split(self, leg_ms: float) -> dict:
+        """The detect leg's process ms split into `detect_pass_ms` (the time `detect` runs, from its
+        head check to its return) and `detect_tail_ms` (the rest of the leg: whatever the halted
+        `_land.integrity` span does after `detect` returns, before the next check)."""
+        pass_ms = round(sum(c["process_time_ms"] for c in self.detect_calls), 3)
+        return {"detect_calls": len(self.detect_calls), "detect_pass_ms": pass_ms, "detect_tail_ms": round(max(0.0, leg_ms - pass_ms), 3)}
 
     def span(self, start: str, end: str) -> tuple:
         """`(process_ms, spawns)` from the first mark of `start` to the next mark of `end`, or None."""
@@ -453,6 +506,9 @@ def _install(profiler: Profiler) -> "Callable[[], None]":
     real_check, real_mark = land_deadline.check, land_deadline.mark
     real_holds, real_spine = peer_hunk_gate.co_declared_peer_holds, getattr(peer_hunk_gate, spine_name)
     real_admit = land_byte_gate.admit
+    from coordinator_core.authoring_leaks import import_closure
+
+    real_detect = import_closure.detect
     real_safe, real_load, real_init = yaml.safe_load, yaml.load, subprocess.Popen.__init__
 
     def check(leg) -> None:
@@ -495,6 +551,7 @@ def _install(profiler: Profiler) -> "Callable[[], None]":
     peer_hunk_gate.co_declared_peer_holds = profiler.timed(AXIS_HOLDS, real_holds)
     setattr(peer_hunk_gate, spine_name, profiler.timed(AXIS_SPINE, real_spine))
     land_byte_gate.admit = profiler.timed_entry(AXIS_ADMIT, real_admit)
+    import_closure.detect = profiler.timed_detect(real_detect)
     yaml.safe_load, yaml.load = safe_load, load
     subprocess.Popen.__init__ = popen_init
 
@@ -504,6 +561,7 @@ def _install(profiler: Profiler) -> "Callable[[], None]":
         peer_hunk_gate.co_declared_peer_holds = real_holds
         setattr(peer_hunk_gate, spine_name, real_spine)
         land_byte_gate.admit = real_admit
+        import_closure.detect = real_detect
         yaml.safe_load, yaml.load = real_safe, real_load
         subprocess.Popen.__init__ = real_init
 
@@ -528,8 +586,9 @@ def leg_rows(prof: Profiler, end_ms: float, end_spawns: int, end_reads: int = 0)
     census or mark leg the op never started is `not_reached` (0 ms, 0 spawns, 0 reads). The
     `land_run.script_locate` row carries `bar_ms` (`BAR_MS`) and `over_bar`."""
     costs = prof.leg_costs(end_ms, end_spawns, end_reads)
+    extras = prof.leg_extras(end_ms)
     census = census_legs()
-    listed = census + [leg for leg in MARK_LEGS if leg not in census]
+    listed = census + [leg for leg in MARK_LEGS + (LEG_DETECT,) if leg not in census]
     rows = []
     for leg in listed + [leg for leg in costs if leg not in listed]:
         c = costs.get(leg)
@@ -538,7 +597,12 @@ def leg_rows(prof: Profiler, end_ms: float, end_spawns: int, end_reads: int = 0)
         if leg == LEG_SCRIPT_LOCATE:
             attribution["bar_ms"] = BAR_MS
             attribution["over_bar"] = bool(c) and c["process_time_ms"] > BAR_MS
-        rows.append(AxisRow(LEG_AXIS_PREFIX + leg, c["process_time_ms"] if c else 0.0, c["spawns"] if c else 0, 0, attribution, c["reads"] if c else 0))
+        if leg == LEG_DETECT and c is not None:
+            attribution.update(prof.detect_split(c["process_time_ms"]))
+        rows.append(AxisRow(
+            LEG_AXIS_PREFIX + leg, c["process_time_ms"] if c else 0.0, c["spawns"] if c else 0, 0, attribution,
+            c["reads"] if c else 0, extras[leg]["child_cpu_ms"] if c else 0.0, extras[leg]["bytes_read"] if c else 0,
+        ))
     return rows
 
 
@@ -549,7 +613,7 @@ def profile_land(root: Path, base: str, *, attribute: bool, call=None, stop_befo
     the `leg:<name>` rows (and moves `--attribute` from the read-to-integrity span to each leg)."""
     prof = Profiler(attribute, stop_before_commit, per_leg=legs)
     undo = _install(prof)
-    result, error = None, ""
+    result, error, raised_detail = None, "", ""
     prof.meter.start()
     prof.start_ms = prof.tree_ms()
     cpu0 = time.process_time()
@@ -561,6 +625,7 @@ def profile_land(root: Path, base: str, *, attribute: bool, call=None, stop_befo
         error = ""
     except BaseException as exc:  # noqa: BLE001 -- a raised op is a row, not a crash of the harness
         error = type(exc).__name__
+        raised_detail = "".join(traceback.format_exception(exc)[-3:])[-900:]
     finally:
         end = (prof.tree_ms(), prof.spawns, disarm_read_counter())
         whole_ms = round((time.process_time() - cpu0) * 1000.0 + prof.meter.stop_ms(), 3)
@@ -572,7 +637,7 @@ def profile_land(root: Path, base: str, *, attribute: bool, call=None, stop_befo
          "sizing_parses": prof.parses.sizing, "plan_parses": prof.parses.plan,
          "commit_leg_reached": prof.commit_leg_reached,
          "land_deadline_halt": isinstance(result, dict) and result.get("refused") == "land-deadline",
-         "legs": prof.legs(), "error": (result or {}).get("error", "") if isinstance(result, dict) else ""},
+         "legs": prof.legs(), "spawn_sites": dict(prof.spawn_sites), "git_cmds": [" ".join(c[:3]) for c in prof.git_cmds], "error": (result or {}).get("error", "") if isinstance(result, dict) else raised_detail},
         end[2],
     )]
     span = prof.span(LEG_SCRIPT_READ, LEG_INTEGRITY)
@@ -960,10 +1025,11 @@ def real_record_params(source_root: Path, run_id: str) -> dict:
     else:
         recorded = reconstructed_recorded(source_root, run_id)
         base = record_run_base(source_root, run_id)
-    outcome = recorded.get("run_outcome") or {}
+    outcome = recorded.get("run_outcome") or recorded
     review = dict(outcome.get("inline_review") or {})
     review["prep"] = {**(review.get("prep") or {}), "run_base_sha": base}
-    return {
+    halted_by = recorded.get("halted_by")
+    return {**({"halted_by": halted_by} if isinstance(halted_by, dict) and halted_by else {}),
         "script_path": recorded["script_path"], "run_id": run_id, "run_base_sha": base,
         "incomplete_chunks": outcome.get("incomplete_chunks") or [], "landed_chunks": outcome.get("landed_chunks") or [],
         "ledger_verdict": outcome.get("ledger_verdict"), "doc_paths": recorded.get("doc_paths") or [],
@@ -979,7 +1045,11 @@ def seed_real_record(source_root: Path, clone: Path, run_id: str) -> None:
 
     for rel in (f"state/warp/{run_id}", f"scratch/warp/{run_id}", INDEX_DIR):
         if (source_root / rel).is_dir():
-            shutil.copytree(source_root / rel, clone / rel, dirs_exist_ok=True)
+            try:
+                shutil.copytree(source_root / rel, clone / rel, dirs_exist_ok=True)
+            except shutil.Error as exc:  # a live-tree file that vanished mid-copy is not part of the record
+                if not all(isinstance(e[2], str) and "No such file" in e[2] for e in exc.args[0]):
+                    raise
     for name in (f"{run_id}.workflow.mjs", f"{run_id}.workflow.mjs.emitted.json"):
         src = source_root / "scratch" / "warp" / name
         if src.is_file():
@@ -990,6 +1060,64 @@ def seed_real_record(source_root: Path, clone: Path, run_id: str) -> None:
         if (source_root / rel).is_file():
             (clone / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source_root / rel, clone / rel)
+    seed_measured_blobs(source_root, clone, run_id)
+    seed_bound_sizing(source_root, clone, run_id)
+
+
+def seed_bound_sizing(source_root: Path, clone: Path, run_id: str) -> bool:
+    """Put the sizing the run's `run.json` names (`sizing_rel`) into the clone, from the source tree or else
+    the run's `pinned/sizing` copy: the ledger gate refuses a run whose bound sizing is not a file. Returns
+    whether a file was written."""
+    rel = _json_of(source_root / "state" / "warp" / run_id / "run.json").get("sizing_rel")
+    if not isinstance(rel, str) or not rel or Path(rel).is_absolute() or ".." in Path(rel).parts:
+        return False
+    for src in (source_root / rel, source_root / "state" / "warp" / run_id / "pinned" / "sizing" / Path(rel).name):
+        if src.is_file():
+            (clone / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, clone / rel)
+            return True
+    return False
+
+
+def seed_measured_blobs(source_root: Path, clone: Path, run_id: str) -> int:
+    """Write each `measured-rev.json` blob (the bytes the run's review measured: its own dirty product)
+    into the clone's worktree as the run left it, read from `source_root`'s object store; a blob the
+    store no longer holds, or a path outside the worktree, is skipped. Returns the files written."""
+    written = 0
+    blobs = _json_of(source_root / "state" / "warp" / run_id / "measured-rev.json").get("blobs") or {}
+    for rel, sha in blobs.items():
+        if not isinstance(rel, str) or not isinstance(sha, str) or Path(rel).is_absolute() or ".." in Path(rel).parts:
+            continue
+        shown = subprocess.run(["git", "cat-file", "blob", sha], cwd=str(source_root), capture_output=True,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if shown.returncode != 0:
+            continue
+        target = clone / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(shown.stdout)
+        written += 1
+    return written
+
+
+def align_expected_branch(clone: Path, params: dict, source_root: Path | None = None) -> str | None:
+    """Check out, in the clone, the branch the run's emitted script promised to commit onto
+    (`CommitRequest.expected_branch`), so the landing's branch gate sees the branch the run saw; with
+    `source_root`, also copy the plan the script names (`plan_path`) when the clone lacks it.
+    Returns the branch, or None when the script names none or cannot be read."""
+    from coordinator_core.ops.dispatch_emit.land_run_halt import _run_request
+
+    request = _run_request(clone, params.get("script_path"))[0]
+    plan_rel = getattr(request, "plan_path", None) if request is not None else None
+    if source_root is not None and isinstance(plan_rel, str) and not Path(plan_rel).is_absolute() and ".." not in Path(plan_rel).parts:
+        if (source_root / plan_rel).is_file() and not (clone / plan_rel).exists():
+            (clone / plan_rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source_root / plan_rel, clone / plan_rel)
+    branch = getattr(request, "expected_branch", None) if request is not None else None
+    if not branch:
+        return None
+    if not run_git(["checkout", "-q", "-B", branch], cwd=str(clone)).ok:
+        raise RuntimeError(f"git checkout -B {branch} failed in {clone}")
+    return branch
 
 
 def enter_record_fixture(stack: ExitStack, source_root: Path, params: dict, *, prefix: str, label: str) -> Path:
@@ -1086,6 +1214,7 @@ def run_real_record(run_id: str, source_root: Path, attribute: bool, halted_scal
     with ExitStack() as stack:
         clone = enter_record_fixture(stack, source_root, params, prefix="lrrr", label="land_run real-record")
         seed_real_record(source_root, clone, run_id)
+        align_expected_branch(clone, params, source_root)
         halted_in_window = scale_halted_runs(clone, halted_scale)
         seeded = seed_parse_verdicts(clone) if seed_verdicts else 0
         session_core.init(SELF, cwd=str(clone))

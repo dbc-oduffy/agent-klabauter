@@ -24,7 +24,7 @@ def test_stop_is_not_an_exception_subclass() -> None:
     assert not issubclass(prof.StopBeforeCommit, Exception)
 
 
-def test_real_record_params_drop_halt_envelope_and_token(tmp_path: Path) -> None:
+def test_real_record_params_drop_the_run_token_and_keep_the_recorded_halted_by(tmp_path: Path) -> None:
     run_id = "ask-20260101T000000-abcdef"
     (tmp_path / "scratch" / "warp" / run_id).mkdir(parents=True)
     (tmp_path / "state" / "warp" / run_id).mkdir(parents=True)
@@ -36,7 +36,8 @@ def test_real_record_params_drop_halt_envelope_and_token(tmp_path: Path) -> None
                         "landed_chunks": [], "ledger_verdict": {"items": []}},
     }))
     params = prof.real_record_params(tmp_path, run_id)
-    assert "run_token" not in params and "halted_by" not in params
+    assert "run_token" not in params
+    assert params["halted_by"] == {"halted": "commit"}
     assert params["run_base_sha"] == "b" * 40
     assert params["inline_review"]["prep"] == {"run_base_sha": "b" * 40, "x": 1}
     assert params["doc_paths"] == ["docs/d.md"]
@@ -214,3 +215,102 @@ def test_seed_real_record_without_an_index_copies_none(tmp_path: Path) -> None:
     dst.mkdir()
     prof.seed_real_record(src, dst, "ask-20260101T000000-abcdef")
     assert not (dst / hwi.INDEX_DIR).exists()
+
+
+def test_a_record_without_halted_by_replays_the_clean_path_from_its_top_level_params(tmp_path: Path) -> None:
+    run_id = "ask-20260101T000000-abcdef"
+    (tmp_path / "scratch" / "warp" / run_id).mkdir(parents=True)
+    (tmp_path / "state" / "warp" / run_id).mkdir(parents=True)
+    (tmp_path / "state" / "warp" / run_id / "manifest.json").write_text(json.dumps({"head_sha": "b" * 40}))
+    (tmp_path / "scratch" / "warp" / run_id / "terminal-commit-params.json").write_text(json.dumps({
+        "script_path": "s.mjs", "inline_review": {"integration_stem": "stem"}, "incomplete_chunks": ["C2"],
+    }))
+    params = prof.real_record_params(tmp_path, run_id)
+    assert "halted_by" not in params
+    assert params["inline_review"]["integration_stem"] == "stem" and params["incomplete_chunks"] == ["C2"]
+
+
+def test_both_commit_boundaries_stop_the_replay() -> None:
+    assert prof.STOP_LEGS == {"land_run.commit", "land_run_halt._land.commit"}
+    for leg in prof.STOP_LEGS:
+        p = prof.Profiler(attribute=False, stop_before_commit=True)
+        with pytest.raises(prof.StopBeforeCommit):
+            p.mark(leg)
+        assert p.commit_leg_reached is True
+    p = prof.Profiler(attribute=False, stop_before_commit=True)
+    p.mark("land_run_halt._land.integrity")
+    assert p.commit_leg_reached is False
+
+
+def test_leg_rows_carry_child_cpu_and_bytes_read() -> None:
+    p = prof.Profiler(attribute=False)
+    p.marks = [("a", 0.0, 0, 0), ("b", 900.0, 2, 3)]
+    p.mark_extra = [(0.0, 100), (700.0, 1100)]
+    by_leg = {r.attribution["leg"]: r for r in prof.leg_rows(p, 1000.0, 2, 3)}
+    assert (by_leg["a"].process_time_ms, by_leg["a"].child_cpu_ms, by_leg["a"].bytes_read, by_leg["a"].spawns) == (900.0, 700.0, 1000, 2)
+
+
+def test_the_detect_leg_is_listed_unreached_and_splits_its_pass_from_its_tail() -> None:
+    p = prof.Profiler(attribute=False)
+    row = {r.attribution["leg"]: r for r in prof.leg_rows(p, 0.0, 0)}[prof.LEG_DETECT]
+    assert row.attribution["not_reached"] is True
+    assert row.axis == "leg:authoring_leaks.import_closure.detect"
+    p.marks = [(prof.LEG_DETECT, 0.0, 0, 0), ("next", 1000.0, 0, 0)]
+    p.detect_calls = [{"process_time_ms": 250.0, "spawns": 0}, {"process_time_ms": 50.0, "spawns": 0}]
+    row = {r.attribution["leg"]: r for r in prof.leg_rows(p, 1000.0, 0)}[prof.LEG_DETECT]
+    assert (row.attribution["detect_calls"], row.attribution["detect_pass_ms"], row.attribution["detect_tail_ms"]) == (2, 300.0, 700.0)
+
+
+def test_timed_detect_records_each_call_and_returns_its_result() -> None:
+    p = prof.Profiler(attribute=False)
+    wrapped = p.timed_detect(lambda x: x + 1)
+    assert wrapped(1) == 2 and len(p.detect_calls) == 1
+
+
+def test_seed_measured_blobs_writes_the_blobs_the_run_measured(tmp_path: Path) -> None:
+    import subprocess
+
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    src.mkdir()
+    dst.mkdir()
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    subprocess.run(["git", "init", "-q"], cwd=src, check=True, creationflags=flags)
+    sha = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=src, input=b"measured\n", capture_output=True, check=True, creationflags=flags).stdout.decode().strip()
+    run_id = "ask-20260101T000000-abcdef"
+    record = src / "state" / "warp" / run_id
+    record.mkdir(parents=True)
+    (record / "measured-rev.json").write_text(json.dumps({"blobs": {"pkg/m.py": sha, "pkg/gone.py": "0" * 40, "../escape.py": sha}}))
+    assert prof.seed_measured_blobs(src, dst, run_id) == 1
+    assert (dst / "pkg" / "m.py").read_bytes() == b"measured\n"
+    assert not (dst / "pkg" / "gone.py").exists() and not (tmp_path / "escape.py").exists()
+
+
+def test_seed_bound_sizing_copies_the_run_sizing_from_the_pin_when_the_tree_lacks_it(tmp_path: Path) -> None:
+    run_id = "ask-20260101T000000-abcdef"
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    record = src / "state" / "warp" / run_id
+    (record / "pinned" / "sizing").mkdir(parents=True)
+    (record / "run.json").write_text(json.dumps({"sizing_rel": "state/sizings/2026-12/s.yaml"}))
+    (record / "pinned" / "sizing" / "s.yaml").write_text("sz: 1\n")
+    dst.mkdir()
+    assert prof.seed_bound_sizing(src, dst, run_id) is True
+    assert (dst / "state" / "sizings" / "2026-12" / "s.yaml").read_text() == "sz: 1\n"
+    (record / "run.json").write_text(json.dumps({"sizing_rel": "../x.yaml"}))
+    assert prof.seed_bound_sizing(src, dst, run_id) is False
+
+
+HALTED_RUN = "warp-2026-12-18-2d4a51-2-unimatrix-codex-idle-wake-20261218T230727-81dbb7"
+CLEAN_RUN = "warp-2026-12-18-2d4a51-3-guard-run-525ms-20261218T225730-fedd7d"
+_RECORDED = all((prof._REPO / "scratch" / "warp" / run / "terminal-commit-params.json").is_file() for run in (HALTED_RUN, CLEAN_RUN))
+
+
+@pytest.mark.skipif(not _RECORDED, reason="the recorded 81dbb7 and fedd7d runs are not in this tree")
+def test_the_real_records_replay_down_the_halted_and_the_clean_land_paths() -> None:
+    halted = {r.attribution["leg"]: r for r in prof.run_real_record(HALTED_RUN, prof._REPO, False) if r.axis.startswith("leg:")}
+    assert halted["land_run_halt._land.integrity"].attribution["measured"] is True
+    detect = halted[prof.LEG_DETECT]
+    assert detect.attribution["measured"] is True and {"detect_pass_ms", "detect_tail_ms"} <= set(detect.attribution)
+    assert halted[prof.LEG_SCRIPT_READ].attribution["not_reached"] is True
+    clean = {r.attribution["leg"]: r for r in prof.run_real_record(CLEAN_RUN, prof._REPO, False) if r.axis.startswith("leg:")}
+    assert "land_run_halt._land.integrity" not in clean
+    assert clean[prof.LEG_SCRIPT_READ].attribution["measured"] is True and clean[prof.LEG_DETECT].attribution["measured"] is True

@@ -82,11 +82,13 @@ def _counts(root: Path, ref_path: str) -> Optional[tuple]:
     return int(parts[0]), int(parts[1])
 
 
-def _fast_forward(root: Path, branch: str, upstream: str, remote: str, ref_path: str, behind: int) -> Verdict:
+def _fast_forward(
+    root: Path, branch: str, upstream: str, remote: str, ref_path: str, behind: int, *, fetch: bool = True,
+) -> Verdict:
     from coordinator_core.git import call_io_scope
 
-    fetched = _git(root, ["fetch", "--no-tags", remote], remote=True)
-    if fetched.timed_out or fetched.returncode != 0:
+    fetched = _git(root, ["fetch", "--no-tags", remote], remote=True) if fetch else None
+    if fetched is not None and (fetched.timed_out or fetched.returncode != 0):
         return Verdict(
             BEHIND, 0, behind, upstream,
             f"land ref {branch} is {behind} behind and 0 ahead of {upstream}; fetch of {remote} failed "
@@ -275,9 +277,13 @@ def _self_merge(root: Path, branch: str, info, head: str, *, untracked_all: bool
     return None, None
 
 
-def check(root: Path, run_id: Optional[str] = None, *, mutate: bool = True, self_merge: bool = True, untracked_all: bool = True) -> Verdict:
+def check(
+    root: Path, run_id: Optional[str] = None, *, mutate: bool = True, self_merge: bool = True, untracked_all: bool = True,
+    fetch: bool = True,
+) -> Verdict:
     """Compare HEAD's branch with its upstream: refuse when behind with unique commits, fast-forward
-    when behind without (`mutate=False` reports `behind` instead: no fetch, no merge). A diverged ref that merges
+    when behind without (`mutate=False` reports `behind` instead: no fetch, no merge; `fetch=False` fast-forwards to the
+    tracking ref already on disk and spends no network spawn). A diverged ref that merges
     cleanly with no dirty path touched is merged (`merged`; `self_merge=False` keeps it `diverged`); any other
     divergence refuses and carries `remedy` (`diverged_remedy`; `run_id` names the run
     whose isolated checkout reconciles). See the module."""
@@ -328,7 +334,7 @@ def check(root: Path, run_id: Optional[str] = None, *, mutate: bool = True, self
     if not mutate:
         return Verdict(BEHIND, 0, behind, info.abbrev)
     try:
-        return _fast_forward(root, branch, info.abbrev, info.remote_name, info.ref_path, behind)
+        return _fast_forward(root, branch, info.abbrev, info.remote_name, info.ref_path, behind, fetch=fetch)
     except Exception:  # noqa: BLE001
         return Verdict(UNKNOWN, 0, behind, info.abbrev)
 

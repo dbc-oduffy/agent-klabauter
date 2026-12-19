@@ -40,6 +40,7 @@ OP_MODULE_MAP: Dict[str, str] = {
     "codex_status.refresh": "coordinator_core.ops.codex_status",
     "codex_status.snapshot": "coordinator_core.ops.codex_status",
     "external_session.handle": "coordinator_core.ops.external_session",
+    "grok.wake": "coordinator_core.ops.grok_wake",
     "host_session.handle": "coordinator_core.ops.host_session",
     "ping":                                   "coordinator_core.ops.ping",
     "spawn_orphans.reap":                     "coordinator_core.ops.spawn_orphan_reap",

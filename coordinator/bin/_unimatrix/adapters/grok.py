@@ -554,6 +554,153 @@ def listening_root(home, session_id):
     return None
 
 
+WAKE_PROMPT = ("Unimatrix: messages are waiting for you. Read them, then answer each sender with "
+               "the unimatrix-send command from your session context.")
+WAKE_INFLIGHT_SECS = 300
+WAKE_MAX_TURNS = "8"
+
+
+def resume_argv(binary, cwd, session_id) -> list:
+    """Headless resume of an existing session (`-r <id> -p`); the fixed wake prompt is the only prompt."""
+    return [binary, "--dangerously-skip-permissions", "-r", session_id, "-p", WAKE_PROMPT, "--cwd", cwd,
+            "--max-turns", WAKE_MAX_TURNS, "--output-format", "json"]
+
+
+def _wake_launch(argv, log_path) -> int:
+    """Start `argv` detached from this process, admitted through spawn_admission; returns the child pid."""
+    from _unimatrix import spawn_admission
+    admission = spawn_admission.admit_before_spawn("unimatrix-grok-wake", 1.5)
+    if not admission.admitted:
+        raise OSError(f"not admitted: {admission.reason}")
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(log_path, "ab") as log:
+        child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log, close_fds=True,
+                                 start_new_session=sys.platform != "win32",
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    spawn_admission.register_spawn(admission, child)
+    return child.pid
+
+
+def _wake_cwd(home, session_id) -> "str | None":
+    """The working directory a session resumes in: its registry row, else its resumable marker."""
+    for row in _read_rows(home):
+        if isinstance(row, dict) and row.get("session_id") == session_id and isinstance(row.get("cwd"), str) and row["cwd"]:
+            return row["cwd"]
+    path = _resumable_path(home, session_id)
+    try:
+        cwd = json.loads(path.read_text(encoding="utf-8")).get("cwd") if path is not None else None
+    except (OSError, ValueError, AttributeError):
+        return None
+    return cwd if isinstance(cwd, str) and cwd else None
+
+
+def _process_live(home, session_id, alive) -> bool:
+    """True when the registry holds a live pid for this session or another session of the same process."""
+    rows = [r for r in _read_rows(home) if isinstance(r, dict)]
+    ids = {session_id, *_process_session_ids(home, session_id)}
+    return any(r.get("session_id") in ids and alive(r.get("pid")) for r in rows)
+
+
+def _evict_stale_wake_marker(marker, seen) -> bool:
+    """Move a stale wake marker aside atomically; True when the moved file was not the one `seen`."""
+    import time
+    if seen is None:
+        return False
+    aside = marker.with_name(f"{marker.name}.{os.getpid()}.{time.monotonic_ns()}.stale")
+    try:
+        os.rename(marker, aside)
+    except OSError:
+        return False
+    try:
+        taken = aside.read_text(encoding="utf-8")
+    except OSError:
+        taken = seen
+    if taken != seen:
+        try:
+            os.link(aside, marker)
+        except OSError:
+            pass
+    try:
+        aside.unlink()
+    except OSError:
+        pass
+    return taken != seen
+
+
+def wake(home, session_id, *, launcher=None, which=None, now=None, alive=None) -> dict:
+    """Wake an idle Grok session whose mail is queued: a detached headless `grok -r <id> -p` turn.
+
+    A session a listener or a live process still serves is never woken (`"live": True` in the
+    refusal): its own prompt drains the inbox. A wake already running for the session (marker pid
+    alive, started under WAKE_INFLIGHT_SECS ago) is not doubled.
+
+    Returns {"woke": True, "pid": n} or {"woke": False, "reason": text[, "live": True]}; never raises.
+    """
+    import time
+    alive = alive or _proc.pid_alive
+    root = inbox_root(home, session_id)
+    if root is None:
+        return {"woke": False, "reason": f"not an inbox name: {session_id!r}"}
+    try:
+        if listening_root(home, session_id) is not None:
+            return {"woke": False, "reason": "session live: its listener drains the inbox", "live": True}
+        if _process_live(home, session_id, alive):
+            return {"woke": False, "reason": "session process live: its next prompt drains the inbox", "live": True}
+        cwd = _wake_cwd(home, session_id)
+        if cwd is None:
+            return {"woke": False, "reason": "no recorded working directory to resume in"}
+        marker = root.with_name(f"{session_id}.wake.json")
+        clock = (now or time.time)()
+        stale = None
+        try:
+            stale = marker.read_text(encoding="utf-8")
+            row = json.loads(stale)
+            if (isinstance(row, dict) and clock - float(row.get("ts", 0)) < WAKE_INFLIGHT_SECS
+                    and alive(row.get("pid"))):
+                return {"woke": False, "reason": "wake already in flight", "pid": row["pid"]}
+        except (OSError, ValueError, TypeError):
+            pass
+        exe = (which or shutil.which)(grok_binary(home))
+        if not exe:
+            return {"woke": False, "reason": "grok not found"}
+        argv = resume_argv(exe, cwd, session_id)
+        if _evict_stale_wake_marker(marker, stale):
+            return {"woke": False, "reason": "wake already in flight"}
+        root.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            return {"woke": False, "reason": "wake already in flight"}
+        except OSError as exc:
+            return {"woke": False, "reason": f"wake claim failed: {exc}"}
+        with os.fdopen(fd, "w", encoding="utf-8") as claim:
+            claim.write(json.dumps({"pid": os.getpid(), "ts": clock}))
+        try:
+            pid = (launcher or _wake_launch)(argv, root.with_name(f"{session_id}.wake.log"))
+        except OSError as exc:
+            try:
+                marker.unlink()
+            except OSError:
+                pass
+            return {"woke": False, "reason": f"launch failed: {exc}"}
+        try:
+            marker.write_text(json.dumps({"pid": pid, "ts": clock}), encoding="utf-8")
+        except OSError:
+            pass
+        return {"woke": True, "pid": pid}
+    except Exception as exc:  # noqa: BLE001 - the wake is best effort; the queued receipt stands
+        return {"woke": False, "reason": f"wake failed: {exc}"}
+
+
+def _queued_receipt(home, session_id, queued) -> dict:
+    """`queued` with `idle` and `woke` set; a session something live serves is not marked idle."""
+    result = wake(home, session_id)
+    if not result.pop("live", False):
+        queued["idle"] = True
+    queued["woke"] = result
+    return queued
+
+
 def post_agent_mail(home, session_id, text) -> "dict | str":
     """Hand `text` to the session's listener, or queue it durably when none accepts.
 
@@ -579,7 +726,7 @@ def post_agent_mail(home, session_id, text) -> "dict | str":
                     encoding="utf-8")
     queued = {"queued": True, "msg_id": msg_id, "custody": str(path), "delivers_on": "next-prompt"}
     if info is None:
-        return queued
+        return _queued_receipt(home, session_id, queued)
     try:
         with socket.create_connection(("127.0.0.1", info["port"]), timeout=2) as conn:
             conn.sendall(f"{info['token']} {msg_id}\n".encode())
@@ -591,10 +738,10 @@ def post_agent_mail(home, session_id, text) -> "dict | str":
                     break
                 ack += chunk
     except OSError:
-        return queued
+        return _queued_receipt(home, session_id, queued)
     if ack.startswith(b"ok"):
         return {"written": True, "msg_id": msg_id, "channel": "agent-inbox"}
-    return queued
+    return _queued_receipt(home, session_id, queued)
 
 
 class AgentInbox:

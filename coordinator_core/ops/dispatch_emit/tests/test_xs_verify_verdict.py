@@ -97,7 +97,7 @@ def test_verify_met_judge_only_when_judged() -> None:
     "over,why",
     [
         ({"missing": "x.json"}, "verify artifact missing: x.json"),
-        ({"test_wanted": False}, "the XS run names no scoped test target"),
+        ({"test_wanted": False}, "the XS run names no scoped test target (set test_targets in the run sizing)"),
         ({"tests": None}, "the scoped test leg returned no result"),
         ({"tests": {"status": "fail"}}, "scoped tests fail"),
         ({"tests": {"status": "pass", "tests_run": 0}}, "scoped tests ran zero tests"),

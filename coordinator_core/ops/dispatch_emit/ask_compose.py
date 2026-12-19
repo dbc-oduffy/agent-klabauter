@@ -8027,8 +8027,10 @@ _REVISE_RECEIPT_JS = r"""  const _reviseItemsOf = (t) => {
       const got = new Map(_reviseItemsOf(t).filter((x) => x && typeof x === 'object').map((x) => [String(x.id), x]));
       for (const w of want) {
         const x = got.get(w.id);
-        if (x && String(x.status).toLowerCase() === 'met') met.add(w.id);
-        else if (!gaps.has(w.id)) gaps.set(w.id, { id: w.id, item: w.item.replace(/^- \[ \] /, ''), row: String(r.id), why: x ? 'unmet' : 'unreported' });
+        const subs = x ? [] : [...got.values()].filter((s) => String(s.id).startsWith(w.id + '.') && /^\d+(\.\d+)*$/.test(String(s.id).slice(w.id.length + 1)));
+        const subUnmet = subs.filter((s) => String(s.status).toLowerCase() !== 'met');
+        if (x ? String(x.status).toLowerCase() === 'met' : (subs.length > 0 && !subUnmet.length)) met.add(w.id);
+        else if (!gaps.has(w.id)) gaps.set(w.id, { id: w.id, item: w.item.replace(/^- \[ \] /, ''), row: String(r.id), why: x ? 'unmet' : (subUnmet.length ? 'unmet sub-id ' + subUnmet.map((s) => String(s.id)).join(', ') : 'unreported') });
       }
     }
     const out = [...gaps.values()].filter((g) => !met.has(g.id));
@@ -11882,6 +11884,7 @@ def compose_ask_script(
         ".map((i) => ({ id: i.id, kind: _sandboxDischarge[i.id] }));\n"
         "    const _blkRulable = _blkIds.filter((id) => _rulable.includes(id));\n"
         "    const _blkForeign = _blkIds.filter((id) => !_rulable.includes(id));\n"
+        "    const _blkNotes = _blkForeign.filter((id) => /^N\\d+$/.test(id));\n"
         "    const _blkPmUnruled = _blkRulable.filter((id) => _pmUnruledIds.includes(id));\n"
         "    const _blkRulableOk = _blkRulable.filter((id) => !_pmUnruledIds.includes(id));\n"
         "    const _pmRemedy = (_blkPmUnruled.length && !_emptyVerdict) ? ' ' + _blkPmUnruled.join(', ') + ' hold the PM\\'s own words, which are delivered, never dropped: "
@@ -11946,7 +11949,10 @@ def compose_ask_script(
         f"+ (_lateUnplanned.length ? ' ' + {_lit(REGISTER_ROWS_UNCLAIMED_REFUSAL)} + ': register row(s) ' + _lateUnplanned.join(', ') "
         f"+ ' still have no plan row after the in-run re-plan: add one with plan.tasks.mutate verb add-task (register_rows naming the id), then resume.' : '') "
         "+ ((_blkForeign.length && !_emptyVerdict) ? ' ' + _blkForeign.join(', ') + ' are not open register rows (met, waived or ruled out at stage), so the ledger cannot rule them out of scope: resume to re-judge them. "
-        f"A ruling that is not yet a row is recorded with workflow.revise run_id ' + _runId + ' verbatim + from + {CLAIM_PARAM}: true, which claims it and resumes at the ledger check.' : '') "
+        "' + (_blkNotes.length ? _blkNotes.join(', ') + ' come from the EM\\'s own revise notes, never a PM ruling: the resume re-briefs the executors with each as a checklist item, and a reply reporting it (or every dotted sub-id of it) met in revise_items credits it. "
+        "A note already delivered or obsolete is withdrawn with workflow.revise run_id ' + _runId + ' retract_note {note_id: ' + _blkNotes[0] + ', reason: <why it needs no work>}, then resume.' : '') "
+        f"+ (_blkForeign.length > _blkNotes.length ? ' A ruling that is not yet a row is recorded with workflow.revise run_id ' + _runId + ' verbatim + from + {CLAIM_PARAM}: true, which claims it and resumes at the ledger check.' : '')"
+        " : '') "
         "+ _addTaskRemedy "
         "+ ((_emptyVerdict || (_missingIds.length && !_ledgerBlocking(_ledger).length)) ? ' Firing the same sizing again re-asks the same verify leg and returns the same empty verdict. "
         "If a commit carries a row\\'s work, record it: ' + " + _lit(_HALTED_ROUTE_OP) + " + ' {run_id: ' + _runId + ', sha: <the commit that carries the work>}; "

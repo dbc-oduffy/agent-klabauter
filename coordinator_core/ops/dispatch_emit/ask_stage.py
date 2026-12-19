@@ -405,10 +405,49 @@ _PYTEST_COMMAND = re.compile(
 _EXIT_CRITERIA_HEADING = re.compile(r"^##\s+(Exit criteria\b[^\n]*?)\s*$", re.MULTILINE)
 
 
-def _declared_pytest_targets(plan_text: str, root: Path) -> tuple[str, ...]:
+def _declared_target(token: str, root: Path, *, any_runner: bool = False) -> Optional[str]:
+    """The repo-relative POSIX form of one declared target, else None. A node ID (`file.py::test_x`) keeps its
+    node whole; the file part must stay inside `root`. A `.py` file part must be a test module; with
+    `any_runner` a non-`.py` file part is admitted so it reaches the test leg's declared JS/TS runner."""
+    file_part, sep, node = token.partition("::")
+    rel = file_part.replace("\\", "/")
+    if not re.fullmatch(r"(?:\./)?[\w. -]+(?:/[\w. -]+)*", rel):
+        return None
+    node_suffix = sep + node if node else ""
+    if any(ord(c) < 32 for c in node_suffix):
+        return None
+    path = PurePosixPath(rel)
+    if ".." in path.parts or not contained_path(root / path, [root]):
+        return None
+    if path.suffix == ".py" or not any_runner:
+        if not _is_test_file(path):
+            return None
+    elif not path.suffix:
+        return None
+    return path.as_posix() + node_suffix
+
+
+def _sizing_test_targets(sizing: Optional[Mapping], root: Path) -> tuple[str, ...]:
+    """The run sizing's `test_targets:` list, each entry validated as a plan-declared target is; invalid and
+    duplicate entries are dropped."""
+    raw = (sizing or {}).get("test_targets")
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    targets: dict[str, None] = {}
+    for item in raw:
+        target = _declared_target(item, root, any_runner=True) if isinstance(item, str) else None
+        if target:
+            targets[target] = None
+    return tuple(targets)
+
+
+def _declared_pytest_targets(plan_text: str, root: Path, sizing: Optional[Mapping] = None) -> tuple[str, ...]:
     """Return repo-relative pytest targets named by commands in the plan's Test surface,
     else in its first `## Exit criteria...` section; the first section yielding targets wins.
-    A node ID (`file.py::test_x`) is kept whole; its file part is validated as a file target is."""
+    A node ID (`file.py::test_x`) is kept whole; its file part is validated as a file target is.
+    With none named there, the run sizing's `test_targets:` list is read instead; it may name a non-pytest
+    file (e.g. a vitest spec), which runs through the repo's declared JS/TS runner; with none declared the test
+    leg refuses it typed test-runner-undeclared."""
     from coordinator_core.bash_guards._heavy_command_class import _pytest_targets
 
     headings = ["Test surface"]
@@ -429,22 +468,12 @@ def _declared_pytest_targets(plan_text: str, root: Path) -> tuple[str, ...]:
             except ValueError:
                 continue
             for token in operands:
-                file_part, sep, node = token.partition("::")
-                rel = file_part.replace("\\", "/")
-                if not re.fullmatch(r"(?:\./)?[\w. -]+(?:/[\w. -]+)*", rel):
-                    continue
-                node_suffix = sep + node if node else ""
-                if any(ord(c) < 32 for c in node_suffix):
-                    continue
-                path = PurePosixPath(rel)
-                target = path.as_posix() + node_suffix
-                if target in targets:
-                    continue
-                if ".." not in path.parts and _is_test_file(path) and contained_path(root / path, [root]):
+                target = _declared_target(token, root)
+                if target:
                     targets[target] = None
         if targets:
             return tuple(targets)
-    return ()
+    return _sizing_test_targets(sizing, root)
 
 
 def _test_scope(waves, root: Path, probes: Optional[dict] = None) -> tuple[tuple[str, ...], Optional[dict]]:
@@ -2901,7 +2930,7 @@ def stage(
         intent = intent + ("\n" if intent else "") + em_block
     widen_probes: dict = {}
     with leg("test_scope"):
-        declared_targets = _declared_pytest_targets(plan_text, root) if plan_rel else ()
+        declared_targets = _declared_pytest_targets(plan_text, root, sizing=run_sizing)
         test_targets, no_test_target = (
             (declared_targets, None) if declared_targets else _test_scope(waves, root, widen_probes)
         )

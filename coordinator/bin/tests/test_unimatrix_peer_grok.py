@@ -176,9 +176,10 @@ def test_grok_home_honours_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     assert pg.grok_home() == tmp_path
 
 
-def test_adapter_has_no_headless_resume_path() -> None:
-    for name in ("submit_peer_" + "turn", "resume_" + "argv", "grok_" + "turn", "parse_" + "reply"):
+def test_adapter_has_no_headless_reply_path() -> None:
+    for name in ("submit_peer_" + "turn", "grok_" + "turn", "parse_" + "reply"):
         assert not hasattr(pg, name), name
+    assert callable(pg.wake) and callable(pg.resume_argv)
 
 
 KEYSTROKE_PRIMITIVES = ("osascript", "send-keys", "send_keys", "tmux", "keystroke", "system events", "tiocsti",

@@ -1029,6 +1029,9 @@ def _ladder_merge_message(worktree_root: Path, subject: str, trigger_sha: str) -
     return format_trailers_in_process(raw, trailers).decode("utf-8", errors="surrogateescape")
 
 
+_PUBLISHED_WITHOUT_WORKTREE = "published-without-worktree:"
+
+
 def _rebase_onto_fetched_ref(
     worktree_root: Path, upstream_ref: str, branch: Optional[str] = None
 ) -> Tuple[int, str]:
@@ -1068,6 +1071,9 @@ def _rebase_onto_fetched_ref(
     Returns `(exit_code, reason)`; `0` means the branch now contains the
     upstream, held records were restored, and the caller may re-push. A
     write-back failure after the branch moves is reported with the merge in place.
+    When read-tree refuses, the merge commit is pushed to the upstream branch
+    without moving the local branch, index or worktree, and the reason starts
+    with `_PUBLISHED_WITHOUT_WORKTREE` (`<prefix><sha>|<detail>`); nothing to re-push.
     """
     if not branch:
         return 1, "merge recovery cannot run: no branch resolved to move (detached HEAD)"
@@ -1128,9 +1134,27 @@ def _rebase_onto_fetched_ref(
             held = _hold_engine_warp_records_the_merge_changes(worktree_root, old_sha, new_sha)
             read_tree_result = git_native.read_tree_merge_update(worktree_root, old_sha, new_sha)
         if not read_tree_result.ok:
-            reason = condense_git_diagnostic(read_tree_result.stderr) or "read-tree refused"
-            return read_tree_result.returncode or 1, (
-                f"merge recovery declined, nothing touched: {reason}"
+            refused = condense_git_diagnostic(read_tree_result.stderr) or "read-tree refused"
+            if "untracked working tree file" not in read_tree_result.stderr.lower():
+                return read_tree_result.returncode or 1, (
+                    f"merge recovery declined, nothing touched: {refused}"
+                )
+            # Only untracked collisions: the merge commit already exists as
+            # objects, so publish it without touching index, worktree or the
+            # local branch ref. Peer edits to tracked paths still decline.
+            publish = git_native.push_refspec(
+                worktree_root, upstream_ref[: -(len(branch) + 1)], new_sha, branch_ref
+            )
+            if not publish.ok:
+                publish_reason = condense_git_diagnostic(publish.stderr) or "push refused"
+                return publish.returncode or 1, (
+                    f"merge recovery declined, nothing touched: {refused}; "
+                    f"publishing the merge without the worktree also failed: {publish_reason}"
+                )
+            return 0, (
+                f"{_PUBLISHED_WITHOUT_WORKTREE}{new_sha}|merge of {upstream_ref} published "
+                f"to {branch_ref} without touching the worktree, index or local {branch} "
+                f"(read-tree refused: {refused})"
             )
 
         update_result = git_native.update_ref(
@@ -2021,6 +2045,19 @@ def push_with_retry(
         rebase_exit_code, rebase_reason = _rebase_onto_fetched_ref(
             root, upstream_info.abbrev, branch
         )
+        if rebase_exit_code == 0 and rebase_reason.startswith(_PUBLISHED_WITHOUT_WORKTREE):
+            published_sha, _, detail = rebase_reason[len(_PUBLISHED_WITHOUT_WORKTREE):].partition("|")
+            pushed_range, pushed_count = _resolve_pushed_range(
+                root, pre_push_upstream_sha, published_sha
+            )
+            return PushOutcome(
+                exit_code=0,
+                acted=["push"],
+                message=f"coordinator-ceremony: {detail}",
+                pushed_range=pushed_range,
+                pushed_count=pushed_count,
+                landed_sha=published_sha,
+            )
         if rebase_exit_code != 0:
             last_reason = rebase_reason
             last_exit_code = rebase_exit_code

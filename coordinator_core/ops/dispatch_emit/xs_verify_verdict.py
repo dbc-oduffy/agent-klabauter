@@ -12,7 +12,7 @@ OP_NAME = "dispatch.xs_verify_verdict"
 _DEFAULT_COMMAND = "verify.host_test_leg"
 _JUDGE_REASON = "XS host test leg and review passed"
 #: A code-touching XS run with no scoped test target: a refire re-derives the same empty target set.
-NO_TARGET_WHY = "the XS run names no scoped test target"
+NO_TARGET_WHY = "the XS run names no scoped test target (set test_targets in the run sizing)"
 #: Recorded reason a run whose writes are all non-code owes no test leg.
 NO_CODE_NA = "test leg not applicable: every write is non-code (no importable source), so no scoped test target is owed"
 

@@ -1056,6 +1056,31 @@ def _baseline_names(root: Path, run_id: str, path: str) -> bool:
         return True
 
 
+def parent_ask_ids(root: Path, run_id: str) -> list[str]:
+    """The parent ask ids of `run_id`: its run record's `chain_parent` and its sizing's `em_analysis.ask_parent` parent
+    id, in that order, deduplicated and `safe_id`-clean. The ask run a warp run was minted under records the run's own
+    hunks, so the id is the run's own, never a peer's. `[]` when none or unreadable. Never raises."""
+    found: list[str] = []
+    try:
+        from coordinator_core.ops._path_guard import safe_id
+        from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+        from coordinator_core.ops.dispatch_emit.ask_fanout_contract import parse_ask_parent
+
+        rec = rl.read_run(rl.run_dir(Path(root), run_id)) or {}
+        found.append(rec.get(rl.CHAIN_PARENT_FIELD))
+        sizing_rel = rec.get("sizing_rel")
+        if isinstance(sizing_rel, str) and sizing_rel:
+            import yaml
+
+            doc = yaml.safe_load((Path(root) / sizing_rel).read_text(encoding="utf-8"))
+            marker = parse_ask_parent((doc.get("em_analysis") or {}).get("ask_parent")) if isinstance(doc, dict) else None
+            if marker is not None:
+                found.append(marker[0])
+        return list(dict.fromkeys(p for p in found if isinstance(p, str) and p and p != run_id and safe_id(p)))
+    except Exception:  # noqa: BLE001 -- an unreadable record names no parent
+        return [p for p in dict.fromkeys(found) if isinstance(p, str) and p and p != run_id]
+
+
 def _own_chain(root: Path, run_id: str, owner: str) -> bool:
     """`owner` is `run_id`'s own chain (the ask run a warp run was chained from, or a resume ancestor):
     its hunks are this run's work, so splitting them out leaves a candidate missing half the change.
@@ -1063,7 +1088,7 @@ def _own_chain(root: Path, run_id: str, owner: str) -> bool:
     try:
         from coordinator_core.ops.dispatch_emit.run_lineage import chain_kin
 
-        return owner in chain_kin(root, run_id, [owner])
+        return owner in parent_ask_ids(root, run_id) or owner in chain_kin(root, run_id, [owner])
     except Exception:  # noqa: BLE001
         return False
 

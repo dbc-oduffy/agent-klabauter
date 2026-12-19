@@ -36,7 +36,10 @@ def _finalise(halted: dict) -> dict:
 def test_futile_ledger_check_halt_names_a_revise_exit() -> None:
     action = _finalise({"halted": "ledger-check", "next_action": "Ledger rows R1 block", hr.REFIRE_FUTILE_KEY: NO_TARGET_WHY})
     assert hr.is_exit_next_action(action) and action["route"] == hr.ROUTE_REVISE
-    assert action["call"] != _REFIRE_CALL and "r1" in action["call"] and NO_TARGET_WHY in action["reason"]
+    assert action["call"] != _REFIRE_CALL and "workflow.revise" not in action["call"]
+    assert "test_targets" in action["call"] and "s.yaml" in action["call"]
+    assert "test_targets" in action["reason"] and "workflow.revise" not in action["reason"]
+    assert action["reason"].count(NO_TARGET_WHY) == 1
 
 
 def test_ledger_check_halt_without_the_marker_still_names_the_refire() -> None:

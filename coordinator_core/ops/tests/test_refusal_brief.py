@@ -86,3 +86,13 @@ def test_split_halt_next_is_the_fire_next_sibling_call_ahead_of_next_action():
 
 def test_non_split_halt_next_is_unchanged():
     assert brief({"halted": "x", "split": {}, "next_action": "Refire it."})["next"] == "Refire it."
+
+
+def test_fact_key_is_read_ahead_of_reason():
+    assert brief({"refused": "x", "fact": "the fact.", "reason": "the reason"})["fact"] == "the fact."
+
+
+def test_next_key_string_and_typed_none_are_projected():
+    assert brief({"refused": "x", "fact": "f", "next": "Do this. Then that."})["next"] == "Do this."
+    assert brief({"refused": "x", "fact": "f", "next": {"none": "nothing to do"}})["next"] == "none: nothing to do"
+    assert brief({"refused": "x", "fact": "f", "next": "wins", "next_action": "loses"})["next"] == "wins"

@@ -881,7 +881,7 @@ def _refuse_unhonourable_note(root: Path, run: Mapping, note: str) -> None:
     from coordinator_core.ops.dispatch_emit import run_add_writes
 
     sizing_rel = run.get("sizing_rel") if isinstance(run.get("sizing_rel"), str) else None
-    spine = {str(r.get("id")) for r in _plan_rows(root, sizing_rel) if isinstance(r, Mapping) and r.get("id")}
+    spine = {str(r.get("id")) for r in _spine_view(root, sizing_rel) if isinstance(r, Mapping) and r.get("id")}
     prefixes = {m.group(1) for sid in spine for m in [re.fullmatch(r"([A-Z]{1,3})(\d+)", sid)] if m}
     absent = sorted(
         {m.group(0) for m in _ROW_ID_TOKEN.finditer(note) if m.group(1) in prefixes and m.group(0) not in spine}
@@ -943,7 +943,8 @@ def _admit_add_writes(
     except ValueError as exc:
         raise LedgerRefused(str(exc)) from exc
     sizing_rel = run.get("sizing_rel") if isinstance(run.get("sizing_rel"), str) else None
-    rows = {r.get("id"): r for r in _plan_rows(root, sizing_rel) if isinstance(r, dict)}
+    plan_present = bool(_plan_rows(root, sizing_rel))
+    rows = {r.get("id"): r for r in _spine_view(root, sizing_rel) if isinstance(r, dict)}
     unknown = sorted({e["chunk"] for e in entries if e["chunk"] not in rows})
     if unknown:
         raise LedgerRefused(f"{verb} chunk {', '.join(unknown)} is not a row of the run's plan spine")
@@ -960,6 +961,8 @@ def _admit_add_writes(
     for e in internal:
         wanted.setdefault(e["chunk"], []).append(e["path"])
     stamp = _stamp_for_rows(root, run, wanted) if wanted else ("", [], [])
+    if stamp is None and not plan_present:
+        stamp = ("", [], [])  # an XS run: no plan to stamp; the widen record carries X1's paths
     if stamp is None or stamp[2]:
         bad = sorted(wanted) if stamp is None else stamp[2]
         tail = "" if verb == "widen_row" else "; add_writes never dispatches new work, use add_paths for that"
@@ -1076,6 +1079,27 @@ def _plan_rows(root: Path, sizing_rel: Optional[str]) -> list:
     except (OSError, yaml.YAMLError):
         return []
     return rows if isinstance(rows, list) else []
+
+
+XS_ROW_ID = "X1"
+
+
+def _spine_view(root: Path, sizing_rel: Optional[str]) -> list:
+    """The rows a row-keyed verb may name: the plan spine, else (a readable sizing with no `plan:` edge, an XS
+    run) the one synthetic row `X1` over the sizing's `writes`. Validation only: a plan-mutating caller keeps
+    `_plan_rows`, since an XS run has no plan file to stamp."""
+    rows = _plan_rows(root, sizing_rel)
+    if rows or not sizing_rel:
+        return rows
+    import yaml
+
+    try:
+        sizing = _yaml_safe_load(_sizing_path(Path(root), sizing_rel).read_text(encoding="utf-8"))
+    except (LedgerRefused, OSError, yaml.YAMLError):
+        return rows
+    if not isinstance(sizing, dict) or sizing.get("plan"):
+        return rows
+    return [{"id": XS_ROW_ID, "disposition": "open", "writes": sorted(_sizing_writes(root, sizing_rel))}]
 
 
 def _stamp_for_rows(
@@ -3650,7 +3674,7 @@ def revise(
 
         retract_target = _note_to_retract(root, run_id, retraction["note_id"], retract_ref)
     if order_entries:
-        spine = {str(r.get("id")) for r in _plan_rows(root, run.get("sizing_rel")) if isinstance(r, Mapping)}
+        spine = {str(r.get("id")) for r in _spine_view(root, run.get("sizing_rel")) if isinstance(r, Mapping)}
         absent = [c for c in order_entries if c not in spine]
         if absent and len(absent) == len(order_entries):
             raise LedgerRefused(

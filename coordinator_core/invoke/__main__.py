@@ -2017,6 +2017,14 @@ def _project_refusal_stdout(stdout: str, argv: list, cwd: str) -> str:
             root = Path(find_repo_root(cwd))
         except Exception:  # noqa: BLE001 -- no repo: the cwd holds the pre-run reply
             root = Path(cwd)
+        if not brief.get("fact"):
+            kind = brief.get("refused") or "refusal"
+            return json.dumps({
+                "refused": "refusal-fact-missing",
+                "fact": f"{op} replied {kind} with no fact; record not written",
+                "next": "fix the op's reply to carry fact",
+                "record": None,
+            }, ensure_ascii=False, separators=(",", ":")) + "\n"
         run_dir = brief.get("record")
         if run_dir and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", run_dir):
             run_dir = None

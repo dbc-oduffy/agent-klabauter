@@ -94,3 +94,22 @@ def test_main_full_reply_flag_passes_a_refusal_through_byte_identical(monkeypatc
     stdout = json.dumps({"refused": "bad-request", "reason": "x" * 3000})
     out = _run_main(monkeypatch, capsys, ["engine_ask.submit", "{}", "--full-reply"], stdout)
     assert out == stdout
+
+
+def test_fact_less_refusal_writes_no_record_and_names_the_op(tmp_path: Path) -> None:
+    out = cli._project_refusal_stdout(json.dumps({"halted": "refusal"}), ["dispatch.land_run", "{}"], str(tmp_path))
+    brief = json.loads(out)
+    assert brief == {
+        "refused": "refusal-fact-missing",
+        "fact": "dispatch.land_run replied refusal with no fact; record not written",
+        "next": "fix the op's reply to carry fact",
+        "record": None,
+    }
+    assert not (tmp_path / ".coordinator-local").exists()
+
+
+def test_reply_with_a_fact_key_is_written_and_projected(tmp_path: Path) -> None:
+    reply = {"refused": "parked", "fact": "writes overlap live run X", "next": {"none": "wait"}}
+    brief = json.loads(cli._project_refusal_stdout(json.dumps(reply), ["dispatch.land_run", "{}"], str(tmp_path)))
+    assert brief["fact"] == "writes overlap live run X" and brief["next"] == "none: wait"
+    assert json.loads((tmp_path / brief["record"]).read_text(encoding="utf-8")) == reply

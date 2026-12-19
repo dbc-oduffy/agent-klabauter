@@ -292,6 +292,27 @@ def _sender_line(state, peer, resp) -> str:
     return f"{words} {peer}: {mid}" if state == "handed" else f"{words} for {peer}: {mid}"
 
 
+def _idle_queued_line(to, resp) -> "str | None":
+    """The sender line for a queued receipt whose recipient has no running turn, else None.
+
+    Receipt keys: `idle: true` (no running turn) and `woke: {"woke": bool, "pid" | "reason"}` set by the
+    adapter that queued the mail. A Grok queued receipt (`delivers_on: next-prompt`) with neither key reads as
+    idle and not woken. A woken recipient reads `<Vendor> woken (pid N)`; any other idle one says it will not
+    wake until its next turn, so the sender knows to ask for a nudge."""
+    grok_queue = resp.get("delivers_on") == "next-prompt" and not (_muse_target(resp) or _MUSE_ROUTE.match(to or ""))
+    if resp.get("idle") is not True and not grok_queue:
+        return None
+    mid = resp.get("msg_id") if isinstance(resp.get("msg_id"), str) and resp.get("msg_id") else "awaiting consumption"
+    woke = resp.get("woke") if isinstance(resp.get("woke"), dict) else {}
+    if woke.get("woke") is True:
+        vendor = woke.get("vendor") or resp.get("vendor") or ("Grok" if grok_queue else "Codex" if resp.get("deliver_when") else "Session")
+        pid = woke.get("pid")
+        return f"queued for {to}: {mid}; {str(vendor).capitalize()} woken" + (f" (pid {pid})" if pid is not None else "")
+    custody = resp.get("custody") if isinstance(resp.get("custody"), str) and resp["custody"] else ""
+    return (f"queued for {to}: {mid}; queued, this session will not wake until its next turn (ask for a nudge)"
+            + (f" [custody {custody}]" if custody else ""))
+
+
 def _muse_state(resp, outcome=None) -> str:
     """The Muse delivery state the receipt (or, failing that, the far relay's row) carries, or a plain statement that none was reported; never 'reached'."""
     state = resp.get("delivery_state")
@@ -1462,7 +1483,9 @@ def _send_one_reply(r, ctl, to, text, seen, sender_from="", *, engine_notice=Fal
             path = resp.get("custody") if isinstance(resp.get("custody"), str) and resp["custody"] else ""
             note = f" (delivers on the leg's next prompt; custody {path or 'not written'})"
         vibe_state = _core_module("adapters.vibe").message_status(resp.get("msg_id"))
-        if vibe_state["state"] == "drained" and _core_module("observed_state").seen_rows(resp.get("msg_id")):
+        if (idle_line := _idle_queued_line(to, resp)) is not None:
+            print(idle_line)
+        elif vibe_state["state"] == "drained" and _core_module("observed_state").seen_rows(resp.get("msg_id")):
             print(f"{_core_module('observed_state').render('seen')} for {to}: {resp['msg_id']} at {vibe_state.get('drained_at') or 'unknown time'}")
         elif vibe_state["state"] == "drained":
             print(_sender_line("queued", to, resp) + f" (drained at {vibe_state.get('drained_at') or 'unknown time'}; no seen receipt yet)")

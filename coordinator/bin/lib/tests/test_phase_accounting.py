@@ -157,6 +157,44 @@ def test_a_delegated_child_appends_to_the_parents_log(tmp_path, monkeypatch):
     assert not (tmp_path / "elsewhere").exists()
 
 
+def test_a_nested_tee_on_the_inherited_log_writes_each_line_once(tmp_path, monkeypatch):
+    """The in-process commit-clone delegation opens a tee inside the parent's tee on the same path."""
+    monkeypatch.delenv(pa.ROUND_LOG_ENV, raising=False)
+    with pa.tee_round_log(tmp_path, "alpha") as parent_path:
+        print("parent-line")
+        with pa.tee_round_log(tmp_path / "elsewhere", "alpha") as child_path:
+            print("child-line")
+            print("child-err", file=sys.stderr)
+        print("parent-after")
+    assert child_path == parent_path
+    assert parent_path.read_text(encoding="utf-8").splitlines() == [
+        "parent-line", "child-line", "child-err", "parent-after",
+    ]
+
+
+def test_a_nested_tee_restores_the_parents_streams(tmp_path, monkeypatch):
+    monkeypatch.delenv(pa.ROUND_LOG_ENV, raising=False)
+    with pa.tee_round_log(tmp_path, "alpha") as path:
+        outer = (sys.stdout, sys.stderr)
+        with pa.tee_round_log(tmp_path, "alpha"):
+            pass
+        assert (sys.stdout, sys.stderr) == outer
+        print("still-teed")
+    assert path.read_text(encoding="utf-8") == "still-teed\n"
+
+
+def test_a_nested_tee_on_a_different_log_still_tees_it(tmp_path, monkeypatch):
+    monkeypatch.delenv(pa.ROUND_LOG_ENV, raising=False)
+    other = tmp_path / "other.log"
+    with pa.tee_round_log(tmp_path, "alpha") as outer_path:
+        monkeypatch.setenv(pa.ROUND_LOG_ENV, str(other))
+        with pa.tee_round_log(tmp_path, "alpha") as inner_path:
+            print("inner")
+        monkeypatch.setenv(pa.ROUND_LOG_ENV, str(outer_path))
+    assert inner_path == other
+    assert other.read_text(encoding="utf-8") == "inner\n"
+
+
 def test_an_unwritable_log_dir_never_fails_the_round(tmp_path, monkeypatch):
     monkeypatch.delenv(pa.ROUND_LOG_ENV, raising=False)
     blocker = tmp_path / "blocked"
