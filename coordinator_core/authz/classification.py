@@ -3139,6 +3139,8 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # push.outstanding — MUTATING: it pushes refs to a remote. The decision half
     # is a zero-spawn read, but the act half is an outward-facing publish.
     "push.outstanding": OpClass.MUTATING,
+    # push.restore_dirt_aside — MUTATING: it 3-way-restores a set-aside edit into the worktree.
+    "push.restore_dirt_aside": OpClass.MUTATING,
     # ceremony.session_instructions was KILLED 2026-08-27 under DR-344's kill bar,
     # measured at 31470ms against 500ms. Do not re-add a classification entry for it;
     # a name in a string-keyed table outlives the op it names, which is the failure

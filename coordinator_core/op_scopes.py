@@ -32,6 +32,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "codex_status.refresh": "none",
     "codex_status.snapshot": "none",
     "external_session.handle": "none",
+    "grok.wake":           "none",  # acts on the Grok home, never a repo tree
     "host_session.handle": "none",
     "goal.append":                           "common_dir",
     "session.landing_hold":                  "common_dir",
@@ -443,6 +444,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "memo.list_outbox":                       "common_dir",
     "memo.blitz_buckets":                     "common_dir",
     "push.outstanding":                      "common_dir",
+    "push.restore_dirt_aside":               "common_dir",
     "governed_by.ledger":                    "common_dir",
     "push.state":                            "common_dir",
     "p4.register_workspace":                 "common_dir",

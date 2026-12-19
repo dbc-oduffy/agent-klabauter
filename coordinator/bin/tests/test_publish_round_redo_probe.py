@@ -117,3 +117,14 @@ def test_cli_exit_code_and_json(tmp_path: Path) -> None:
     good = subprocess.run([sys.executable, str(_PATH), str(a), str(b_clean)], capture_output=True, text=True)
     assert good.returncode == 0
     assert set(json.loads(good.stdout)) == {"phases", "redo_events", "keys"}
+
+
+def test_a_record_doubled_on_one_physical_line_collapses_to_one_copy():
+    # Witness: line 3 of Machine-a's 20261219T012341Z-agent-klabauter.log, two [timing] records on one line.
+    rec = (
+        "  [timing] agent-klabauter: step:preflight_resolve: wall=0.095s cpu=0.094s cpu_total=0.062s "
+        "spawns=0 files=0 engine=unavailable:FileNotFoundError"
+    )
+    plain = "Round mirror 'k' seeded from the warm mirror"
+    out = probe_mod.collapse_double_write([rec + rec, "", plain + "  " + plain, "solo  line"])
+    assert out == [rec, "", plain, "solo  line"]

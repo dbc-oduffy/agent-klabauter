@@ -766,6 +766,7 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
         "coordinator_core.ops.merge_branch_into_workstream",
         'registers "branch.merge_into_workstream"',
     ),
+    ("coordinator_core.ops.push_restore_dirt_aside", 'registers "push.restore_dirt_aside"'),
     (
         "coordinator_core.ops.copy_plugin_template",
         'registers "repo_setup.copy_console_subprocess_tripwire"',

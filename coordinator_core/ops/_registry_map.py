@@ -358,6 +358,7 @@ OP_MODULE_MAP: Dict[str, str] = {
     "deliverable.fork_detect":                 "coordinator_core.ops.deliverable_fork_detect",
     "push.outstanding":                       "coordinator_core.ops.push_outstanding",
     "push.state":                             "coordinator_core.ops.push_state",
+    "push.restore_dirt_aside":                "coordinator_core.ops.push_restore_dirt_aside",
     "records.query":                          "coordinator_core.ops.records_query",
     "records.history":                        "coordinator_core.ops.record_history",
     "dag.rebuild_ever_tracked_index":         "coordinator_core.ops.dag_ever_tracked_index",

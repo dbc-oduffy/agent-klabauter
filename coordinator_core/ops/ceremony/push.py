@@ -84,7 +84,7 @@ from coordinator_core.git.machine_local_paths import (
     tree_machine_local_additions,
     tree_prefix_changes,
 )
-from coordinator_core.ops.ceremony import git_native
+from coordinator_core.ops.ceremony import dirt_aside, git_native
 from coordinator_core.session.record_homes import home_rel
 
 PUSH_MODE_SYNC = "sync"
@@ -1032,6 +1032,70 @@ def _ladder_merge_message(worktree_root: Path, subject: str, trigger_sha: str) -
 _PUBLISHED_WITHOUT_WORKTREE = "published-without-worktree:"
 
 
+def _aside_dead_session_dirt(
+    worktree_root: Path, old_sha: str, new_sha: str, refused: str
+) -> Tuple[Optional[Tuple[int, str]], Optional[str]]:
+    """Set aside the tracked dirt that blocks the merge when every holder is provably dead.
+
+    Returns `(decline, record_id)`. `decline` is a ready `(exit_code, reason)` when a
+    live or unattributed holder (or a failed set-aside) means the sweep must decline
+    with nothing touched; `(None, None)` when no blocking path was found (the caller
+    declines as before); `(None, record_id)` when the dirt is recorded and restored
+    to `old_sha`.
+    """
+    paths = dirt_aside.blocking_dirty_paths(worktree_root, old_sha, new_sha)
+    if not paths:
+        return None, None
+    holdings = dirt_aside.attribute(worktree_root, paths)
+    live: "dict[str, List[str]]" = {}
+    unattributed: List[str] = []
+    for path in paths:
+        holding = holdings.get(path) or {"holders": [dirt_aside.UNATTRIBUTED], "dead": False}
+        if holding["dead"]:
+            continue
+        if list(holding["holders"]) == [dirt_aside.UNATTRIBUTED]:
+            unattributed.append(path)
+        else:
+            live[path] = list(holding["holders"])
+    if live or unattributed:
+        parts = [f"merge recovery declined, nothing touched: {refused}"]
+        if live:
+            held = ", ".join(f"{path}: {','.join(sids)}" for path, sids in live.items())
+            parts.append(
+                f"held by live session(s) {held}; next step: the holder commits or "
+                f"releases {', '.join(live)}, then the next sweep merges"
+            )
+        if unattributed:
+            parts.append(
+                f"{', '.join(unattributed)} held by {dirt_aside.UNATTRIBUTED}; "
+                "next step: commit or discard by hand"
+            )
+        return (1, "; ".join(parts)), None
+    holders = {path: list(holdings[path]["holders"]) for path in paths}
+    try:
+        return None, dirt_aside.set_aside(worktree_root, paths, old_sha, holders)
+    except RuntimeError as exc:
+        return (1, f"merge recovery declined, nothing touched: {refused}; dirt-aside failed: {exc}"), None
+
+
+def _restore_dirt_aside_after_merge(worktree_root: Path, record_id: str, branch: str) -> str:
+    """Restore a dirt-aside record after the branch moved; `""` on a full restore, else the named remainder."""
+    try:
+        outcome = dirt_aside.restore(worktree_root, record_id)
+    except Exception as exc:
+        return (
+            f"merge recovery advanced {branch}; dirt-aside {record_id} left named: "
+            f"restore failed ({exc}) (restore with coordinator-invoke push.restore_dirt_aside)"
+        )
+    if outcome["conflicted"]:
+        return (
+            f"merge recovery advanced {branch}; dirt-aside {record_id} left named: "
+            f"{', '.join(outcome['conflicted'])} "
+            "(restore with coordinator-invoke push.restore_dirt_aside)"
+        )
+    return ""
+
+
 def _rebase_onto_fetched_ref(
     worktree_root: Path, upstream_ref: str, branch: Optional[str] = None
 ) -> Tuple[int, str]:
@@ -1047,7 +1111,9 @@ def _rebase_onto_fetched_ref(
          into index/worktree. Only paths that differ between the two trees
          are touched; a path that differs AND is locally modified, staged, or
          shadowed by an untracked file makes git refuse the whole operation
-         and write nothing -- never a peer's file overwritten, never a
+         and write nothing. A live or unattributed holder's tracked edit
+         declines; a provably dead holder's edit is set aside as a dirt-aside
+         record, then restored or named -- never overwritten, never a
          `git stash`.
       4. `git update-ref -m ... <branch-ref> <new> <old>` -- CAS against the
          tip step 1 merged, so a peer committing in the gap makes git refuse
@@ -1126,6 +1192,9 @@ def _rebase_onto_fetched_ref(
         return commit_result.returncode or 1, f"git commit-tree: {reason}"
 
     held: "dict[str, Optional[bytes]]" = {}
+    aside_record: Optional[str] = None
+    aside_note = ""
+    branch_moved = False
     try:
         read_tree_result = git_native.read_tree_merge_update(worktree_root, old_sha, new_sha)
         if not read_tree_result.ok:
@@ -1133,6 +1202,20 @@ def _rebase_onto_fetched_ref(
             _reset_regenerable_receipts_the_merge_changes(worktree_root, old_sha, new_sha)
             held = _hold_engine_warp_records_the_merge_changes(worktree_root, old_sha, new_sha)
             read_tree_result = git_native.read_tree_merge_update(worktree_root, old_sha, new_sha)
+        if not read_tree_result.ok and "not uptodate" in read_tree_result.stderr.lower():
+            refused = condense_git_diagnostic(read_tree_result.stderr) or "read-tree refused"
+            decline, aside_record = _aside_dead_session_dirt(worktree_root, old_sha, new_sha, refused)
+            if decline:
+                return decline
+            if aside_record:
+                read_tree_result = git_native.read_tree_merge_update(worktree_root, old_sha, new_sha)
+                if not read_tree_result.ok:
+                    retry_refused = condense_git_diagnostic(read_tree_result.stderr) or "read-tree refused"
+                    _restore_dirt_aside_after_merge(worktree_root, aside_record, branch)
+                    return read_tree_result.returncode or 1, (
+                        f"merge recovery declined, nothing touched: {retry_refused}; "
+                        f"dirt-aside {aside_record} restored the edit and stays on record"
+                    )
         if not read_tree_result.ok:
             refused = condense_git_diagnostic(read_tree_result.stderr) or "read-tree refused"
             if "untracked working tree file" not in read_tree_result.stderr.lower():
@@ -1141,7 +1224,8 @@ def _rebase_onto_fetched_ref(
                 )
             # Only untracked collisions: the merge commit already exists as
             # objects, so publish it without touching index, worktree or the
-            # local branch ref. Peer edits to tracked paths still decline.
+            # local branch ref. A live or unattributed holder's tracked edit
+            # declines above; a dead holder's is set aside, then restored or named.
             publish = git_native.push_refspec(
                 worktree_root, upstream_ref[: -(len(branch) + 1)], new_sha, branch_ref
             )
@@ -1163,6 +1247,8 @@ def _rebase_onto_fetched_ref(
         if not update_result.ok:
             reason = condense_git_diagnostic(update_result.stderr) or "update-ref refused"
             rollback = git_native.read_tree_merge_update(worktree_root, new_sha, old_sha)
+            if aside_record and rollback.ok:
+                _restore_dirt_aside_after_merge(worktree_root, aside_record, branch)
             if not rollback.ok:
                 rollback_reason = (
                     condense_git_diagnostic(rollback.stderr) or "read-tree rollback failed"
@@ -1171,10 +1257,19 @@ def _rebase_onto_fetched_ref(
                     f"git update-ref: {reason}; AND the index/worktree rollback failed "
                     f"({rollback_reason}) -- this worktree now has a staged diff nobody "
                     "authored and needs a human"
+                    + (
+                        f"; dirt-aside {aside_record} stays on record "
+                        "(restore with coordinator-invoke push.restore_dirt_aside)"
+                        if aside_record
+                        else ""
+                    )
                 )
             return update_result.returncode or 1, f"git update-ref: {reason}"
+        branch_moved = True
     finally:
         write_back_failure = _write_back_held_records(worktree_root, held)
+        if aside_record and branch_moved:
+            aside_note = _restore_dirt_aside_after_merge(worktree_root, aside_record, branch)
 
     # Local import: apply_base imports back into ops.ceremony (module cycle).
     # Last step, after the branch moved; the writer never fails the merge.
@@ -1184,7 +1279,7 @@ def _rebase_onto_fetched_ref(
 
     if write_back_failure:
         return 1, f"merge recovery advanced {branch}, but {write_back_failure}"
-    return 0, ""
+    return 0, aside_note
 
 
 def _emit_push_policy_line(
