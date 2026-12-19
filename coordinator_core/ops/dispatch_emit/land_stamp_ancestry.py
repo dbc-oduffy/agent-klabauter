@@ -1,14 +1,13 @@
 """Stamp-ancestry gate for the land path: is the live engine stamp's source commit in HEAD, and if
-not, merge it first or refuse typed.
+not, report the merge route as an advisory.
 
 Invariants:
-  - `check` spends one spawn (zero for a None stamp); `merge_stamp` at most two.
-  - The trial (`merge-tree --write-tree`) runs in the object store, so a conflict is refused
-    before the worktree or index is touched. The real merge only starts after a clean trial, and
-    nothing here ever calls `merge --abort` (it would revert peers' uncommitted edits).
-  - A conflicting trial refuses only when a conflicted path is one the run writes; a conflict
-    wholly outside the run's writes is `behind` (the caller lands without the merge and carries
-    the advisory), since a branch merely behind the engine does not endanger the run's own commit.
+  - `check` spends one spawn (zero for a None stamp); `merge_stamp` at most one.
+  - The trial (`merge-tree --write-tree`) runs in the object store; HEAD, index and worktree are
+    never touched, and no merge, abort or ref update is made here (peers' uncommitted edits share
+    the worktree).
+  - A behind branch never refuses: every trial outcome, conflicting or clean, is `behind` and the
+    caller lands with the advisory carrying the merge route.
   - Nothing raises; an unreadable stamp or a trial that cannot run is `unknown` and the caller
     lands with an advisory.
 """
@@ -22,8 +21,6 @@ from coordinator_core.git.run import run_git
 CURRENT = "current"
 BEHIND = "behind"
 UNKNOWN = "unknown"
-
-REFUSED = "stamp-merge-conflict"
 
 
 class Verdict(NamedTuple):
@@ -65,29 +62,6 @@ def check(root, stamp: Optional[str]) -> Verdict:
     return Verdict(UNKNOWN, stamp)
 
 
-def _refusal(stamp: str, branch: str, detail: str) -> Dict[str, Any]:
-    remedy = f"git merge {stamp}"
-    return {
-        "refused": REFUSED,
-        "stamp_sha": stamp,
-        "remedy": remedy,
-        "detail": detail,
-        "message": (
-            f"branch {branch} lacks live stamp source {stamp} and it cannot be merged "
-            f"automatically ({detail}); run `{remedy}` on {branch}, resolve, re-fire"
-        ),
-    }
-
-
-def _merge_head_present(root) -> bool:
-    from coordinator_core.git.git_dir import resolve_git_dir
-
-    try:
-        return (resolve_git_dir(root) / "MERGE_HEAD").exists()
-    except OSError:
-        return False
-
-
 def _tail(res) -> str:
     text = (res.stderr or res.stdout or "").strip()
     return text.splitlines()[0] if text else f"git exit {res.returncode}"
@@ -115,50 +89,42 @@ def _intersects(conflicted, writes) -> bool:
 
 
 def merge_stamp(root, stamp: str, branch: str, writes=None) -> Dict[str, Any]:
-    """Merge `stamp` into HEAD after a clean object-store trial.
+    """Trial the stamp merge in the object store; never merges, never refuses.
 
-    Returns `{merged: True, sha, merge_commit}` on success, `{state: "unknown", reason}` when the
-    trial could not run, else a `refused: "stamp-merge-conflict"` dict carrying `stamp_sha`,
-    `remedy`, `detail` and `message`. A conflicting trial with `writes` given (the run's write
-    paths or path prefixes) and none of the conflicted paths among them returns `{state: "behind",
-    conflicted_paths, remedy, advisory}` instead of a refusal; `writes=None` always refuses.
+    Returns `{state: "unknown", reason}` when the trial could not run, else `{state: "behind",
+    stamp_sha, conflicted_paths, merge_route, remedy, advisory}`; `conflicted_paths` is empty for a
+    clean trial. The advisory says whether a conflict touches `writes` (the run's write paths or
+    path prefixes).
     """
     trial = _git(root, ["merge-tree", "--write-tree", "--name-only", "HEAD", stamp])
     if trial.timed_out:
         return {"state": UNKNOWN, "reason": "merge-tree timed out"}
-    if trial.returncode == 1:
-        conflicted = _conflicted_paths(trial)
-        if writes is not None and conflicted and not _intersects(conflicted, writes):
-            remedy = f"git merge {stamp}"
-            shown = ", ".join(conflicted[:3]) + (f" (+{len(conflicted) - 3})" if len(conflicted) > 3 else "")
-            return {
-                "state": BEHIND,
-                "stamp_sha": stamp,
-                "conflicted_paths": conflicted,
-                "remedy": remedy,
-                "advisory": (
-                    f"stamp-behind: {branch} lacks live stamp source {stamp}; merge conflicts only on "
-                    f"paths this run does not write ({shown}); landed without the merge, run `{remedy}` later"
-                ),
-            }
-        return _refusal(stamp, branch, "trial merge conflicts")
-    if trial.returncode != 0:
+    if trial.returncode not in (0, 1):
         return {"state": UNKNOWN, "reason": f"merge-tree rc {trial.returncode}: {_tail(trial)}"}
-
-    res = _git(
-        root,
-        ["merge", "--no-edit", "--no-ff", "-m", f"land: merge live stamp source {stamp}", stamp],
+    conflicted = _conflicted_paths(trial) if trial.returncode == 1 else []
+    route = (
+        f"git merge-tree --write-tree {branch} {stamp}, then git commit-tree <tree> -p {branch} -p {stamp} "
+        f"-m 'merge live stamp source {stamp}' and git update-ref refs/heads/{branch} <commit> <branch-tip>"
     )
-    if res.returncode == 0:
-        from coordinator_core.git.git_state import head_sha
-
-        return {"merged": True, "sha": stamp, "merge_commit": head_sha(root, fresh=True)}
-    if _merge_head_present(root):
-        out = _refusal(stamp, branch, "merge-in-progress")
-        out["remedy"] = "git merge --continue"
-        out["message"] = (
-            f"merge of live stamp source {stamp} into {branch} started but did not commit "
-            f"({_tail(res)}); run `git merge --continue`, resolve, re-fire"
-        )
-        return out
-    return _refusal(stamp, branch, _tail(res))
+    if not conflicted and trial.returncode == 0:
+        detail = "the trial merge is clean"
+    else:
+        shown = ", ".join(conflicted[:3]) + (f" (+{len(conflicted) - 3})" if len(conflicted) > 3 else "")
+        if writes is None or not conflicted:
+            scope = "on"
+        elif _intersects(conflicted, writes):
+            scope = "including paths this run writes, on"
+        else:
+            scope = "only on paths this run does not write, on"
+        detail = f"trial merge conflicts {scope} {shown or 'unlisted paths'}"
+    return {
+        "state": BEHIND,
+        "stamp_sha": stamp,
+        "conflicted_paths": conflicted,
+        "merge_route": route,
+        "remedy": route,
+        "advisory": (
+            f"stamp-behind: {branch} lacks live stamp source {stamp}; {detail}; landed without the merge; "
+            f"merge route: {route}"
+        ),
+    }

@@ -38,6 +38,7 @@ def test_round_trip(tmp_path: Path) -> None:
     assert p == d / hr.HALTED_FILE
     written = json.loads(p.read_text())
     written.pop(hr.HALT_ENGINE_FIELD, None)
+    assert written.pop(hr.HALT_WRITER_FIELD)
     refire = written.pop("next_action")
     assert refire["kind"] == "refire" and "dispatch.resume_paused" not in written["resume_command"]
     assert written == {

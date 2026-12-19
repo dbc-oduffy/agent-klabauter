@@ -63,43 +63,48 @@ def _ready(root: Path) -> None:
     _record_dir(root)
 
 
-def test_behind_and_clean_merges_the_stamp_first_and_reports_it(repo, monkeypatch) -> None:
+def _route_advisories(out: dict, stamp: str) -> list:
+    return [
+        a for a in out.get("advisories") or []
+        if a.startswith("stamp-behind") and stamp in a and "merge-tree --write-tree " in a and "commit-tree" in a
+    ]
+
+
+def test_behind_and_clean_trial_lands_with_a_route_advisory_and_no_merge(repo, monkeypatch) -> None:
     stamp = _stamp_commit(repo, "stamp.txt", "from the stamp\n")
     _advance_branch(repo, "branch.txt", "branch only\n")
     _pin_stamp(monkeypatch, stamp)
     _ready(repo)
+    head = _sha(repo)
 
     out = _land(repo)
 
     assert out["committed"] is True, out
-    assert _is_ancestor(repo, stamp)
-    merge = out["stamp_merge"]
-    assert merge["merged"] is True and merge["sha"] == stamp
-    assert merge["merge_commit"] == _sha(repo, "HEAD~1")
-    assert "src/a.py" in _git(["show", "--name-only", "--format=", "HEAD"], repo)
-    assert (repo / "stamp.txt").read_text(encoding="utf-8") == "from the stamp\n"
-    assert not out.get("advisories")
+    assert not _is_ancestor(repo, stamp)
+    assert _sha(repo, "HEAD~1") == head
+    assert not (repo / ".git" / "MERGE_HEAD").exists()
+    assert not (repo / "stamp.txt").exists()
+    assert "stamp_merge" not in out
+    assert _route_advisories(out, stamp), out.get("advisories")
 
 
-def test_conflict_refuses_typed_and_leaves_head_worktree_and_index_alone(repo, monkeypatch) -> None:
+def test_run_writes_conflict_lands_with_the_route_and_conflict_list(repo, monkeypatch) -> None:
     stamp = _stamp_commit(repo, "src/a.py", "a = 0\n")
     _advance_branch(repo, "src/a.py", "a = 9\n")
     _pin_stamp(monkeypatch, stamp)
     _ready(repo)
     head = _sha(repo)
-    readme = (repo / "src/a.py").read_bytes()
-    index = _git(["ls-files", "-s"], repo)
 
     out = _land(repo)
 
-    assert out["committed"] is False and out["refused"] == "stamp-merge-conflict", out
-    assert out["stamp_sha"] == stamp and out["remedy"] == f"git merge {stamp}"
-    assert stamp in out["error"] and f"git merge {stamp}" in out["error"]
-    assert _sha(repo) == head
+    assert out["committed"] is True and not out.get("refused"), out
+    assert _sha(repo, "HEAD~1") == head
+    assert not _is_ancestor(repo, stamp)
     assert not (repo / ".git" / "MERGE_HEAD").exists()
-    assert (repo / "src/a.py").read_bytes() == readme
-    assert _git(["ls-files", "-s"], repo) == index
     assert "stamp_merge" not in out
+    advisories = _route_advisories(out, stamp)
+    assert advisories and f"merge-tree --write-tree {_git(['rev-parse', '--abbrev-ref', 'HEAD'], repo).strip()} {stamp}" in advisories[0]
+    assert "src/a.py" in advisories[0] and "including paths this run writes" in advisories[0]
 
 
 def test_conflict_outside_the_run_writes_lands_with_an_advisory_and_no_merge(repo, monkeypatch) -> None:
@@ -116,7 +121,8 @@ def test_conflict_outside_the_run_writes_lands_with_an_advisory_and_no_merge(rep
     assert _sha(repo, "HEAD~1") == head
     assert not (repo / ".git" / "MERGE_HEAD").exists()
     assert "stamp_merge" not in out
-    assert any(a.startswith("stamp-behind") and f"git merge {stamp}" in a for a in out["advisories"]), out.get("advisories")
+    assert _route_advisories(out, stamp), out.get("advisories")
+    assert any("does not write" in a for a in out["advisories"])
 
 
 def test_current_branch_spends_one_gate_spawn_and_reports_nothing(repo, monkeypatch) -> None:
@@ -147,17 +153,3 @@ def test_an_unresolvable_or_foreign_stamp_lands_with_the_advisory(repo, monkeypa
     assert out["committed"] is True, out
     assert any(a.startswith("stamp-ancestry-unknown") for a in out["advisories"]), out.get("advisories")
     assert "stamp_merge" not in out
-
-
-def test_a_refusal_after_the_merge_still_reports_the_merge(repo, monkeypatch) -> None:
-    stamp = _stamp_commit(repo, "stamp.txt", "from the stamp\n")
-    _advance_branch(repo, "branch.txt", "branch only\n")
-    _pin_stamp(monkeypatch, stamp)
-    _ready(repo)
-    _write(repo, "src/a.py", "a = 2  # edited after the session's last recorded write\n")
-
-    out = _land(repo)
-
-    assert out["committed"] is False and out["refused"] == "blob-drift", out
-    assert out["stamp_merge"]["merged"] is True and out["stamp_merge"]["sha"] == stamp
-    assert _is_ancestor(repo, stamp)

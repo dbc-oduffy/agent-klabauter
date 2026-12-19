@@ -1,4 +1,4 @@
-"""Stamp-ancestry gate: verdicts, the trial-then-merge sequence and its refusals, on tmp_path repos."""
+"""Stamp-ancestry gate: verdicts and the advisory-only trial, on tmp_path repos."""
 
 import subprocess
 from pathlib import Path
@@ -44,6 +44,22 @@ def _stamp_on_side(root: Path, name: str, text: str) -> str:
     return sha
 
 
+def _counting(monkeypatch):
+    calls = []
+    real = lsa.run_git
+    monkeypatch.setattr(lsa, "run_git", lambda *a, **k: calls.append(a) or real(*a, **k))
+    return calls
+
+
+def _snapshot(root: Path):
+    return {
+        "head": _g(root, "rev-parse", "HEAD"),
+        "index": _g(root, "ls-files", "-s"),
+        "files": {p: (root / p).read_bytes() for p in ("a.txt", "b.txt")},
+        "merge_head": (root / ".git" / "MERGE_HEAD").exists(),
+    }
+
+
 def test_live_stamp_reads_the_running_engine_root_in_process(monkeypatch):
     from coordinator_core.warm import skew
 
@@ -87,94 +103,73 @@ def test_unknown_when_object_absent(repo):
 
 
 def test_check_is_one_spawn(repo, monkeypatch):
-    calls = []
-    real = lsa.run_git
-    monkeypatch.setattr(lsa, "run_git", lambda *a, **k: calls.append(a) or real(*a, **k))
+    calls = _counting(monkeypatch)
     lsa.check(repo, _g(repo, "rev-parse", "HEAD"))
     assert len(calls) == 1
 
 
-def test_clean_merge(repo, monkeypatch):
+def test_clean_trial_is_behind_with_the_route_and_no_merge(repo, monkeypatch):
     stamp = _stamp_on_side(repo, "b.txt", "x\nY\nz\n")
     _commit(repo, "c.txt", "c\n", "main moves")
-    calls = []
-    real = lsa.run_git
-    monkeypatch.setattr(lsa, "run_git", lambda *a, **k: calls.append(a) or real(*a, **k))
+    before = _snapshot(repo)
+    calls = _counting(monkeypatch)
     out = lsa.merge_stamp(repo, stamp, "main")
-    assert out["merged"] is True and out["sha"] == stamp
-    assert out["merge_commit"] == _g(repo, "rev-parse", "HEAD")
-    assert len(calls) == 2
-    assert lsa.check(repo, stamp).state == lsa.CURRENT
-    assert (repo / "b.txt").read_text(encoding="utf-8") == "x\nY\nz\n"
+    assert out["state"] == lsa.BEHIND and "refused" not in out and "merged" not in out
+    assert out["stamp_sha"] == stamp and out["conflicted_paths"] == []
+    assert f"merge-tree --write-tree main {stamp}" in out["merge_route"]
+    assert "commit-tree" in out["merge_route"] and "update-ref refs/heads/main" in out["merge_route"]
+    assert out["remedy"] == out["merge_route"] and out["merge_route"] in out["advisory"]
+    assert out["advisory"].startswith("stamp-behind") and stamp in out["advisory"]
+    assert len(calls) == 1 and "merge-tree" in calls[0][0]
+    assert _snapshot(repo) == before
+    assert lsa.check(repo, stamp).state == lsa.BEHIND
 
 
-def test_conflicting_trial_leaves_everything_untouched(repo):
+def test_conflicting_trial_is_behind_and_leaves_everything_untouched(repo, monkeypatch):
     stamp = _stamp_on_side(repo, "a.txt", "1\nSIDE\n3\n")
-    head = _commit(repo, "a.txt", "1\nMAIN\n3\n", "main edits same line")
+    _commit(repo, "a.txt", "1\nMAIN\n3\n", "main edits same line")
     (repo / "b.txt").write_text("dirty\n", encoding="utf-8")
-    before = {p: (repo / p).read_bytes() for p in ("a.txt", "b.txt")}
+    before = _snapshot(repo)
+    calls = _counting(monkeypatch)
     out = lsa.merge_stamp(repo, stamp, "main")
-    assert out["refused"] == "stamp-merge-conflict"
-    assert out["stamp_sha"] == stamp
-    assert out["remedy"] == f"git merge {stamp}"
-    assert stamp in out["message"] and "main" in out["message"] and out["remedy"] in out["message"]
-    assert "re-fire" in out["message"]
-    assert _g(repo, "rev-parse", "HEAD") == head
-    assert not (repo / ".git" / "MERGE_HEAD").exists()
-    assert {p: (repo / p).read_bytes() for p in before} == before
+    assert out["state"] == lsa.BEHIND and "refused" not in out
+    assert out["stamp_sha"] == stamp and out["conflicted_paths"] == ["a.txt"]
+    assert f"merge-tree --write-tree main {stamp}" in out["advisory"] and "a.txt" in out["advisory"]
+    assert len(calls) == 1
+    assert _snapshot(repo) == before
 
 
-def test_conflict_outside_the_run_writes_is_behind_not_a_refusal(repo, monkeypatch):
+def test_conflict_outside_the_run_writes_says_so(repo):
     stamp = _stamp_on_side(repo, "a.txt", "1\nSIDE\n3\n")
-    head = _commit(repo, "a.txt", "1\nMAIN\n3\n", "main edits same line")
-    calls = []
-    real = lsa.run_git
-    monkeypatch.setattr(lsa, "run_git", lambda *a, **k: calls.append(a) or real(*a, **k))
+    _commit(repo, "a.txt", "1\nMAIN\n3\n", "main edits same line")
     out = lsa.merge_stamp(repo, stamp, "main", ["src/x.py", "docs"])
+    assert out["state"] == lsa.BEHIND
+    assert out["conflicted_paths"] == ["a.txt"]
+    assert "does not write" in out["advisory"]
+
+
+@pytest.mark.parametrize("writes", [["a.txt"], ["src/x.py", "a.txt"], ["a.txt/"]])
+def test_conflict_on_a_written_path_is_still_behind_and_says_so(repo, writes):
+    stamp = _stamp_on_side(repo, "a.txt", "1\nSIDE\n3\n")
+    _commit(repo, "a.txt", "1\nMAIN\n3\n", "main edits same line")
+    before = _snapshot(repo)
+    out = lsa.merge_stamp(repo, stamp, "main", writes)
     assert out["state"] == lsa.BEHIND and "refused" not in out
     assert out["conflicted_paths"] == ["a.txt"]
-    assert out["remedy"] == f"git merge {stamp}" and out["remedy"] in out["advisory"]
-    assert len(calls) == 1
-    assert _g(repo, "rev-parse", "HEAD") == head
-    assert not (repo / ".git" / "MERGE_HEAD").exists()
+    assert "including paths this run writes" in out["advisory"]
+    assert _snapshot(repo) == before
 
 
-@pytest.mark.parametrize("writes", [["a.txt"], ["src/x.py", "a.txt"]])
-def test_conflict_on_a_written_path_still_refuses(repo, writes):
-    stamp = _stamp_on_side(repo, "a.txt", "1\nSIDE\n3\n")
-    _commit(repo, "a.txt", "1\nMAIN\n3\n", "main edits same line")
-    assert lsa.merge_stamp(repo, stamp, "main", writes)["refused"] == "stamp-merge-conflict"
-
-
-def test_conflict_under_a_written_directory_refuses(repo):
-    stamp = _stamp_on_side(repo, "a.txt", "1\nSIDE\n3\n")
-    _commit(repo, "a.txt", "1\nMAIN\n3\n", "main edits same line")
-    assert lsa.merge_stamp(repo, stamp, "main", ["a.txt/"])["refused"] == "stamp-merge-conflict"
-
-
-def test_dirt_blocked_merge_refuses_and_keeps_the_dirty_file(repo):
+def test_dirt_and_staged_changes_no_longer_matter(repo):
     stamp = _stamp_on_side(repo, "b.txt", "x\nY\nz\n")
-    head = _commit(repo, "c.txt", "c\n", "main moves")
+    _commit(repo, "c.txt", "c\n", "main moves")
     (repo / "b.txt").write_text("x\ny\nmine\n", encoding="utf-8", newline="\n")
-    before = (repo / "b.txt").read_bytes()
-    out = lsa.merge_stamp(repo, stamp, "main")
-    assert out["refused"] == "stamp-merge-conflict" and out["stamp_sha"] == stamp
-    assert out["detail"] != "merge-in-progress"
-    assert (repo / "b.txt").read_bytes() == before, out
-    assert _g(repo, "rev-parse", "HEAD") == head
-    assert not (repo / ".git" / "MERGE_HEAD").exists()
-
-
-def test_staged_change_on_untouched_path_refuses_with_index_unchanged(repo):
-    stamp = _stamp_on_side(repo, "b.txt", "x\nY\nz\n")
-    head = _commit(repo, "c.txt", "c\n", "main moves")
     (repo / "a.txt").write_text("1\n2\nstaged\n", encoding="utf-8", newline="\n")
     _g(repo, "add", "a.txt")
-    index_before = _g(repo, "ls-files", "-s")
+    before = _snapshot(repo)
     out = lsa.merge_stamp(repo, stamp, "main")
-    assert out["refused"] == "stamp-merge-conflict"
-    assert _g(repo, "ls-files", "-s") == index_before
-    assert _g(repo, "rev-parse", "HEAD") == head
+    assert out["state"] == lsa.BEHIND and out["conflicted_paths"] == []
+    assert _snapshot(repo) == before
 
 
 def test_merge_tree_error_rc_is_unknown_not_a_refusal(repo, monkeypatch):
@@ -190,23 +185,6 @@ def test_merge_tree_error_rc_is_unknown_not_a_refusal(repo, monkeypatch):
     assert len(calls) == 1
 
 
-def test_started_merge_that_leaves_merge_head_is_merge_in_progress(repo, monkeypatch):
-    stamp = _stamp_on_side(repo, "b.txt", "x\nY\nz\n")
-    _commit(repo, "c.txt", "c\n", "main moves")
-    hook = repo / ".git" / "hooks" / "pre-merge-commit"
-    hook.parent.mkdir(exist_ok=True)
-    hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8", newline="\n")
-    hook.chmod(0o755)
-    out = lsa.merge_stamp(repo, stamp, "main")
-    assert out["refused"] == "stamp-merge-conflict"
-    assert out["detail"] == "merge-in-progress"
-    assert out["remedy"] == "git merge --continue"
-    assert (repo / ".git" / "MERGE_HEAD").exists()
-
-
-def test_refusal_is_registered_under_head_integrity():
-    from coordinator_core import deny_registry as dr
-    from coordinator_core.ops.dispatch_emit import land_refusal_registry as reg
-
-    assert dr.LANDING_REFUSAL_CLASS["stamp-merge-conflict"] == dr.HEAD_INTEGRITY
-    assert reg.LAND_REFUSAL_REGISTRY["stamp-merge-conflict"].harm == dr.HEAD_INTEGRITY
+def test_the_module_never_runs_a_porcelain_merge():
+    src = Path(lsa.__file__).read_text(encoding="utf-8")
+    assert '"merge", "--no-edit"' not in src and "stamp-merge-conflict" not in src

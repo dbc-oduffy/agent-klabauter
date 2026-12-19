@@ -52,6 +52,12 @@ def mail(monkeypatch: pytest.MonkeyPatch) -> list:
     return sent
 
 
+def _own_box() -> str:
+    from coordinator_core.group_em import box_registry
+
+    return box_registry.ensure_identity()
+
+
 def _halted_run(root: Path, n: int, reason: str, kind: str = "run_failed") -> str:
     run = f"ask-2026110{n}T000000-aaaaa{n}"
     rd = root / "state" / "warp" / run
@@ -64,7 +70,8 @@ def _halted_run(root: Path, n: int, reason: str, kind: str = "run_failed") -> st
     )
     (rd / "run.json").write_text(json.dumps({"sizing_rel": SIZING}), encoding="utf-8")
     (rd / "halted.json").write_text(
-        json.dumps({"sizing_rel": SIZING, "status": "halted", "halted": kind, "reason": reason}), encoding="utf-8"
+        json.dumps({"sizing_rel": SIZING, "status": "halted", "halted": kind, "reason": reason,
+                    "writer_box": _own_box()}), encoding="utf-8"
     )
     return run
 

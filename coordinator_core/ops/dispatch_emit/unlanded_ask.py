@@ -300,6 +300,8 @@ def _summarise(state_dir: Path, scratch_dir: Path) -> dict:
         "act": act,
         "sz": _norm(sizing) if isinstance(sizing, str) and sizing else None,
         "hs": marker.get("status") if isinstance(marker.get("status"), str) else None,
+        "hm": bool(marker),
+        "wb": marker.get(halted_run.HALT_WRITER_FIELD) if isinstance(marker.get(halted_run.HALT_WRITER_FIELD), str) else None,
         "hk": _halt_kind_of(marker),
         "hr": str(marker.get("reason") or "")[:_REASON_MAX],
         "hat": _mtime_ns(base / _HALTED_FILE) / 1e9 if marker else 0.0,
@@ -355,7 +357,7 @@ def _scan(repo: _Repo, now: float) -> None:
     todo = []
     for name, stats in seen.items():
         cached = repo.runs.get(name)
-        if cached is None or "fire" not in cached or cached.get("m", 0) != stats.get("m", 0) or cached.get("sm", 0) != stats.get("sm", 0):
+        if cached is None or "fire" not in cached or "hm" not in cached or cached.get("m", 0) != stats.get("m", 0) or cached.get("sm", 0) != stats.get("sm", 0):
             todo.append(name)
         elif cached.get("st") not in _TERMINAL_STAGES and now - float(cached.get("act") or 0.0) < _YOUNG_S:
             stage_path = repo.root / RECORD_DIR_ROOT / name / _STAGE_FILE
@@ -1088,7 +1090,7 @@ def _reconcile_unlinked_notices(repo: _Repo, now: float, flags: dict, tokens: li
             continue
         run_id = entry["run"]
         summary = repo.runs.get(run_id) or {}
-        if not summary or summary.get("sz") or _ended_kind(summary) != "halted":
+        if not summary or summary.get("sz") or _ended_kind(summary) != "halted" or not _own_halt(summary):
             continue
         sizing = entry.get("recovered_sizing")
         if not sizing and now >= entry.get("recovery_checked_at", 0) + REMIND_EVERY_S and remaining:
@@ -1140,6 +1142,10 @@ def _notify(repo: _Repo, now: float) -> list:
     started = _cpu_clock()
     for key, entry in sorted(repo.notified.items(), key=lambda kv: (_last_sent(kv[1]), kv[1].get("ended", 0.0))):
         if entry.get("cause") == "budget-spent" or now <= entry.get("send_after", 0):
+            continue
+        if not _own_halt(repo.runs.get(entry.get("run"))):
+            del repo.notified[key]
+            repo.touch_state()
             continue
         if entry.get("sub") is None:
             session = entry.get("ses")
@@ -1323,11 +1329,28 @@ def _pause_line(stem: str, run_id: str, kind: str, text: str, cause: str) -> str
     return f"ask {stem} run {run_id} paused: {kind}, waiting on {cause}. ({text})"
 
 
+_own_box_memo: list = []
+
+
+def _own_halt(summary: Optional[dict]) -> bool:
+    """True when the run's halt marker names this box as its writer, or the run has no marker (its run-stage record
+    is never committed, so it ran here). A marker with no writer or another box's writer is a halt that arrived by
+    git and is never announced. Reads only the cached summary and this box's id, once per tick; spawns nothing."""
+    if not summary or not summary.get("hm"):
+        return True
+    from coordinator_core.group_em import box_registry
+
+    if not _own_box_memo:
+        _own_box_memo.append(box_registry.local_box_id())
+    own = _own_box_memo[0]
+    return own != box_registry.LOCAL_BOX_ID and box_registry.same_box(own, summary.get("wb"))
+
+
 def _enqueue_notice(
     repo: _Repo, key: str, stem: str, run_id: str, cause: str, halted: str, line: str, summary: dict,
     since: Optional[float] = None,
 ) -> None:
-    if key in repo.notified:
+    if key in repo.notified or not _own_halt(summary):
         return
     submitter = _submitter(repo, run_id)
     owner = _chain_owner(repo.root, summary.get("sz"))
@@ -1767,10 +1790,12 @@ def _tick(root: Path, now: float) -> list:
 
     _baton_memo.clear()
     _land_verdicts.clear()
+    _own_box_memo.clear()
     try:
         with liveness.registry_snapshot_ttl(REGISTRY_TTL_S):
             return _tick_body(root, now)
     finally:
+        _own_box_memo.clear()
         _baton_memo.clear()
         _land_verdicts.clear()
 

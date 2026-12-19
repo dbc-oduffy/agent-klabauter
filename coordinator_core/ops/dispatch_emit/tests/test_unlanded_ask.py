@@ -106,7 +106,11 @@ def _run(
     run = {**({"sizing_rel": sizing} if sizing else {}), **(extra_run or {})}
     (rd / "run.json").write_text(json.dumps(run), encoding="utf-8")
     if marker is not None:
-        (rd / "halted.json").write_text(json.dumps({"sizing_rel": sizing, **marker}), encoding="utf-8")
+        from coordinator_core.group_em import box_registry
+
+        (rd / "halted.json").write_text(
+            json.dumps({"sizing_rel": sizing, "writer_box": box_registry.ensure_identity(), **marker}), encoding="utf-8"
+        )
     if run_dir:
         scratch = root / "scratch" / "warp" / run_id
         scratch.mkdir(parents=True, exist_ok=True)

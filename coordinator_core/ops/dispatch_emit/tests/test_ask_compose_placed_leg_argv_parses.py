@@ -143,7 +143,8 @@ def _powershell_tokens(command: str) -> list[str]:
         encoding="utf-8", timeout=60, env={**os.environ, "LEG_COMMAND": command}, **no_console_creationflags(),
     )
     assert out.returncode == 0, out.stderr
-    body = json.loads(out.stdout.strip().splitlines()[-1])
+    clean = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out.stdout)
+    body = json.loads([line for line in clean.splitlines() if line.startswith("{")][-1])
     assert body["errors"] == 0, f"PowerShell parse errors in the command: {command[:300]}"
     return body["tokens"]
 

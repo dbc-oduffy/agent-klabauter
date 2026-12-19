@@ -40,6 +40,7 @@ import stat
 import sys
 import threading
 import time
+import traceback
 import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable
@@ -356,6 +357,7 @@ NOFILE_TARGET = 65536
 NOFILE_OPEN_MAX = 10240
 FD_ALARM_INTERVAL_SECONDS = 60
 FD_EXHAUSTED_ERRNOS = (errno.EMFILE, errno.ENFILE)
+ROUTER_LOG_MAX_BYTES = 8 * 1024 * 1024  # the router log rotates to `.1` past this size
 
 
 def _raise_nofile_limit(log=None) -> int | None:
@@ -2424,12 +2426,45 @@ class Router:
                     await self._stop_face(name)
                 self.log("face-superseded", name, "by", survivor["name"])
 
-    def log(self, *a):
+    def log(self, *a) -> None:
+        """Best-effort append; one rotated generation (`.1`) once the log passes ROUTER_LOG_MAX_BYTES."""
         try:
+            try:
+                if os.stat(self.log_path).st_size >= ROUTER_LOG_MAX_BYTES:
+                    os.replace(self.log_path, self.log_path + ".1")
+            except OSError:
+                pass
             with open(self.log_path, "a", encoding="utf-8") as f:
                 f.write(time.strftime("%H:%M:%S ") + " ".join(str(x) for x in a) + "\n")
         except OSError:
             pass
+
+    def log_exception(self, where, exc, *a, tb=None) -> None:
+        """Append one EXC record: where, class, errno, filename, then the traceback. Never raises."""
+        try:
+            tb = tb if tb is not None else getattr(exc, "__traceback__", None)
+            text = "".join(traceback.format_exception(type(exc), exc, tb)).rstrip()
+            self.log("EXC", where, type(exc).__name__, "errno=%s" % getattr(exc, "errno", None),
+                     "filename=%s" % getattr(exc, "filename", None), *a, "\n" + text)
+        except Exception:  # noqa: BLE001 - the diagnostic log never turns a fault into another
+            pass
+
+    def install_excepthooks(self) -> None:
+        """Route sys.excepthook and threading.excepthook uncaught exceptions to the router log, then the previous hook."""
+        prev_sys, prev_thread = sys.excepthook, threading.excepthook
+
+        def sys_hook(etype, exc, tb) -> None:
+            self.log_exception("sys.excepthook", exc, tb=tb)
+            prev_sys(etype, exc, tb)
+
+        def thread_hook(args) -> None:
+            if args.exc_value is not None:
+                self.log_exception("threading.excepthook", args.exc_value, "thread", getattr(args.thread, "name", None),
+                                   tb=args.exc_traceback)
+            prev_thread(args)
+
+        sys.excepthook = sys_hook
+        threading.excepthook = thread_hook
 
     def endpoint_of(self, name):
         return peer_endpoint(name, self.endpoint_dir)
@@ -3181,6 +3216,10 @@ class Router:
         if isinstance(exc, OSError) and exc.errno in FD_EXHAUSTED_ERRNOS:
             self.fd_budget.alarm(exc)
             return
+        if isinstance(exc, BaseException):
+            self.log_exception("loop", exc, repr(context.get("message")))
+        else:
+            self.log("LOOP-ERROR", repr(context.get("message")))
         loop.default_exception_handler(context)
 
     async def restart_face(self, name):
@@ -3300,6 +3339,7 @@ class Router:
             line = await reader.readline()
             resp = await self._dispatch(json.loads(line)) if line.strip() else {"ok": True}
         except (ValueError, OSError) as e:
+            self.log_exception("ctl-request", e)
             resp = {"ok": False, "error": f"bad request: {e}"}
         written = False
         try:
@@ -3705,6 +3745,7 @@ class Router:
                     try:
                         receipt = _native_receipt(peer, await self.turn(peer, text, source_name=sender))
                     except Exception as exc:
+                        self.log_exception("turn-after-ack", exc, peer)
                         receipt = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
                     if receipt.get("ok") is not True:
                         self.log("TURN-FAILED-AFTER-ACK", "msg_id", msg_id, "peer", peer, "error", receipt.get("error"))
@@ -3884,6 +3925,7 @@ class Router:
                                                        wrap_inbound(sender, text, reply_to, vendor=pending.get("vendor")))
                 except Exception as exc:
                     self.log("TURN-FAILED", pending["name"], type(exc).__name__, exc)
+                    self.log_exception("turn", exc, pending["name"])
                     reply = f"not handed off: {exc}"
                 if not_handed(reply):
                     return {"ok": False, "error": str(reply).strip()}
@@ -4002,6 +4044,7 @@ class Router:
                     request_line, face, {"op": "rotate", "grace_s": req.get("grace_s", 120)}, 15,
                     _roster().authenticated_data(face, b"", self.sessions_dir))
             except (OSError, ValueError) as exc:
+                self.log_exception("rotate-face", exc, peer)
                 return {"ok": False, "error": f"face unreachable: {exc}"}
         if op == "resolve":
             await self._fd_rebind(req.get("name"))
@@ -4757,6 +4800,7 @@ class Router:
             reply = await self._run_codex_item(peer, item)
         except Exception as e:
             self.log("TURN-FAILED", peer, type(e).__name__, e)
+            self.log_exception("turn-failed", e, peer)
             return
         box = self.outbox.get(peer)
         if box is not None:
@@ -4939,6 +4983,7 @@ class Router:
                 return await self.adapters[p["vendor"]](p, text)
             except Exception as e:
                 self.log("TURN-FAILED", peer, type(e).__name__, e)
+                self.log_exception("turn-failed", e, peer)
                 return f"not handed off: {e}"
         finally:
             release()
@@ -4969,6 +5014,7 @@ class Router:
                 reply = await self._run_codex_item(peer, item, on_queued=queued)
             except Exception as e:
                 self.log("TURN-FAILED", peer, type(e).__name__, e)
+                self.log_exception("turn-failed", e, peer)
                 reply = f"not handed off: {e}"
             finally:
                 signal.set()
@@ -4978,6 +5024,7 @@ class Router:
                 await on_reply(reply)
             except Exception as e:
                 self.log("TURN-FAILED", peer, type(e).__name__, e)
+                self.log_exception("turn-failed", e, peer)
             finally:
                 if addressed is not None:
                     self._close_addressed(peer, addressed)
@@ -6567,6 +6614,7 @@ class Router:
                                                             vendor=pending.get("vendor")))
         except Exception as exc:
             self.log("TURN-FAILED", peer, type(exc).__name__, exc)
+            self.log_exception("turn-failed", exc, peer)
             return f"delivery to {peer} failed: {exc}"
         if not_handed(reply):
             self.log("PENDING-NOT-HANDED", peer, "<-", sender_name)
@@ -6752,6 +6800,9 @@ async def serve(router, box_lock=None) -> None:
     handler = getattr(router, "loop_exception_handler", None)
     if handler is not None:
         asyncio.get_running_loop().set_exception_handler(handler)
+    install_hooks = getattr(router, "install_excepthooks", None)
+    if install_hooks is not None:
+        install_hooks()
     await router.start()
     _transport().install_stop_handlers(router.stop_requested)
     try:

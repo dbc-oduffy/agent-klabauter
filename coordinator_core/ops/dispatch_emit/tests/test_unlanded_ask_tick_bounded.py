@@ -40,7 +40,11 @@ def _asks(root: Path, now: float, *, halted: bool) -> list:
         (rd / "run-stage.json").write_text(json.dumps(stage), encoding="utf-8")
         (rd / "run.json").write_text(json.dumps({"sizing_rel": sizing}), encoding="utf-8")
         if halted:
-            (rd / "halted.json").write_text(json.dumps({"sizing_rel": sizing, "halt_kind": "x"}), encoding="utf-8")
+            from coordinator_core.group_em import box_registry
+
+            (rd / "halted.json").write_text(
+                json.dumps({"sizing_rel": sizing, "halt_kind": "x", "writer_box": box_registry.ensure_identity()}), encoding="utf-8"
+            )
         ids.append(run_id)
     return ids
 

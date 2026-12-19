@@ -63,6 +63,8 @@ DISPOSITION_LOST = "lost"
 STATUS_CLOSED = "closed"
 HALT_RUN_BASE_FIELD = "run_base_sha"
 HALT_ENGINE_FIELD = "engine_sha"
+#: The box id (`box_registry.ensure_identity`) of the engine that wrote the marker; a marker without it, or with another box's, is not this box's halt.
+HALT_WRITER_FIELD = "writer_box"
 #: `halted.json` key holding the one command that resumes the run (`halt_pauses.resume_command_for`).
 HALT_RESUME_COMMAND_FIELD = "resume_command"
 SUPERSEDED_BY_REFIRE = "superseded-by-refire"
@@ -1181,6 +1183,16 @@ def _is_stage_relay_gap(reason: object) -> bool:
     return isinstance(reason, str) and reason.startswith(STAGE_RELAY_GAP_PREFIX)
 
 
+def _writer_box() -> Optional[str]:
+    """This box's stable id from settings home, minted once; None when settings home is unreadable or unwritable."""
+    try:
+        from coordinator_core.group_em import box_registry
+
+        return box_registry.ensure_identity()
+    except Exception:  # noqa: BLE001 -- an unstamped marker is read as not-ours, never a failed halt
+        return None
+
+
 def write_halt_marker(
     record_dir: Path,
     *,
@@ -1304,6 +1316,9 @@ def write_halt_marker(
     running_engine = halt_resume_record.engine_sha()
     if running_engine is not None:
         payload[HALT_ENGINE_FIELD] = running_engine
+    writer = _writer_box()
+    if writer:
+        payload[HALT_WRITER_FIELD] = writer
     root = _target_root(Path(record_dir))
     splits = find_split_trees(root) if root is not None else []
     if splits:

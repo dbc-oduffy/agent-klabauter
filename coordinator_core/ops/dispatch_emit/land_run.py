@@ -5037,11 +5037,10 @@ def _recorded_post_checkpoint(
     return out
 
 
-def _stamp_ancestry_gate(root: Path, branch: str, token_state: dict, writes=None) -> Optional[dict]:
-    """Merge the live stamp source into HEAD when the branch lacks it; the typed refusal dict when the
-    merge cannot be made (a conflict on a path in ``writes`` only; a conflict elsewhere lands with an advisory). Outcomes ride ``token_state`` (``stamp_merge``, ``stamp_advisories``) so
-    `_land_product` attaches them to every reply, a later refusal included. Never raises."""
-    from coordinator_core.git import call_io_scope
+def _stamp_ancestry_gate(root: Path, branch: str, token_state: dict, writes=None) -> None:
+    """Advisory only: when the branch lacks the live stamp source, record a stamp-behind advisory with
+    its merge route; never refuses and never touches HEAD, index or worktree. The advisory rides
+    ``token_state["stamp_advisories"]`` so `_land_product` attaches it to every reply. Never raises."""
     from coordinator_core.ops.dispatch_emit import land_stamp_ancestry as stamp_gate
 
     try:
@@ -5054,21 +5053,12 @@ def _stamp_ancestry_gate(root: Path, branch: str, token_state: dict, writes=None
         unknown_reason = "live stamp source unresolved" if not stamp else f"{stamp} is not an object in this repo"
     elif verdict.state == stamp_gate.BEHIND:
         out = stamp_gate.merge_stamp(root, stamp, branch, writes)
-        if out.get("merged"):
-            call_io_scope.invalidate(call_io_scope.HEAD_NAMESPACE)
-            token_state["stamp_merge"] = {"sha": out["sha"], "merged": True, "merge_commit": out["merge_commit"]}
-        elif out.get("refused"):
-            return _error(
-                out["message"], refused=out["refused"], stamp_sha=out["stamp_sha"], remedy=out["remedy"],
-                detail=out["detail"],
-            )
-        elif out.get("state") == stamp_gate.BEHIND:
+        if out.get("state") == stamp_gate.BEHIND:
             token_state["stamp_advisories"] = [out["advisory"]]
         else:
             unknown_reason = out.get("reason") or "stamp merge trial could not run"
     if unknown_reason is not None:
         token_state["stamp_advisories"] = [f"stamp-ancestry-unknown: {unknown_reason}"]
-    return None
 
 
 def _land_product(root: Path, repo_root: Path, params: dict, token_state: dict) -> dict:
@@ -5078,10 +5068,7 @@ def _land_product(root: Path, repo_root: Path, params: dict, token_state: dict) 
     belt = token_state.pop("research_belt", None)
     if belt is not None:
         reply = {**reply, "research_belt": belt}
-    stamp_merge = token_state.pop("stamp_merge", None)
     stamp_advisories = token_state.pop("stamp_advisories", None)
-    if stamp_merge is not None:
-        reply = {**reply, "stamp_merge": stamp_merge}
     if stamp_advisories:
         reply = {**reply, "advisories": [*(reply.get("advisories") or []), *stamp_advisories]}
     reply = _deliver_pending(root, token_state.pop("artifact_pending", None) or {}, reply)
@@ -6317,13 +6304,11 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             upstream=behind.upstream, remedy=behind.remedy,
         )
 
-    # ---- stamp ancestry: after every cheap refusal, so no refusal follows the merge commit it may make
+    # ---- stamp ancestry: advisory only
     stamp_writes = {p for c in request.chunks for p in c.paths}
     if record_dir_rel is not None:
         stamp_writes.add(record_dir_rel)
-    stamp_refusal = _stamp_ancestry_gate(root, observed_branch, token_state, stamp_writes)
-    if stamp_refusal is not None:
-        return stamp_refusal
+    _stamp_ancestry_gate(root, observed_branch, token_state, stamp_writes)
 
     # ---- bookkeeping record and evidence rows, written before the commit so they ride it
     objective_gate: Optional[dict] = None
@@ -8340,6 +8325,17 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         reply["ledger_unmet"] = dict(live_path_held)
     if coverage:
         reply.update(coverage)
+        zero_hunk = {p for p, h in (coverage.get("partial_hunks") or {}).items() if not (h.get("landed") or 0)}
+        if zero_hunk:
+            owned = _subject_owned(contributing, manifest)
+            zero_rows: dict = {}
+            for row, own in sorted(owned.items()):
+                hit = sorted(zero_hunk & own)
+                if hit:
+                    zero_rows[row] = hit
+            if zero_rows:
+                reply["rows_unlanded"] = {**(reply.get("rows_unlanded") or {}), **zero_rows}
+                reply["ok"] = False
         if manifest is not None and isinstance(params.get("ledger_verdict"), dict):
             from coordinator_core.ops.dispatch_emit import terminal_commit_ledger as _tcl
 
