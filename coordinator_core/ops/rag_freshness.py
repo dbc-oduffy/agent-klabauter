@@ -60,7 +60,13 @@ VERDICT_TIMEOUT_SECONDS = 30
 SETTINGS_HOME_KEY = "COORDINATOR_SETTINGS_HOME"
 MARKER_DIRNAME = "rag-freshness-queue"
 REMEDY_ADMISSION_KEY = "rag-freshness-remedy"
-REMEDY_PEAK_GIB = 1.0
+REMEDY_PEAK_GIB = 1.0  # base peak of the remedy process before any worker
+REMEDY_PER_WORKER_GIB = 1.0  # one extract_structural worker: ~16 GiB clang ceiling over 16 workers
+REMEDY_RESERVE_GIB = 8.0  # available RAM left untouched for the box's other jobs
+REMEDY_NICE = 10
+HOLD_KEY = "rag_freshness.hold"
+WORKERS_ENV = "EXAMPLE_RETRIEVAL_REPO_PRODUCER_WORKERS"
+BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
 VERDICT_ADMISSION_KEY = "rag-freshness-verdict"
 VERDICT_PEAK_GIB = 0.25
 
@@ -140,19 +146,102 @@ def _semantic_scope_none(argv: Sequence[str]) -> bool:
     return any(a == "--semantic-scope" and b == "none" for a, b in zip(argv, argv[1:]))
 
 
-def detach_kwargs(os_name: Optional[str] = None) -> dict:
-    """Popen keyword arguments that detach the child, per platform."""
+def detach_kwargs(os_name: Optional[str] = None, low_priority: bool = False) -> dict:
+    """Popen keyword arguments that detach the child, per platform; ``low_priority``
+    adds BELOW_NORMAL_PRIORITY_CLASS on Windows; POSIX is lowered after spawn by
+    ``lower_child_priority`` (no preexec_fn: unsafe in the threaded warm server)."""
     if (os_name or os.name) == "nt":
         # Trap: DETACHED_PROCESS must not be ORed in; Win32 then ignores CREATE_NO_WINDOW.
         flags = (
             getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
             | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         )
+        if low_priority:
+            flags |= getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", BELOW_NORMAL_PRIORITY_CLASS)
         return {"creationflags": flags}
     return {"start_new_session": True}
 
 
-def _spawn_admitted(key: str, peak_gib: float, argv: Sequence[str], cwd: str, env: Optional[dict] = None) -> None:
+def lower_child_priority(pid: int) -> None:
+    """POSIX: set ``pid`` to niceness REMEDY_NICE from the parent; never fails the spawn.
+    trap: preexec_fn can deadlock the child of a threaded parent, so niceness is set here."""
+    if os.name == "nt":
+        return
+    try:
+        os.setpriority(os.PRIO_PROCESS, pid, REMEDY_NICE)
+    except (OSError, AttributeError):
+        pass
+
+
+def hold_reason() -> Optional[str]:
+    """The reason of the machine-local ``rag_freshness.hold`` key, or None when unset
+    (or unreadable: fail open to no hold). A set key with a blank value cannot exist
+    (empty reads as not-found), so any non-None value is a hold."""
+    try:
+        from coordinator_core import machine_resolver
+
+        value = machine_resolver.registry_get(HOLD_KEY)
+    except Exception:  # noqa: BLE001 -- an unreadable registry never holds
+        return None
+    return value.strip() or None if isinstance(value, str) else None
+
+
+def _box_capacity() -> tuple[int, Optional[float]]:
+    """(cores, available GiB or None), read in-process: no subprocess."""
+    cores = os.cpu_count() or 1
+    try:
+        from coordinator_core.bash_guards import _heavy_command_class as capacity
+
+        status = capacity._load_box_memory_host().read_memory_status()
+        return cores, status.avail_phys / (1024 ** 3)
+    except Exception:  # noqa: BLE001 -- unreadable RAM caps on cores alone
+        return cores, None
+
+
+def worker_cap(cores: int, avail_gib: Optional[float]) -> int:
+    """Workers the box can carry: a quarter of the cores and what available RAM
+    leaves above REMEDY_RESERVE_GIB at REMEDY_PER_WORKER_GIB each; at least 1."""
+    cap = max(1, cores // 4)
+    if avail_gib is not None:
+        cap = min(cap, max(1, int((avail_gib - REMEDY_RESERVE_GIB) // REMEDY_PER_WORKER_GIB)))
+    return cap
+
+
+def cap_remedy_workers(argv: Sequence[str], cap: int) -> tuple[list[str], int]:
+    """``argv`` with ``--workers`` set to at most ``cap`` (added when absent); returns
+    (argv, effective workers). An absent flag means example-retrieval-repo's own default, so cap."""
+    out = list(argv)
+    for i, a in enumerate(out):
+        if a == "--workers" and i + 1 < len(out):
+            try:
+                n = max(1, min(int(out[i + 1]), cap))
+            except ValueError:
+                n = cap
+            out[i + 1] = str(n)
+            return out, n
+        if a.startswith("--workers="):
+            try:
+                n = max(1, min(int(a.split("=", 1)[1]), cap))
+            except ValueError:
+                n = cap
+            out[i] = f"--workers={n}"
+            return out, n
+    return out + ["--workers", str(cap)], cap
+
+
+def remedy_peak_gib(workers: int) -> float:
+    """Honest booked peak: the base process plus one per-worker figure per worker."""
+    return REMEDY_PEAK_GIB + workers * REMEDY_PER_WORKER_GIB
+
+
+def _spawn_admitted(
+    key: str,
+    peak_gib: float,
+    argv: Sequence[str],
+    cwd: str,
+    env: Optional[dict] = None,
+    low_priority: bool = False,
+) -> None:
     """Admit, spawn ``argv`` detached (closed argv, shell=False, no stdio) and hand the
     memory reservation to the child. Raises on a held admission or a spawn failure."""
     from coordinator_core.bash_guards import _heavy_command_class as capacity
@@ -173,8 +262,10 @@ def _spawn_admitted(key: str, peak_gib: float, argv: Sequence[str], cwd: str, en
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             close_fds=True,
-            **detach_kwargs(),
+            **detach_kwargs(low_priority=low_priority),
         )
+        if low_priority:
+            lower_child_priority(proc.pid)
         capacity.register_spawn(key, admission.peak_gib, proc.pid, host)
     finally:
         capacity.release_spawn(key, os.getpid(), host)
@@ -182,7 +273,11 @@ def _spawn_admitted(key: str, peak_gib: float, argv: Sequence[str], cwd: str, en
 
 def default_spawn_fn(argv: Sequence[str], cwd: str) -> None:
     """Spawn example-retrieval-repo's remedy ``argv`` detached and admitted; do not wait."""
-    _spawn_admitted(REMEDY_ADMISSION_KEY, REMEDY_PEAK_GIB, argv, cwd)
+    cores, avail_gib = _box_capacity()
+    capped, workers = cap_remedy_workers(argv, worker_cap(cores, avail_gib))
+    env = dict(os.environ)
+    env[WORKERS_ENV] = str(workers)
+    _spawn_admitted(REMEDY_ADMISSION_KEY, remedy_peak_gib(workers), capped, cwd, env, low_priority=True)
 
 
 def default_verdict_spawn_fn(argv: Sequence[str], cwd: str) -> None:
@@ -244,6 +339,10 @@ def queue_refresh(
     a spawn happened. Raises FreshnessRefusal on an unresolvable settings home
     and lets a spawn failure propagate (the marker is removed first)."""
     if not remedy:
+        return False
+    held = hold_reason()
+    if held:
+        print(f"{_RAG_NAME} refresh held by machine-local {HOLD_KEY}: {held}", file=sys.stderr)
         return False
     stamp = time.time() if now is None else now
     path = _marker_path(repo_root, marker_root)
@@ -443,6 +542,8 @@ def freshness_precondition(
         return {"state": state, "refresh_queued": False, "message": f"{_RAG_NAME} index {state}; refresh spawn failed: {exc}"}
     if queued:
         message = f"{_RAG_NAME} index {state}; refresh queued"
+    elif verdict.remedy and hold_reason():
+        message = f"{_RAG_NAME} index {state}; refresh held by {HOLD_KEY}: {hold_reason()}"
     elif verdict.remedy:
         message = f"{_RAG_NAME} index {state}; refresh already queued"
     elif verdict.action == "register_publish_repo":

@@ -86,7 +86,7 @@ def _row(body: str) -> WaveRow:
 
 def test_a_row_naming_a_guarded_verification_is_told_to_book_a_denied_command():
     clause = emit._GUARD_DENIED_VERIFICATION_CLAUSE
-    assert "gate-blocker: guard-denied: <command> (<guard>)" in clause and "PARTIAL" in clause
+    assert "gate-blocker: guard-denied: <command> (<guard>): <deny text>" in clause and "PARTIAL" in clause
     for body in ("acceptance: `pnpm vitest run a.test.ts` passes", "acceptance: tsc -p . is clean", "the plugin build succeeds"):
         assert clause in emit._row_return_contract(_row(body), "docs/plans/p.md"), body
 

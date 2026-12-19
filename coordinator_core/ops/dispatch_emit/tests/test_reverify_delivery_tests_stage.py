@@ -4,6 +4,7 @@ superseding `tests` in place of the frozen one."""
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -122,7 +123,8 @@ def test_every_pytest_batch_is_directed_to_a_per_run_basetemp(tmp_path):
     root = scoped_pytest.per_run_root(tmp_path).as_posix()
     tests = [f"coordinator_core/tests/test_t_{i:03d}.py" for i in range(rd._BATCH_SIZE + 1)]
     for clause in (rd._scope_clause(tests[:2], "", "abc", repo_root=tmp_path), rd._scope_clause(tests, "", "abc", repo_root=tmp_path)):
-        assert f"--basetemp {root}/reverify-<N>" in clause
+        assert f"--basetemp {root}/reverify-1" in clause
+        assert "<N>" not in clause
         assert "argv" in clause and "test_infra_failure" in clause
     assert "--basetemp" not in rd._scope_clause([], "", "abc", repo_root=tmp_path)
 
@@ -218,3 +220,77 @@ def test_the_basetemp_clause_asks_no_removal_the_subagent_guard_denies(tmp_path)
     cmd = "python3 -m pytest -q --basetemp /t/reverify-1 t.py; rm -r /t/reverify-1"
     payload = {"tool_name": "Bash", "agent_id": "a1", "agent_type": "coordinator:test-runner", "tool_input": {"command": cmd}}
     assert guard.check(payload) is not None
+
+
+_RUN_TRANSCRIPT = "projects/p/sess/subagents/workflows/wf_abc/agent-a1.jsonl"
+
+
+@pytest.fixture
+def _healthy_box(tmp_path, monkeypatch):
+    import types
+
+    from coordinator_core.bash_guards import guard_heavy_command_admission as heavy
+    from coordinator_core.session import touch_record
+
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setattr(heavy, "_read_config", lambda: {"heavy_admission.free_ram_floor_mb": "4096"})
+    monkeypatch.setattr(heavy, "_read_available", lambda: types.SimpleNamespace(trusted=True, avail_mb=32000, source="t"))
+    monkeypatch.setattr(heavy, "_read_box_hold", lambda: None)
+    monkeypatch.setattr(heavy, "_append_log", lambda *a, **k: None)
+    monkeypatch.setattr(
+        touch_record, "project_live_claims", lambda *a, **k: touch_record.TouchProjection(claims={}, degraded=False)
+    )
+
+
+def _both_guards(repo, command, agent_type, transcript=_RUN_TRANSCRIPT):
+    from coordinator_core.bash_guards import check_test_suite_invocation as suite
+    from coordinator_core.bash_guards import guard_heavy_command_admission as heavy
+
+    payload = {
+        "tool_name": "Bash", "session_id": "sess-A", "agent_id": "a1", "agent_type": agent_type,
+        "cwd": str(repo), "transcript_path": transcript, "tool_input": {"command": command},
+    }
+    return suite.check(payload), heavy.check(payload)
+
+
+def _told_commands(clause):
+    return [c for c in re.findall(r"`([^`\n]+)`", clause) if "scoped_pytest" in c or c.startswith("scoped-pytest")]
+
+
+@pytest.mark.parametrize("transcript", [_RUN_TRANSCRIPT, _RUN_TRANSCRIPT.replace("/", "\\")])
+@pytest.mark.parametrize("agent_type", ["coordinator:test-runner", "coordinator:executor"])
+@pytest.mark.parametrize("count", [1, 3, "over-cap"])
+def test_every_test_command_the_scope_clause_tells_is_admitted_by_both_guards(
+    tmp_path, _healthy_box, agent_type, transcript, count
+):
+    n = rd._BATCH_SIZE + 2 if count == "over-cap" else count
+    tests = [f"coordinator_core/tests/test_t_{i:03d}.py" for i in range(n)]
+    tests[0] += "::test_one"
+    commands = _told_commands(rd._scope_clause(tests, "", "abc", repo_root=tmp_path))
+    assert len(commands) == -(-n // rd._BATCH_SIZE)
+    for command in commands:
+        assert "<" not in command and "$" not in command
+        assert _both_guards(tmp_path, command, agent_type, transcript) == (None, None), command
+
+
+@pytest.mark.parametrize("agent_type", ["coordinator:test-runner", "coordinator:executor"])
+def test_the_admit_gate_commands_are_admitted_by_both_guards(tmp_path, _healthy_box, agent_type):
+    pid_gate = re.findall(r"`(python coordinator/bin/box-memory-snapshot\.py[^`]*)`", rd._ADMIT_GATE)
+    commands = [c.replace("<this shell's pid>", "4242").replace("<largest peak GiB seen so far, 4 for the first batch>", "4")
+                .replace("<that batch's peak GiB>", "3") for c in pid_gate]
+    commands.append(rd._SLOT_ADMIT_CMD.replace("<that batch's declared peak GiB>", "3"))
+    assert len(commands) >= 2
+    for command in commands:
+        assert _both_guards(tmp_path, command, agent_type) == (None, None), command
+
+
+@pytest.mark.parametrize("agent_type", ["coordinator:test-runner", "coordinator:executor"])
+@pytest.mark.parametrize(
+    "command",
+    ["python -m pytest", "pytest", "python -m pytest tests/", "python -m pytest coordinator_core/tests/test_a.py -n 4"],
+    ids=["bare-module", "bare", "directory", "workers"],
+)
+def test_the_guards_still_deny_the_shapes_the_clause_forbids(tmp_path, _healthy_box, agent_type, command):
+    suite_verdict, heavy_verdict = _both_guards(tmp_path, command, agent_type)
+    assert getattr(suite_verdict, "verdict_kind", None) == "deny"
+    assert getattr(heavy_verdict, "verdict_kind", None) == "deny"

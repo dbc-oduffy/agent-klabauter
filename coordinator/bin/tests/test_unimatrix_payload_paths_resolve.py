@@ -79,6 +79,17 @@ def _scan_parents(script: Path) -> tuple[list[tuple[int, list[str]]], list[str]]
     """
     tree = ast.parse(script.read_text(encoding="utf-8"))
     inner_divs = {id(n.left) for n in ast.walk(tree) if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Div)}
+    file_names = {
+        t.id
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Assign) and any(isinstance(x, ast.Name) and x.id == "__file__" for x in ast.walk(n.value))
+        for t in n.targets
+        if isinstance(t, ast.Name)
+    }
+
+    def file_rooted(expr: ast.AST) -> bool:
+        return any(isinstance(x, ast.Name) and (x.id == "__file__" or x.id in file_names) for x in ast.walk(expr))
+
     found: list[tuple[int, list[str]]] = []
     nonliteral: list[str] = []
     for node in ast.walk(tree):
@@ -95,7 +106,7 @@ def _scan_parents(script: Path) -> tuple[list[tuple[int, list[str]]], list[str]]
             cur = cur.left
         if (isinstance(cur, ast.Subscript) and isinstance(cur.value, ast.Attribute)
                 and cur.value.attr == "parents" and isinstance(cur.slice, ast.Constant)
-                and isinstance(cur.slice.value, int)):
+                and isinstance(cur.slice.value, int) and file_rooted(cur.value.value)):
             if dynamic:
                 nonliteral.append(f"{script.name}:{node.lineno} parents[{cur.slice.value}] chain with a non-literal operand")
             else:

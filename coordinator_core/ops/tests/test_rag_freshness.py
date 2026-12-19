@@ -377,7 +377,8 @@ def test_remedy_spawn_is_admitted_and_held_admission_never_spawns(monkeypatch, t
     _fake_capacity(monkeypatch, events)
     _popen(monkeypatch, events, seen)
     rf.default_spawn_fn(["a", "b"], str(tmp_path))
-    assert events[0] == ("admit", rf.REMEDY_ADMISSION_KEY) and seen["argv"] == ["a", "b"]
+    assert events[0] == ("admit", rf.REMEDY_ADMISSION_KEY) and seen["argv"][:2] == ["a", "b"]
+    assert seen["argv"][2] == "--workers" and int(seen["argv"][3]) >= 1  # the box-capacity worker cap is always applied
     assert _admit_extra_kwargs == [{}]
     held, popens = [], []
     _fake_capacity(monkeypatch, held, admitted=False)
@@ -424,3 +425,67 @@ def test_detach_kwargs_branches():
     assert rf.detach_kwargs("posix") == {"start_new_session": True}
     flags = rf.detach_kwargs("nt")["creationflags"]
     assert flags & 0x08000000 and flags & 0x00000200 and not flags & 0x00000008 and "start_new_session" not in rf.detach_kwargs("nt")
+
+
+def test_booked_peak_scales_with_workers():
+    assert rf.remedy_peak_gib(8) > rf.remedy_peak_gib(2) > rf.remedy_peak_gib(1) > rf.REMEDY_PEAK_GIB - 1e-9
+    assert rf.remedy_peak_gib(4) == rf.REMEDY_PEAK_GIB + 4 * rf.REMEDY_PER_WORKER_GIB
+
+
+def test_spawn_is_low_priority():
+    assert rf.detach_kwargs("nt", low_priority=True)["creationflags"] & 0x4000
+    assert not rf.detach_kwargs("nt")["creationflags"] & 0x4000
+    assert "preexec_fn" not in rf.detach_kwargs("posix", low_priority=True)
+    calls = []
+    import os as _os
+    if _os.name != "nt":
+        orig = _os.setpriority
+        try:
+            _os.setpriority = lambda which, who, prio: calls.append((which, who, prio))
+            rf.lower_child_priority(4242)
+        finally:
+            _os.setpriority = orig
+        assert calls == [(_os.PRIO_PROCESS, 4242, rf.REMEDY_NICE)]
+
+
+def test_default_spawn_caps_workers_books_peak_and_lowers_priority(monkeypatch, tmp_path):
+    events, seen, peaks = [], {}, []
+    _fake_capacity(monkeypatch, events)
+    from coordinator_core.bash_guards import _heavy_command_class as cap
+
+    def admit(key, peak, host=None, register_pid=None, **kw):
+        peaks.append(peak)
+        return cap.SpawnAdmission(True, "ok", key, peak)
+
+    monkeypatch.setattr(cap, "admit_before_spawn", admit)
+    monkeypatch.setattr(rf, "_box_capacity", lambda: (16, 20.0))
+    _popen(monkeypatch, events, seen)
+    lowered = []
+    monkeypatch.setattr(rf, "lower_child_priority", lowered.append)
+    rf.default_spawn_fn(["rag", "reindex", "--workers", "16"], str(tmp_path))
+    assert rf.worker_cap(16, 20.0) == 4
+    assert seen["argv"][-2:] == ["--workers", "4"]
+    assert seen["env"][rf.WORKERS_ENV] == "4"
+    assert peaks == [rf.remedy_peak_gib(4)]
+    assert "preexec_fn" not in seen and len(lowered) == 1
+
+
+def test_worker_cap_limits_by_cores_and_ram():
+    assert rf.worker_cap(16, None) == 4
+    assert rf.worker_cap(16, 10.0) == 2
+    assert rf.worker_cap(2, 3.0) == 1
+    assert rf.cap_remedy_workers(["r"], 3) == (["r", "--workers", "3"], 3)
+    assert rf.cap_remedy_workers(["r", "--workers=9"], 3) == (["r", "--workers=3"], 3)
+    assert rf.cap_remedy_workers(["r", "--workers", "2"], 3) == (["r", "--workers", "2"], 2)
+
+
+def test_hold_skips_spawn_and_logs_advisory(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(rf, "hold_reason", lambda: "Unreal build running")
+    calls = []
+    assert rf.queue_refresh(str(tmp_path), ["rag", "x"], spawn_fn=lambda a, c: calls.append(a), marker_root=tmp_path / "m") is False
+    assert calls == []
+    assert "Unreal build running" in capsys.readouterr().err
+    out = rf.freshness_precondition(
+        str(tmp_path), verdict_fn=_verdict("stale"), spawn_fn=lambda a, c: calls.append(a), marker_root=tmp_path / "m"
+    )
+    assert calls == [] and "Unreal build running" in out["message"]

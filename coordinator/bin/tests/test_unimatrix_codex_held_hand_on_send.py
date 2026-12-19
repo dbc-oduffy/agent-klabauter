@@ -116,7 +116,8 @@ def test_a_codex_peer_with_a_pending_hold_that_sends_receives_the_held_messages_
         await asyncio.sleep(0.6)
         log = _log(tmp_path)
         assert f"HANDED-ON-SEND {A} {held['id']}" in log and "latency_s=" in log
-        assert "HOLD-OVERDUE" not in log and "INFLIGHT-AGED" not in log
+        aged_ids = ",".join(ln.split()[3] for ln in log.splitlines() if " INFLIGHT-AGED " in ln)
+        assert "HOLD-OVERDUE" not in log and held["id"] not in aged_ids  # the unechoed inflight items age at their own bound; the handed message never does
         assert held["id"] not in r.undelivered
         await fake.run_turn()
         await first

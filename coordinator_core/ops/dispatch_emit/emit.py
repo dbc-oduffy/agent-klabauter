@@ -377,6 +377,7 @@ from coordinator_core.ops.dispatch_emit.checkpoint_stamp import (
 from coordinator_core.ops.dispatch_emit.gate_owed import (
     GATE_OWED_JS_RE,
     GATE_OWED_VAR,
+    GUARD_DENIAL_OF_JS,
     KIND_GUARD_DENIED,
     KIND_NEEDS_DEPENDENT,
     KIND_OUTSIDE_FOOTPRINT,
@@ -2574,7 +2575,7 @@ def _build_gate_clause(commands: list) -> str:
         f"line `{report_line(KIND_OUTSIDE_FOOTPRINT, '<first error>')}` and nothing else undone. "
         "If a guard or hook refuses a gate command (it never ran), do not retry it or "
         "route around the guard: return PARTIAL with the report line "
-        f"`{report_line(KIND_GUARD_DENIED, '<command> (<guard>)')}` and nothing else undone. "
+        f"`{report_line(KIND_GUARD_DENIED, '<command> (<guard>): <deny text>')}` and nothing else undone. "
         "If the only thing undone is a live test that needs a later row of this plan to exist "
         "first, return PARTIAL with the report line "
         f"`{report_line(KIND_NEEDS_DEPENDENT, '<that row id> <why>')}`: only the named row starts. "
@@ -4668,6 +4669,26 @@ def _launcher_command(allow: Sequence[str], targets: str, repo_root: Optional[Pa
     return f"{_launcher_head(repo_root)} {allows} -- {targets}"
 
 
+_LAUNCHER_TEST_PATH = "<test path>"
+
+
+def _launcher_template_clause(repo_root: Optional[Path | str]) -> str:
+    """The launcher command for a run-time test set: `<test path>` stands for each literal file or
+    node id, which the reader repeats as `--allow <path>` and again after `--`."""
+    root = Path(repo_root) if repo_root is not None else None
+    command = _launcher_command([_LAUNCHER_TEST_PATH], _LAUNCHER_TEST_PATH, root)
+    return (
+        f"`{command}` (replace `{_LAUNCHER_TEST_PATH}` with each test file or node id, one `--allow` "
+        "each and every one again after `--`; never a bare pytest run, a directory or a `$VAR` path)"
+    )
+
+
+def _owed_pytest_gate_command(tests: Sequence[str], repo_root: Optional[Path | str]) -> str:
+    """The owed-gate command retesting `tests`: the admitted launcher over those literal paths."""
+    root = Path(repo_root) if repo_root is not None else None
+    return _launcher_command(tests, " ".join(tests), root)
+
+
 def _launcher_run_clause(scope: Sequence[str], repo_root: Optional[Path]) -> str:
     """The sentence that runs pytest targets only through the admitted, allow-listed launcher."""
     return (
@@ -4877,7 +4898,7 @@ def _owed_gates_clause(owed_gates: dict, slot_rows: Optional[Sequence[str]] = No
         "compare against the baseline, set build_clean false on any error absent from the baseline and true "
         "when every owed command is clean. A command a guard or hook refuses (a Group EM box hold included) "
         "never ran: do not retry it or route around the guard; put `gate-blocker: guard-denied: <command> "
-        "(<guard>)` in summary and set build_clean null."
+        "(<guard>): <deny text>` in summary and set build_clean null."
     )
     expr = (
         "((m) => { const ids = Object.keys(m).filter((i) => "
@@ -5882,6 +5903,7 @@ def _held_halt_record_js(sizing_by_plan: bool = False) -> str:
         f": _heldReason + '; to start them over a PARTIAL holder: ' + {form} + ', then re-fire', "
         f"...(Object.keys(_holderRec.fingerprints).length ? {{ {HOLDER_FINGERPRINT_FIELD}: _holderRec.fingerprints }} : {{}}), "
         f"...(Object.keys(_owedMeasurements).length ? {{ owed_measurements: {{ ..._owedMeasurements }} }} : {{}}), "
+        "...(Object.keys(_guardDenialsOwed()).length ? { guard_denials: _guardDenialsOwed() } : {}), "
         "toString() { return this.reason; } };\n"
         "  }"
     )
@@ -6123,6 +6145,7 @@ def _run_row_helper_js(
         "    const m = _GATE_OWED_RE.exec(t);\n"
         "    return m ? 'gate-blocker: ' + m[1].toLowerCase() + m[2] : null;\n"
         "  }\n"
+        f"{GUARD_DENIAL_OF_JS}"
         f"  const _OWED_PYTEST_LEG_RE = {_OWED_PYTEST_LEG_JS_RE};\n"
         # A reply that leaves only its pytest acceptance owed to the test-runner without the marker
         # line is booked as the same gate-owed row: its dependents release and the checkpoint's
@@ -6840,7 +6863,7 @@ def _seam_leg_js(
     )
     tests_step = (
         " Step 2, only when tests are listed: run those test paths once, with exactly "
-        "those paths. "
+        "those paths, as " + _launcher_template_clause(repo_root) + ". "
         + _test_runner_clause(repo_root)
         + " A non-zero exit is one finding `{class: 'execution-failed', path: <first "
         "failing file, or the first test path>, blocking: true}` and makes the `verdict` DRIFT; give "
@@ -6855,7 +6878,11 @@ def _seam_leg_js(
         json.dumps(
             _seam_fix_prompt("@F@", "@P@").replace(
                 "Reproduce first with `python -m pytest <failing> -q`. ",
-                "Reproduce first by running the failing test paths once. " + _test_runner_clause(repo_root) + " ",
+                "Reproduce first by running the failing test paths once, as "
+                + _launcher_template_clause(repo_root)
+                + ". "
+                + _test_runner_clause(repo_root)
+                + " ",
             )
         )
         .replace("${@F@}", '" + _seamText(JSON.stringify(found)) + "')
@@ -8573,9 +8600,9 @@ def compose_script(
                 owed_scope[rid] = tests
         for rid, cmds in (carried_gate_owed or {}).items():
             if rid not in owed_scope:
-                carried_tests = [
+                carried_tests = list(dict.fromkeys(
                     tok for cmd in cmds for tok in cmd.split() if _SEAM_TEST_FILE_RE.search(tok)
-                ]
+                ))
                 if carried_tests:
                     owed_scope[rid] = carried_tests
         body_blocks.append(
@@ -9655,7 +9682,8 @@ _OPTIONAL_MEASUREMENT_CLAUSE = (
 _GUARD_DENIED_VERIFICATION_CLAUSE = (
     "A verification command a guard refuses you (an uncapped vitest, a tsc build, a plugin build) never ran: "
     "do not retry or route around it. Finish the source, set your status PARTIAL, and put "
-    "`gate-blocker: guard-denied: <command> (<guard>)` on the line beneath it and again as the second line of your reply. "
+    "`gate-blocker: guard-denied: <command> (<guard>): <deny text>` on the line beneath it and again as the second line of your reply, "
+    "<command> the exact command you ran and <deny text> the guard's deny text on one line, never only the target path. "
     "The command stays owed to the EM and dependents proceed; never BLOCKED for it."
 )
 
@@ -10844,7 +10872,7 @@ def emit_script(
         cmds = _row_build_gate_commands(r, plan_context.row_build_gates)
         if not cmds:
             tests = _owed_test_scope(commit_pathspec_or_none([r]) or (), repo_root)
-            cmds = [f"python -m pytest {' '.join(tests)}"] if tests else []
+            cmds = [_owed_pytest_gate_command(tests, repo_root)] if tests else []
         if cmds:
             carried_owed_gates[r.id] = cmds
 

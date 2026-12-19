@@ -17,7 +17,7 @@ import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import yaml
 
@@ -185,27 +185,42 @@ def _select_scope(repo_root: Optional[Path], base: Optional[str], head_sha: str)
 _BATCH_SIZE = guard_file_cap()
 
 _NO_STDIN_ASSEMBLY = (
-    "Pass each batch's paths as literal arguments to `python -m pytest <paths> -q`; never assemble "
-    "a command from stdin (`xargs`, a pipe, `$(...)`, a here-doc): the command guard denies it and "
-    "no test runs. "
+    "Run each batch's command exactly as written: literal paths through the scoped launcher, never bare "
+    "`pytest` or `python -m pytest`; never assemble a command from stdin (`xargs`, a pipe, `$(...)`, "
+    "a here-doc): the command guard denies it and no test runs. "
 )
 
 
 #: Tier markers a re-verify run excludes: a pending_fix or designed_red test is red by design, never evidence.
 _TIER_MARKER_EXPR = "not pending_fix and not designed_red"
 _TIER_MARKER_CLAUSE = (
-    f'Add `-m "{_TIER_MARKER_EXPR}"` to every pytest invocation, so a pending_fix or designed_red test is '
+    f'Each command carries `-m "{_TIER_MARKER_EXPR}"`, so a pending_fix or designed_red test is '
     "never run or reported failing. "
 )
 
-def _basetemp_clause(repo_root: Optional[Path]) -> str:
-    """Directs each pytest batch to its own `--basetemp` under the per-run root, so no batch reads
-    or writes the shared `pytest-of-<user>` dir. The root is `scoped_pytest.per_run_root`."""
+
+def _basetemp_root(repo_root: Optional[Path]) -> str:
+    """The per-run pytest root, posix-spelled: `scoped_pytest.per_run_root`."""
     from coordinator_core.testing import scoped_pytest  # lazy: pulls psutil
 
-    root = scoped_pytest.per_run_root(repo_root if repo_root is not None else Path.cwd()).as_posix()
+    return scoped_pytest.per_run_root(repo_root if repo_root is not None else Path.cwd()).as_posix()
+
+
+def _batch_command(batch: List[str], n: int, repo_root: Optional[Path]) -> str:
+    """One batch's test command: the admitted scoped launcher over literal `batch` paths, the tier
+    marker, and its own `--basetemp <root>/reverify-<n>`."""
+    from coordinator_core.ops.dispatch_emit import emit  # lazy: emit imports this module
+
+    launcher = emit._launcher_command(batch, " ".join(batch), repo_root)
+    return f'{launcher} -q -m "{_TIER_MARKER_EXPR}" --basetemp {_basetemp_root(repo_root)}/reverify-{n}'
+
+
+def _basetemp_clause(repo_root: Optional[Path]) -> str:
+    """Explains each batch command's own `--basetemp` under the per-run root, so no batch reads
+    or writes the shared `pytest-of-<user>` dir."""
+    root = _basetemp_root(repo_root)
     return (
-        f"Add `--basetemp {root}/reverify-<N>` to every pytest invocation, N a distinct number per batch "
+        f"Each command carries its own `--basetemp {root}/reverify-N`, N distinct per batch "
         f"(never the default basetemp, never one shared by two batches); create `{root}` first, as pytest "
         "does not create its parents. Never remove a batch directory (a subagent `rm -r` is denied by "
         "block-subagent-destructive-action); the warm basetemp sweep reaps it. Quote each batch's exact argv, `--basetemp` included, in `summary`. "
@@ -245,11 +260,18 @@ _ADMIT_GATE = (
 )
 
 
-def _batched_paths(tests: List[str]) -> str:
-    """The selected paths, comma-joined for one batch, else numbered batches of `_BATCH_SIZE`."""
+def _batched_paths(tests: List[str], render: Optional[Callable[[List[str], int], str]] = None) -> str:
+    """The selected paths, comma-joined for one batch, else numbered batches of `_BATCH_SIZE`.
+    With `render(batch, n)`, each batch is its rendered command in backticks instead of bare paths."""
+    batches = [tests[i : i + _BATCH_SIZE] for i in range(0, len(tests), _BATCH_SIZE)]
+    if render is not None:
+        if len(batches) == 1:
+            return "run this command: `" + render(batches[0], 1) + "`"
+        return "run each batch as its own command: " + " ".join(
+            f"[batch {n}/{len(batches)}] `{render(b, n)}`;" for n, b in enumerate(batches, 1)
+        ).rstrip(";")
     if len(tests) <= _BATCH_SIZE:
         return ", ".join(tests)
-    batches = [tests[i : i + _BATCH_SIZE] for i in range(0, len(tests), _BATCH_SIZE)]
     return "run each batch as its own pytest invocation: " + " ".join(
         f"[batch {n}/{len(batches)}] " + " ".join(b) + ";" for n, b in enumerate(batches, 1)
     ).rstrip(";")
@@ -289,7 +311,7 @@ def _scope_clause(
         return "The run changed no test-covered file: run nothing and report status `pass` with tests_run 0. "
     return (
         "Run these test files and only these; never a directory, tier or the full suite: "
-        + _batched_paths(tests)
+        + _batched_paths(tests, lambda batch, n: _batch_command(batch, n, repo_root))
         + ". "
         + _NO_STDIN_ASSEMBLY
         + _TIER_MARKER_CLAUSE

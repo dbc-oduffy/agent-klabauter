@@ -63,6 +63,63 @@ def match(text: str, kind: Optional[str] = None) -> Optional[tuple]:
 
 LATER_ROW_OWNED_DETAIL = "owed to later row"
 
+#: The guard name a live check carries: no command was denied, so no deny text is owed.
+LIVE_WITNESS_GUARD = "live-witness"
+
+_GUARD_DENIED_DETAIL_RE = re.compile(
+    r"^[ \t]*:?[ \t]*(?P<command>\S.*?)[ \t]+\((?P<guard>[A-Za-z0-9_.-]+)\)[ \t]*(?::[ \t]*(?P<deny>\S.*?))?[ \t]*$"
+)
+
+# JS twin of ``_GUARD_DENIED_DETAIL_RE`` for the emitted row runner; groups: command, guard, deny.
+GUARD_DENIED_JS_RE = (
+    r"/^\s*:?\s*(\S.*?)\s+\(([A-Za-z0-9_.-]+)\)\s*(?::\s*(\S.*?))?\s*$/"
+)
+
+
+def guard_denied_detail(command: str, guard: str, deny_text: str) -> str:
+    """The detail of a complete guard-denied marker: ``<command> (<guard>): <deny text>``, the deny
+    text collapsed to one line."""
+    deny = " ".join(str(deny_text).split())
+    return f"{' '.join(str(command).split())} ({guard}): {deny}"
+
+
+def parse_guard_denied(rest: str) -> Optional[dict]:
+    """Split a guard-denied marker's ``rest`` (the text after the kind) into
+    ``{"command", "guard", "deny_text", "complete"}``, else ``None`` when it names no ``(<guard>)``.
+    A marker without deny text (the legacy target-only form) is booked but ``complete`` is False;
+    a ``live-witness`` check denied nothing, so it is complete without one."""
+    m = _GUARD_DENIED_DETAIL_RE.match(rest or "")
+    if not m:
+        return None
+    deny = m.group("deny") or ""
+    guard = m.group("guard")
+    return {
+        "command": m.group("command"),
+        "guard": guard,
+        "deny_text": deny,
+        "complete": bool(deny) or guard.lower() == LIVE_WITNESS_GUARD,
+    }
+
+
+#: JS twin of ``parse_guard_denied`` over a booked ``gate-blocker: guard-denied: ...`` value: the
+#: record the typed halt carries so a run names what was denied.
+GUARD_DENIAL_OF_JS = (
+    f"  const _GUARD_DENIED_DETAIL_RE = {GUARD_DENIED_JS_RE};\n"
+    "  function _guardDenialOf(owed) {\n"
+    "    const m = /^gate-blocker: guard-denied:(.*)$/.exec(String(owed || ''));\n"
+    "    if (!m) return null;\n"
+    "    const d = _GUARD_DENIED_DETAIL_RE.exec(m[1].replace(/\\\\\"/g, '\"'));\n"
+    "    if (!d) return { line: String(owed), complete: false };\n"
+    f"    return {{ line: String(owed), command: d[1], guard: d[2], deny_text: d[3] || '', "
+    f"complete: !!d[3] || d[2].toLowerCase() === '{LIVE_WITNESS_GUARD}' }};\n"
+    "  }\n"
+    "  function _guardDenialsOwed() {\n"
+    f"    const out = {{}};\n"
+    f"    for (const i of Object.keys({GATE_OWED_VAR})) {{ const g = _guardDenialOf({GATE_OWED_VAR}[i]); if (g) out[i] = g; }}\n"
+    "    return out;\n"
+    "  }\n"
+)
+
 
 def owner_seed(rows, row_plans) -> dict:
     """``{row id: {"i": spine position, "p": plan path, "t": lowercased writes + body}}`` for the

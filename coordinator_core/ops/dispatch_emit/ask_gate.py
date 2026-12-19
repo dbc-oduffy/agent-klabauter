@@ -2292,7 +2292,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
                         if reply.get("halt"):
                             reply["halt"].setdefault("route", coordination_route)
                         return _close_gate_leg(params, reply, root)
-                held = _peer_merge_held_reply(params, Path(root))
+                held = _peer_merge_held_reply(params, Path(root), _lineage_record_roots(params, Path(root), repo_root))
                 if held is not None:
                     return held
                 staged_refusal = _staged_body_refusal(params, Path(root))
@@ -2391,17 +2391,35 @@ def _staged_body_refusal(params: dict, root: Path) -> Optional[dict]:
     return None
 
 
-def _peer_merge_held_reply(params: dict, root: Path) -> Optional[dict]:
+def _lineage_record_roots(params: dict, root: Path, repo_root: Optional[Path]) -> list[Path]:
+    """The checkouts besides `root` whose `run.json` records the lineage walk may read for this gate's run: the
+    linked worktree owning the run's record (as `_gate_worktree` resolves it) and the main checkout. Never raises."""
+    roots: list[Path] = []
+    run_id = params.get("run_id")
+    if repo_root is not None and isinstance(run_id, str) and run_id:
+        try:
+            roots.append(Path(_gate_worktree(Path(repo_root), params)))
+        except (OSError, RuntimeError, ValueError, KeyError):
+            pass
+    main = _main_root(repo_root)
+    if main is not None:
+        roots.append(main)
+    return [r for r in roots if r != root]
+
+
+def _peer_merge_held_reply(params: dict, root: Path, record_roots: Sequence[Path] = ()) -> Optional[dict]:
     """The `held` reply when a merge this run does not own is open at `root`, else None.
 
     Reads files only: no spawn, no lock. Names the MERGE_HEAD path and its age so an abandoned merge can be
-    resolved by the EM; the engine never touches it.
+    resolved by the EM; the engine never touches it. The reply carries `received_run_id` and `received_root`,
+    the exact values the gate checked, so a miss names what it saw.
     """
     from coordinator_core.git.git_dir import resolve_git_dir
     from coordinator_core.ops.dispatch_emit import peer_merge_hold as pmh
 
     run_id = params.get("run_id")
-    owner = pmh.peer_merge_open(root, run_id if isinstance(run_id, str) else "")
+    checked_id = run_id if isinstance(run_id, str) else ""
+    owner = pmh.peer_merge_open(root, checked_id, record_roots)
     if owner is None:
         return None
     merge_head = resolve_git_dir(root) / "MERGE_HEAD"
@@ -2412,6 +2430,8 @@ def _peer_merge_held_reply(params: dict, root: Path) -> Optional[dict]:
     return {
         "held": pmh.PEER_MERGE_HELD,
         "held_by": owner,
+        "received_run_id": checked_id,
+        "received_root": str(root),
         "merge_head": str(merge_head),
         "merge_head_age_s": age_s,
         "retry_after_s": pmh.PEER_MERGE_RETRY_AFTER_S,

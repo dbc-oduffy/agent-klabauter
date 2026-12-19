@@ -59,7 +59,7 @@ def test_gated_row_brief_reads_the_baseline_at_runtime():
     assert '_gateBaselineText(["tsc --noEmit"])' in script
     assert "adds no NEW error" in script or "no NEW error" in script
     assert "gate-blocker: outside-footprint" in script
-    assert "gate-blocker: guard-denied: <command> (<guard>)" in script
+    assert "gate-blocker: guard-denied: <command> (<guard>): <deny text>" in script
     assert "second line of your reply" in script
     assert "second line of the reply" in script
 

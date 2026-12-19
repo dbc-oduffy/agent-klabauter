@@ -783,6 +783,22 @@ def _declared_writes(row) -> list:
     return row.writes if isinstance(row.writes, (list, tuple)) else []
 
 
+def _verify_inherited_done(root: Path, run_id: str, prior: str, record: Path, added: Sequence[str], rows) -> None:
+    """Check the DONE rows a refire just inherited against the live tree; a verifier failure reopens every one."""
+    if not added:
+        return
+    from coordinator_core.ops.dispatch_emit import inherited_done_verify
+
+    log = logging.getLogger(__name__)
+    writes = {r.id: [w for w in _declared_writes(r) if isinstance(w, str)] for r in rows}
+    try:
+        verdicts = inherited_done_verify.verify(root, run_id, prior, added, writes)
+        log.info("run %s inherited DONE rows from %s: %s", run_id, prior, verdicts)
+    except Exception:  # noqa: BLE001 -- no row is counted done on returns.json alone
+        log.warning("run %s could not verify inherited rows %s; reopening them", run_id, list(added), exc_info=True)
+        inherited_done_verify.drop_returns(record, added)
+
+
 def _note_names_row(notes: Sequence[dict], row_id: str, writes: object) -> bool:
     """True when a live note names the row by id or names one of its writes."""
     token = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(row_id) + r"(?![A-Za-z0-9_])")
@@ -2951,10 +2967,15 @@ def stage(
         try:
             from coordinator_core.ops.dispatch_emit import halt_refire
 
+            returns_before = set(row_returns.read(record))
             inherited = halt_refire.inherit_predecessor_state(root, run_id, refire_prior)
             if not inherited.get("ok"):
                 logging.getLogger(__name__).warning(
                     "run %s did not inherit from %s: %s", run_id, refire_prior, inherited.get("error")
+                )
+            else:
+                _verify_inherited_done(
+                    root, run_id, refire_prior, record, sorted(set(row_returns.read(record)) - returns_before), rows
                 )
         except Exception:  # noqa: BLE001 -- the stage proceeds on its own record, but the lost inheritance is logged
             logging.getLogger(__name__).warning("run %s inheriting from %s failed", run_id, refire_prior, exc_info=True)

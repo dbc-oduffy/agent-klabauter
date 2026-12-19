@@ -7,6 +7,7 @@ receiver-written receipt (a seen.jsonl row or a Muse in-model custody file).
 """
 import json
 import os
+import time
 from pathlib import Path
 
 from _unimatrix import delivery_reason, journal, observed_state, paths
@@ -23,7 +24,7 @@ SETTINGS_HOME_KEY = "COORDINATOR_SETTINGS_HOME"
 RANK = observed_state.RANK
 CODEX_EVENT_STATE = {
     "enqueued": "queued", "held": "queued", "injected": "queued", "woken": "queued",
-    "harvested": "replied", "failed": "not_handed", "delivered-hook": "queued",
+    "harvested": "replied", "replied": "replied", "failed": "not_handed", "delivered-hook": "queued",
 }
 
 ROUTER_LOG = "unimatrix-peer-router.log"
@@ -34,12 +35,14 @@ ROUTER_DELIVERED_EVENTS = ("INJECTED", "HARVESTED")  # router-log events that pr
 
 AGED_PREFIX = "inflight-aged"  # router AGED_OUTCOME: a held row carrying it is pending past the age bound, not a failure
 LATE_PREFIX = "queued-late"  # router LATE_OUTCOME: an echo row carrying it landed after the age bound
+HOLDER_GONE_OUTCOME = "holder-gone"  # router HOLDER_GONE_OUTCOME: a `held` row carrying it (and `since`, epoch seconds) means the receiver's holder process is gone and the message waits for its return
 HELD_EXPIRED_RESTART = "held-expired-router-restart"  # router HELD_EXPIRED_RESTART: a `failed` row carrying it closes a message a prior router left held, its text lost
 CODEX_STAGE_WORDS = {  # `{peer}` is filled by describe from the row's peer; only `lost` and `expired` say lost
     "expired": "held by a router that restarted and its text was lost; reported expired at the leg's next turn, never delivered",
     "lost": "lost: the router failed to deliver it and it will not arrive",
     "enqueued": "waiting for {peer}'s next turn, handed to the Codex app-server queue, no echo yet",
     "held": "waiting for {peer}'s next turn, held at the router behind an earlier Codex item, no echo yet",
+    "gone": "receiver gone since {since}; will deliver on return",
     "aged": "waiting for {peer}'s next turn, pending past the router's age bound, no echo yet; not a failure, a later echo moves it on",
     "woken": "the router woke {peer} to take it, no echo yet",
     "echoed": "echoed into the Codex session at the leg's turn",
@@ -313,6 +316,8 @@ def codex_stage(row) -> "str | None":
     if event == "woken":
         return "woken"
     if event == "held":
+        if outcome == HOLDER_GONE_OUTCOME:
+            return "gone"
         return "aged" if outcome.startswith(AGED_PREFIX) else "held"
     if event == "injected":
         return "late" if outcome.startswith(LATE_PREFIX) else "echoed"
@@ -363,7 +368,9 @@ def describe(result) -> str:
     if not stage:
         return f"{base}{witness}"
     peer = detail.get("peer") or "the target"
-    return f"{base}: {CODEX_STAGE_WORDS[stage].format(peer=peer)}{witness}"
+    since = detail.get("since")
+    since_text = time.strftime("%H:%M:%S", time.localtime(since)) if isinstance(since, (int, float)) else "an unrecorded time"
+    return f"{base}: {CODEX_STAGE_WORDS[stage].format(peer=peer, since=since_text)}{witness}"
 
 
 def lookup(key, settings_home=None) -> dict:

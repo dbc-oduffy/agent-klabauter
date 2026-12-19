@@ -360,3 +360,76 @@ def test_a_workflow_of_an_ended_run_is_not_given_to_a_live_one(tmp_path: Path, m
     _workflow(tmp_path, monkeypatch, "wf_3", ("c1", f"stage run {ended}"), ("c2", f"compare with {A}"))
 
     assert run_write_prints.resolve_run(tmp_path, "S1", "c2", "free.txt") is None
+
+
+def _own_edit_hook(root: Path, agent: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.write_guards import _repo_root, record_run_own_edit
+
+    monkeypatch.setattr(_repo_root, "resolve_repo_root", lambda cwd=None: str(root))
+    payload = {
+        "tool_name": "Edit",
+        "tool_input": {"file_path": str(root / "free.txt"), "old_string": "free", "new_string": "freed"},
+        "session_id": "S1",
+        "agent_id": agent,
+        "cwd": str(root),
+    }
+    assert record_run_own_edit.check(payload) is None
+
+
+def test_an_agent_of_a_workflow_bound_to_a_sibling_is_a_miss_to_both_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+    from coordinator_core.write_guards import record_run_own_edit
+
+    _two_runs(tmp_path, monkeypatch)
+    _workflow(tmp_path, monkeypatch, "wf_1", ("a1", f"stage run {A}"), ("a2", "edit the file"))
+    assert run_write_prints.bind_leg(tmp_path, B, "a2")
+
+    _own_edit_hook(tmp_path, "a2", monkeypatch)
+
+    for run_id in (A, B):
+        assert own_edit_journal.entries(record_dir(tmp_path, run_id)) == {}
+        lines = (record_dir(tmp_path, run_id) / record_run_own_edit.MISS_FILE).read_text(encoding="utf-8").splitlines()
+        assert [(json.loads(x)["run_id"], json.loads(x)["agent_id"]) for x in lines] == [(run_id, "a2")]
+
+
+def test_an_agent_of_a_workflow_bound_to_the_same_run_journals_to_it_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+
+    _two_runs(tmp_path, monkeypatch)
+    _workflow(tmp_path, monkeypatch, "wf_1", ("a1", f"stage run {A}"), ("a2", "edit the file"))
+    assert run_write_prints.bind_leg(tmp_path, A, "a2")
+
+    _own_edit_hook(tmp_path, "a2", monkeypatch)
+
+    assert set(own_edit_journal.entries(record_dir(tmp_path, A))) == {"free.txt"}
+    assert own_edit_journal.entries(record_dir(tmp_path, B)) == {}
+
+
+def test_a_binding_with_no_workflow_still_resolves_among_siblings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _two_runs(tmp_path, monkeypatch)
+    assert run_write_prints.bind_leg(tmp_path, B, "a2")
+
+    assert run_write_prints.resolve_run(tmp_path, "S1", "a2", "free.txt") == B
+
+
+def test_an_unresolved_tie_misses_to_every_candidate_run_and_journals_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+    from coordinator_core.write_guards import record_run_own_edit
+
+    _two_runs(tmp_path, monkeypatch)
+    _manifest(tmp_path, A, "free.txt")
+    _manifest(tmp_path, B, "free.txt")
+
+    _own_edit_hook(tmp_path, "stranger", monkeypatch)
+
+    for run_id in (A, B):
+        assert own_edit_journal.entries(record_dir(tmp_path, run_id)) == {}
+        lines = (record_dir(tmp_path, run_id) / record_run_own_edit.MISS_FILE).read_text(encoding="utf-8").splitlines()
+        misses = [json.loads(line) for line in lines]
+        assert [(m["run_id"], m["path"], m["agent_id"]) for m in misses] == [(run_id, "free.txt", "stranger")]

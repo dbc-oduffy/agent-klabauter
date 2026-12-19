@@ -1025,6 +1025,7 @@ HOLD_BOUND_S = 120  # how long a held message waits before the mid-turn steer at
 HOOK_POLL_S = 10.0  # how often a TUI peer's held message is re-checked for a hook claim after the hold bound, until INFLIGHT_AGE_BOUND_S
 HOOK_CLAIM_POLL_S = 1.0  # how often a held message's spool row is checked for a hook claim inside the bound wait
 AGED_OUTCOME = "inflight-aged-undelivered"
+HOLDER_GONE_OUTCOME = "holder-gone"  # `held` row outcome while the receiver's holder process is gone; mirrors message_status.HOLDER_GONE_OUTCOME
 QUEUED_LATE_NOTE = "a queued message can reach you long after it was sent; check it still holds before acting on it"
 
 
@@ -1620,6 +1621,40 @@ class Registration:
             self._previous = (old, time.monotonic() + grace_s)
             return time.time() + grace_s
 
+    def supersede_others(self) -> list:
+        """Retire every other registry entry on this endpoint (newest registration wins); returns the retired pids.
+
+        A pipe name compares case-insensitively. Only the entry and key files go; the older owner's process is
+        never signalled, and a registration missing its `unimatrixRouterPid` stamp is not a router face and stays.
+        """
+        fold = (lambda s: s.lower()) if _transport().is_pipe(self.endpoint) or sys.platform == "win32" else (lambda s: s)
+        mine, retired = fold(self.endpoint), []
+        try:
+            names = sorted(os.listdir(self.sessions_dir))
+        except OSError:
+            return retired
+        for fname in names:
+            path = os.path.join(self.sessions_dir, fname)
+            if not fname.endswith(".json") or path == self.entry:
+                continue
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    entry = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            if (not isinstance(entry, dict) or entry.get("unimatrixRouterPid") is None
+                    or not isinstance(entry.get("messagingSocketPath"), str)
+                    or fold(entry["messagingSocketPath"]) != mine):
+                continue
+            pid = entry.get("pid")
+            for stale in (path, os.path.join(self.sessions_dir, _roster().key_name(pid, entry["messagingSocketPath"]))):
+                try:
+                    os.unlink(stale)
+                except OSError:
+                    pass
+            retired.append(pid)
+        return retired
+
     def retire(self):
         with self._rotate_lock:
             self.retired = True
@@ -2051,6 +2086,7 @@ class Router:
         self.inflight = 0  # control requests being served; a drain waits for them
         self.ctl_ino = None  # inode of the control socket this router bound; None on a pipe
         self.dead_holders = set()  # Codex peers whose recorded holder is gone: no face, not listed
+        self.holder_gone_since = {}  # peer name in dead_holders -> epoch seconds it entered; set and cleared only by _mark_holder_gone and _clear_holder_gone
         self.worker_sends_inflight: dict = {}  # receipt key -> future of the worker send in progress
         self.worker_receipts: dict = {}  # (run, row, peer, text digest) -> the delivered worker send's receipt
         self.queue_full_reconciled = {}  # Codex thread -> monotonic time of its last queue-full reconcile
@@ -2266,6 +2302,31 @@ class Router:
             for daemon, candidates in groups.items()))
         return {name for group in ready for name in group if self.peers.get(name) == peers[name]}
 
+    def _mark_holder_gone(self, name) -> None:
+        """Enter `name` into `dead_holders`, stamp `holder_gone_since` and journal a `held` row (outcome HOLDER_GONE_OUTCOME, `since`) for each message still held for it.
+
+        invariant: the only writer that adds to `dead_holders`; a peer already in it keeps its first `since` and journals nothing again."""
+        if name in self.dead_holders:
+            return
+        self.dead_holders.add(name)
+        since = self.holder_gone_since[name] = time.time()
+        ids = [m["id"] for m in (self.outbox.get(name) or {}).get("held", ())
+               if not ("flushed" in m and m["flushed"].is_set())]
+        if ids:
+            self._journal_codex(name, ids, "held", {i: {"outcome": HOLDER_GONE_OUTCOME, "since": since} for i in ids})
+
+    def _clear_holder_gone(self, name) -> None:
+        """Remove `name` from `dead_holders` and drop its `holder_gone_since`; when it was gone, journal a plain `held` row for each message still held so --status stops reading gone."""
+        was_gone = name in self.dead_holders
+        self.dead_holders.discard(name)
+        self.holder_gone_since.pop(name, None)
+        if not was_gone:
+            return
+        ids = [m["id"] for m in (self.outbox.get(name) or {}).get("held", ())
+               if not ("flushed" in m and m["flushed"].is_set())]
+        if ids:
+            self._journal_codex(name, ids, "held")
+
     async def _drop_dead_holders(self) -> None:
         """Refresh fixed Codex holders, recovering live faces and stopping dead ones.
 
@@ -2290,7 +2351,7 @@ class Router:
         for name, peer in list(self.peers.items()):
             if peer.get("vendor") == "agy" and self.legs_dir and name not in self.discovered:
                 if leg_target_live(self.legs_dir, peer.get("target")):
-                    self.dead_holders.discard(name)
+                    self._clear_holder_gone(name)
                     self.leg_started.discard(peer.get("target"))
                     continue
                 if leg_target_pending(self.legs_dir, peer.get("target")):
@@ -2298,7 +2359,7 @@ class Router:
                     continue
                 if name in self.dead_holders:
                     continue
-                self.dead_holders.add(name)
+                self._mark_holder_gone(name)
                 if name in self.faces:
                     await self._stop_face(name)
                 self.log("leg-gone", name)
@@ -2312,7 +2373,7 @@ class Router:
                     self.superseded.pop(name)
                 continue
             if live is True and name in self.dead_holders:
-                self.dead_holders.discard(name)
+                self._clear_holder_gone(name)
                 try:
                     await self._spawn_face(name)
                 except Exception as exc:
@@ -2320,7 +2381,7 @@ class Router:
                 continue
             if live is not False or name in self.dead_holders:
                 continue
-            self.dead_holders.add(name)
+            self._mark_holder_gone(name)
             if name in self.faces:
                 await self._stop_face(name)
             self.log("holder-gone", name)
@@ -2401,7 +2462,7 @@ class Router:
         self.peers.pop(name, None)
         self.locks.pop(name, None)
         self.outbox.pop(name, None)
-        self.dead_holders.discard(name)
+        self._clear_holder_gone(name)
         self.log("leg-pending", name)
 
     async def _retire_superseded_faces(self) -> None:
@@ -2418,9 +2479,9 @@ class Router:
             name, survivor = face["name"], by_id.get(id(face))
             if survivor is None:
                 if self.superseded.pop(name, None) is not None:
-                    self.dead_holders.discard(name)
+                    self._clear_holder_gone(name)
             elif name not in self.dead_holders:
-                self.dead_holders.add(name)
+                self._mark_holder_gone(name)
                 self.superseded[name] = survivor["name"]
                 if name in self.faces:
                     await self._stop_face(name)
@@ -2802,7 +2863,7 @@ class Router:
                                    and current["target"] == target and current != row)
                 if binding_changed or any(current.get(k) != row.get(k) for k in ("codexPid", "codexProcStart")):
                     self.peers[name] = dict(row)
-                    self.dead_holders.discard(name)
+                    self._clear_holder_gone(name)
                     try:
                         await (self.restart_face(name) if name in self.faces else self._spawn_face(name))
                     except Exception as e:
@@ -3071,6 +3132,8 @@ class Router:
         peer = self.pending_legs[name] if pending else self.peers.get(name, {})
         if self.lease is None or not self.owner_start or self.draining:
             raise RuntimeError("router generation cannot open a native face")
+        if name in self.faces:
+            await self._stop_face(name)
         evict = ("face",) if on_demand else ()
         if not await self._fd_admit("face", name, evict):
             self.fd_unbound.add(name)
@@ -3121,11 +3184,14 @@ class Router:
             if self.draining:
                 raise RuntimeError("router generation is draining")
             reg.write()
+            superseded = reg.supersede_others()
         except BaseException:
             face.close()
             reg.remove()
             self.fd_budget.release(name)
             raise
+        for old_pid in superseded:
+            self.log("REGISTER-SUPERSEDED", name, "pid", old_pid, "by", reg.pid, ep)
         self.faces[name] = face
         self.fd_unbound.discard(name)
         if pending:
@@ -3451,6 +3517,20 @@ class Router:
             for key in ("outcomes", "late_latency_s", "evidence", "senders"):
                 if box.get(key):
                     box[key] = {i: v for i, v in box[key].items() if i not in ids}
+
+    def _journal_replied(self, replier, target) -> None:
+        """A send from Codex peer `replier` to `target` journals `replied` (detail reply_to) for each id `replier` was handed from `target` and has not yet replied to, then drops those ids' senders.
+
+        invariant: only an id with delivery evidence (box["evidence"]) and a recorded sender equal to `target` is a reply; the pair rule is the only correlation, since no reply-to id travels on the wire."""
+        box = self.outbox.get(replier)
+        if not box or not box.get("senders"):
+            return
+        evidence = box.get("evidence", {})
+        ids = [i for i, s in box["senders"].items() if s == target and i in evidence]
+        if not ids:
+            return
+        box["senders"] = {i: s for i, s in box["senders"].items() if i not in ids}
+        self._journal_codex(replier, ids, "replied", {i: {"reply_to": target} for i in ids})
 
     @staticmethod
     def _note_evidence(box, msgs, tag=None) -> None:
@@ -4006,6 +4086,8 @@ class Router:
                                  **({"on_reply": on_reply} if hold_final else {}))
 
             reply = await resend_peer()
+            if not not_handed(reply):
+                self._journal_replied(sender, peer)
             if vendor in NATIVE_DISCOVERY_VENDORS:
                 return _native_receipt(peer, reply)
             if vendor == "codex" and _queue_full_depth(reply) is not None:
@@ -4252,8 +4334,14 @@ class Router:
         if box.get("aged_while_sending") and fresh and box.get("last_send_at"):
             out["aged_while_sending"] = {"ids": list(box["aged_while_sending"]),
                                          "last_send_age_s": round(time.time() - box["last_send_at"], 1)}
+        gone_since = self.holder_gone_since.get(peer) if peer in self.dead_holders else None
         bounds = [m["deliver_by"] for m in held if "deliver_by" in m]
-        if bounds:
+        if gone_since is not None and msgs:
+            out["holder_gone_since"] = gone_since
+            out["deliver_when"] = f"receiver gone since {time.strftime('%H:%M:%S', time.localtime(gone_since))}; will deliver on return"
+            if bounds:
+                out["deliver_by"] = max(bounds)
+        elif bounds:
             by = max(bounds)
             out["deliver_by"] = by
             out["deliver_when"] = (f"at the start of {peer}'s next turn, by "
@@ -4373,6 +4461,7 @@ class Router:
                 box["held"].append(msg)
                 box["held"].sort(key=lambda m: m["received"])
         if steered:
+            self._note_evidence(box, [msg], "INJECTED")
             return
         age = time.time() - msg["received"]
         self.log("HOLD-OVERDUE", peer, msg["id"], f"age_s={age:.1f}", f"bound_s={HOLD_BOUND_S}",
@@ -4425,6 +4514,13 @@ class Router:
                 self._age_out(peer, box, sibling)
             return
         if box["inflight"] is not item:
+            # trap: an item the adapter returned for without an echo leaves inflight at once, so a held message with a
+            # deliver_by that was flushed on the no-turn-id path would otherwise never age or notify its sender.
+            # A message handed on the peer's own send is delivered, so it never ages (`_handed`, HANDED-ON-SEND evidence).
+            handed = {*self._handed, *(i for i, t in box.get("evidence", {}).items() if t == "HANDED-ON-SEND")}
+            if (item.get("returned_unechoed") and any("deliver_by" in m for m in item["msgs"])
+                    and not any(m["id"] in handed for m in item["msgs"])):
+                self._age_out(peer, box, item)
             return
         self._age_out(peer, box, item)
         self._flush_held(peer)
@@ -4589,6 +4685,7 @@ class Router:
             self._held_spool_path(m["id"]).with_suffix(".hooked").unlink(missing_ok=True)
             self.log("INJECTED", peer, m["id"], "via=hook-drain", f"latency_s={time.time() - m['received']:.1f}")
         box["outcomes"] = {**box.get("outcomes", {}), **{i: "delivered-hook" for i in ids}}
+        self._note_evidence(box, hooked, "INJECTED")
         self._journal_codex(peer, ids, "delivered-hook")
         return True
 
@@ -4867,6 +4964,8 @@ class Router:
                 await self._journal_codex_wait(peer, ids, "harvested", self._client_witness(item, ids, detail))
             else:
                 await self._journal_flush()
+            if not item["echoed"] and not not_handed(reply) and reply != STRANDED_REPLY:
+                item["returned_unechoed"] = True
             return reply
         except Exception:
             self._record_undelivered(peer, item["msgs"], "failed")
@@ -4941,6 +5040,7 @@ class Router:
                     await self._journal_codex_wait(peer, [msg_id], "enqueued")
                     steerable = box["inflight"] is not None or p.get("tui")
                     if steerable and await self._steer_msg(peer, p, msg):
+                        self._note_evidence(box, [msg], "INJECTED")
                         await self._journal_codex_wait(peer, [msg_id], "injected")
                         return {"injected": True, "steered": True, "msg_id": msg_id}
                     if box["inflight"] is not None or p.get("tui") or self._hook_capable(peer):
@@ -4962,7 +5062,7 @@ class Router:
                                      time.strftime("deliver_by=%H:%M:%S", time.localtime(msg["deliver_by"])))
                         if self._peer_idle(box):
                             self._flush_held(peer, at_boundary=True)
-                        elif box["inflight"] is None and steerable and not unsteerable:
+                        elif box["inflight"] is None and steerable and msg.get("steer_skipped") != "no-adapter":
                             # trap: the steer found no running turn and the wake did not start one, so nothing is ahead
                             # of this message; the adapter turn that flushes it reports the wake receipt.
                             self._flush_held(peer)

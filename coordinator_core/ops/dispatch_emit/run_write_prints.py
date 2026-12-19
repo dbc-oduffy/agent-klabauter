@@ -390,7 +390,8 @@ def resolve_run(
     `session_id` neither minted nor drives it (a review-fix leg in another session), and binds `agent_id`.
     A dead or unsafe link falls through to the session rules; with no link they apply unchanged.
 
-    Order: the run whose own record dir holds `rel`; else the run whose `agent_runs.json` binds `agent_id`; else, with several live runs, the run whose workflow dispatched the agent (`_workflow_run`); else the unique run with an un-returned manifest row naming `rel` (a stale run that printed `rel` earlier never outranks the run with a leg in flight); else the unique run whose own-edits or write
+    Order: the run whose own record dir holds `rel`; else the run whose `agent_runs.json` binds `agent_id` (None when,
+    with several live runs, the workflow dispatched the agent for a different run); else, with several live runs, the run whose workflow dispatched the agent (`_workflow_run`); else the unique run with an un-returned manifest row naming `rel` (a stale run that printed `rel` earlier never outranks the run with a leg in flight); else the unique run whose own-edits or write
     prints already hold `rel` (a reviewer editing what the run's executor wrote); else the unique run whose
     manifest footprint holds `rel`; else the session's single live run; else, when several footprints hold
     `rel`, the one that `register_resumed` marked, else the one whose un-returned manifest row names `rel`.
@@ -414,11 +415,11 @@ def resolve_run(
             _bind(Path(root), inside, agent_id)
             return inside
         bound = [r for r in runs if agent_id in _bound_agents(Path(root), r)]
+        launched = _workflow_run(Path(root), session_id, agent_id, runs) if len(runs) > 1 else None
         if len(bound) == 1:
-            return bound[0]
+            return bound[0] if launched in (None, bound[0]) else None
         if bound:
             return None
-        launched = _workflow_run(Path(root), session_id, agent_id, runs) if len(runs) > 1 else None
         if launched is not None:
             _bind(Path(root), launched, agent_id)
             return launched

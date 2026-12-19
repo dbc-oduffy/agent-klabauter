@@ -156,6 +156,29 @@ def test_an_ambiguous_edit_names_each_candidate_run(repo: Path, monkeypatch: pyt
     assert _journal(repo) == {}
 
 
+def test_a_binding_that_contradicts_the_dispatching_workflow_names_both_runs_in_the_miss(
+    repo: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.ops.dispatch_emit import run_write_prints
+
+    tool_input = {"file_path": str(repo / "a.py"), "old_string": "x", "new_string": "y"}
+    monkeypatch.setattr(
+        run_token, "live_records",
+        lambda root: iter([{"run_id": RUN, "session_id": "S1"}, {"run_id": "runB", "session_id": "S1"}]),
+    )
+    home = tmp_path_factory.mktemp("workflows")
+    monkeypatch.setattr(run_write_prints, "_session_workflows_dir", lambda root, sid: home)
+    (home / "wf_1").mkdir()
+    line = json.dumps({"type": "user", "message": {"role": "user", "content": f"stage run {RUN}"}})
+    (home / "wf_1" / "agent-agent1.jsonl").write_text(line + "\n", encoding="utf-8")
+    assert run_write_prints.bind_leg(repo, "runB", "agent1")
+
+    assert record_run_own_edit.check(_payload(repo, "Edit", tool_input)) is None
+
+    assert _journal(repo) == {}
+    assert [m["run_id"] for m in _misses(repo, RUN) + _misses(repo, "runB")] == [RUN, "runB"]
+
+
 def test_a_failing_miss_log_never_raises(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     tool_input = {"file_path": str(repo / "a.py"), "old_string": "x", "new_string": "y"}
     monkeypatch.setattr(run_token, "live_records", lambda root: iter([]))

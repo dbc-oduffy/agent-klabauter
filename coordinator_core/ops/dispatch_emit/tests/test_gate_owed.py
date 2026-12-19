@@ -85,3 +85,31 @@ def test_kind_filter_skips_other_kinds():
 
 def test_names():
     assert gate_owed.GATE_OWED_VAR == "_gateOwed"
+
+
+_DETAILS = [
+    ": pnpm vitest run a.test.ts (guard-heavy-command-admission): DENY uncapped",
+    ": tests/x.py (check-test-suite-invocation)",
+    ": an installed-CLI replay (live-witness)",
+    ": pytest owed to coordinator:test-runner",
+]
+
+
+@pytest.mark.spawns_process
+@pytest.mark.parametrize("detail", _DETAILS)
+def test_guard_denied_js_literal_agrees_with_python(detail):
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    script = (
+        f"const re = {gate_owed.GUARD_DENIED_JS_RE};"
+        f"const m = re.exec({json.dumps(detail)});"
+        "process.stdout.write(JSON.stringify(m ? [m[1], m[2], m[3] || ''] : null));"
+    )
+    out = json.loads(
+        subprocess.run(
+            [node, "-"], input=script, capture_output=True, text=True, check=True, **no_console_creationflags()
+        ).stdout
+    )
+    parsed = gate_owed.parse_guard_denied(detail)
+    assert out == ([parsed["command"], parsed["guard"], parsed["deny_text"]] if parsed else None)

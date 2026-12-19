@@ -167,6 +167,55 @@ def test_lineage_walk_is_bounded(root):
     assert pmh.peer_merge_open(root, ids[pmh.LINEAGE_MAX_HOPS]) is None
 
 
+def _write_run_json(root, rid, payload):
+    d = root / RECORD_DIR_ROOT / rid
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "run.json").write_text(json.dumps(payload), encoding="utf-8")
+
+
+SIZING_ORIGIN = "warp-2026-12-18-merge-other-boxes-into-machine-a-06e962-20261219T040000-2f15ec"
+SIZING_OWNER = "warp-2026-12-18-merge-other-boxes-into-machine-a-06e962-20261219T045000-bc522c"
+SIZING_SUCCESSOR = "warp-2026-12-18-merge-other-boxes-into-machine-a-06e962-20261219T050139-29100d"
+
+
+def test_sizing_refire_successor_takes_over_merge_via_predecessor_behind_a_dead_resumed_from(root):
+    _write_run_json(root, SIZING_OWNER, {"predecessor": SIZING_ORIGIN, "resumed_from": SIZING_ORIGIN})
+    _write_run_json(root, SIZING_SUCCESSOR, {"resumed_from": SIZING_ORIGIN + "-gone", "predecessor": SIZING_OWNER})
+    _open_merge(root, SIZING_OWNER)
+    assert pmh.peer_merge_open(root, SIZING_SUCCESSOR) is None
+    assert merge_owner.owner(root) == SIZING_SUCCESSOR
+
+
+def test_predecessor_pointer_alone_is_lineage(root):
+    _write_run_json(root, PEER, {"predecessor": RUN})
+    _open_merge(root, RUN)
+    assert pmh.peer_merge_open(root, PEER) is None
+    assert merge_owner.owner(root) == PEER
+
+
+def test_every_back_pointer_of_a_run_is_followed(root):
+    stray = "ask-20261201T000000-dddddd"
+    _write_run_json(root, PEER, {"resumed_from": stray, "predecessor": RUN})
+    _open_merge(root, RUN)
+    assert pmh.peer_merge_open(root, PEER) is None
+
+
+def test_sizing_refire_unrelated_owner_still_halts(root):
+    other = "warp-2026-12-18-other-work-aaaaaa-20261219T045000-cccccc"
+    _write_run_json(root, SIZING_SUCCESSOR, {"resumed_from": SIZING_OWNER})
+    _open_merge(root, other)
+    assert pmh.peer_merge_open(root, SIZING_SUCCESSOR) == other
+    assert merge_owner.owner(root) == other
+
+
+def test_pointer_cycle_terminates(root):
+    _write_run_json(root, RUN, {"resumed_from": PEER})
+    _write_run_json(root, PEER, {"predecessor": RUN})
+    other = "ask-20261201T000000-cccccc"
+    _open_merge(root, other)
+    assert pmh.peer_merge_open(root, RUN) == other
+
+
 def test_lineage_walk_lists_no_directory(root, monkeypatch):
     _open_merge(root, RUN)
     _link_back(root, PEER, RUN)
@@ -178,3 +227,52 @@ def test_lineage_walk_lists_no_directory(root, monkeypatch):
         scoped.setattr(os, "listdir", _no_list)
         scoped.setattr(os, "scandir", _no_list)
         assert pmh.peer_merge_open(root, PEER) is None
+
+
+@pytest.fixture
+def other_checkout(tmp_path_factory):
+    return tmp_path_factory.mktemp("worktree")
+
+
+def test_run_record_only_in_another_checkout_holds_without_record_roots_and_takes_over_with_them(root, other_checkout):
+    _write_run_json(other_checkout, PEER, {"resumed_from": RUN})
+    _open_merge(root, RUN)
+    assert pmh.peer_merge_open(root, PEER) == RUN
+    assert merge_owner.owner(root) == RUN
+    assert pmh.peer_merge_open(root, PEER, [other_checkout]) is None
+    assert merge_owner.owner(root) == PEER
+
+
+def test_lineage_hops_may_span_checkouts(root, other_checkout):
+    mid = "ask-20261201T000000-eeeeee"
+    _write_run_json(other_checkout, PEER, {"resumed_from": mid})
+    _write_run_json(root, mid, {"predecessor": RUN})
+    _open_merge(root, RUN)
+    assert pmh.peer_merge_open(root, PEER, [other_checkout]) is None
+
+
+def test_unrelated_owner_still_holds_with_record_roots(root, other_checkout):
+    other = "ask-20261201T000000-cccccc"
+    _write_run_json(other_checkout, PEER, {"resumed_from": RUN})
+    _open_merge(root, other)
+    assert pmh.peer_merge_open(root, PEER, [other_checkout]) == other
+    assert merge_owner.owner(root) == other
+
+
+def test_empty_run_id_never_takes_lineage_branch_even_with_record_roots(root, other_checkout):
+    _write_run_json(other_checkout, PEER, {"resumed_from": RUN})
+    _open_merge(root, RUN)
+    assert pmh.peer_merge_open(root, "", [other_checkout]) == RUN
+    assert merge_owner.owner(root) == RUN
+
+
+def test_held_reply_names_received_run_id_and_root(root, other_checkout):
+    from coordinator_core.ops.dispatch_emit import ask_gate
+
+    other = "ask-20261201T000000-cccccc"
+    _open_merge(root, other)
+    held = ask_gate._peer_merge_held_reply({"run_id": PEER}, root, [other_checkout])
+    assert held["held"] == pmh.PEER_MERGE_HELD
+    assert held["received_run_id"] == PEER
+    assert held["received_root"] == str(root)
+    assert ask_gate._peer_merge_held_reply({}, root)["received_run_id"] == ""
