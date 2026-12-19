@@ -196,6 +196,10 @@ _REMEDY_CARRIED_IN_THE_RECORD = {
     ("export_missing_imports", "ops/dispatch_emit/ask_compose.py", "_test_verdict_empty_halt_js"),
     ("executor_error", "ops/dispatch_emit/executor_error_halt.py", "next_action_for"),
     ("land-deadline", "ops/dispatch_emit/land_run.py", "_deadline_halt"),
+    # The headless outcome label of a halt record the run wrote; its basis is built from `parked_refire_next_action`.
+    ("parked", "ops/workflow_fire/fire.py", "classify_returned_segment_halts"),
+    # Classifies the digest's own `halted_by` record (which carries the refire next_action) into an outcome label.
+    ("parked", "ops/workflow_fire/intended_stop.py", "classify"),
 }
 #: Pauses the engine resumes itself: the run ends `halted`, and `unlanded_ask.tick` spools its resume once the
 #: kind's `CAUSE_CLEARED` predicate holds (`pause_resume.auto_resume`). The EM is never the remedy's owner.
@@ -232,6 +236,8 @@ _SAME_WORD_UNRELATED_VALUE = {
     ("indeterminate", "ops/fleet/_findings_reap.py", "_is_tracked"),
     ("indeterminate", "ops/introspect/verify_shipped.py", "_compute_verdict"),
     ("indeterminate", "ops/introspect/verify_shipped.py", "verify_shipped"),
+    # The `refusal` key of a `start_args` reply quoted in a housekeeping line; no halt record is emitted.
+    ("refusal", "ops/dispatch_emit/detached_emit.py", "start_minted"),
 }
 _NOT_A_REMEDY_SITE = _REMEDY_CARRIED_IN_THE_RECORD | _PAUSE_THE_ENGINE_RESUMES | _SAME_WORD_UNRELATED_VALUE
 

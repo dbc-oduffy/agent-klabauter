@@ -495,6 +495,9 @@ def _launcher_stamp_stale(engine_root) -> "str | None":
     except (OSError, ValueError):
         return None
     have = record.get("engine_stamp") if isinstance(record, dict) else None
+    # Mirrors door_install.normalize_engine_stamp: drop the `+restart` suffix before comparing.
+    have = str(have).strip().split("+", 1)[0] if have else have
+    want = want.split("+", 1)[0]
     if not want or not have or have == want:
         return None
     return f"launcher built from engine stamp {str(have)[:12]}, source ships {want[:12]}"

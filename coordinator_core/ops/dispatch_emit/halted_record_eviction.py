@@ -411,6 +411,36 @@ def _peer_held(root: Path, record_dir_rel: str, path: str, siblings: frozenset =
         return False
 
 
+def _journaled_paths(record_dir: Path) -> frozenset:
+    """Paths the run's own-edit journal (``own-edits.jsonl``, lineage included) names; empty when unreadable."""
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+
+    try:
+        return frozenset(own_edit_journal.entries(record_dir))
+    except Exception:  # noqa: BLE001 -- an unreadable journal names no path
+        return frozenset()
+
+
+def _dirty_journaled(root: Path, journaled: frozenset, changed: set) -> set:
+    """Journaled paths outside ``changed`` whose live file differs from HEAD (untracked included): the
+    commit's status snapshot is bounded to listed paths and never saw a path only the journal names."""
+    import subprocess
+
+    from coordinator_core.win_portability import no_console_creationflags
+
+    rest = sorted(p for p in journaled if p not in changed and (root / p).is_file())
+    if not rest:
+        return set()
+    try:
+        out = subprocess.run(
+            ["git", "status", "--porcelain", "-z", "--untracked-files=all", "--", *rest],
+            cwd=str(root), capture_output=True, text=True, check=True, **no_console_creationflags(),
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    return {e[3:] for e in out.split("\0") if len(e) > 3 and e[3:] in journaled}
+
+
 def plan_tree_eviction(
     root: Path, record_dir_rel: str, run_written: list, changed: set, write_set: list,
     withheld: dict, paths: list, credited: Optional[set] = None, *, halt_kind: Optional[str] = None,
@@ -445,10 +475,12 @@ def _plan_tree_eviction(
     if halt_kind == TEST_INFRA_HALT or not (root / record_dir_rel).is_dir():
         return None
     landed = set(paths)
+    journaled = _journaled_paths(root / record_dir_rel)
+    changed = changed | _dirty_journaled(root, journaled, changed)
     own = [
-        p for p in run_written
+        p for p in dict.fromkeys([*run_written, *sorted(journaled)])
         if p in changed and p not in landed and withheld.get(p) not in _NOT_RUN_OWNED
-        and not p.startswith(record_dir_rel + "/") and (credited is None or p in credited)
+        and not p.startswith(record_dir_rel + "/") and (credited is None or p in credited or p in journaled)
     ]
     siblings = _live_sibling_paths(root, record_dir_rel) if own else frozenset()
     own = _on_baseline(root, root / record_dir_rel, [p for p in own if not _peer_held(root, record_dir_rel, p, siblings)])

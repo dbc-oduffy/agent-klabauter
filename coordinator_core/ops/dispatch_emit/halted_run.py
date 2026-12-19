@@ -2246,6 +2246,27 @@ def mark_resumed(record_dir: Path) -> bool:
     return True
 
 
+def mark_resumed_executing(record_dir: Path) -> bool:
+    """Rewrite a `halted` marker as `resumed` for a resume that relaunches the run, and stamp the run's
+    `run-stage.json` forward (`staged`, `resumed_at`, phase `executing`); False and no write when no halted
+    marker is present.
+
+    Unlike `mark_resumed` the live-run row is kept: the relaunched run executes, so it keeps refusing
+    overlapping asks. The halted index drops it and a stale resume request is cleared."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import stamp_run_resumed_at
+
+    rd = Path(record_dir)
+    marker = _read(rd)
+    if marker is None or marker.get("status") != STATUS_HALTED:
+        return False
+    _write(rd, {**marker, "status": STATUS_RESUMED, REVISED_CONSUMED_FIELD: marker.get(REVISED_AT_FIELD) or ""})
+    _index_call("remove_run", rd)
+    _clear_resume_stamp(rd)
+    stamp_run_stage_at(rd, "staged")
+    stamp_run_resumed_at(rd)
+    return True
+
+
 STALL_CLEARED_FIELD = "stall_cleared"
 
 

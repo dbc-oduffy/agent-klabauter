@@ -1999,6 +1999,25 @@ _RECLAIM_SINK: "contextvars.ContextVar[Optional[list]]" = contextvars.ContextVar
 STAGE_RECLAIM = "stage-reclaim"
 
 
+def _stale_staged(root: Path, rid: str) -> bool:
+    """True when `rid` sits at stage `staged` with a known last activity older than
+    `warp_run_deliverable.STAGED_STALE_SECONDS` and no executing Workflow. Unknown activity, any other stage
+    or any read failure is False (the hold stays)."""
+    try:
+        from coordinator_core.ops.dispatch_emit import co_tenant_owner
+        from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+        from coordinator_core.ops.warp_run_deliverable import STAGED_STALE_SECONDS, _own_activity_epoch
+
+        if (read_run_stage(root, rid) or {}).get("stage") != "staged":
+            return False
+        epoch = _own_activity_epoch(root, rid)
+        if epoch is None or time.time() - epoch <= STAGED_STALE_SECONDS:
+            return False
+        return not co_tenant_owner._workflow_executing(root, rid)
+    except Exception:  # noqa: BLE001 - an unreadable source is no evidence the run is stale
+        return False
+
+
 def _reclaim_dead_producer_hits(root: Path, run_id: str, hits: Mapping[str, Sequence[str]]) -> dict[str, Sequence[str]]:
     """Retire each blocker in `hits` whose every producer is provably dead (`co_tenant_owner.producers_dead`):
     consume its token, append a `stage_reclaim` line to this run's `notes.jsonl`, and add
@@ -2014,7 +2033,7 @@ def _reclaim_dead_producer_hits(root: Path, run_id: str, hits: Mapping[str, Sequ
     reclaimed: list[str] = []
     for rid in sorted(hits):
         try:
-            dead = co_tenant_owner.producers_dead(root, rid)
+            dead = co_tenant_owner.producers_dead(root, rid) or _stale_staged(root, rid)
         except Exception:  # noqa: BLE001 - an unreadable verdict keeps the hold
             dead = False
         if dead:

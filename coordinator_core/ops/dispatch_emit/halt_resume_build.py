@@ -93,9 +93,15 @@ def _stage_identity(root: Path, run_id: str) -> tuple[str, str]:
 def _read_resume_inputs(root: Path, run_id: str, sizing_rel: str) -> tuple:
     """The resume's read-only inputs as ``(ask_sizing, resume)``: the sizing gate's verdict and `resumable_plan`'s plan (None when none)."""
     from coordinator_core.ops.dispatch_emit.op import _gate_sizing_at_emit
-    from coordinator_core.ops.dispatch_emit.sizing_fire import load_sizing_effective, resolve_arm, resumable_plan
+    from coordinator_core.ops.dispatch_emit.sizing_fire import (
+        ask_resume_needs_sizing, load_sizing_effective, resolve_arm, resumable_plan,
+    )
 
     def _read_only() -> tuple:
+        if ask_resume_needs_sizing(root, sizing_rel, run_id):
+            from coordinator_core.ops.dispatch_emit.op import _resolve_plan_blitz_args
+
+            return {"writes": [], "batons": [], "plan_blitz_args": _resolve_plan_blitz_args(None)}, None
         gated = _gate_sizing_at_emit(root, sizing_rel, [])
         effective = load_sizing_effective(root, sizing_rel)
         return gated, resumable_plan(effective, sizing_rel, root, resolve_arm(effective), eviction_run_id=run_id)

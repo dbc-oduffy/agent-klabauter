@@ -441,8 +441,10 @@ int build_hook_pass_loudly_envelope(buf_t *out, const char *reason, const char *
 int build_hook_engine_failure_allow_envelope(buf_t *out, const char *detail, const char *event_name,
                                              const door_fail_note_t *note);
 
-/* Hook-mode answer after the ask was written to the spool: names `spool_id`,
- * no permissionDecision. */
+/* Hook-mode answer after the ask was written to the spool: names `spool_id`. On PreToolUse it is
+ * a deny ("coordinator: SPOOLED as <id>...") so the engine-ask stub never runs after a spool; the
+ * authority is the registered `submit-engine-ask` guard class in coordinator_core/deny_registry.py.
+ * Other events keep the systemMessage/additionalContext shape with no permissionDecision. */
 int build_hook_spooled_envelope(buf_t *out, const char *spool_id, const char *event_name);
 
 

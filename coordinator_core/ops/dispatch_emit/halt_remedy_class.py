@@ -201,6 +201,10 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     # An empty test verdict: the pause kinds above (co_tenant_*, test_infra_failure, collection failure) carry the remedy; the residual retests.
     "test_verdict_empty": (MECHANICAL, "landing-runs-targeted-retest"),
     "land-deadline": (MECHANICAL, "refire-resumes-kept-work"),
+    # stop_halt: a run stop that left no halt marker; stop_next_action carries the same-sizing refire the owner runs.
+    "emit-deadline": (MECHANICAL, "halt-record-carries-refire-next-action"),
+    "emit-receipt-unverified": (MECHANICAL, "halt-record-carries-refire-next-action"),
+    "unmarked-stage-stop": (MECHANICAL, "halt-record-carries-refire-next-action"),
     "gate-parked": (MECHANICAL, "resume-queue-relands"),
     "closure_unresolved": (DECISION, None),
 }

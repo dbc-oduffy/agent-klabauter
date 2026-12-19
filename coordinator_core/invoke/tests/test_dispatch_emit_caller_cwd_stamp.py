@@ -40,6 +40,24 @@ def test_emit_keeps_a_caller_given_stamp(tmp_path, monkeypatch):
     assert got["_caller_cwd"] == "Z:/given"
 
 
+@pytest.mark.parametrize("root_key", ["target_root", "repo_root"])
+def test_subdirectory_cwd_anchors_relative_sizing_on_the_given_root(tmp_path, monkeypatch, root_key):
+    sub = tmp_path / "tools" / "proto"
+    sub.mkdir(parents=True)
+    monkeypatch.chdir(sub)
+    got = _run(monkeypatch, sub, "dispatch.emit", {"sizing_path": SIZING, root_key: str(tmp_path)})
+    assert got["_caller_cwd"] == str(sub)
+    anchored = op._anchor_relative_paths(got)
+    assert anchored["sizing_path"] == str(tmp_path / SIZING)
+    assert anchored["_caller_cwd"] == str(sub)
+
+
+def test_request_root_outranks_a_subdirectory_cwd(tmp_path):
+    sub = tmp_path / "sub"
+    out = op._anchor_relative_paths({"sizing_path": SIZING, "_caller_cwd": str(sub)}, tmp_path)
+    assert out["sizing_path"] == str(tmp_path / SIZING)
+
+
 @pytest.mark.parametrize("op_name", ["ping"])
 def test_other_none_scoped_op_gets_no_stamp(tmp_path, monkeypatch, op_name):
     got = _run(monkeypatch, tmp_path, op_name, {})

@@ -1344,15 +1344,16 @@ static int spool_submit_ask(const char *reason, char id[17]) {
     return r != 0;
 }
 
-/* A submit-ask the engine did not take and the spool did not keep is answered with a loud
- * advisory naming the remedy (recoverable, so never a deny): static bytes, no heap, so no
- * allocation failure can leave stdout empty. */
+/* A submit-ask the engine did not take and the spool did not keep is answered with a PreToolUse
+ * deny naming NOT SPOOLED, so the engine-ask stub never runs and a retry is known safe (authority:
+ * the registered `submit-engine-ask` guard class in coordinator_core/deny_registry.py): static
+ * bytes, no heap, so no allocation failure can leave stdout empty. */
 #define DOOR_SUBMIT_UNSPOOLED_ADVISORY \
-    "{\"systemMessage\":\"coordinator: the engine gave no answer and the ask could not be spooled; " \
+    "{\"systemMessage\":\"coordinator: NOT SPOOLED: the engine gave no answer and the ask could not be spooled; " \
     "nothing was minted - list recent runs under state/warp, then re-submit if none.\",\"suppressOutput\":false," \
-    "\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"additionalContext\":\"coordinator: " \
-    "the engine gave no answer and the ask could not be spooled; nothing was minted - list recent runs " \
-    "under state/warp, then re-submit if none.\"}}\n"
+    "\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\"," \
+    "\"permissionDecisionReason\":\"coordinator: NOT SPOOLED: the engine gave no answer and the ask could " \
+    "not be spooled; nothing was minted - list recent runs under state/warp, then re-submit if none.\"}}\n"
 
 static int hook_op_is_submit_ask(void) {
     return strcmp(g_hook_op, DOOR_SUBMIT_ASK_OP) == 0;
@@ -1381,14 +1382,18 @@ static void emit_submit_bug_blitz_advisory(void) {
               sizeof DOOR_SUBMIT_BUG_BLITZ_ADVISORY - 1);
 }
 
-/* A spooled ask whose spooled envelope could not be built: heap-free allow advisory. */
+/* A spooled ask whose spooled envelope could not be built: stack-only deny naming the spool id. */
 #define DOOR_SUBMIT_SPOOLED_ADVISORY \
-    "{\"systemMessage\":\"coordinator: the ask was spooled; the drain mints it - do not re-submit.\"," \
-    "\"suppressOutput\":false}\n"
+    "{\"systemMessage\":\"coordinator: SPOOLED as %s: do not resubmit.\"," \
+    "\"suppressOutput\":false,\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\"," \
+    "\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"coordinator: SPOOLED as %s: " \
+    "do not resubmit.\"}}\n"
 
-static void emit_submit_spooled_advisory(void) {
-    write_all(GetStdHandle(STD_OUTPUT_HANDLE), DOOR_SUBMIT_SPOOLED_ADVISORY,
-              sizeof DOOR_SUBMIT_SPOOLED_ADVISORY - 1);
+static void emit_submit_spooled_advisory(const char *id) {
+    char line[384];
+    int n = snprintf(line, sizeof line, DOOR_SUBMIT_SPOOLED_ADVISORY, id, id);
+    if (n <= 0 || (size_t)n >= sizeof line) return;
+    write_all(GetStdHandle(STD_OUTPUT_HANDLE), line, (size_t)n);
 }
 
 static int emit_hook_pass_loudly(const char *reason) {
@@ -1419,7 +1424,7 @@ static int emit_hook_pass_loudly(const char *reason) {
                  : build_hook_pass_loudly_envelope(&out, reason, event_name, &note));
     if (have_event) free(event.data);
     if (!built) {
-        if (spooled) emit_submit_spooled_advisory();
+        if (spooled) emit_submit_spooled_advisory(spool_id);
         else fwprintf(stderr, L"door: guard did not run: %hs\n", reason);
         free(out.data);
         return 0;
@@ -2249,7 +2254,7 @@ static int emit_hook_post_delivery(const char *full_detail) {
     if (have_event) free(event.data);
     if (!built) {
         if (spooled) {
-            emit_submit_spooled_advisory();
+            emit_submit_spooled_advisory(spool_id);
             free(out.data);
             return 0;
         }

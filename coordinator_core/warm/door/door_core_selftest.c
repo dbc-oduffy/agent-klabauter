@@ -645,6 +645,16 @@ int main(int argc, char **argv) {
                 else build_hook_spooled_envelope(&e, "abc123", keeping[i]);
                 buf_append(&e, "", 1);
                 check_int("other_events/keep_additional_context", strstr(e.data, "\"additionalContext\":\"coordinator:") != NULL, 1);
+                if (route == 2) {
+                    int pre = strcmp(keeping[i], "PreToolUse") == 0;
+                    check_int("other_events/spooled_pretooluse_denies",
+                              strstr(e.data, "\"permissionDecision\":\"deny\"") != NULL, pre);
+                    check_int("other_events/spooled_reason_names_spool_id",
+                              strstr(e.data, "\"permissionDecisionReason\":\"coordinator: SPOOLED as abc123") != NULL, pre);
+                    check_int("other_events/spooled_never_rewrites", strstr(e.data, "updatedInput") == NULL, 1);
+                } else {
+                    check_int("other_events/non_spooled_never_denies", strstr(e.data, "permissionDecision") == NULL, 1);
+                }
                 free(e.data);
             }
         }

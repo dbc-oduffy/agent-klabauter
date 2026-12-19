@@ -97,6 +97,7 @@ from coordinator_core.ops.dispatch_emit.landing_targeted_tests import (
     IMPORTER_OVERRUN_KEY,
     REVERIFY_INDETERMINATE,
     TRIPWIRES_NOT_RUN_KEY,
+    ZERO_RUN_CAP_HIT,
     ZERO_RUN_COLLECTION,
     ZERO_RUN_EMPTY,
     ZERO_RUN_FOREIGN_DEPENDENCY,
@@ -3016,7 +3017,7 @@ _OVERLAY_INCOMPLETE_DETAIL_JS = (
 )
 #: Zero-run causes the host leg already re-ran in place once (`test_leg_run._RETRY_ZERO_CAUSES`); one that survives
 #: it goes to the fix leg and a re-run, never to a halt.
-_HOST_RERUN_CAUSES = (ZERO_RUN_COLLECTION, ZERO_RUN_EMPTY, ZERO_RUN_PROCESS_ERROR)
+_HOST_RERUN_CAUSES = (ZERO_RUN_COLLECTION, ZERO_RUN_EMPTY, ZERO_RUN_PROCESS_ERROR, ZERO_RUN_CAP_HIT)
 #: Mirrors `co_tenant_owner.CAUSE_OWN_FOOTPRINT_UNWRITTEN`: a missing symbol whose path is in the run's own footprint
 #: and unwritten; keep equal.
 OWN_FOOTPRINT_UNWRITTEN_CAUSE = "own_footprint_unwritten"

@@ -358,6 +358,34 @@ def _disclose_gone_deletions(message: str, gone: list) -> str:
     return f"{head}\n\n{lines}\n\n{rest}"
 
 
+def _lineage_self_sids(worktree_root: Path, own_sid: Optional[str]) -> frozenset:
+    """Sessions that are ``own_sid``'s own predecessors: the authors (and their direct predecessors'
+    authors) of every handoff baton ``own_sid`` holds a claim on, per the baton frontmatter.
+    Read from the engine's claim and baton records only; never raises; empty when no record links."""
+    if not own_sid:
+        return frozenset()
+    try:
+        from coordinator_core import pickup_brief
+        from coordinator_core.session import claims as session_claims
+
+        matches, _errors = session_claims.list_claims_by_session_checked(
+            own_sid, str(worktree_root), classes=("handoff-claims",)
+        )
+        related: set = set()
+        for _class, basename in matches:
+            try:
+                artifact = pickup_brief.resolve_artifact(f"state/handoffs/{basename}", worktree_root)
+                text = (worktree_root / artifact["path"]).read_text(encoding="utf-8", errors="replace")
+                fm = pickup_brief._read_fm_dict(text)
+                related |= set(pickup_brief._lineage_related_sessions(worktree_root, fm))
+            except Exception:  # noqa: BLE001 -- one unreadable baton never hides the rest
+                continue
+        related.discard(own_sid)
+        return frozenset(related)
+    except Exception:  # noqa: BLE001 -- lineage is a refinement; never refuse the commit
+        return frozenset()
+
+
 def _peer_claim_warnings(
     worktree_root: Path, paths: list, peer_holds: Optional[list] = None,
     own_sid: Optional[str] = None, abandoned_holds: Optional[list] = None,
@@ -382,6 +410,7 @@ def _peer_claim_warnings(
     except Exception as exc:  # noqa: BLE001 -- never refuse the commit
         return [f"claim state indeterminate ({exc!r})"]
 
+    self_sids = _lineage_self_sids(worktree_root, own_sid) | {own_sid}
     warnings: list = []
     verdicts: dict = {}
 
@@ -408,7 +437,7 @@ def _peer_claim_warnings(
             continue
         kinds = (lookup_result.recorded_kind or {}).get(path, {})
         for sid in claimants:
-            if sid == own_sid or not touch_record.kind_blocks_a_peer_commit(kinds.get(sid)):
+            if sid in self_sids or not touch_record.kind_blocks_a_peer_commit(kinds.get(sid)):
                 continue
             verdict = _verdict(sid)
             if verdict is None:

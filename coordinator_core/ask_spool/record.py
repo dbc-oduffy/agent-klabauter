@@ -39,6 +39,7 @@ TMP_SUFFIX = ".tmp"
 HOLDER_SUFFIX = ".holder"
 WITHDRAWN_SUFFIX = ".withdrawn"
 LEGACY_WITHDRAWN_SUFFIX = ".json.withdrawn"
+WITHDRAW_REQUEST_SUFFIX = ".withdraw-requested"
 WITHDRAW_REASON_MAX = 500
 TMP_STALE_S = 60.0
 CLAIM_STALE_S = 300.0
@@ -704,6 +705,9 @@ def withdraw(
             state = "minted"
         elif os.path.exists(entry_path(repo_root, spool_id, CLAIMED_SUFFIX)):
             state = "claimed"
+            if by != "drain":
+                requested = _request_withdraw(repo_root, spool_id, reason)
+                return {"spool_id": spool_id, "state": state, "withdrawn": False, "requested": requested}
         else:
             state = "absent"
         return {"spool_id": spool_id, "state": state, "withdrawn": False}
@@ -728,6 +732,53 @@ def withdraw(
             pass
         raise
     return result
+
+
+def _request_withdraw(repo_root: str, spool_id: str, reason: str) -> bool:
+    """Leave <id>.withdraw-requested beside a claimed entry so the drainer holding it retires it
+    (`apply_withdraw_request`) instead of minting. True when the marker is written; an unwritable one is
+    not raised and returns False."""
+    tmp = entry_path(repo_root, spool_id, f".{os.getpid()}-{secrets.token_hex(4)}{TMP_SUFFIX}")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, FILE_MODE)
+        with os.fdopen(fd, "w") as fh:
+            json.dump({"reason": reason, "requested_at": time.time()}, fh)
+        os.replace(tmp, entry_path(repo_root, spool_id, WITHDRAW_REQUEST_SUFFIX))
+        return True
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return False
+
+
+def apply_withdraw_request(repo_root: str, spool_id: str) -> bool:
+    """Retire the `<id>.claimed` the caller holds when a withdraw was requested while it was claimed.
+
+    True when the entry is now `.withdrawn`; False when no request is pending or the retire failed
+    (the request stays). Never raises."""
+    marker = entry_path(repo_root, spool_id, WITHDRAW_REQUEST_SUFFIX)
+    try:
+        with open(marker, "r", encoding="utf-8") as fh:
+            reason = str(json.load(fh).get("reason") or "")
+    except (OSError, ValueError, AttributeError):
+        if not os.path.exists(marker):
+            return False
+        reason = ""
+    try:
+        done = withdraw(
+            repo_root, spool_id, f"withdrawn while claimed: {reason}" if reason else "withdrawn while claimed",
+            by="drain",
+        )["withdrawn"]
+    except (OSError, ValueError):
+        return False
+    if done:
+        try:
+            os.unlink(marker)
+        except OSError:
+            pass
+    return done
 
 
 def minted_run_ids(repo_root: str, session_id: str, tool_use_id: Optional[str], payload: bytes) -> list[str]:
@@ -766,4 +817,8 @@ def mark_minted(repo_root: str, spool_id: str) -> str:
     dst = entry_path(repo_root, spool_id, MINTED_SUFFIX)
     os.rename(entry_path(repo_root, spool_id, CLAIMED_SUFFIX), dst)
     _drop_holder(repo_root, spool_id)
+    try:
+        os.unlink(entry_path(repo_root, spool_id, WITHDRAW_REQUEST_SUFFIX))
+    except OSError:
+        pass
     return dst

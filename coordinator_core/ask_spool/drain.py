@@ -3655,6 +3655,9 @@ def run(
         path = record.claim(repo_root, sid)
         if path is None:
             continue
+        if record.apply_withdraw_request(repo_root, sid):
+            counts["withdrawn"] += 1
+            continue
         os.utime(path)
         header: dict = {"spool_id": sid}
         payload = b""
@@ -3808,7 +3811,10 @@ def run(
                         raise RuntimeError("the superseded entry could not be withdrawn")
                     entry_withdrawn = True
                 minted_now = run_id is None
-                if run_id is None and superseded is None:
+                if run_id is None and superseded is None and record.apply_withdraw_request(repo_root, sid):
+                    why = "withdrawn on request"
+                    entry_withdrawn = True
+                if run_id is None and superseded is None and why is None:
                     from coordinator_core.ask_spool import held
                     from coordinator_core.ops.workflow_fire.issued_deadline import DeadlineRefused
 
@@ -3876,7 +3882,7 @@ def run(
                 _retire_recovery_leftovers(root, parsed, None, clock)
             counts["withdrawn"] += 1
             _revoke_grant(header)
-            fields = {"status": "withdrawn", "reason": "stale: " + why} if why else {
+            fields = {"status": "withdrawn", "reason": why if why == "withdrawn on request" else "stale: " + why} if why else {
                 "status": "withdrawn", "reason": "superseded", "run_id": superseded,
             }
             if superseded and notice.run_disposition(repo_root, superseded) == "minted":

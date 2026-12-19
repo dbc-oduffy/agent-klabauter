@@ -252,6 +252,23 @@ def load_sizing_effective(repo_root: Path, sizing_rel: str) -> dict:
     return doc
 
 
+def ask_resume_needs_sizing(repo_root: Path, sizing_rel: str, run_id: str) -> bool:
+    """True when `run_id` is an `ask-` run whose sizing at `sizing_rel` still needs the size stage (an intake mint or `draft`).
+
+    Such a resume re-enters sizing in-run; it never meets the fire's `_FIREABLE_STATUS` check. A warp run, a settled
+    sizing, or a sizing that does not load is False, so every other refusal is unchanged.
+    """
+    from coordinator_core.ops.dispatch_emit.run_token import is_ask_run_id
+    from coordinator_core.ops.sizing_intake_contract import needs_size_stage
+
+    if not is_ask_run_id(run_id):
+        return False
+    try:
+        return needs_size_stage(load_sizing(Path(repo_root), sizing_rel, run_id))
+    except (SizingFireRefused, OSError, ValueError, KeyError):
+        return False
+
+
 _fleet_mode_provider: Callable[[], str | None] | None = None
 
 

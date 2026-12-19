@@ -1450,13 +1450,16 @@ def mint_warp_run_id(sizing_rel: str) -> str:
 
 
 def _preminted_run_id(value: Any, sizing_rel: Optional[str]) -> str:
-    """The run id a caller minted or reported before this emit: `ask-<stamp>-<hex6>` for a raw ask, else
-    `warp-<sizing stem>-<stamp>` of this sizing; refuses any other shape."""
+    """The run id a caller minted or reported before this emit: `ask-<stamp>-<hex6>` for a raw ask (with or
+    without a sizing named: the spool drain mints it), else `warp-<sizing stem>-<stamp>` of this sizing;
+    refuses any other shape."""
     from coordinator_core.ops.dispatch_emit.run_token import is_ask_run_id
 
     if not sizing_rel:
         if not is_ask_run_id(value):
             raise ValueError(f"dispatch.emit preminted_run_id {value!r} is not an ask-<stamp>-<hex6> run id")
+        return value
+    if is_ask_run_id(value):
         return value
     head = f"warp-{_unstamped_stem(sizing_rel)}-"
     if not (isinstance(value, str) and value.startswith(head) and re.fullmatch(r"\d{8}T\d{6}-[0-9a-f]{6}", value[len(head):])):
@@ -2935,14 +2938,17 @@ def _caller_root(params: dict, repo_root: Optional[Path]) -> Optional[Path]:
 
 
 def _anchor_relative_paths(params: dict, repo_root: Optional[Path] = None) -> dict:
-    """`params` with each relative path param joined to the caller's cwd (else the request's
-    `repo_root`), so a warm engine never resolves it against its own. Unchanged when neither is known."""
+    """`params` with each relative path param joined to the request root (`repo_root`, else the `repo_root` or
+    `target_root` param), else the caller's stamped cwd, so a warm engine never resolves it against its own.
+    Unchanged when none is known."""
+    given = repo_root or params.get("repo_root") or params.get("target_root")
     cwd = params.get(_CALLER_CWD_KEY)
-    if not isinstance(cwd, str) or not cwd:
-        if repo_root is None:
-            return params
-        cwd = str(repo_root)
-    base = Path(cwd)
+    if given:
+        base = Path(given)
+    elif isinstance(cwd, str) and cwd:
+        base = Path(cwd)
+    else:
+        return params
     return {
         k: (str(base / v) if k in _CALLER_RELATIVE_KEYS and isinstance(v, str) and v and not Path(v).is_absolute() else v)
         for k, v in params.items()

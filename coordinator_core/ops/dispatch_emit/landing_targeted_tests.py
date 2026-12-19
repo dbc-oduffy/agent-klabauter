@@ -63,7 +63,10 @@ ZERO_RUN_INTERPRETER_MISMATCH = "interpreter-mismatch"
 ZERO_RUN_ZERO_COLLECTED = "zero-collected"
 #: Every clean-mirror slot stayed held through the leg budget: an infra wait to resume, kept out of ZERO_COLLECTED_CAUSES.
 ZERO_RUN_MIRROR_BUSY = "mirror_busy"
+#: A test leg still running at its cap with zero tests completed (peer load, not a test result): a bounded re-run, never a halt.
+ZERO_RUN_CAP_HIT = "not_run_still_running_at_cap"
 _ZERO_RUN_CAUSES = {
+    ZERO_RUN_CAP_HIT: "the leg was still running at its cap with no test completed, so no test ran (peer load; a bounded re-run, not a test failure)",
     ZERO_RUN_MIRROR_BUSY: "every clean-mirror slot stayed held through the leg budget, so no test ran (an infra wait to resume, not a test failure)",
     ZERO_RUN_ZERO_COLLECTED: "the deadline expired before pytest collected any test, so no test ran",
     ZERO_RUN_INTERPRETER_MISMATCH: "the pinned test interpreter cannot import the repo's declared dependencies, so no test ran (test_infra: fix the interpreter pin, not a test failure)",

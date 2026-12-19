@@ -971,6 +971,13 @@ _SCAN_GRACE_S = 0.8
 RELEASE_EMIT_WAIT_S = 120.0
 _RELEASE_ANSWER_MARGIN_S = 30.0
 _EMIT_FLOOR_S = 0.25
+#: The emit's seat on the hook's answer path once its run token is published (an ask-route emit: a sizing emit
+#: stays under the 500ms bar and keeps its full join): the emit composes the whole
+#: script (about a second of process time, more on a loaded host), so past this the hook answers with the
+#: minted run's receipt and the emit finishes in the detached hand-off. Before the token is published the
+#: join runs on to `_emit_join_s`, since "nothing was taken" is the only answer an unminted overrun has.
+_EMIT_ANSWER_PATH_S = 0.2
+_EMIT_TOKEN_POLL_S = 0.02
 
 
 def _in_release() -> bool:
@@ -1918,9 +1925,16 @@ def _emit_within_budget(
 
     joined_at = time.monotonic()
     thread.start()
-    thread.join(join_s)
+    answer_path_s = _EMIT_ANSWER_PATH_S if budget_s is None and not _in_release() and not params.get("sizing_path") else join_s
+    thread.join(min(join_s, answer_path_s))
+    waited_s = time.monotonic() - joined_at
+    while thread.is_alive() and not gate.published_ids() and waited_s < join_s:
+        thread.join(min(_EMIT_TOKEN_POLL_S, join_s - waited_s))
+        waited_s = time.monotonic() - joined_at
     _note_leg("emit", joined_at)
     if thread.is_alive():
+        if call is not None:
+            call["emit_early"] = waited_s < join_s
         minted = appeared() if scan else []
         if minted:
             names = ", ".join(minted)
@@ -4524,6 +4538,19 @@ def _bind_launcher_id(root: Path, run_id: str, launcher_id: str) -> None:
         pass
 
 
+def _supersede_halt_on_resume(root: Path, rd: Path, run_id: str) -> None:
+    """The resume this call relaunches makes the run's `halted.json` `resumed` and stamps its `run-stage.json`
+    forward (`halted_run.mark_resumed_executing`); a deny the call returns afterwards rolls the flip back.
+    Best-effort: an OSError leaves the halt as it was."""
+    from coordinator_core.ops.dispatch_emit.halted_run import mark_resumed_executing
+
+    try:
+        if mark_resumed_executing(rd):
+            _note_flip(root, run_id)
+    except OSError:
+        pass
+
+
 def _mint_resume_parent(root: Path, run_id: str) -> None:
     """Best-effort run-parent record for a launcher-resumed run so `workflow.revise` accepts its id; an
     OSError or a conflicting record never blocks the resume."""
@@ -4888,6 +4915,7 @@ def _resume_route(
                 ), None
             _record_refire(rd, script, "stored", (stored.get("fingerprint") or {}).get("engine_sha"), payload.get("tool_use_id"))
             _mint_resume_parent(root, halted_id)
+            _supersede_halt_on_resume(root, rd, halted_id)
             return None, {"path": str(script), "run_id": halted_id, "wall_note": _wall_note(root, halted_id), **fire}
         script_missing = refusal is None and on_disk is False
 
@@ -4919,6 +4947,7 @@ def _resume_route(
         if fire.get("fire_args"):
             _record_refire(rd, root / composed_rel, "stored", None, payload.get("tool_use_id"))
             _mint_resume_parent(root, halted_id)
+            _supersede_halt_on_resume(root, rd, halted_id)
             return None, {"path": str(root / composed_rel), "run_id": halted_id, "wall_note": _wall_note(root, halted_id), **fire}
     _ensure_launcher_run_token(root, halted_id, sizing_rel, session_id)
     _bind_launcher_id(root, halted_id, parent_id)
@@ -5646,7 +5675,12 @@ def _evaluate(
                 for minted_id in over.run_ids:
                     _note_minted(minted_id)
                 hand_off_failed = emit is None and len(over.run_ids) == 1 and not _start_emit_hand_off(root, params, over.run_ids[0])
-                envelope = _minted_start_envelope(root, over.run_ids, time.monotonic() + _ENVELOPE_GRACE_S)
+                early = bool((_CALL.get() or {}).get("emit_early"))  # the emit is still composing: no script on disk to start
+                envelope = (
+                    _minted_notice(root, over.run_ids, _unminted_tail(_CALL.get(), sorted(over.run_ids)))
+                    if early
+                    else _minted_start_envelope(root, over.run_ids, time.monotonic() + _ENVELOPE_GRACE_S)
+                )
                 if hand_off_failed:
                     envelope = _append_reason(
                         envelope,
@@ -5688,7 +5722,7 @@ def _evaluate(
                 return _refuse(_denied_record_write_text(_cause(exc), _denied_path(exc)))
             return _refuse(_name_root_tried(f"The engine refused the submission: {_cause(exc)}", root, sizing_rel))
 
-    if isinstance(result, dict) and result.get("status") == "handover_pending" and not result.get("run_id"):
+    if isinstance(result, dict) and result.get("status") == "handover_pending":  # a reply naming a run_id is held too: its token stays unconsumed
         spooled = _spool_envelope(payload, root, "handover-pending")
         if spooled is not None:
             return spooled

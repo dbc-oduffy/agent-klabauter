@@ -1868,7 +1868,8 @@ def _stamp_leg_infra(result: dict) -> None:
         result["status"] = "error"
 
 
-_RETRY_ZERO_CAUSES = (ltt.ZERO_RUN_EMPTY, ltt.ZERO_RUN_COLLECTION, ltt.ZERO_RUN_PROCESS_ERROR, ZERO_RUN_SELECTOR_ERROR)
+_RETRY_ZERO_CAUSES = (ltt.ZERO_RUN_EMPTY, ltt.ZERO_RUN_COLLECTION, ltt.ZERO_RUN_PROCESS_ERROR, ZERO_RUN_SELECTOR_ERROR,
+                      ltt.ZERO_RUN_CAP_HIT)
 _EXCLUDED_TIER_MARK = "every collected test is in an excluded tier ("
 LEG_RETRIED_KEY = "leg_retried"
 EXPORT_FAILED_KEY = "export_failed"
@@ -1893,7 +1894,11 @@ def _retry_in_place(result: dict, touched: Sequence[str], measured: bool) -> boo
     cause = result.get(ltt.ZERO_RUN_CAUSE_KEY)
     if touched:
         return cause == ltt.ZERO_RUN_IMPORT_ERROR
-    if "pytest_phases" not in result or cause not in _RETRY_ZERO_CAUSES:
+    if cause not in _RETRY_ZERO_CAUSES:
+        return False
+    if cause == ltt.ZERO_RUN_CAP_HIT:
+        return True
+    if "pytest_phases" not in result:
         return False
     return not any(_EXCLUDED_TIER_MARK in (p.get("stdout") or "") for p in result["pytest_phases"])
 

@@ -2309,7 +2309,7 @@ def _write_sidecar(
         "peer_held": result.get("peer_held", []),
         "undeclared_edits": result.get("undeclared_edits", []),
         "shared_hunks": result.get("shared_hunks", []),
-        "touched_no_delta": result.get("touched_no_delta", []),
+        **({"touched_no_delta": result["touched_no_delta"]} if "touched_no_delta" in result else {}),
         "own_views": result.get("own_views", {}),
         "head": head or None,
         "paths": paths,

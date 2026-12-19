@@ -1405,7 +1405,14 @@ int build_hook_spooled_envelope(buf_t *out, const char *spool_id, const char *ev
         ok &= buf_append_json_escaped(out, event_name, strlen(event_name));
         ok &= buf_append_cstr(out, "\",\"additionalContext\":\"coordinator: ");
         ok &= buf_append_json_escaped(out, text, strlen(text));
-        ok &= buf_append_cstr(out, "\"}");
+        ok &= buf_append_cstr(out, "\"");
+        if (strcmp(event_name, "PreToolUse") == 0) {
+            ok &= buf_append_cstr(out, ",\"permissionDecision\":\"deny\","
+                                       "\"permissionDecisionReason\":\"coordinator: ");
+            ok &= buf_append_json_escaped(out, text, strlen(text));
+            ok &= buf_append_cstr(out, "\"");
+        }
+        ok &= buf_append_cstr(out, "}");
     }
     ok &= buf_append_cstr(out, "}\n");
     return ok;

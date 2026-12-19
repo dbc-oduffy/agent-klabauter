@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -114,7 +115,11 @@ def _assert_spooled(proc, repo: Path, payload: bytes) -> str:
             f"""ask_spool.withdraw '{{"spool_id":"{header["spool_id"]}","reason":"..."}}'."""
             in text
         )
-    assert "permissionDecision" not in json.dumps(body)
+    hso = body["hookSpecificOutput"]
+    assert hso["permissionDecision"] == "deny"
+    assert hso["permissionDecisionReason"].startswith(f"coordinator: SPOOLED as {header['spool_id']}")
+    assert re.fullmatch(r"[0-9a-f]{16}", header["spool_id"])
+    assert "updatedInput" not in hso
     return header["spool_id"]
 
 
@@ -179,13 +184,16 @@ def _assert_remedy_advisory(proc) -> None:
     assert proc.returncode == 0
     assert proc.stdout.strip()
     body = json.loads(proc.stdout.decode("utf-8"))
-    assert "permissionDecision" not in json.dumps(body)
-    for msg in (body["systemMessage"], body["hookSpecificOutput"]["additionalContext"]):
+    hso = body["hookSpecificOutput"]
+    assert hso["permissionDecision"] == "deny"
+    assert "updatedInput" not in hso
+    assert hso["permissionDecisionReason"].startswith("coordinator: NOT SPOOLED")
+    for msg in (body["systemMessage"], hso["permissionDecisionReason"]):
         assert "could not be spooled" in msg and "nothing was minted" in msg
         assert "re-submit" in msg and "state/warp" in msg
 
 
-def test_a_failed_spool_write_answers_a_loud_advisory_with_a_remedy_not_a_deny(door, tmp_path, runtime_base):
+def test_a_failed_spool_write_answers_a_not_spooled_deny_with_a_remedy(door, tmp_path, runtime_base):
     root = _make_stub_engine_root(tmp_path)
     repo = _repo(tmp_path)
     _blocked_spool(repo)

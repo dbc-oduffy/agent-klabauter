@@ -59,15 +59,15 @@ def test_no_fail_open_return_in_the_cold_guard_path_skips_the_log(source):
 
 
 @pytest.mark.parametrize("source", [DOOR_WINDOWS_C, DOOR_POSIX_C], ids=lambda p: p.name)
-def test_an_unspooled_submit_ask_answers_a_static_allow_advisory_naming_the_remedy_never_a_deny(source):
+def test_an_unspooled_submit_ask_answers_a_static_not_spooled_deny_naming_the_remedy(source):
     text = source.read_text(encoding="utf-8")
     assert "DOOR_SUBMIT_UNSPOOLED_DENY" not in text
     block = text[text.index("#define DOOR_SUBMIT_UNSPOOLED_ADVISORY"):]
     block = block[: block.index("\n\n")]
     literal = "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', block))
     body = json.loads(json.loads('"' + literal.replace("\n", "") + '"'))
-    assert "permissionDecision" not in json.dumps(body)
-    for msg in (body["systemMessage"], body["hookSpecificOutput"]["additionalContext"]):
+    assert body["hookSpecificOutput"]["permissionDecision"] == "deny"
+    for msg in (body["systemMessage"], body["hookSpecificOutput"]["permissionDecisionReason"]):
         assert "could not be spooled" in msg and "nothing was minted" in msg
         assert "re-submit" in msg and "state/warp" in msg
     for fn in ("static int emit_hook_pass_loudly(", "static int emit_hook_post_delivery("):
@@ -75,19 +75,20 @@ def test_an_unspooled_submit_ask_answers_a_static_allow_advisory_naming_the_reme
 
 
 @pytest.mark.parametrize("source", [DOOR_WINDOWS_C, DOOR_POSIX_C], ids=lambda p: p.name)
-def test_a_spooled_submit_whose_envelope_fails_to_build_answers_a_static_allow_advisory(source):
+def test_a_spooled_submit_whose_envelope_fails_to_build_answers_a_static_spooled_deny_naming_the_id(source):
     text = source.read_text(encoding="utf-8")
     block = text[text.index("#define DOOR_SUBMIT_SPOOLED_ADVISORY"):]
     block = block[: block.index("\n\n")]
     literal = "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', block))
     body = json.loads(json.loads('"' + literal.replace("\n", "") + '"'))
-    assert "hookSpecificOutput" not in body
-    assert "do not re-submit" in body["systemMessage"]
-    assert "could not be spooled" not in body["systemMessage"]
+    assert body["hookSpecificOutput"]["permissionDecision"] == "deny"
+    for msg in (body["systemMessage"], body["hookSpecificOutput"]["permissionDecisionReason"]):
+        assert "SPOOLED as %s" in msg and "do not resubmit" in msg
+        assert "could not be spooled" not in msg
     for fn in ("static int emit_hook_pass_loudly(", "static int emit_hook_post_delivery("):
         fn_text = _fn_body(text, fn)
         not_built = fn_text[fn_text.index("if (!built) {"):]
-        assert "if (spooled)" in not_built and "emit_submit_spooled_advisory();" in not_built
+        assert "if (spooled)" in not_built and "emit_submit_spooled_advisory(spool_id);" in not_built
 
 
 # --- Python twin ---

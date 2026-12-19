@@ -277,3 +277,22 @@ def test_a_distinct_ask_spools_its_own_entry(repo):
     assert len(ids) == 2
     named = [i for i in ids if f"SPOOLED as {i}" in env["hookSpecificOutput"]["additionalContext"]]
     assert len(named) == 1
+
+
+def test_handover_pending_reply_naming_a_run_spools_and_consumes_no_token(repo, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    consumed: list = []
+    monkeypatch.setattr(run_token, "consume", lambda *a, **k: consumed.append(a))
+    reply = {**HandoverPending(30).reply, "run_id": "ask-20261218T205845-0260aa"}
+    env = mod.evaluate(_ask(repo), emit=lambda _p, _r: reply)
+    _assert_spooled_allow(env, repo)
+    assert consumed == []
+    assert "emitted no run" not in str(env)
+
+
+def test_a_non_handover_reply_with_a_run_and_no_script_is_still_refused(repo):
+    env = mod.evaluate(_ask(repo), emit=lambda _p, _r: {"status": "other", "run_id": "ask-20261218T205845-0260aa"})
+    assert env["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert "emitted no run" in env["hookSpecificOutput"]["permissionDecisionReason"]
+    assert _spooled(repo) == []

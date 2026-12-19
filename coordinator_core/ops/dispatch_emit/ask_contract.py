@@ -2127,6 +2127,33 @@ def stamp_run_phase_at(record_path: Path, phase: str, *, now: str | None = None)
     return True
 
 
+#: run-stage.json key stamped when a resume relaunches the run: the stage file's proof the run executes again.
+RESUMED_AT_FIELD = "resumed_at"
+
+
+@_locks_run_stage()
+def stamp_run_resumed_at(record_path: Path, *, now: str | None = None) -> bool:
+    """Stamp `resumed_at`, `phase` `executing` and a fresh `last_activity_at` on a non-terminal run-stage
+    record; `stage` is untouched. False (no write) for an absent, malformed or stage-less record or one at
+    `halted`/`landed`/`complete`. Never raises."""
+    from datetime import datetime, timezone
+
+    path = Path(record_path) / RUN_STAGE_FILE
+    try:
+        data = _read_json_object(path)
+        stage = data.get("stage") if data else None
+        if not isinstance(stage, str) or not stage or stage in _HEARTBEAT_TERMINAL:
+            return False
+        stamp = now or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        data[RESUMED_AT_FIELD] = stamp
+        data[PHASE_FIELD] = "executing"
+        data["last_activity_at"] = stamp
+        atomic_write_bytes(path, (json.dumps(data, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+    except (ValueError, OSError):
+        return False
+    return True
+
+
 def stamp_agent_dispatch_at(record_path: Path, phase: str = "") -> bool:
     """An agent dispatch of the run: `stamp_run_phase_at` for a labelled `phase`, else (no phase, or the phase already set) a `touch_run_activity` heartbeat, so a dispatch always advances `last_activity_at` within the throttle. True when it wrote; never raises."""
     try:

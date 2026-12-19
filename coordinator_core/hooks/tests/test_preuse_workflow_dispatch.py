@@ -96,6 +96,20 @@ def test_unanswered_engine_ask_submission_is_the_named_deny(monkeypatch):
         "The engine did not take this submission (")
 
 
+@pytest.mark.parametrize("reason", [
+    "coordinator: SPOOLED as 0123456789abcdef: do not resubmit.",
+    "coordinator: NOT SPOOLED: the engine gave no answer and the ask could not be spooled;",
+])
+def test_door_receipt_deny_for_a_submission_returns_verbatim(monkeypatch, reason):
+    receipt = _deny(reason)
+    _install(monkeypatch, {pwd._SUBMISSION_MODULES["hooks.submit_engine_ask"]: receipt})
+
+    out = pwd._handler({"tool_name": "Workflow", "tool_input": {"name": "coordinator:engine-ask"}})
+
+    assert out == receipt
+    assert "updatedInput" not in out["hookSpecificOutput"]
+
+
 def test_raising_bug_blitz_submission_is_the_named_deny(monkeypatch):
     payload = {"tool_name": "Workflow", "tool_input": {"name": "bug-blitz"}}
     _install(monkeypatch, {pwd._SUBMISSION_MODULES["hooks.submit_bug_blitz"]: RuntimeError("boom")})

@@ -145,6 +145,14 @@ def test_relative_plan_path_anchors_to_repo_root_without_stamp(tmp_path: Path) -
     assert out["plan_path"] == str(tmp_path / "docs/p.md")
 
 
+def test_target_root_param_outranks_caller_cwd(tmp_path: Path) -> None:
+    sub = tmp_path / "sub"
+    params = {"plan_path": "docs/p.md", "sizing_path": "state/s.yaml", "target_root": str(tmp_path), "_caller_cwd": str(sub)}
+    out = op._anchor_relative_paths(params)
+    assert out["plan_path"] == str(tmp_path / "docs/p.md")
+    assert out["sizing_path"] == str(tmp_path / "state/s.yaml")
+
+
 def test_absolute_path_and_missing_cwd_unchanged(tmp_path: Path) -> None:
     absolute = str(tmp_path / "p.md")
     assert op._anchor_relative_paths({"plan_path": absolute, "_caller_cwd": "/x"})["plan_path"] == absolute

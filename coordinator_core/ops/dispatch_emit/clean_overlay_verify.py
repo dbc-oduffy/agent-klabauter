@@ -3674,6 +3674,18 @@ def _verdict_stat(root: Path, run_id: str) -> Optional[tuple]:
     return (st.st_mtime_ns, st.st_size)
 
 
+def _restore_own_delta_before_verify(root: Path, run_id: str) -> None:
+    """Put the run's parked own delta back (idempotent) before the overlay reads the tree. A `skipped`
+    path is left as is and stays a verify input; a failed restore never fails the verify."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.halt_tree_evict import restore_own_delta
+
+    try:
+        restore_own_delta(root, record_dir(root, run_id), run_id)
+    except Exception:  # noqa: BLE001 -- verify proceeds over the tree as it stands
+        pass
+
+
 def reverify_on_mismatch(
     root: Path, run_id: str, measured: dict, stale: OverlayVerdict, *, spawn=None, git_root: Optional[Path] = None,
 ) -> OverlayVerdict:
@@ -3694,6 +3706,7 @@ def reverify_on_mismatch(
         from coordinator_core.ops.ceremony.detached_spawn import spawn_detached as spawn
     from coordinator_core.ops.dispatch_emit import land_deadline
 
+    _restore_own_delta_before_verify(root, run_id)
     engine = Path(__file__).resolve().parents[3]
     argv = ["--run-id", run_id, "--repo-root", str(root)]
     with land_deadline.step(REVERIFY_STEP, REVERIFY_STEP_SECS):
