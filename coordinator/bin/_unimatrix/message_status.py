@@ -337,6 +337,8 @@ def describe(result) -> str:
             return "undelivered"
         if state == "unknown":
             return "delivery unconfirmed"
+    if state == "not_handed" and detail.get("side") == "router-folded":
+        return f"undelivered: {detail.get('error') or 'no live inbox for ' + str(detail.get('target'))}"
     if result.get("route") == "after-ack":
         who = f"{detail.get('vendor')} {detail.get('target')}"
         if state == "not_handed":

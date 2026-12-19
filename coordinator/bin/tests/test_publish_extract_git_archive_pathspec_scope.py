@@ -110,10 +110,7 @@ def test_pathspec_covers_every_contributing_root_and_inject_src():
         if root_toplevel is None or Path(root_toplevel).resolve() != publish._REPO_ROOT.resolve():
             continue
         entry = publish._relative_pathspec_entry(root, publish._REPO_ROOT)
-        literal = entry[len(":(literal)"):]
-        assert entry in pathspec or any(
-            p.startswith(f":(literal){literal}/") for p in pathspec
-        ), f"contributing root {root} neither named nor narrowed to kept entries in pathspec: {pathspec}"
+        assert entry in pathspec, f"contributing root {root} missing from pathspec: {pathspec}"
 
     for src in _resolved_inject_srcs():
         src_path = Path(src)
@@ -348,10 +345,9 @@ def test_scoped_extraction_covers_fewer_files_than_full_tree():
     try:
         scoped_files = sum(1 for _ in shadow.rglob("*") if _.is_file())
         assert scoped_files > 0
-        assert scoped_files < 17050, (
-            f"scoped extraction pulled {scoped_files} files, against 17,010 at the measured kept "
-            "closure (every row's tracked allowlist inclusions) out of ~111,500 tracked; a count "
-            "above this means a whole root or an unkept path re-entered the pathspec"
+        assert scoped_files < 15000, (
+            f"scoped extraction pulled {scoped_files} files — expected well under the "
+            "31,213-file full-tree baseline"
         )
     finally:
         import shutil

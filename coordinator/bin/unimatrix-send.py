@@ -606,6 +606,21 @@ def _grok_queued_only(name, row, owner) -> bool:
     return _sibling("unimatrix-roster.py", "unimatrix_roster_send").grok_name_listening(name) is False
 
 
+def _far_grok_cell(name, row, owner, local, peers, entries) -> str:
+    """`ready` / `queued-only` for a Grok row another box owns, from the receive state its own box stamped on the mirror entry; '' when the entry carries none.
+
+    invariant: a far row with no stamped state is never given one."""
+    if (row.get("vendor") != "grok" or row.get("this_box") is not False or row.get("mirror_only") is True
+            or name in peers or owner in ("", "-", local)):
+        return ""
+    entry = next((e for e in entries() if e.get("name") == name), {})
+    if entry.get("canReceive") is True:
+        return "ready"
+    if entry.get("canReceive") is False and entry.get("receiveReason") == "no_listener":
+        return "queued-only"
+    return ""
+
+
 def _held_overdue_cell(pending) -> str:
     """`mid-turn/held, oldest <age>` for a router `codex_pending` entry with pending > 0 whose `deliver_by` has passed; empty otherwise."""
     if not isinstance(pending, dict) or not isinstance(pending.get("pending"), int):
@@ -746,6 +761,11 @@ def _alive_cell(row) -> str:
         return "-"
     if vendor == "agy" and row.get("this_box") is True:
         return _agy_alive(name)
+    if vendor == "grok" and row.get("this_box") is False:
+        try:
+            return _far_alive(name, vendor, row.get("box"))
+        except Exception:
+            return "unknown"
     if vendor in _ALIVE_PROBES or vendor in _ROW_TARGET_PROBE_VENDORS:
         try:
             if row.get("this_box") is False:
@@ -1381,6 +1401,7 @@ def _list_agents(r, ctl) -> int:
         roster[k] for k in ("agents", "owners", "shown", "peers", "pend", "local", "entries"))
     reachable = roster["reachable"]
     router_lists_agents = roster["router_lists_agents"]
+    far_grok = {name: _far_grok_cell(name, agents[name], owners[name], local, peers, entries) for name in reachable}
     _print_rows([(shown[name], owners[name],
                   _yes_no(agents[name].get("this_box")) if owners[name] == agents[name].get("box", "-")
                   else _yes_no(False),
@@ -1392,6 +1413,7 @@ def _list_agents(r, ctl) -> int:
                   else "unreachable" if _listed_unreachable(name, agents[name], owners[name], local, peers, entries)
                   else "queued-only" if name in peers and _grok_queued_only(name, agents[name], owners[name])
                   else (_held_overdue_cell(pend.get(name)) or "ready") if name in peers
+                  else far_grok[name] if far_grok[name]
                   else "unregistered" if router_lists_agents and not agents[name]
                   else "mirror-only" if agents[name].get("mirror_only") is True else "session",
                   _alive_cell({**agents[name], "name": name}),

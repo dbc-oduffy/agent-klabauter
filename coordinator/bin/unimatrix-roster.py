@@ -1990,8 +1990,16 @@ def session_identity(entry, box=None) -> dict:
     return out
 
 
-def mirror_identity(entry, remote):
+def mirror_identity(entry, remote) -> dict:
     out = session_identity(entry, stable_label(remote))
+    if out.get("vendor") == "grok":
+        # A Grok listener lives on its own box; this box's verdict about it is never evidence, so only the far entry's own stamp is carried.
+        out.pop("canReceive", None)
+        out.pop("receiveReason", None)
+        if isinstance(entry.get("canReceive"), bool):
+            out["canReceive"] = entry["canReceive"]
+            if isinstance(entry.get("receiveReason"), str):
+                out["receiveReason"] = entry["receiveReason"]
     if entry.get("pidDomain"):
         out["farPidDomain"] = entry["pidDomain"]
     return out
@@ -2176,6 +2184,12 @@ def rename_live_mirror(pid, sock, row, cfg, say, scan=None, adopt_restart=False)
             continue
         if d.get(field) != value:
             updates[field] = value
+    state_dropped = False
+    if identity.get("vendor") == "grok":
+        for field in ("canReceive", "receiveReason"):
+            if field not in identity and field in d:
+                d.pop(field)
+                state_dropped = True
     left_pending = "leg_mode" in d and "leg_mode" not in identity  # promoted to live: the stamp must not outlive it
     if left_pending:
         d.pop("leg_mode")
@@ -2221,7 +2235,7 @@ def rename_live_mirror(pid, sock, row, cfg, say, scan=None, adopt_restart=False)
         role_dropped = d.pop(role.ROLE_FIELD, None) is not None
     elif d.get(role.ROLE_FIELD) != far_role:
         updates[role.ROLE_FIELD] = far_role
-    if updates or left_pending or role_dropped or projection_cleared:
+    if updates or left_pending or role_dropped or projection_cleared or state_dropped:
         d.update(updates)
         write_json_atomic(path, d)
         if left_pending or set(updates) != {FAR_SEEN_FIELD}:

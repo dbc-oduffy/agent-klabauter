@@ -9,7 +9,10 @@ coordinator/bin/percolate-round.py at default arguments, tees the round's output
 Extra argv after `--` is passed through to percolate-round.py.
 
 Output: one `<phase> <wall_s>` line per `[timing]   <round>: phase:<name>:` line, then
-`round_total <wall_s>` from the `round wall time:` line. Only lines publish.py already emits are parsed.
+`round_total <wall_s>` from the `round wall time:` line. When the log carries per-row `[timing]   <row>: <label>:`
+lines, a `row_staging_substeps` section follows: one `<label> wall= cpu_total= spawns= rows=` line per label,
+sorted by cpu_total descending (`unavailable` last), nested labels marked `parent=<label>`, then
+`row_staging_unattributed wall=<s>`. Only lines publish.py already emits are parsed.
 """
 
 from __future__ import annotations
@@ -29,6 +32,70 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _ROUND_SCRIPT = Path(__file__).resolve().parent / "percolate-round.py"
 _PHASE = re.compile(r"\[timing\]\s+<round>: phase:(?P<name>\S+): (?P<s>[\d.]+)s wall")
 _TOTAL = re.compile(r"\[timing\] round wall time: (?P<s>[\d.]+)s")
+_ROW = re.compile(
+    r"\[timing\]\s+(?P<row>.+?): (?P<label>\w+): (?P<wall>[\d.]+)s wall / (?P<cpu>[\d.]+)s cpu(?P<tail>.*)$"
+)
+_CPU_TOTAL = re.compile(r"\bcpu_total=(?P<v>[\d.]+|unavailable)")
+_SPAWNS = re.compile(r"\bspawns=(?P<v>\d+|unavailable)")
+# Labels whose span runs inside another label's span; the parent's cost includes the child's.
+_NESTED_PARENT = {"snapshot_staging_seed": "dispatch_percolate_post_rsync"}
+_ROW_STAGING_PHASE = "row_staging"
+
+
+class SubStep:
+    """One `_time_phase` label summed over every row; cpu_total and spawns are None when no row reported them."""
+
+    def __init__(self, label: str) -> None:
+        self.label = label
+        self.wall = 0.0
+        self.cpu_total: "Optional[float]" = None
+        self.spawns: "Optional[int]" = None
+        self.rows = 0
+
+    @property
+    def parent(self) -> "Optional[str]":
+        return _NESTED_PARENT.get(self.label)
+
+
+def extract_substeps(lines: "Iterable[str]") -> "List[SubStep]":
+    """Aggregate the per-row `[timing]   <row>: <label>: ...` lines by label; `<round>` lines are skipped."""
+    steps: "dict[str, SubStep]" = {}
+    for line in collapse_double_write(list(lines)):
+        m = _ROW.search(line)
+        if not m or m["row"].startswith("<round>"):
+            continue
+        step = steps.setdefault(m["label"], SubStep(m["label"]))
+        step.rows += 1
+        step.wall += float(m["wall"])
+        cpu = _CPU_TOTAL.search(m["tail"])
+        if cpu and cpu["v"] != "unavailable":
+            step.cpu_total = (step.cpu_total or 0.0) + float(cpu["v"])
+        spawns = _SPAWNS.search(m["tail"])
+        if spawns and spawns["v"] != "unavailable":
+            step.spawns = (step.spawns or 0) + int(spawns["v"])
+    return list(steps.values())
+
+
+def render_substeps(steps: "Sequence[SubStep]", phases: "Sequence[Tuple[str, float]]") -> str:
+    """Format the `row_staging_substeps` section, sorted by cpu_total descending (unavailable last), then the unattributed wall."""
+    if not steps:
+        return ""
+    ranked = sorted(steps, key=lambda st: (st.cpu_total is None, -(st.cpu_total or 0.0)))
+    out = ["row_staging_substeps"]
+    for st in ranked:
+        cpu = f"{st.cpu_total:.3f}" if st.cpu_total is not None else "unavailable"
+        spawns = str(st.spawns) if st.spawns is not None else "unavailable"
+        line = f"{st.label} wall={st.wall:.3f} cpu_total={cpu} spawns={spawns} rows={st.rows}"
+        if st.parent:
+            line += f" parent={st.parent}"
+        out.append(line)
+    staging = [w for name, w in phases if name == _ROW_STAGING_PHASE]
+    if staging:
+        top = sum(st.wall for st in steps if not st.parent)
+        out.append(f"row_staging_unattributed wall={sum(staging) - top:.3f}")
+    else:
+        out.append("row_staging_unattributed wall=unavailable")
+    return "\n".join(out)
 
 
 def extract(lines: "Iterable[str]") -> "Tuple[List[Tuple[str, float]], Optional[float]]":
@@ -97,6 +164,9 @@ def main(argv: "Optional[Sequence[str]]" = None) -> int:
         lines = Path(ns.log).read_text(encoding="utf-8", errors="replace").splitlines()
     phases, total = extract(lines)
     print(render(phases, total))
+    substeps = render_substeps(extract_substeps(lines), phases)
+    if substeps:
+        print(substeps)
     return rc
 
 

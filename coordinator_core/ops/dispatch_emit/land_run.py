@@ -7851,7 +7851,39 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     abs_path_advisory: list = [] if abs_outcome.passed else list(abs_outcome.diagnostics[:5])
 
     new_red_gate: dict = {}
+    dependent_hunks_landed: list = []
     if merge_plan is None:
+        from coordinator_core.ops.dispatch_emit import partial_land_gate
+
+        own_withheld = partial_land_gate.own_withheld_paths(settled_blobs, measured, lambda p: _worktree_blob(root, p))
+        peer_holders = {
+            **{p: h for p, h in foreign_held.items() if p in settled_blobs and isinstance(h, str)},
+            **{p: e[1] for p, e in halted_clear.items() if e[2]},
+        }
+        if partial_land_gate.is_partial(halted_clear, own_withheld):
+            partial_verdict = partial_land_gate.verify(root, settled_blobs, peer_holders, own_withheld)
+            for adopted in (partial_verdict or {}).get("dependent_hunks_landed", ()):
+                if not partial_land_gate.worktree_is_run_bytes(measured, adopted["path"], lambda p: _worktree_blob(root, p)):
+                    partial_verdict = {
+                        "refused": partial_land_gate.PARTIAL_DEPENDENT, "path": adopted["path"],
+                        "symbols": adopted["symbols"], "next": "land the other run's edit first, then re-land",
+                        "message": (
+                            f"landing refused: {adopted['path']} lands code that needs {', '.join(adopted['symbols'])} "
+                            "from a withheld hunk, and the file also carries another run's edit since this run measured "
+                            "it, so landing it whole would land that edit. next: land the other run's edit first, then re-land"
+                        ),
+                    }
+                    break
+            if partial_verdict is not None and partial_verdict.get("refused"):
+                _remove(root, receipt_paths)
+                _reap_measured_export(root, measured_run)
+                refusal = _error(partial_verdict["message"], **{k: v for k, v in partial_verdict.items() if k != "message"})
+                refusal["message"] = partial_verdict["message"]
+                return refusal
+            if partial_verdict is not None:
+                for p in partial_verdict["adopt"]:
+                    settled_blobs.pop(p, None)
+                dependent_hunks_landed = partial_verdict["dependent_hunks_landed"]
         new_red_gate = _new_red_gate(root, sorted(commit_set), list(commit_deleted), settled_blobs)
         if new_red_gate.get("new_red"):
             _remove(root, receipt_paths)
@@ -8226,6 +8258,8 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         reply["halted_hold_advisory"] = halted_hold_advisory
     if abs_path_advisory:
         reply["abs_path_advisory"] = abs_path_advisory
+    if dependent_hunks_landed:
+        reply["dependent_hunks_landed"] = dependent_hunks_landed
     if excluded_unmeasured:
         reply["excluded_unmeasured"] = excluded_unmeasured
     if objective_gate is not None:

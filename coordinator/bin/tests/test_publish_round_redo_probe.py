@@ -128,3 +128,13 @@ def test_a_record_doubled_on_one_physical_line_collapses_to_one_copy():
     plain = "Round mirror 'k' seeded from the warm mirror"
     out = probe_mod.collapse_double_write([rec + rec, "", plain + "  " + plain, "solo  line"])
     assert out == [rec, "", plain, "solo  line"]
+
+
+def test_interleaved_timing_copies_collapse_and_distinct_records_stay():
+    # Witness: D8's re-probe of Machine-a's 231640Z, 001110Z and 012341Z logs; [timing] records twice as A B A B.
+    a = "  [timing] agent-klabauter: step:preflight_resolve: wall=0.095s cpu=0.094s spawns=0"
+    b = "  [timing] agent-klabauter: step:row_staging: wall=5.100s cpu=3.200s spawns=4"
+    b2 = "  [timing] agent-klabauter: step:row_staging: wall=4.900s cpu=3.100s spawns=4"
+    note = "Round mirror 'k' seeded"
+    out = probe_mod.collapse_double_write([a, note, b, a, note, b, b2])
+    assert out == [a, note, b, note, b2]

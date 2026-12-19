@@ -21,6 +21,37 @@ def _no_real_install_refresh(monkeypatch):
     monkeypatch.setattr(engine_roll, "refresh_installs", lambda clone: {"stubbed": True})
 
 
+@pytest.fixture(autouse=True)
+def _hold_path(monkeypatch, tmp_path):
+    from coordinator_core.warm import engine_roll
+
+    path = tmp_path / "hold-home" / "engine-roll-hold.json"
+    monkeypatch.setattr(engine_roll, "hold_path", lambda: path)
+    return path
+
+
+@pytest.mark.parametrize("handover_held", [False, True])
+def test_a_set_roll_hold_stops_fast_forward_and_roll(tmp_path, _hold_path, monkeypatch, handover_held):
+    from coordinator_core.warm import engine_roll
+
+    _hold_path.parent.mkdir(parents=True)
+    _hold_path.write_text('{"reason": "Held-9"}', encoding="utf-8")
+    if handover_held:
+        monkeypatch.setattr(engine_roll, "live_fire_pids", lambda: [])
+    clone = tmp_path / "clone"
+    (clone / ".git").mkdir(parents=True)
+
+    def _forbidden(*a, **k):
+        raise AssertionError("a held box must neither fast-forward nor roll")
+
+    payload = engine_converge.run_convergence_pass(
+        clone=clone, fast_forward=_forbidden, start_roll=_forbidden, record_to=tmp_path / "rec.json"
+    )
+    assert payload["outcome"] == "roll_held"
+    assert "Held-9" in payload["reason"]
+    assert "roll_started" not in payload
+
+
 def test_a_convergence_pass_signals_no_process(tmp_path, monkeypatch):
     from coordinator_core.warm import pair_stop
 

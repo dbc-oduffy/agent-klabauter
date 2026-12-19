@@ -128,6 +128,19 @@ def _record(path: Path, payload: dict) -> None:
     atomic_write_bytes(path, (json.dumps(payload, indent=2) + "\n").encode("utf-8"))
 
 
+def _roll_hold_reason() -> Optional[str]:
+    """The reason text of a set engine-roll hold (its path when unreadable), or None when no hold is set."""
+    from coordinator_core.warm.engine_roll import hold_path
+
+    held = hold_path()
+    if not held.exists():
+        return None
+    try:
+        return str(json.loads(held.read_text(encoding="utf-8")).get("reason") or "") or str(held)
+    except (OSError, ValueError, AttributeError):
+        return str(held)
+
+
 def run_convergence_pass(
     *,
     clone: Optional[Path] = None,
@@ -151,6 +164,9 @@ def run_convergence_pass(
         payload["clone"] = str(clone)
         if not (clone / ".git").exists():
             payload.update(outcome="not_a_git_clone", ok=False, reason=f"{clone} has no .git")
+        elif (held := _roll_hold_reason()) is not None:
+            # a set engine-roll hold stops every advance, in-process fast-forward included
+            payload.update(outcome="roll_held", ok=False, reason=f"hold set: {held}")
         else:
             result = (fast_forward or _default_fast_forward)(clone)
             payload.update(

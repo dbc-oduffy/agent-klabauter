@@ -3496,8 +3496,39 @@ class Router:
         if canonical == to:
             return resp
         self.log("NAME-FOLDED", to, "->", canonical)
+        dead = self._folded_inbox_refusal(canonical)
+        if dead:
+            return await self._folded_undelivered(req, canonical, dead)
         folded = await self._dispatch_once({**req, "to": canonical})
+        if isinstance(folded, dict) and folded.get("ok") is False and not folded.get("msg_id"):
+            return await self._folded_undelivered(req, canonical, str(folded.get("error") or "folded delivery refused"), folded)
         return {**folded, "resolved_to": canonical} if isinstance(folded, dict) else folded
+
+    def _folded_inbox_refusal(self, canonical) -> str:
+        """Why `canonical` has no live inbox to take a folded send, else "": the liveness `_dispatch_once` applies to a peer (stale holder) or a session (`resolve_send_target`)."""
+        if canonical in self.peers:
+            return STALE_CODEX_ERROR if self.peer_stale(canonical) and not self.peers[canonical].get("address_version") else ""
+        if canonical in self.pending_legs or canonical in self.transport_sources or canonical in self.transport_origins:
+            return ""
+        target = self.resolve_send_target(canonical)
+        return "" if target.get("endpoint") else str(target.get("error") or "no live session")
+
+    async def _folded_undelivered(self, req, canonical, error, folded=None) -> dict:
+        """The refusal for a folded send nothing took: journals a `not_handed` row under a minted msg id so `--status` reads `undelivered`, never SENT."""
+        msg_id = uuid.uuid4().hex[:12]
+        self.log("FOLDED-UNDELIVERED", req.get("to"), "->", canonical, msg_id, error)
+
+        def journal() -> None:
+            try:
+                status = _core_module("message_status")
+                _core_module("journal").append(status.deliveries_path(), {
+                    "side": "router-folded", "at": time.time(), "ok": False, "observed": "not_handed",
+                    "msg_id": msg_id, "from": str(req.get("as") or "cli"), "target": canonical, "error": error})
+            except Exception as exc:  # noqa: BLE001 - the outcome journal never turns a refusal into a fault
+                self.log("OUTCOME-JOURNAL-FAILED", canonical, "folded", type(exc).__name__, exc)
+
+        await asyncio.to_thread(journal)
+        return {**(folded or {}), "ok": False, "error": f"undelivered: {error}", "msg_id": msg_id, "resolved_to": canonical}
 
     def _fold_inputs(self, sender, with_boxes=False) -> tuple:
         """(candidates, listed names, route), plus a name -> box map when `with_boxes`; `route` maps a folded address to the name `_dispatch_once` takes."""
@@ -5540,6 +5571,19 @@ class Router:
                 self._close_mirror_route(route)
                 del self.mirror_routes[locator]
 
+    def _local_face_name(self, name) -> str:
+        """The `self.peers` key `name` addresses: `name` itself, or its stem when the suffix is this box's own id; "" otherwise.
+
+        invariant: only the LOCAL box suffix is stripped; a far-box suffix or an unknown stem never maps to a peer."""
+        if not isinstance(name, str) or not name:
+            return ""
+        if name in self.peers:
+            return name
+        stem, dot, label = name.rpartition(".")
+        if dot and stem in self.peers and _contract().box_id(label) == _contract().local_box():
+            return stem
+        return ""
+
     def resolve_relay_target(self, name) -> dict:
         """Strict relay target for the live local session called `name`; the answer an inbound relay delivers by.
 
@@ -5552,15 +5596,16 @@ class Router:
         endpoint = self.resolve_sender(name) if isinstance(name, str) and name else ""
         if not endpoint:
             endpoint = self._released_origin_endpoint(name)
-        if not endpoint and isinstance(name, str) and name in self.peers:
+        face = self._local_face_name(name)
+        if not endpoint and face:
             # resolve_sender skips the router's own faces (they are never a Claude reply target), but a
             # Codex/agy peer's inbox IS its face: an inbound relay delivers there, as a local send does.
-            if self.peer_stale(name):
+            if self.peer_stale(face):
                 self.last_refusal = STALE_CODEX_ERROR
-            elif (self.faces.get(name) is not None and self.faces[name].poll() is None
-                    and name not in self.dead_holders):
-                endpoint = self.endpoint_of(name)
-                self.last_resolved_row = (name, _contract().local_box())
+            elif (self.faces.get(face) is not None and self.faces[face].poll() is None
+                    and face not in self.dead_holders):
+                endpoint = self.endpoint_of(face)
+                self.last_resolved_row = (face, _contract().local_box())
         if not endpoint and not self.last_refusal and isinstance(name, str) and name not in self.peers:
             endpoint, ambiguous = self._resolve_self_name(name, self._session_rows())
             if ambiguous:
