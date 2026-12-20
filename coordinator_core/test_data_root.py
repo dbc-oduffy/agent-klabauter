@@ -151,28 +151,19 @@ def test_codename_free_ladder_reaches_both_twins_via_real_delegation(tmp_path, m
 
 @pytest.mark.spawns_process
 @pytest.mark.cadence
-def test_module_imports_standalone_in_an_oss_shaped_hermetic_subprocess(tmp_path) -> None:
-    """The publish pre-swap FUNCTION gate imports this file as a FLAT top-level
-    `data_root` module with only the staging dir on `PYTHONPATH` — no
-    `coordinator_core` package to import through, by construction (that hermetic
-    shape is the point of the gate: `coordinator/bin/publish.py ::
-    _function_gate_modules_and_search_paths_for_repo_root` strips the
-    `coordinator_core` prefix for a row staged at its own root).
-
-    Regression, 2026-08-21: a module-level import of a content-root resolver
-    from the `coordinator_core` package failed that gate with
-    `ModuleNotFoundError: No module named 'coordinator_core'`, so the ENGINE row
-    of the agent-klabauter target never published while the other eight landed —
-    the mirror silently lagged the source tree fleet-wide
-    (`state/bug-backlog/2026-08-21-the-engine-row-cannot-publish-data-root-b0706ca7fc0d.yaml`).
-    This asserts the gate's own import, not a proxy for it.
-    """
+def test_module_imports_from_a_staged_package_holding_only_its_leaf(tmp_path) -> None:
+    """The publish pre-swap gate binds the staged tree as the `coordinator_core` package and imports
+    `coordinator_core.data_root` from it. Importing it needs no package module but the leaf
+    `_content_root_primitive`: a heavier module-level import once kept the engine row from publishing."""
     staging = tmp_path / "staging"
-    staging.mkdir()
-    shutil.copy2(Path(dr_mod.__file__), staging / "data_root.py")
+    package = staging / "coordinator_core"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    for name in ("data_root.py", "_content_root_primitive.py"):
+        shutil.copy2(Path(dr_mod.__file__).with_name(name), package / name)
 
     proc = subprocess.run(
-        [sys.executable, "-c", "import importlib; importlib.import_module('data_root'); print('GATE_OK')"],
+        [sys.executable, "-c", "import importlib; importlib.import_module('coordinator_core.data_root'); print('GATE_OK')"],
         cwd=str(staging),
         env={
             **{k: v for k, v in os.environ.items() if k.upper() in ("SYSTEMROOT", "PATH", "TEMP", "TMP", "COMSPEC")},

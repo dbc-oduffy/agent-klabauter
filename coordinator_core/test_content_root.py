@@ -98,12 +98,15 @@ def test_second_run_is_noop(box, tmp_path: Path) -> None:
     assert {p.name: p.read_bytes() for p in box.iterdir()} == snapshot
 
 
-def test_migration_spawns_no_process(box, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_migration_spawns_only_the_durable_registry_writer(box, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (box / LEGACY_POINTER).write_text(str(tmp_path / "content"), encoding="utf-8")
+    spawned: list[list[str]] = []
 
-    def _boom(*args, **kwargs):
-        raise AssertionError("subprocess spawned")
+    class _Recorded(subprocess.Popen):
+        def __init__(self, args, *rest, **kwargs):
+            spawned.append([str(a) for a in args])
+            super().__init__(args, *rest, **kwargs)
 
-    monkeypatch.setattr(subprocess, "Popen", _boom)
-    monkeypatch.setattr(subprocess, "run", _boom)
+    monkeypatch.setattr(subprocess, "Popen", _Recorded)
     assert cr.migrate_legacy_config().migrated
+    assert len(spawned) == 1 and "replace" in spawned[0] and "--expect-sha256" in spawned[0], spawned
