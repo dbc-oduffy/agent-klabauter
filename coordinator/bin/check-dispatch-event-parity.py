@@ -43,6 +43,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 _NO_CONSOLE = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -112,6 +113,19 @@ def load_recorded_divergences() -> tuple:
     return tuple(_ledger_module().RECORDED_DIVERGENCES)
 
 
+def _ledger_entry(ledger: dict, leg: str) -> object | None:
+    """The ledger entry of `leg`, by name or through the one rule glob both names match.
+
+    trap: the published mirror renames a repo-named ledger key while the plugin keeps its script's name.
+    """
+    if leg in ledger:
+        return ledger[leg]
+    for rule in _ledger_module().PRODUCTION_LEG_RULES:
+        if "*" in rule.leg and fnmatchcase(leg, rule.leg):
+            return next((entry for name, entry in ledger.items() if fnmatchcase(name, rule.leg)), None)
+    return None
+
+
 def _leg_key(script: str) -> str:
     return script[:-3] if script.endswith(".py") else script
 
@@ -124,7 +138,7 @@ def production_only_legs(plugin_root: Path, event: str, tool_name: str, ledger: 
     legs = _manifest_legs(plugin_root, event, tool_name)
     if ledger is None:
         return legs
-    return [leg for leg in legs if not (_leg_key(leg) in ledger and ledger[_leg_key(leg)].native_op)]
+    return [leg for leg in legs if not getattr(_ledger_entry(ledger, _leg_key(leg)), "native_op", None)]
 
 
 def leg_descriptions(legs: list[str], ledger: dict) -> tuple[list[str], list[str]]:
@@ -132,7 +146,7 @@ def leg_descriptions(legs: list[str], ledger: dict) -> tuple[list[str], list[str
     shown: list[str] = []
     missing: list[str] = []
     for leg in legs:
-        entry = ledger.get(_leg_key(leg))
+        entry = _ledger_entry(ledger, _leg_key(leg))
         if entry is None or not entry.reason:
             missing.append(leg)
         else:
@@ -424,6 +438,7 @@ def check_applicability(plugin_root: Path, corpus_dir: Path | None = None, cases
     corpus_dir = CORPUS_DIR if corpus_dir is None else corpus_dir
     cases_path = CASES_PATH if cases_path is None else cases_path
     legs = sorted(leg for leg, entry in load_ledger().items() if entry.reason)
+    leg_events = {rule.leg: rule.events.split("|") for rule in _ledger_module().PRODUCTION_LEG_RULES}
     hook_run = hook_run_argv()[:2]
     rows, files = _applicability_cases(corpus_dir, cases_path)
     work = Path(tempfile.mkdtemp(prefix="dispatch-applicability-")).resolve()
@@ -462,12 +477,12 @@ def check_applicability(plugin_root: Path, corpus_dir: Path | None = None, cases
             elif expect == "skip" and ran:
                 wrong += 1
                 lines.append(f"wrong: {leg}: {name}: labelled skip but the filter started it")
-            if not real or not (control or not ran):
+            if not real or not (control or (not ran and payload.get("hook_event_name") in leg_events.get(leg, ()))):
                 continue
             before = _snapshot(repo)
             stdout, _ = _run([sys.executable, str(script)], body, repo, env)
             changed = {rel for rel, stat in _snapshot(repo).items() if before.get(rel) != stat}
-            changed -= _ALLOWED_CHANGES.get(leg, set())
+            changed -= set() if control else _ALLOWED_CHANGES.get(leg, set())
             if control:
                 checks += 1
                 if not stdout.strip() and not changed:

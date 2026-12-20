@@ -1150,11 +1150,15 @@ def _nothing_executable_halt(
         if all(e.get("reason") in EM_OWNED_REASONS for e in dropped):
             return None
     named = "; ".join(f"{e['id']} ({e.get('reason')}: {e.get('detail') or ''})" for e in dropped)
+    from coordinator_core.ops.dispatch_emit.em_owed_halt import owed_handover
+
+    em_owed = owed_handover(plan_rel, dropped, raw_by_id)
     return _halt(
         HALT_NOTHING_EXECUTABLE,
         f"the spine of {plan_rel} derives zero dispatchable rows" + (f": {named}" if named else ""),
         plan=plan_rel,
         rows=[{"id": e["id"], "reason": e.get("reason"), "detail": e.get("detail") or ""} for e in dropped],
+        **({"em_owed": em_owed} if em_owed else {}),
     )
 
 

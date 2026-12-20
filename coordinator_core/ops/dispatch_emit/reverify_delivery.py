@@ -325,6 +325,13 @@ def _scope_clause(
     )
 
 
+#: Said once in every prompt that names a commit: peers share the working tree, so a checkout moves HEAD under them.
+_READ_NOT_CHECKOUT = (
+    "Read any commit named here with `git show` or `git diff`; never check it out "
+    "(no `git checkout`, `git switch`), because peers share this tree."
+)
+
+
 def _tests_prompt(
     head_sha: str,
     plan_path: str,
@@ -334,12 +341,15 @@ def _tests_prompt(
     write_record: bool = False,
     scope: _Scope = (None, "no selection", [], ""),
     recorded_run: str = "",
+    read_note: bool = True,
 ) -> str:
     """The scoped-test brief. `repo_root` is the repo whose pinned interpreter the clause names;
     `scope` is `_select_scope`'s result. `write_record` adds the test-runner's sidecar clause,
-    which an agent without Write cannot honour."""
+    which an agent without Write cannot honour. `read_note=False` omits the read-not-checkout
+    sentence when the caller's prompt already carries it."""
     return (
         f"Run the plan's scoped tests at HEAD {head_sha}: {plan_path}, run_base_sha {base}. "
+        f"{_READ_NOT_CHECKOUT + ' ' if read_note else ''}"
         f"{_scope_clause(scope[0], scope[1], base, scope[2], scope[3], repo_root, recorded_run)}"
         f"{interpreter_clause(repo_root)} "
         "Run them through the engine entry `emit-dispatch-workflow --retest-targeted "
@@ -475,7 +485,8 @@ def prior_unbacked_claims(
 #: commit to judge, so evidence a peer lands between emit and fire counts.
 _JUDGE_NOW_HEAD = (
     "Judge the tree as it stands now (HEAD was {head_sha} at emit; later commits count): "
-    "follow-up commits may have fixed what the prior run's judge saw."
+    "follow-up commits may have fixed what the prior run's judge saw. "
+    + _READ_NOT_CHECKOUT
 )
 
 
@@ -730,6 +741,7 @@ def compose_reverify_script(
         f"{_DELIVERY_VERIFIER_ROLE_PREAMBLE}\n\n"
         f"{lead}"
         f"{delivery_supersession_clause(criterion).lstrip()}{chr(10) if criterion and criterion.superseded else ''}"
+        f"{_READ_NOT_CHECKOUT}\n"
         f"{_NO_SIDECAR_NOTE}\n"
         f"{NEW_GATE_CORPUS_PROBE_CLAUSE}\n"
         f"plan_path: {plan_path}\n"
@@ -791,7 +803,7 @@ def compose_reverify_script(
         }
         verify_prompt = (
             "Verify in two steps, in order, in one run.\n\n"
-            "Step 1 -- scoped tests. " + _tests_prompt(head_sha, plan_path, base, repo_root, scope=scope, recorded_run=recorded_run)
+            "Step 1 -- scoped tests. " + _tests_prompt(head_sha, plan_path, base, repo_root, scope=scope, recorded_run=recorded_run, read_note=False)
             + "\n\nStep 2 -- criterion verdict. Only once the step 1 result is in, rule the criterion below. "
             "A failing, errored or degraded test result is evidence for your verdict, never the verdict itself. "
             "Return the verdict under `judge`.\n\n"
@@ -1586,6 +1598,7 @@ def _prime_run_prompt(commands: List[str], head_sha: str, plan_path: str, repo_r
     listed = "\n".join(f"- `{c}`" for c in commands)
     return (
         f"Run the plan's prime pytest command at HEAD {head_sha}: {plan_path}. "
+        f"{_READ_NOT_CHECKOUT} "
         f"{interpreter_clause(repo_root)} "
         f"Run each of these from the repo root, as written and nothing else:\n{listed}\n"
         "Report raw evidence: status, tests_run, tests_failed, and in `summary` each failing node id "

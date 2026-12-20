@@ -91,7 +91,7 @@ class World:
         self.source = tmp_path / "source-repo"
         self.src = self.source / "src"
         self.dest = tmp_path / "dest-repo"
-        _init_repo(self.source, self_origin=False)
+        _init_repo(self.source, self_origin=True)
         _init_repo(self.dest, self_origin=True)
         with (self.dest / ".git" / "info" / "exclude").open("a", encoding="utf-8", newline="\n") as handle:
             handle.write(".percolate/\n")
@@ -187,6 +187,76 @@ def test_an_ignore_covered_source_tracked_file_leaves_the_mirror_and_dest_owned_
     assert (world.dest / ".percolate-ignore").read_text(encoding="utf-8") == _DEST_IGNORE
     assert "RemovalSourceLiveError" not in out
     assert "ignore-covered" in out and "tests/stray_case.dat" in out.split("ignore-covered", 1)[1]
+
+
+def _named_commit_reap(world, monkeypatch) -> "frozenset[str]":
+    """`_ignore_reaped_dest_rels` for the row under an explicit ref naming the source's HEAD commit."""
+    sha = _git(world.source, "rev-parse", "HEAD").strip()
+    monkeypatch.setattr(publish, "_source_ref_explicit", True)
+    monkeypatch.setattr(publish, "_SOURCE_REF_PINS", {str(world.source.resolve()): sha})
+    target = publish.parse_target_row(f"row-a|mirror|{world.src}|{world.dest}")
+    plan = publish._RootPlan(cold=object(), warm=None, toplevel=None, head=sha, signature=None)
+    return publish._ignore_reaped_dest_rels(
+        target, world.dest, plan, publish._head_tree_blob_shas(world.dest), {str(world.source.resolve()): sha}
+    )
+
+
+def test_a_dirty_or_deleted_ignore_file_does_not_stop_the_named_commits_ignore_reaping(
+    tmp_path, monkeypatch, capsys
+):
+    world = World(tmp_path, monkeypatch, capsys, ignore_stray=True)
+    _write(world.src / ".percolate-ignore", "*.log\n")
+
+    assert _named_commit_reap(world, monkeypatch) == {"tests/stray_case.dat"}
+
+    (world.src / ".percolate-ignore").unlink()
+
+    assert _named_commit_reap(world, monkeypatch) == {"tests/stray_case.dat"}
+
+
+def test_a_dirty_ignore_file_covering_a_path_does_not_reap_it_under_an_explicit_ref(tmp_path, monkeypatch, capsys):
+    world = World(tmp_path, monkeypatch, capsys, ignore_stray=False)
+    _write(world.src / ".percolate-ignore", "*.log\ntests/stray_case.dat\n")
+
+    assert _named_commit_reap(world, monkeypatch) == frozenset()
+
+
+def test_the_payload_drop_reads_the_committed_ignore_file_under_an_explicit_ref(tmp_path, monkeypatch, capsys):
+    world = World(tmp_path, monkeypatch, capsys, ignore_stray=True)
+    sha = _git(world.source, "rev-parse", "HEAD").strip()
+    monkeypatch.setattr(publish, "_source_ref_explicit", True)
+    monkeypatch.setattr(publish, "_SOURCE_REF_PINS", {str(world.source.resolve()): sha})
+    monkeypatch.setattr(publish, "_COMMITTED_IGNORE_CACHE", {})
+    target = publish.parse_target_row(f"row-a|mirror|{world.src}|{world.dest}")
+    files = [("kept.py", world.src / "kept.py"), ("tests/stray_case.dat", world.src / "tests" / "stray_case.dat")]
+    (world.src / ".percolate-ignore").unlink()
+
+    assert [rel for rel, _ in publish._drop_percolate_ignored(target, files)] == ["kept.py"]
+
+    _write(world.src / ".percolate-ignore", "kept.py\n")
+
+    assert [rel for rel, _ in publish._drop_percolate_ignored(target, files)] == ["kept.py"]
+
+
+def test_the_end_of_run_payload_is_the_named_commits_files_and_bytes_not_the_checkouts(
+    tmp_path, monkeypatch, capsys
+):
+    world = World(tmp_path, monkeypatch, capsys, ignore_stray=True)
+    sha = _git(world.source, "rev-parse", "HEAD").strip()
+    monkeypatch.setattr(publish, "_source_ref_explicit", True)
+    monkeypatch.setattr(publish, "_SOURCE_REF_PINS", {str(world.source.resolve()): sha})
+    monkeypatch.setattr(publish, "_PINNED_PAYLOAD_CACHE", {})
+    monkeypatch.setattr(publish, "_COMMITTED_IGNORE_CACHE", {})
+    monkeypatch.setattr(publish, "_TRACKED_PATHS_AT_SHA_CACHE", {})
+    target = publish.parse_target_row(f"row-a|mirror|{world.src}|{world.dest}")
+    _write(world.src / "kept.py", "FORBIDDEN_ONLY_IN_THE_CHECKOUT = 1\n")
+    _write(world.src / "untracked.py", "also only here\n")
+
+    files = publish._row_payload_files(target, None)
+
+    assert [rel for rel, _ in files] == [".percolate-ignore", "kept.py"]
+    assert dict(files)["kept.py"].read_text(encoding="utf-8") == "kept = 1\n"
+    assert world.src not in dict(files)["kept.py"].parents
 
 
 def test_a_file_the_source_ignore_does_not_cover_stays_tracked(tmp_path, monkeypatch, capsys):

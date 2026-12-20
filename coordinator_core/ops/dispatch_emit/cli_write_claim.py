@@ -13,11 +13,17 @@ as the row's expectation; an agent with no ``em-session-id.txt`` back-pointer is
 fire when the engine's worker-attribution record names it as the row's Codex thread) and records
 ``{row, path, cli, sha256}`` in the run record's ``cli_writes.json``. A repeat claim of one
 (row, path) replaces its entry. Never adopts a path by mtime; no spawn, no git call.
+
+An absolute path is claimed against the row's own external ``widen_row`` receipt (the received path itself, or a
+file under it): the entry adds ``scope: external``, ``receipt`` and ``size``, and ``sha256`` is over the raw bytes.
+Invariant: an external claim appends no TOUCH event, so scratch output never enters a commit.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import uuid
 from pathlib import Path
 from typing import Optional
@@ -26,6 +32,8 @@ from coordinator_core.ipc import register_op
 
 OP_NAME = "dispatch.claim_cli_write"
 CLI_WRITES_FILE = "cli_writes.json"
+#: Largest external file hashed inside the op's budget; a larger one is reported by its producer's own hash.
+EXTERNAL_HASH_CAP_BYTES = 256 * 1024 * 1024
 _STR_PARAMS = ("run_id", "row_id", "path", "cli", "agent_id")
 
 
@@ -59,6 +67,10 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     scope = kept_work.manifest_write_scope(rdir, row_id)
     if scope is None:
         return _refuse(f"row {row_id!r} is not in run {run_id!r}'s manifest.json; nothing to claim")
+    from coordinator_core.ops.dispatch_emit.run_add_writes import is_absolute
+
+    if is_absolute(given["path"]):
+        return _claim_external(root, rdir, run_id, row_id, given["path"], cli, agent_id)
     declared, prefixes = scope
     rel = kept_work._norm(given["path"])
     pending_of_declared = rel is not None and rel.endswith(".pending") and rel[: -len(".pending")] in declared
@@ -80,10 +92,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     if not hub:
         return _refuse("session hub unresolvable")
     agent_dir = Path(hub) / ".agents" / agent_id
-    owner, conclusive = touch_record.agent_owner_sid(str(agent_dir))
-    if conclusive and not owner:
-        owner = _placed_worker_owner(root, run_id, row_id, agent_id)
-    if not (conclusive and owner):
+    owner = _agent_owner(root, agent_dir, run_id, row_id, agent_id)
+    if not owner:
         return _refuse(f"agent {agent_id!r} has no recorded owning session; pass your own agent id")
     touch_record.append_event(
         touch_record.sink_path(agent_dir),
@@ -96,6 +106,84 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     )
     _record(rdir, {"row": row_id, "path": rel, "cli": cli, "sha256": sha})
     return {"ok": True, "claimed": rel, "sha256": sha, "row_id": row_id, "run_id": run_id}
+
+
+def _agent_owner(root: Path, agent_dir: Path, run_id: str, row_id: str, agent_id: str) -> str:
+    """The session that owns ``agent_id``, else ``""``."""
+    from coordinator_core.session import touch_record
+
+    owner, conclusive = touch_record.agent_owner_sid(str(agent_dir))
+    if not conclusive:
+        return ""
+    return owner or _placed_worker_owner(root, run_id, row_id, agent_id)
+
+
+def _external_receipts(rdir: Path, row_id: str) -> list[tuple[str, str]]:
+    """``[(absolute path, receipt)]`` of the external ``widen_row`` admissions recorded for ``row_id``
+    by this run or a run it resumes (a refire keeps the admission in the prior run's record)."""
+    from coordinator_core.ops.dispatch_emit.own_edit_journal import _lineage_dirs
+    from coordinator_core.ops.dispatch_emit.run_add_writes import WIDEN_ROW_FILE
+
+    lines = []
+    for directory in dict.fromkeys([rdir, *_lineage_dirs(rdir)]):
+        try:
+            lines += (Path(directory) / WIDEN_ROW_FILE).read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeError):
+            continue
+    out = []
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict) or entry.get("scope") != "external" or entry.get("chunk") != row_id:
+            continue
+        path, receipt = entry.get("path"), entry.get("receipt")
+        if isinstance(path, str) and path and isinstance(receipt, str) and receipt:
+            out.append((path, receipt))
+    return out
+
+
+def _covering_receipt(target: Path, receipts: list[tuple[str, str]]) -> str:
+    """The receipt whose path is ``target`` or holds it, both symlink-resolved, else ``""``."""
+    real = os.path.normcase(os.path.realpath(target))
+    for path, receipt in receipts:
+        base = os.path.normcase(os.path.realpath(path))
+        if real == base or real.startswith(base.rstrip(os.sep) + os.sep):
+            return receipt
+    return ""
+
+
+def _claim_external(root: Path, rdir: Path, run_id: str, row_id: str, raw_path: str, cli: str, agent_id: str) -> dict:
+    """Record the raw-byte sha256 of a scratch file the row's external receipt covers; no TOUCH event."""
+    from coordinator_core.session import core
+
+    path = raw_path.strip().replace("\\", "/")
+    receipts = _external_receipts(rdir, row_id)
+    receipt = _covering_receipt(Path(path), receipts)
+    if not receipt:
+        return _refuse(
+            f"{raw_path!r} is outside row {row_id!r}'s external receipts: {[p for p, _r in receipts]}; "
+            "workflow.revise widen_row admits a path under paths.scratch_root"
+        )
+    hub = core.sessions_dir(str(root))
+    if not hub:
+        return _refuse("session hub unresolvable")
+    if not _agent_owner(root, Path(hub) / ".agents" / agent_id, run_id, row_id, agent_id):
+        return _refuse(f"agent {agent_id!r} has no recorded owning session; pass your own agent id")
+    digest = hashlib.sha256()
+    try:
+        with open(path, "rb") as stream:
+            size = os.fstat(stream.fileno()).st_size
+            if size > EXTERNAL_HASH_CAP_BYTES:
+                return _refuse(f"{path} is {size} bytes, over the {EXTERNAL_HASH_CAP_BYTES} hashed here; name its size and sha256 in your report")
+            for block in iter(lambda: stream.read(1 << 20), b""):
+                digest.update(block)
+    except OSError:
+        return _refuse(f"{path} is absent or unreadable on disk; run the CLI before claiming its output")
+    sha = digest.hexdigest()
+    _record(rdir, {"row": row_id, "path": path, "cli": cli, "sha256": sha, "scope": "external", "receipt": receipt, "size": size})
+    return {"ok": True, "claimed": path, "sha256": sha, "row_id": row_id, "run_id": run_id, "scope": "external", "receipt": receipt}
 
 
 def _placed_worker_owner(root: Path, run_id: str, row_id: str, agent_id: str) -> str:

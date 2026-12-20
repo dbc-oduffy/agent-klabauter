@@ -261,6 +261,20 @@ def test_stranded_green_unlanded_is_a_registered_mechanical_halt_kind() -> None:
     assert not hrc.is_irreversible("stranded_green_unlanded")
 
 
+@pytest.mark.parametrize("kind", ["fix-leg-out-of-scope", "fix-leg-scope-unmeasured"])
+def test_a_fix_leg_scope_halt_is_a_registered_mechanical_kind_the_composer_emits(kind: str) -> None:
+    from coordinator_core.ops.dispatch_emit import land_refusal_registry
+    from coordinator_core.ops.dispatch_emit.self_correction import (
+        HALT_FIX_LEG_OUT_OF_SCOPE,
+        HALT_FIX_LEG_SCOPE_UNMEASURED,
+    )
+
+    assert kind in (HALT_FIX_LEG_OUT_OF_SCOPE, HALT_FIX_LEG_SCOPE_UNMEASURED)
+    assert hrc.HALT_REMEDY[kind] == (hrc.MECHANICAL, "halt-record-carries-refire-next-action")
+    assert not hrc.is_irreversible(kind)
+    assert land_refusal_registry.LAND_REFUSAL_REGISTRY[kind].kind == "park"
+
+
 def test_research_handoff_halt_is_routing_not_a_human_answer_wait() -> None:
     assert hrc.CAUSE_CLEARED.get("research") != "human-answer-recorded"
     assert hrc.CAUSE_CLEARED["room"] == "human-answer-recorded"

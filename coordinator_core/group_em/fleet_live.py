@@ -321,10 +321,36 @@ def _names_of(rec: dict) -> set:
     return {box_registry.fold_box_id(n) for n in _raw_names(rec)}
 
 
+BOX_SPECS_RELPATH = Path("state") / "box-specs.json"
+
+
+BOX_SPECS_FRESH_S = 600.0
+
+
+def _read_box_specs(home: Optional[Path] = None) -> dict:
+    """``<home>/state/box-specs.json`` as a dict; ``{}`` when absent or malformed."""
+    try:
+        data = json.loads(((Path(home) if home is not None else settings_home()) / BOX_SPECS_RELPATH).read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _box_specs_members(home: Optional[Path] = None) -> list:
+    """``member_roster``-shaped rows from the peer names SessionStart BOX SPECS reads (``peers``, else the ``boxes``
+    keys, of ``<home>/state/box-specs.json``); ``[]`` when the file is absent or malformed."""
+    data = _read_box_specs(home)
+    names = data.get("peers")
+    if not isinstance(names, list):
+        names = list(data["boxes"]) if isinstance(data.get("boxes"), dict) else []
+    return [{"box_id": n.strip(), "names": [n.strip()]} for n in names if isinstance(n, str) and n.strip()]
+
+
 def known_boxes(home: Optional[Path] = None) -> list:
     """``registered_boxes`` plus a ``roster_only`` record (no transport, ``alias`` = the member's folded id,
     ``aliases`` = its other names) for every ``member_box.member_roster`` peer no registry record or this host
-    names; ``gather`` asks those live over the Unimatrix route."""
+    names; ``gather`` asks those live over the Unimatrix route. Trap: an unverifiable membership reads as an empty
+    roster, so its peers come from the BOX SPECS roster instead and stay listed with the failing route's reason."""
     from coordinator_core.group_em import box_registry, member_box
 
     out = registered_boxes(home)
@@ -332,7 +358,8 @@ def known_boxes(home: Optional[Path] = None) -> list:
     host = _label(socket.gethostname())
     if host:
         known.add(host)
-    for member in member_box.member_roster(home):
+    roster = member_box.member_roster(home)
+    for member in roster or _box_specs_members(home):
         names = [n for n in member["names"] if isinstance(n, str) and n.strip()]
         folded = {box_registry.fold_box_id(n.strip()) for n in names} | {box_registry.fold_box_id(member["box_id"])}
         if not names or folded & known:
@@ -340,7 +367,8 @@ def known_boxes(home: Optional[Path] = None) -> list:
         known |= folded
         key = box_registry.fold_box_id(member["box_id"])
         out.append({"box_id": member["box_id"], "alias": key, "roster_only": True,
-                    "aliases": sorted({n for n in names if box_registry.fold_box_id(n) != key})})
+                    "aliases": sorted({n for n in names if box_registry.fold_box_id(n) != key}),
+                    **({} if roster else {"unverified": True})})
     return out
 
 
@@ -554,6 +582,22 @@ def _member_row(record: dict, timeout: float, member_specs: Any) -> dict:
     return {"_row": _specs_row(reply, "relay_specs")}
 
 
+def _box_specs_row(record: dict) -> Optional[dict]:
+    """A routeless box's outcome from its SessionStart BOX SPECS sample, when one at most ``BOX_SPECS_FRESH_S`` old
+    exists; else None."""
+    from coordinator_core.group_em import box_registry
+
+    boxes = _read_box_specs().get("boxes")
+    wanted = _names_of(record)
+    entry = next((v for k, v in boxes.items() if box_registry.fold_box_id(k) in wanted), None) \
+        if isinstance(boxes, dict) else None
+    if not isinstance(entry, dict) or entry.get("error") or (entry.get("ram_gb") is None and entry.get("cpu_cores") is None):
+        return None
+    raw = _specs_row(entry, "box_specs")
+    sampled = raw["sampled_at"]
+    return {"_row": raw} if sampled is not None and abs(time.time() - sampled) <= BOX_SPECS_FRESH_S else None
+
+
 def _registry_row(record: dict, timeout: float, invoke: Any, specs: Any) -> dict:
     """A registered far box's outcome over its own registry route."""
     transport = record.get("transport")
@@ -574,7 +618,8 @@ def _registry_row(record: dict, timeout: float, invoke: Any, specs: Any) -> dict
 def _far_row(record: dict, timeout: float, invoke: Any, specs: Any = None, member_specs: Any = None) -> dict:
     """One far box's raw outcome: ``{"_row": raw}`` or ``{"_fail": state, "reason": str}``.
 
-    A ``roster_only`` box is asked over its Unimatrix member route. A registered box is asked over its registry
+    A ``roster_only`` box is asked over its Unimatrix member route, or, when the membership is unverified and
+    it has no route, read from its fresh BOX SPECS sample. A registered box is asked over its registry
     route first; any failure but ``busy`` or ``op_missing`` then tries the member route. When both fail the
     reason reads ``<registry reason>; unimatrix <member reason>`` and the state is the registry leg's when that
     leg's box answered (``box_answered``), else the member leg's; ``no_member_route`` leaves the registry leg alone."""
@@ -583,7 +628,9 @@ def _far_row(record: dict, timeout: float, invoke: Any, specs: Any = None, membe
     if member_specs is None:
         member_specs = box_transport.query_specs_member
     if record.get("roster_only"):
-        return _member_row(record, timeout, member_specs)
+        out = _member_row(record, timeout, member_specs)
+        unrouted = record.get("unverified") and str(out.get("reason") or "").startswith("no_member_route")
+        return (_box_specs_row(record) if unrouted else None) or out
     first = _registry_row(record, timeout, invoke, specs)
     if "_row" in first or first["_fail"] in (STATE_BUSY, STATE_OP_MISSING):
         return first

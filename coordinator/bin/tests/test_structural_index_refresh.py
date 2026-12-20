@@ -120,11 +120,110 @@ def test_ensure_failure_reported_not_raised(tmp_path, spawned):
     assert "exited 4" in sir.refresh(tmp_path, 1, env={})
 
 
-def test_already_running_is_silent(tmp_path, spawned):
+def test_already_running_says_another_run_holds_the_lock(tmp_path, spawned):
     state, _ = spawned
     state.rc = sir.ALREADY_RUNNING
     _status(tmp_path, full_rebuild_required=False)
-    assert sir.refresh(tmp_path, 1, env={}) is None
+    line = sir.refresh(tmp_path, 1, env={})
+    assert "holds the lock" in line and "pending" in line and sir.RECORD_NAME in line
+
+
+def test_launch_lines_say_launched_pending_and_name_the_receipt(tmp_path, spawned):
+    state, _ = spawned
+    state.timeout = True
+    for status in (None, {"full_rebuild_required": False}):
+        if status is not None:
+            _status(tmp_path, **status)
+        line = sir.refresh(tmp_path, 0, env={})
+        assert "launched" in line and "pending" in line
+        assert str(sir.record_path(tmp_path)) in line
+
+
+def test_a_child_that_finishes_at_once_is_reported_not_pending(tmp_path, spawned):
+    state, _ = spawned
+    state.rc = 4
+    _status(tmp_path, full_rebuild_required=False)
+    line = sir.refresh(tmp_path, 0, env={})
+    assert "exited 4" in line and "pending" not in line
+    state.rc = 0
+    _status(tmp_path, full_rebuild_required=False, refresh={"mode": "noop"})
+    assert sir.refresh(tmp_path, 0, env={}) is None
+
+
+def test_failed_export_behind_the_wrapper_reaches_the_launcher_and_the_receipt(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sir.subprocess, "Popen", _fake_popen(5, "boom\n"))
+    assert sir.main(["--run-and-record", "--root", str(tmp_path), "--rag", "/rag"]) == 5
+    assert _record(tmp_path)["exit_code"] == 5
+
+    class WrapperProc:
+        pid = 1
+
+        def wait(self, timeout=None):
+            return 5
+
+    monkeypatch.setattr(sir, "spawn_ensure", lambda rag, root: WrapperProc())
+    monkeypatch.setattr(sir, "resolve_index_repo", lambda: Path("/rag"))
+    _status(tmp_path, full_rebuild_required=False)
+    assert sir.main(["--root", str(tmp_path)]) == 0
+    assert "exited 5" in capsys.readouterr().out
+
+
+def test_wrapper_leaves_the_receipt_to_the_run_holding_the_lock(tmp_path, monkeypatch):
+    sir._write_record(tmp_path, {"started_at": "t", "finished_at": None, "exit_code": None,
+                                 "pending": True, "stderr_tail": []})
+    monkeypatch.setattr(sir.subprocess, "Popen", _fake_popen(sir.ALREADY_RUNNING, ""))
+    assert sir.run_and_record(Path("/rag"), tmp_path) == sir.ALREADY_RUNNING
+    assert _record(tmp_path)["pending"] is True
+
+
+def test_launched_receipt_is_in_place_before_the_child_starts(tmp_path, monkeypatch):
+    _admission(monkeypatch, 100000)
+    seen = []
+
+    def popen(cmd, **kw):
+        seen.append(_record(tmp_path))
+        return FakePid()
+
+    monkeypatch.setattr(sir.subprocess, "Popen", popen)
+    sir.spawn_ensure(Path("/rag"), tmp_path)
+    rec = seen[0]
+    assert rec["pending"] is True and rec["finished_at"] is None and rec["exit_code"] is None
+    assert rec["started_at"] and rec["stderr_tail"] == []
+
+
+def test_pending_receipt_replaces_an_earlier_runs_exit_zero(tmp_path, monkeypatch):
+    _admission(monkeypatch, 100000)
+    sir._write_record(tmp_path, {"started_at": "old", "finished_at": "old", "exit_code": 0, "stderr_tail": []})
+    monkeypatch.setattr(sir.subprocess, "Popen", lambda cmd, **kw: FakePid())
+    sir.spawn_ensure(Path("/rag"), tmp_path)
+    assert _record(tmp_path)["exit_code"] is None
+
+
+def test_a_child_that_never_starts_ends_the_receipt_as_a_failure(tmp_path, monkeypatch):
+    _admission(monkeypatch, 100000)
+
+    def popen(*a, **k):
+        raise OSError("no exe")
+
+    monkeypatch.setattr(sir.subprocess, "Popen", popen)
+    with pytest.raises(OSError):
+        sir.spawn_ensure(Path("/rag"), tmp_path)
+    rec = _record(tmp_path)
+    assert rec["exit_code"] == -1 and "pending" not in rec and rec["finished_at"]
+    assert "no exe" in rec["stderr_tail"][-1]
+
+
+def test_record_write_leaves_no_temp_file(tmp_path):
+    sir._write_record(tmp_path, {"exit_code": 0})
+    assert [p.name for p in (tmp_path / ".structural-index").iterdir()] == [sir.RECORD_NAME]
+
+
+def test_flag_staleness_never_calls_a_pending_run_current(tmp_path, monkeypatch):
+    monkeypatch.setattr(sir, "resolve_index_repo", lambda: Path("/rag"))
+    _status(tmp_path, state="fresh")
+    sir._write_record(tmp_path, {"started_at": "t", "finished_at": None, "exit_code": None,
+                                 "pending": True, "stderr_tail": []})
+    assert "pending" in sir.flag_staleness(tmp_path, env={})
 
 
 class WaitPopen:
@@ -227,7 +326,7 @@ def test_run_and_record_success_and_spawn_failure(tmp_path, monkeypatch):
 def test_hidden_mode_dispatches_wrapper(tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(sir, "run_and_record", lambda rag, root: seen.append((rag, root)) or 7)
-    assert sir.main(["--run-and-record", "--root", str(tmp_path), "--rag", "/rag"]) == 0
+    assert sir.main(["--run-and-record", "--root", str(tmp_path), "--rag", "/rag"]) == 7
     assert seen == [(Path("/rag"), tmp_path.resolve())]
 
 

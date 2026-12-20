@@ -49,6 +49,7 @@ _BASH_CASES = {
     "guard-disk-fill": ("dd if=/dev/zero of=big.bin bs=1M count=999999", False),
     "guard-heavy-command-admission": ("cargo build --release", False),
     "guard-uncapped-pytest-plugin": ("python -m pytest -p myplugin tests/", False),
+    "guard-ue-automation-nullrhi": ('UnrealEditor-Cmd.exe proj.uproject -ExecCmds="Automation RunTests Foo"', False),
     "block-external-workspace-vcs-write": ("git -C {other} commit --allow-empty -m x", False),
     "block-editor-kill-by-name": ("taskkill /F /IM UnrealEditor.exe", False),
     "deny-kill-by-port-or-tree": ("taskkill /F /T /PID 1", False),

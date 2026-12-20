@@ -23,6 +23,11 @@ SELF_CORRECTION_FIELD = "self_correction"
 
 NO_PROGRESS = "self-correction-no-progress"
 
+#: Halt kinds of the red-fix leg's write-scope check: it wrote a path outside the run's declared writes, or the
+#: `review.reverify.sample` read that measures its writes failed after one retry.
+HALT_FIX_LEG_OUT_OF_SCOPE = "fix-leg-out-of-scope"
+HALT_FIX_LEG_SCOPE_UNMEASURED = "fix-leg-scope-unmeasured"
+
 HALT_FIX_SCHEMA = {
     "type": "object",
     "properties": {

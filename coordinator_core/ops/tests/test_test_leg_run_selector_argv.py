@@ -48,7 +48,8 @@ def test_pytest_spawn_argv_carries_targets_in_the_ids_file_never_in_flags(tmp_pa
     tlr._pytest([FILE_TARGET, NODE_TARGET], str(tmp_path), 60.0)
     argv = seen["argv"]
     assert argv[:3] == [sys.executable, "-c", tlr._IDS_RUNNER]
-    assert "-m" not in argv[4:]
+    flags = argv[4:]
+    assert flags.count("-m") == 1 and flags[flags.index("-m") + 1] == ""
     assert FILE_TARGET not in argv and NODE_TARGET not in argv
     assert seen["ids"].split("\n")[:2] == [FILE_TARGET, NODE_TARGET]
     print("built argv:", [argv[0], argv[1], "<_IDS_RUNNER>", "<ids.txt>", *argv[4:]])

@@ -2442,9 +2442,11 @@ def test_git_checkout_dashdash_pathspec_still_allows_via_pre_existing_gate() -> 
     assert "git checkout <pathspec>" in result["hookSpecificOutput"]["permissionDecisionReason"]
 
 
-def test_git_checkout_new_branch_no_force_allows() -> None:
+def test_git_checkout_new_branch_no_force_denies() -> None:
     payload = _payload("git checkout -b feature/foo", agent_type="coordinator:executor")
-    assert _enveloped(guard.check)(payload) is None
+    result = _enveloped(guard.check)(payload)
+    assert result is not None
+    assert "moves HEAD" in result["hookSpecificOutput"]["permissionDecisionReason"]
 
 
 def test_git_switch_force_denies() -> None:
@@ -2469,9 +2471,11 @@ def test_git_switch_dash_c_force_reset_denies() -> None:
     assert result is not None
 
 
-def test_git_switch_plain_allows() -> None:
+def test_git_switch_plain_denies() -> None:
     payload = _payload("git switch other-branch", agent_type="coordinator:executor")
-    assert _enveloped(guard.check)(payload) is None
+    result = _enveloped(guard.check)(payload)
+    assert result is not None
+    assert "moves HEAD" in result["hookSpecificOutput"]["permissionDecisionReason"]
 
 
 def test_git_branch_dash_m_upper_force_rename_denies() -> None:

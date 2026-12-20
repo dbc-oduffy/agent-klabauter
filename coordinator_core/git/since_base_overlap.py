@@ -340,7 +340,7 @@ def check(
     """Return ``(findings, notes)``. Findings are ``landing_integrity.Finding`` with reason
     ``SINCE_BASE_OVERLAP``; notes carry finding-free markers (``walk-capped``, ``unreadable:<path>``)
     the caller surfaces. ``run_id`` is accepted for the pinned signature; a commit whose subject
-    ``ask_contract.halted_run_id`` parses to ``run_id`` or to a run id of the same sizing lineage
+    ``ask_contract.halted_run_id`` or ``halted_code_run_id`` (the halt lane's code-write commit) parses to ``run_id`` or to a run id of the same sizing lineage
     (``ask_contract.run_lineage``: a refire's predecessor; for an ``ask-`` run, caller or halted, the
     lineage of the sizing its ``state/warp/<run_id>/run.json`` names, so a child warp run's halt record
     and a parent ask's halt record are each own), or whose
@@ -368,7 +368,9 @@ def check(
         newest_first, base_sha = walked
         oldest_first = list(reversed(newest_first))
         chain_walked = True
-    from coordinator_core.ops.dispatch_emit.ask_contract import HALT_PLAN_TRAILER, halted_run_id, run_lineage
+    from coordinator_core.ops.dispatch_emit.ask_contract import (
+        HALT_PLAN_TRAILER, halted_code_run_id, halted_run_id, run_lineage,
+    )
 
     lineage = run_lineage(run_id) or _ask_sizing_lineage(root, run_id)
     halt_plan_re = re.compile(r"^" + re.escape(HALT_PLAN_TRAILER) + r":[ \t]*(\S+)[ \t]*$", re.M)
@@ -399,7 +401,8 @@ def check(
                 if ancestors is None:
                     ancestors = _base_ancestors(common_dir, base_sha)
                 is_own = is_own_commit(message, plan, base_sha, newest_first, ancestors, run_bases, run_id)
-            halted = halted_run_id(message.split("\n", 1)[0])
+            subject = message.split("\n", 1)[0]
+            halted = halted_run_id(subject) or halted_code_run_id(subject)
             if (
                 is_own
                 or (run_id is not None and halted == run_id)

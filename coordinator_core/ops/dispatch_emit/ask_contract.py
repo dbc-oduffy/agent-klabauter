@@ -145,17 +145,56 @@ HALT_DESIGN_REVIEW = "design-review"
 #: Halt kind of a run revised to stop after a phase: a clean terminal that commits the run artifacts.
 HALT_PARKED = "parked"
 STOP_AFTER_PLAN = "plan"
+#: The `stop_after` value that clears a recorded stop on a resume; the only value besides `STOP_AFTER_PLAN`.
+STOP_AFTER_CLEAR = "none"
+#: Halt-record field of a parked halt written for a run sized XS: it has no plan, and its marker is not used up by a plain refire.
+SIZED_XS_FIELD = "sized_xs"
+SIZED_XS_REASON = "sized XS, so there is no plan to stop after; nothing was built"
 #: The one name for a stop-after phase: the engine-ask `args` key, the `asks[i]` key, the emit param
-#: and the slice sizing's `em_analysis` key. Only `STOP_AFTER_PLAN` is a legal value.
+#: and the slice sizing's `em_analysis` key. `STOP_AFTER_PLAN` stops; `STOP_AFTER_CLEAR` clears.
 STOP_AFTER_KEY = "stop_after"
 _PARKED_NEXT_ACTION_HEAD = "Plan landed: "
 _PARKED_NEXT_ACTION_TAIL = "; the sizing stages and runs it, no baton needed."
-_PARKED_NEXT_ACTION_NO_PLAN = "the run's plan"
+_PARKED_NEXT_ACTION_NO_PLAN = "No plan landed; nothing was built. The sizing refire continues the run."
 
 
 def parked_next_action(plan_rel: str | None) -> str:
-    """The `next_action` of a parked halt: the sizing refire that stages the landed plan (certified or not, the stage gates decide)."""
-    return f"{_PARKED_NEXT_ACTION_HEAD}{plan_rel or _PARKED_NEXT_ACTION_NO_PLAN}{_PARKED_NEXT_ACTION_TAIL}"
+    """The `next_action` of a parked halt: the sizing refire that stages the landed plan (certified or not, the stage gates decide).
+
+    With no plan path it says no plan landed and nothing was built."""
+    if not plan_rel:
+        return _PARKED_NEXT_ACTION_NO_PLAN
+    return f"{_PARKED_NEXT_ACTION_HEAD}{plan_rel}{_PARKED_NEXT_ACTION_TAIL}"
+
+
+_SIZED_XS_DETAIL = (
+    "This call clears stop_after=plan and continues the same run; a plain refire halts again, because an XS run writes no plan to stop after."
+)
+
+
+def sized_xs_refire_next_action(*, run_id: str, sizing_rel: str, writes: Sequence[str] = ()) -> dict:
+    """The refire envelope of a sized-XS parked halt: its call and `stop_after` key carry `STOP_AFTER_CLEAR`.
+
+    `writes` ride in the call args when non-empty, so the continuing XS run keeps its footprint."""
+    from coordinator_core.ops.dispatch_emit import halt_refire
+
+    args = f'"sizing": {json.dumps(sizing_rel)}, "{RESUME_RUN_ID_ARG}": {json.dumps(run_id)}'
+    if writes:
+        args += f', "writes": {json.dumps(list(writes))}'
+    call = f'Workflow({{name: "coordinator:engine-ask", args: {{{args}}}}})'
+    return halt_refire.refire_next_action(
+        call=call,
+        run_id=run_id,
+        sizing=sizing_rel,
+        halted=HALT_PARKED,
+        detail=_SIZED_XS_DETAIL,
+        stop_after=STOP_AFTER_CLEAR,
+    )
+
+
+def park_discharged(halt: Mapping[str, Any]) -> bool:
+    """True when `halt` is a parked halt that its marker is used up by: a sized-XS halt stays stopped until the caller clears it."""
+    return halt.get("halted") == HALT_PARKED and halt.get(SIZED_XS_FIELD) is not True
 
 
 #: Halt-record field of a parked halt: the blocker run ids a stage-wait park waits on (a list), or
@@ -182,7 +221,7 @@ def parked_next_action_js(plan_expr: str) -> str:
     """A JS expression rendering `parked_next_action` over the runtime variable `plan_expr`."""
     return (
         f"({plan_expr} ? {json.dumps(_PARKED_NEXT_ACTION_HEAD)} + {plan_expr} + {json.dumps(_PARKED_NEXT_ACTION_TAIL)}"
-        f" : {json.dumps(_PARKED_NEXT_ACTION_HEAD + _PARKED_NEXT_ACTION_NO_PLAN + _PARKED_NEXT_ACTION_TAIL)})"
+        f" : {json.dumps(_PARKED_NEXT_ACTION_NO_PLAN)})"
     )
 
 
@@ -375,11 +414,60 @@ def write_resume_park_cut(root: Path, run_dir: Path) -> bool:
 
     Called for a fire whose effective stop_after is None: whatever marker `stop_after_source` still finds
     through a resume edge is one this fire did not resume, so the cut keeps it from parking the run later."""
+    if _park_cut_kind(Path(run_dir)) == _CUT_CLEAR:
+        return False
     source = stop_after_source(root, Path(run_dir).name)
     if not source or not source["inherited"]:
         return False
     atomic_write_bytes(Path(run_dir) / RESUME_PARK_CUT_FILE, b'{"cut": "resume"}\n', preserve_mode=False)
     return True
+
+
+_CUT_CLEAR = "clear"
+
+
+def _park_cut_kind(dir_: Path) -> Optional[str]:
+    """The `cut` value of `dir_`'s `RESUME_PARK_CUT_FILE` ("resume" or `_CUT_CLEAR`); None when no cut file is there.
+
+    A cut file that is present but unreadable counts as the resume cut."""
+    path = Path(dir_) / RESUME_PARK_CUT_FILE
+    if not path.is_file():
+        return None
+    cut = (_read_json_object(path) or {}).get("cut")
+    return _CUT_CLEAR if cut == _CUT_CLEAR else "resume"
+
+
+def write_stop_after_clear(root: Path, run_dir: Path) -> None:
+    """Record that the caller cleared the stop on `run_dir`: drop the run's own marker and write the clear cut.
+
+    `stop_after_source` then finds no ancestor marker for the run, over any edge; a later revise that writes a
+    fresh marker re-arms the run's own stop. `root` is the repo root the run is recorded under."""
+    (Path(run_dir) / STOP_AFTER_FILE).unlink(missing_ok=True)
+    atomic_write_bytes(Path(run_dir) / RESUME_PARK_CUT_FILE, b'{"cut": "clear"}\n', preserve_mode=False)
+
+
+def stop_after_cleared(root: Path, run_id: str) -> bool:
+    """True when `run_id`, or a run it resumes (`_RESUME_KEYS`, depth-bounded, cycle-safe), carries the clear cut."""
+    seen: set[str] = set()
+    frontier = [run_id]
+    for _ in range(_LINEAGE_MAX_DEPTH):
+        nxt: list[str] = []
+        for rid in frontier:
+            if not isinstance(rid, str) or not rid or rid in seen:
+                continue
+            seen.add(rid)
+            try:
+                dir_ = record_dir(root, rid)
+            except ValueError:
+                continue
+            if _park_cut_kind(dir_) == _CUT_CLEAR:
+                return True
+            run = _read_json_object(dir_ / "run.json") or {}
+            nxt.extend(v for k in _RESUME_KEYS if isinstance(v := run.get(k), str))
+        if not nxt:
+            return False
+        frontier = nxt
+    return False
 
 
 def stop_after_source(root: Path, run_id: str) -> Optional[dict]:
@@ -388,7 +476,9 @@ def stop_after_source(root: Path, run_id: str) -> Optional[dict]:
     marker's recorded sender ("" when none); `inherited` is False only for the run's own marker. An ancestor
     reached through a resume edge whose `halted.json` records `HALT_PARKED` has discharged its marker and
     contributes neither it nor its own ancestry. A run carrying `RESUME_PARK_CUT_FILE` drops a resume-edge
-    ancestor that no fire resumed (halt status not `resumed`); a resumed ancestor with a live marker still arms. An unsafe or unknown run id contributes nothing."""
+    ancestor that no fire resumed (halt status not `resumed`); a resumed ancestor with a live marker still arms. A run carrying
+    the clear cut (`write_stop_after_clear`) contributes only its own live marker and no ancestor over any edge. A sized-XS halt
+    (`park_discharged` False) does not discharge its marker. An unsafe or unknown run id contributes nothing."""
     seen: set[str] = set()
     frontier: list[tuple[str, bool, bool]] = [(run_id, False, False)]
     for depth in range(_LINEAGE_MAX_DEPTH):
@@ -402,15 +492,18 @@ def stop_after_source(root: Path, run_id: str) -> Optional[dict]:
             except ValueError:
                 continue
             halt = _read_json_object(dir_ / "halted.json") or {}
-            if via_resume and halt.get("halted") == HALT_PARKED:
+            if via_resume and park_discharged(halt):
                 continue
             if past_cut and halt.get("status") != _HALT_STATUS_RESUMED:
                 continue
             if stop_after_plan_live(dir_):
                 sender = (_read_json_object(dir_ / STOP_AFTER_FILE) or {}).get("from")
                 return {"run_id": rid, "from": sender if isinstance(sender, str) else "", "inherited": depth > 0}
+            cut_kind = _park_cut_kind(dir_)
+            if cut_kind == _CUT_CLEAR:
+                continue
             run = _read_json_object(dir_ / "run.json") or {}
-            cut = (dir_ / RESUME_PARK_CUT_FILE).is_file()
+            cut = cut_kind is not None
             nxt.extend(
                 (v, k in _RESUME_KEYS, cut and k in _RESUME_KEYS) for k in LINEAGE_KEYS if isinstance(v := run.get(k), str)
             )
@@ -1243,10 +1336,24 @@ def halt_reason_line(halted: dict, withheld: Optional[Mapping] = None) -> str:
     return f"Halt-Reason: {text[:HALT_REASON_MAX_CHARS]}"
 
 
-def halted_record_message(run_id: str, halted: dict, withheld: Optional[Mapping] = None) -> str:
+def halted_record_message(
+    run_id: str, halted: dict, withheld: Optional[Mapping] = None, contents: Optional[Mapping] = None,
+) -> str:
     """Commit message for a halted run's record-only commit: subject, blank line, `Halted-By:`
-    and always one non-empty `Halt-Reason:` line (`halt_reason_line`). Pure."""
-    lines = [f"warp: record halted {run_id} run artifacts", "", f"Halted-By: {halted.get('halted')}"]
+    and always one non-empty `Halt-Reason:` line (`halt_reason_line`). With `contents` (from
+    `halt_commit_contents.contents`) the subject gains the left-out suffix and `Holds:`/`Left-Out:`/`Row-Left:`
+    lines form their own paragraph before the trailers. Pure."""
+    subject = f"warp: record halted {run_id} run artifacts"
+    lines = [subject, "", f"Halted-By: {halted.get('halted')}"]
+    if contents is not None:
+        from coordinator_core.ops.dispatch_emit import halt_commit_contents as _hcc
+
+        left_out = contents.get("left_out") or {}
+        lines = [
+            subject + _hcc.record_suffix(left_out), "",
+            *_hcc.body_lines(contents.get("holds"), left_out, contents.get("rows_left") or {}), "",
+            f"Halted-By: {halted.get('halted')}",
+        ]
     lines.append(halt_reason_line(halted, withheld))
     plan = halted.get(HALT_PLAN_FIELD)
     if isinstance(plan, str) and _relative_inside(plan) and plan == "".join(plan.split()):
@@ -1408,13 +1515,42 @@ OUTSIDE_ROW_FOOTPRINT = "outside-row-footprint"
 TERMINAL_RESUME_LEDGER_PARAM = "resume_ledger"
 #: Ledger failure reason for a blocking row judged met when no declared product path changed since the halt.
 UNCHANGED_SINCE_HALT_REASON = "no declared product path changed since the halt commit"
-_HALT_SUBJECT_RE = re.compile(r"^warp: record halted (\S+) run artifacts(?: \(process files\))?\s*$")
+_HALT_SUBJECT_RE = re.compile(
+    r"^warp: record halted (\S+) run artifacts(?: \(records only(?:; left out: .+)?\))?(?: \(process files\))?\s*$"
+)
+
+
+def left_out_from_message(message: str) -> dict:
+    """`{path: reason}` read back from a halt commit message's `Left-Out:` lines. Pure."""
+    from coordinator_core.ops.dispatch_emit.halt_commit_contents import left_out_from_message as _read
+
+    return _read(message)
 
 
 def halted_run_id(subject: str) -> str | None:
     """The run id a `halted_record_message` subject (with or without the ' (process files)'
     suffix) names; None for any other subject or an unsafe id. Pure."""
     match = _HALT_SUBJECT_RE.match(subject) if isinstance(subject, str) else None
+    if match is None or not safe_id(match.group(1)):
+        return None
+    return match.group(1)
+
+
+_HALT_CODE_SUBJECT_RE = re.compile(
+    r"^halted: land the verified code writes of (\S+)(?: \(left out: .+\))?(?: \(process files\))?\s*$"
+)
+_HALT_NOTES_SUBJECT_RE = re.compile(
+    r"^halted: land the notes and plan files of (\S+) \(records only(?:; left out: .+)?\)(?: \(process files\))?\s*$"
+)
+
+
+def halted_code_run_id(subject: str) -> str | None:
+    """The run id a halt lane's second-commit subject (`halted: land the verified code writes of <id>` or
+    `halted: land the notes and plan files of <id> (records only)`, each with an optional left-out phrase and the
+    ' (process files)' suffix) names; None for any other subject or an unsafe id. Pure."""
+    match = None
+    if isinstance(subject, str):
+        match = _HALT_CODE_SUBJECT_RE.match(subject) or _HALT_NOTES_SUBJECT_RE.match(subject)
     if match is None or not safe_id(match.group(1)):
         return None
     return match.group(1)
@@ -2793,9 +2929,17 @@ class StageManifest:
     #: `{id, reason, detail}` for each unfinished plan row the stage left out of every wave, so none is
     #: dropped silently; serialised only when non-empty, an absent key reads as ``()``.
     remaining_rows: tuple[dict[str, str], ...] = ()
+    #: The run's pinned exact test list and the derived targets it skips (`exact_tests.narrow`); serialised
+    #: only when set, an absent key reads as ``()``.
+    exact_tests: tuple[str, ...] = ()
+    exact_tests_not_run: tuple[str, ...] = ()
 
     def to_json(self) -> dict[str, Any]:
         out = self._base_json()
+        if self.exact_tests:
+            out["exact_tests"] = list(self.exact_tests)
+        if self.exact_tests_not_run:
+            out["exact_tests_not_run"] = list(self.exact_tests_not_run)
         if self.remaining_rows:
             out["remaining_rows"] = [dict(r) for r in self.remaining_rows]
         if self.applied_order:
@@ -2876,6 +3020,8 @@ class StageManifest:
             applied_order=tuple(str(i) for i in data.get("applied_order") or ()),
             unhonoured_order=tuple(dict(r) for r in data.get("unhonoured_order") or ()),
             remaining_rows=tuple(dict(r) for r in data.get("remaining_rows") or ()),
+            exact_tests=tuple(str(t) for t in data.get("exact_tests") or ()),
+            exact_tests_not_run=tuple(str(t) for t in data.get("exact_tests_not_run") or ()),
             wave_test_targets={
                 str(k): tuple(v) for k, v in (data.get("wave_test_targets") or {}).items()
             },

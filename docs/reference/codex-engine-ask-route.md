@@ -40,6 +40,8 @@ coordinator-invoke engine_ask.submit --params-file .coordinator-local/em-submit.
 - Use the invoking session's native ID. When `cwd` is omitted, the engine uses the invoking checkout.
 - Optional: `repo`, `agent_id`, `em_context`, `context`, `brief`, `brief_file`, `route_preference`, `em_rationale`,
   `em_size`, `stop_after`, `chatty`, `cross_repo_approved`, `supersedes`, `writes`, `fire`, `notify_to`.
+- `stop_after` takes `"plan"` (park after planning; refused on a recorded XS sizing, which writes no plan) or `"none"` (clear a
+  stop on a resume: the `next_action` call of a sized-XS halt carries it, and submitting that call unedited continues the same run).
 - Unknown params are refused. Full contract: the `coordinator_core/ops/engine_ask_submit.py` docstring.
 
 The CLI normally wraps successful replies as `{"jsonrpc":"2.0","id":...,"result":...}`.

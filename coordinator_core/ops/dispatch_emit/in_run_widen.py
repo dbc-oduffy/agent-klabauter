@@ -4,7 +4,8 @@ Pure, no git spawn. ``classify_block`` decides whether a row's ROW-LOCAL-BLOCK r
 in-ask file the run may add to its footprint (``Widen``) or must halt on (``Halt``);
 ``resize_verdict`` decides whether a t-shirt growth continues in-run or flags to the EM. The
 emitted run script is JS, so ``classify_block_js`` renders the same decision from the same
-constants. ``record_widen`` / ``widened_paths`` persist the widen list on the Python side only.
+constants. ``record_widen`` / ``record_move`` / ``widened_paths`` persist the widen list on the Python
+side only; ``fold_record`` is the one fold every widen-record reader applies to a parsed line.
 """
 
 from __future__ import annotations
@@ -171,18 +172,78 @@ def well_formed_widens(items: object) -> "list[dict]":
     return out
 
 
-def record_widens(run_dir: Union[str, Path], items: object) -> int:
+def _moved_away_pairs(run_dir: Path) -> "set[tuple[str, str]]":
+    """``(row, path)`` pairs whose latest record line is a move that took the path from that row."""
+    try:
+        lines = (run_dir / WIDEN_RECORD_NAME).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return set()
+    away: "set[tuple[str, str]]" = set()
+    for line in lines:
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        move = rec.get("move")
+        if isinstance(move, str) and move and isinstance(rec.get("from"), str) and isinstance(rec.get("to"), str):
+            away.add((rec["from"], move))
+            away.discard((rec["to"], move))
+        elif isinstance(rec.get("row"), str) and isinstance(rec.get("path"), str):
+            away.discard((rec["row"], rec["path"]))
+    return away
+
+
+def record_widens(run_dir: Union[str, Path], items: object, *, replay: bool = False) -> int:
     """Record each ``well_formed_widens`` item through ``record_widen``; a malformed item or an
-    unsafe path is skipped. Returns the count recorded."""
+    unsafe path is skipped. ``replay`` also skips a (row, path) a move has taken away, so the run's
+    end-of-run replay of its stale ``widened`` list cannot give a moved path back. Returns the count
+    recorded."""
     kept = well_formed_widens(items)
+    if replay:
+        away = _moved_away_pairs(Path(run_dir))
+        kept = [i for i in kept if (i["row"], i["path"]) not in away]
     for item in kept:
         record_widen(run_dir, item["row"], item["path"])
     return len(kept)
 
 
+def fold_record(live: "list[dict]", dead: "set[str]", rec: object) -> bool:
+    """Apply one parsed record line to ``live`` / ``dead`` in place; False for a shape it does not know.
+
+    Shapes: ``{row, path}`` (counts, lifts that row's tombstone), ``{unwiden}`` (drops the row's
+    records, tombstones it) and the move line ``{move, from, to, ...}`` (removes ``(from, move)``, adds
+    ``(to, move)`` even when the source entry is absent, lifts ``to``'s tombstone, tombstones ``from``
+    only when ``retired`` is true)."""
+    if not isinstance(rec, dict):
+        return False
+    tomb = rec.get("unwiden")
+    if isinstance(tomb, str) and tomb and "row" not in rec and "path" not in rec:
+        live[:] = [r for r in live if r["row"] != tomb]
+        dead.add(tomb)
+        return True
+    move = rec.get("move")
+    if isinstance(move, str) and move and "row" not in rec and "path" not in rec:
+        src, dst = rec.get("from"), rec.get("to")
+        if not (isinstance(src, str) and src and isinstance(dst, str) and dst):
+            return False
+        live[:] = [r for r in live if not (r["row"] == src and r["path"] == move)]
+        if not any(r["row"] == dst and r["path"] == move for r in live):
+            live.append({"row": dst, "path": move})
+        dead.discard(dst)
+        if rec.get("retired") is True:
+            dead.add(src)
+        return True
+    if isinstance(rec.get("row"), str) and isinstance(rec.get("path"), str):
+        live.append(rec)
+        dead.discard(rec["row"])
+        return True
+    return False
+
+
 def _scan(run_dir: Path) -> "tuple[list[dict], set[str]]":
-    """``(live records, un-widened row ids)``. A tombstone drops that row's earlier records; a
-    later record for the row counts and lifts the tombstone."""
+    """``(live records, un-widened row ids)`` folded by ``fold_record``; unknown lines are skipped."""
     try:
         lines = (run_dir / WIDEN_RECORD_NAME).read_text(encoding="utf-8").splitlines()
     except OSError:
@@ -194,15 +255,7 @@ def _scan(run_dir: Path) -> "tuple[list[dict], set[str]]":
             rec = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(rec, dict):
-            continue
-        tomb = rec.get("unwiden")
-        if isinstance(tomb, str) and tomb and "row" not in rec and "path" not in rec:
-            out = [r for r in out if r["row"] != tomb]
-            dead.add(tomb)
-        elif isinstance(rec.get("row"), str) and isinstance(rec.get("path"), str):
-            out.append(rec)
-            dead.discard(rec["row"])
+        fold_record(out, dead, rec)
     return out, dead
 
 
@@ -224,6 +277,44 @@ def record_unwiden(run_dir: Union[str, Path], row_id: str) -> None:
     run.mkdir(parents=True, exist_ok=True)
     with (run / WIDEN_RECORD_NAME).open("a", encoding="utf-8") as handle:
         handle.write(json.dumps({"unwiden": row_id}, sort_keys=True) + "\n")
+
+
+def record_move(
+    run_dir: Union[str, Path], path: str, from_row: str, to_row: str, *, reason: str, witness: str, retired: bool = False
+) -> None:
+    """Append one move line ``{move, from, to, reason, witness, at, retired}`` to the run's widen record.
+    Never skips a duplicate: the caller has already checked."""
+    from datetime import datetime, timezone
+
+    from coordinator_core.atomic_append import append_line
+    from coordinator_core.session.declared_writes import declare_write
+
+    sink = Path(run_dir) / WIDEN_RECORD_NAME
+    sink.parent.mkdir(parents=True, exist_ok=True)
+    obj = {
+        "move": path, "from": from_row, "to": to_row, "reason": reason, "witness": witness,
+        "at": datetime.now(timezone.utc).isoformat(), "retired": bool(retired),
+    }
+    append_line(sink, (json.dumps(obj, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8"))
+    declare_write(sink)
+
+
+def moved_paths(run_dir: Union[str, Path]) -> "list[str]":
+    """Paths of every move line in the run's widen record, first-seen order; [] when unreadable."""
+    try:
+        lines = (Path(run_dir) / WIDEN_RECORD_NAME).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return []
+    out: "list[str]" = []
+    for line in lines:
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        move = rec.get("move") if isinstance(rec, dict) else None
+        if isinstance(move, str) and move and move not in out:
+            out.append(move)
+    return out
 
 
 def live_manifest_rows(run_dir: Union[str, Path], rows: Iterable) -> list:

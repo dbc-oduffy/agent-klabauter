@@ -373,8 +373,8 @@ def _pending_leg_records(legs):
 
     Trap: this runs once per listed row, and a listing's far-duplicate scan makes that once per row
     pair, so an uncached read of every leg file per call spun the router and roster at ~25 MB/s on a
-    309-file agy-legs dir. One scandir per call; a file is re-parsed only when its (mtime, size)
-    changes. Only `.json` records are read: the `.log` files beside them are never records."""
+    309-file agy-legs dir. One scandir per call; a file is re-parsed when its stamp
+    changes or it was last read before it settled (`_record_settled`). Only `.json` records are read: the `.log` files beside them are never records."""
     try:
         entries = sorted((e for e in os.scandir(legs) if e.name.endswith(".json")), key=lambda e: e.name)
     except OSError:
@@ -387,15 +387,16 @@ def _pending_leg_records(legs):
             st = e.stat()
         except OSError:
             continue
-        key = (st.st_mtime_ns, st.st_size)
+        # DirEntry.stat() carries no file id on Windows
+        key, settled = (st.st_mtime_ns, st.st_size), _record_settled(st)
         hit = _LEG_RECORDS.get(path)
-        if hit is None or hit[0] != key:
+        if hit is None or hit[0] != key or not hit[2]:
             try:
                 with open(path, encoding="utf-8") as fh:
                     rec = json.load(fh)
             except (OSError, ValueError):
                 rec = None
-            hit = (key, rec)
+            hit = (key, rec, settled)
             _LEG_RECORDS[path] = hit
         rec = hit[1]
         conv = rec.get("conversation") if isinstance(rec, dict) else None
@@ -1712,19 +1713,26 @@ def unmirror(pid):
 
 _SESSION_JSON = {}
 _SESSION_JSON_MAX = 4096
+RECORD_SETTLE_NS = 2_000_000_000  # above any file clock tick
 _SHARING_RETRY_ATTEMPTS = 5
 _SHARING_RETRY_SLEEP = 0.02
 
 
+def _record_settled(st) -> bool:
+    """False while a record is so fresh that a same-length rewrite could keep its mtime: its parse is not reusable."""
+    return time.time_ns() - st.st_mtime_ns > RECORD_SETTLE_NS
+
+
 def read_session_json(path) -> object:
-    """Parsed JSON of a registry file, re-read only when its mtime or size changed: an idle poll reads no byte.
+    """Parsed JSON of a registry file, re-read when its file id, mtime or size changed or it was last read before it
+    settled (`_record_settled`): an idle poll reads no byte.
 
     A Windows sharing violation (winerror 32/33) is retried a bounded number of times; every other error raises
     unchanged, as does a violation that outlasts the retries. Callers treat the result as read-only."""
     st = os.stat(path)
-    stamp = (st.st_mtime_ns, st.st_size)
+    stamp, settled = (st.st_ino, st.st_mtime_ns, st.st_size), _record_settled(st)
     hit = _SESSION_JSON.get(path)
-    if hit and hit[0] == stamp:
+    if hit and hit[0] == stamp and hit[2]:
         return hit[1]
     for attempt in range(_SHARING_RETRY_ATTEMPTS):
         try:
@@ -1737,7 +1745,7 @@ def read_session_json(path) -> object:
             time.sleep(_SHARING_RETRY_SLEEP)
     if len(_SESSION_JSON) >= _SESSION_JSON_MAX:
         _SESSION_JSON.clear()
-    _SESSION_JSON[path] = (stamp, data)
+    _SESSION_JSON[path] = (stamp, data, settled)
     return data
 
 

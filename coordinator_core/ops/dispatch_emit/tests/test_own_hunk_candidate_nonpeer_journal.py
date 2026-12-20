@@ -183,3 +183,22 @@ def test_pre_stage_lines_an_em_hand_edit_recorded_equal_to_the_tree_are_explaine
     (rdir / hand_edit_record.HAND_EDITS_FILE).write_text(
         json.dumps({"kind": hand_edit_record.HAND_EDIT_KIND, "path": PATH, "blob": sha}) + "\n", encoding="utf-8")
     assert ohc.candidate(root, RUN, PATH, _body(), tree, declared=True) == {"bytes": tree, "excluded": []}
+
+
+@pytest.mark.spawns_process
+def test_a_departed_halted_sibling_whose_stage_diff_is_too_coarse_still_refuses_and_is_named(repo, monkeypatch):
+    """The pre-stage blob replaced 300 HEAD lines: reverting them cannot be proved, so the refusal stands and
+    names the halted run instead of calling the lines hand edits."""
+    from coordinator_core.session import liveness
+
+    monkeypatch.setattr(liveness, "session_live_with_basis", lambda sid, cwd=None: (False, "test"))
+    root, git = repo
+    pre = _body("own", extra="x = 1")
+    tree = pre + b"y = 2\n"
+    _stage(root, RUN, "S1", pre_blob=pre, git=git)
+    _record(root, git, root / RECORD_DIR_ROOT / RUN, tree)
+    old = _stage(root, OLD, "S2")
+    _record(root, git, old, pre)
+    (old / "halted.json").write_text(json.dumps({"status": "halted"}), encoding="utf-8")
+    res = ohc.candidate(root, RUN, PATH, _body(), tree, declared=True)
+    assert "bytes" not in res and res["refused"] == ohc.PRE_STAGE_DIRT and OLD in res["inherited"]

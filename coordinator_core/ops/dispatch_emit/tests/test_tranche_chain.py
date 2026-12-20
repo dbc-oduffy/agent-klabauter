@@ -177,3 +177,17 @@ def test_spent_t1_spine_remints_t2_at_the_recorded_budget_from_the_base_record(t
     assert result["tranche"]["row_budget"] == _DEFAULTED
     assert result["tranche"]["remaining"]["passes_remaining"] == 0
     assert next_tranche_request(tmp_path, Path(result["path"])) is None
+
+
+def test_spawned_chain_child_puts_the_engine_root_ahead_of_the_cwd(tmp_path, monkeypatch):
+    import os
+    import subprocess
+
+    from coordinator_core.ops.dispatch_emit import tranche_chain
+
+    seen = {}
+    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kw: seen.update(argv=argv, kw=kw))
+    tranche_chain._spawn_detached(str(tmp_path), "run-1", {})
+    assert seen["argv"][1:3] == ["-P", "-m"]
+    assert seen["kw"]["cwd"] == str(tmp_path)
+    assert seen["kw"]["env"]["PYTHONPATH"].split(os.pathsep)[0] == str(Path(tranche_chain.__file__).resolve().parents[3])

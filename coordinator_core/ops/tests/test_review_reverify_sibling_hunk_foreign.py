@@ -158,6 +158,28 @@ def test_a_collision_with_head_still_classes_nothing_past_the_cap():
     assert rr._merge_foreign_delta(own, post, head) is None
 
 
+@pytest.mark.parametrize("eol", ["\n", "\r\n"])
+def test_a_merge_the_shared_rule_cannot_decide_is_never_guessed_past_the_cap(eol):
+    tail = [f"# pad {i}{eol}" for i in range(MAX_MERGE_LINES + 100)]
+    core = [f"{t}{eol}" if t else eol for t in ("x", "z", "y", "y", "x", "x")]
+    post = core + [f"z{eol}", f"x{eol}"]
+    head = core + [f"z{eol}", eol]
+    own, run, tip = ("".join(c + tail).encode() for c in (core, post, head))
+
+    assert apply_own_delta(own, run, tip) is None
+    assert rr._merge_foreign_delta(own, run, tip) is None
+
+
+def test_a_hunk_already_in_shifted_context_past_the_cap_is_applied_once():
+    tail = [f"# pad {i}\n" for i in range(MAX_MERGE_LINES + 100)]
+    fn = ["def f():\n", "    x = 1\n", "    return x\n"]
+    own = "".join(["a\n", "\n", "b\n"] + tail).encode()
+    run = "".join(["a\n", "\n"] + fn + ["\n", "b\n"] + tail).encode()
+    tip = "".join(["a2\n", "\n"] + fn + ["\n", "b\n"] + tail).encode()
+
+    assert rr._merge_foreign_delta(own, run, tip) == tip
+
+
 def test_the_uncapped_merge_applies_a_foreign_hunk_onto_head():
     head = "".join(f"line {i}\n" for i in range(MAX_MERGE_LINES + 50)).encode()
     own = head.replace(b"line 5\n", b"own five\n", 1)

@@ -786,6 +786,13 @@ class TestVendorFaceRecord:
         assert self._parse(tmp_path, monkeypatch, vendor="muse", box="MAC-MINI.local").far is False
         assert self._parse(tmp_path, monkeypatch, vendor="muse", box="mac-mini-lan").far is False
 
+    def test_a_mirror_takes_its_box_from_unimatrix_box(self, tmp_path, monkeypatch) -> None:
+        assert self._parse(tmp_path, monkeypatch, unimatrixMirror="x", unimatrixBox="machine-a").box == "machine-a"
+        both = self._parse(tmp_path, monkeypatch, unimatrixRemote="x", box="Machine-a", unimatrixBox="machine-a")
+        assert both.box == "machine-a"
+        assert self._parse(tmp_path, monkeypatch, unimatrixMirror="x", box="gipsy").box == "gipsy"
+        assert type(self._parse(tmp_path, monkeypatch, name="n", unimatrixBox="machine-a")) is hr.RegistryRecord
+
     def test_transport_from_flag_or_vendor(self, tmp_path, monkeypatch) -> None:
         assert self._parse(tmp_path, monkeypatch, vendor="agy", unimatrixTransport=True).transport is True
         assert self._parse(tmp_path, monkeypatch, vendor="transport").transport is True

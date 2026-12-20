@@ -429,7 +429,7 @@ def test_a_steady_grep_io_does_not_grow_with_the_session_dir(indexed_repo) -> No
 
 
 _SCOPE_DENY = (
-    "[guard] DENY-GREP-TOOL-SCOPE: non-scoped Grep target ({cls}) is box poison. Use example-retrieval-repo for "
+    "[guard] DENY-GREP-TOOL-SCOPE: non-scoped Grep target ({cls}) is box poison. Use the project index (`project_symbol`, `project_semantic_search`) for "
     "discovery or supply a scoped file or subpath. A file-type glob does not lift this denial."
 )
 

@@ -689,6 +689,10 @@ def _parse_one(path: Path, *, codex_faces=None) -> tuple[str, RegistryRecord] | 
     box = raw_box if isinstance(raw_box, str) and raw_box else None
     mirror_field = any(data.get(key) for key in _FAR_FACE_KEYS)
     other_box = box is not None and _box_label(box) != _box_label(socket.gethostname())
+    mirrored_from = data.get("unimatrixBox")
+    if mirror_field and isinstance(mirrored_from, str) and mirrored_from:
+        # invariant: a mirror names its session's box in `unimatrixBox`; `box` may be absent, and absent reads as this box.
+        box = mirrored_from
     if (vendor not in (None, "claude")) or mirror_field or other_box:
         raw_target = data.get("target")
         raw_aliases = data.get("aliases")

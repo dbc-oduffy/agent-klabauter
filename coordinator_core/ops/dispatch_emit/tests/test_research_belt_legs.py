@@ -29,15 +29,17 @@ def _prov(plugin: str, agent: str = "worker", *, missing: bool = False, model: s
     }
 
 
-def _run(tmp_path: Path, body: list[str], stubs: str, *, issues=(), pre=(), end=(), alias: bool = False) -> dict:
+def _run(tmp_path: Path, body: list[str], stubs: str, *, issues=(), pre=(), end=(), alias: bool = False, resize_to: str | None = None) -> dict:
+    sizing_decl = "let" if resize_to else "const"
     script = "\n".join(
         [
             "(async () => {",
             *([ASK_MANIFEST_MARKER] if alias else []),
-            "let _halted = null; const _runId = 'r1'; const _sizingRel = 'state/sizings/s.yaml'; const REPO_ROOT = " + json.dumps(REPO) + ";",
+            "let _halted = null; const _runId = 'r1'; " + sizing_decl + " _sizingRel = 'state/sizings/s.yaml'; const REPO_ROOT = " + json.dumps(REPO) + ";",
             "const _changedPaths = ['Source/A.cpp', 'Source/B.h']; const calls = [];",
             stubs,
             *legs.prelude_js(pre, end, issues=issues),
+            *([f"_sizingRel = {json.dumps(resize_to)};"] if resize_to else []),
             *body,
             "console.log(JSON.stringify({ halted: _halted, basis: _beltBasis, found: _beltFound, report: _beltReport, calls }));",
             "})().catch((e) => { console.error(e); process.exit(1); });",
@@ -356,6 +358,17 @@ def test_the_prompt_names_the_exact_found_file_the_gate_reads_so_a_provider_that
     }), encoding="utf-8")
     got = gate._gate({"run_id": "r1", "slot": "pre-planning", "sizing": "state/sizings/s.yaml", "providers": [prov], "research": True}, root)
     assert got.get("cause") != "output_missing", got
+
+
+@needs_node
+def test_a_resized_run_prompt_names_only_the_new_sizing_and_orders_a_stale_found_file_rewritten(tmp_path: Path) -> None:
+    provs = [_prov("game-dev", "ue-corpus-checker")]
+    new = "state/sizings/2026-12/new-sizing.yaml"
+    out = _run(tmp_path, _pre(provs), _stubs(), pre=provs, resize_to=new)
+    prompt = next(c["prompt"] for c in out["calls"] if c["kind"] == "agent")
+    assert f"sizing (repo-relative to repo_root): {new}\n" in prompt
+    assert "state/sizings/s.yaml" not in prompt
+    assert "as the sizing field" in prompt and "rewrite it under this one" in prompt
 
 
 @needs_node

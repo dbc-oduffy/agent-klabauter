@@ -226,3 +226,27 @@ def test_declared_run_output_root_passes_and_publish_destination_does_not(tmp_pa
 
     monkeypatch.setattr(guard, "target_is_publish_destination", lambda _root: True)
     _reason(guard.check(_payload("Write", out / "f.json", sid, own)))
+
+
+@pytest.mark.parametrize("root_key", ["general_work", "group_em_home"])
+def test_a_session_launched_in_an_exempt_root_may_write_from_inside_the_other_repo(tmp_path, monkeypatch, root_key):
+    """No Group EM holder record exists: the launch root alone exempts."""
+    from coordinator_core.group_em import gem_home
+    from coordinator_core.session import general_work_scope
+
+    sid = "sess-hard-launch-root"
+    own = _session(tmp_path, monkeypatch, sid)
+    peer = _repo(tmp_path, "peer-repo")
+    payload = _payload("Write", peer / "f.txt", sid, peer)
+    elsewhere = tmp_path / "not-a-root"
+    monkeypatch.setattr(gem_home, "gem_holder", lambda: None)
+    monkeypatch.setattr(gem_home, "resolve_home", lambda: elsewhere)
+    monkeypatch.setattr(general_work_scope, "general_work_root", lambda: str(elsewhere))
+    _reason(guard.check(payload))
+
+    if root_key == "general_work":
+        monkeypatch.setattr(general_work_scope, "general_work_root", lambda: str(own))
+    else:
+        monkeypatch.setattr(gem_home, "resolve_home", lambda: own)
+    result = guard.check(payload)
+    assert result is None or result["hookSpecificOutput"].get("permissionDecision") != "deny"

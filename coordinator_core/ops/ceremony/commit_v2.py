@@ -1951,18 +1951,25 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
     checkpoint_withheld: list = []
     checkpoint_reasons: dict = {}
     checkpoint_run: Optional[str] = None
+    checkpoint_unresolved: Optional[dict] = None
     is_checkpoint = checkpoint_guard.is_checkpoint_commit(message)
     if is_checkpoint:
         from coordinator_core.git import checkpoint_hunks
 
         with ledger.phase("checkpoint_own_hunks"):
             checkpoint_run = checkpoint_hunks.checkpoint_run_id(worktree_root, message, own_sid)
+            if checkpoint_run is None:
+                _res = checkpoint_hunks.resolve_checkpoint_run(worktree_root, message, own_sid)
+                checkpoint_unresolved = {
+                    "condition": _res.condition, "candidates": list(_res.candidates), "reason": _res.reason,
+                }
             from coordinator_core.ops.dispatch_emit import checkpoint_candidate
 
             vouched = checkpoint_candidate.vouched_paths()
             own_blobs, checkpoint_withheld = checkpoint_hunks.checkpoint_own_blobs(
                 worktree_root, checkpoint_run, [p for p in raw_paths if p.replace("\\", "/") not in vouched],
                 message, checkpoint_reasons,
+                **({"unresolved": checkpoint_unresolved["reason"]} if checkpoint_unresolved else {}),
             )
             own_blobs, reduced = checkpoint_hunks.withhold_head_equal(
                 worktree_root, own_blobs, checkpoint_reasons
@@ -2180,6 +2187,7 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
                 nothing_to_commit=True,
                 checkpoint_withheld_paths=checkpoint_withheld,
                 checkpoint_withheld_reasons=_full,
+                **({"checkpoint_run_unresolved": checkpoint_unresolved} if checkpoint_unresolved else {}),
             )
         from coordinator_core.ops.dispatch_emit.checkpoint_stamp import (
             checkpoint_message_naming_carried_rows,
@@ -2488,10 +2496,15 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
         "dropped_ignored": dropped_ignored,
         "skipped_missing": skipped_missing,
     }
+    sync_refused = [p for o in outcomes for p in o.sync_refused]
+    if sync_refused:
+        result.update({"worktree_sync_refused": sync_refused, "sync_incomplete": True})
     if grandfathered_state_blobs:
         result["grandfathered_state_blobs"] = list(grandfathered_state_blobs)
     if checkpoint_stamp:
         result["checkpoint_stamp"] = checkpoint_stamp
+    if checkpoint_unresolved:
+        result["checkpoint_run_unresolved"] = checkpoint_unresolved
     if checkpoint_withheld:
         result["checkpoint_withheld_paths"] = checkpoint_withheld
         result["checkpoint_withheld_reasons"] = _withheld_reasons(

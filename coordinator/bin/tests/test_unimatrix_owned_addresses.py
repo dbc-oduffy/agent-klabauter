@@ -48,6 +48,23 @@ def test_projection_preserves_engine_alias_and_remote_source_box():
     assert pc.owned_codex_address(address(), SID, expected_box='machine-a')['name'] == address()['name']
 
 
+@pytest.mark.parametrize('suffix', ['u81', '8bd', 'abc', '000', '008', '819', '27', '9223372036854775807'])
+def test_projection_preserves_random_and_legacy_suffixes(suffix):
+    row = address(name=f'agent-klabauter-codex-machine-a-{suffix}')
+    assert pc.owned_codex_address(row, SID, expected_box='machine-a') == row
+
+
+@pytest.mark.parametrize('name', [
+    'agent-klabauter-codex-machine-a-u8', 'agent-klabauter-codex-machine-a-u811',
+    'agent-klabauter-codex-machine-a-U81', 'agent-klabauter-codex-machine-a-é81',
+    'agent-klabauter-codex-machine-a-0008', 'agent-klabauter-grok-machine-a-u81',
+    'agent-klabauter-codex-machine-too-long-u81',
+])
+def test_projection_refuses_malformed_random_names(name):
+    with pytest.raises(pc.PeerConfigError):
+        pc.owned_codex_address(address(name=name), SID)
+
+
 @pytest.mark.parametrize('updates', [
     {'schema_version': True}, {'schema_version': 2}, {'provider': 'claude'},
     {'session_id': OTHER}, {'session_id': SID.upper()}, {'address_version': True},
@@ -67,16 +84,24 @@ def test_legacy_missing_address_version_is_not_an_owned_address():
         pc.owned_codex_address(address(), OTHER)
 
 
-def test_hook_projects_only_engine_record_and_preserves_legacy_aliases(tmp_path, monkeypatch):
+@pytest.fixture
+def top_level_codex_hook(monkeypatch):
+    for marker in (hook.worker_env_name(), 'COORDINATOR_PARENT_SESSION_ID', 'COORDINATOR_AGENT_ROLE'):
+        monkeypatch.delenv(marker, raising=False)
     monkeypatch.setattr(hook.socket, 'gethostname', lambda: 'Machine-a')
+
+
+@pytest.mark.parametrize('suffix', ['27', 'u81'])
+def test_hook_projects_only_engine_record_and_preserves_legacy_aliases(tmp_path, top_level_codex_hook, suffix):
+    row = address(name=f'agent-klabauter-codex-machine-a-{suffix}')
     directory, peers = tmp_path / 'host-sessions/codex', tmp_path / 'peers.json'
-    binding = write_binding(directory, address())
+    binding = write_binding(directory, row)
     before = binding.read_bytes()
     peers.write_text(json.dumps([{'name': 'old-safe-alias', 'vendor': 'codex', 'target': SID}]))
     out = hook.run({'session_id': SID, 'cwd': str(tmp_path), 'thread_source': 'cli'}, peers_file=peers, registry_dir=directory)
     rows = pc.load_peers(peers)
     assert len(rows) == 1
-    assert rows[0]['name'] == address()['name'] and rows[0]['target'] == SID
+    assert rows[0]['name'] == row['name'] and rows[0]['target'] == SID
     assert rows[0]['aliases'] == ['old-safe-alias']
     assert rows[0]['name'] in out['systemMessage']
     assert binding.read_bytes() == before
@@ -109,8 +134,7 @@ def test_alias_conflict_is_refused_without_rebinding_other_target(tmp_path):
     assert peers.read_bytes() == before
 
 
-def test_malformed_owned_binding_does_not_fall_back_to_legacy_allocator(tmp_path, monkeypatch):
-    monkeypatch.setattr(hook.socket, 'gethostname', lambda: 'Machine-a')
+def test_malformed_owned_binding_does_not_fall_back_to_legacy_allocator(tmp_path, top_level_codex_hook):
     directory, peers = tmp_path / 'bindings', tmp_path / 'peers.json'
     write_binding(directory, address(provider='other'))
     with pytest.raises(ValueError, match='engine-owned'):
@@ -146,9 +170,11 @@ def test_picker_and_config_both_refuse_alias_conflicts(tmp_path, monkeypatch):
     assert not asyncio.run(r._dispatch({'op': 'send', 'to': 'shared', 'text': 'work'}))['ok']
 
 
-def test_discovery_projects_engine_alias_and_default_refresh_retains_it(tmp_path, monkeypatch):
+@pytest.mark.parametrize('suffix', ['27', 'u81', '8bd', 'abc', '000', '008'])
+def test_discovery_projects_engine_alias_and_default_refresh_retains_it(tmp_path, monkeypatch, suffix):
     settings = tmp_path / 'settings'
-    binding = write_binding(settings / 'host-sessions/codex', address())
+    row = address(name=f'agent-klabauter-codex-machine-a-{suffix}')
+    binding = write_binding(settings / 'host-sessions/codex', row)
     locks = tmp_path / 'locks'
     locks.mkdir()
     (locks / f'{SID}.lock').touch()
@@ -158,11 +184,12 @@ def test_discovery_projects_engine_alias_and_default_refresh_retains_it(tmp_path
     monkeypatch.setattr(router, 'codex_thread_metadata', lambda home, targets=None: CLI_ROOT)
     monkeypatch.setattr(router, 'codex_rollout_addressable', lambda home, ident, index: True)
     peer, = router.load_lock_peers(locks, 'codex')
-    assert peer['name'] == address()['name'] and peer['target'] == SID
+    assert peer['name'] == row['name'] and peer['target'] == SID
     assert f'codex-{SID}' in peer['aliases']
     r = router.Router([peer], sessions_dir=tmp_path, state_dir=tmp_path,
                       endpoint_dir=tmp_path, codex_locks_dir=locks)
     r.discovered = {peer['name']}
+    assert r.pick_peer(row['name']) == r.pick_peer(SID) == row['name']
     assert list(r._live_discovered()) == [peer['name']]
     binding.unlink()
     assert list(r._live_discovered()) == []
@@ -181,9 +208,13 @@ def test_discovery_refuses_codex_peer_without_engine_address(tmp_path, monkeypat
     assert f'refusing Codex peer without engine address: {SID}' in capsys.readouterr().err
 
 
-def test_discovery_refuses_malformed_owned_binding(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize('row', [
+    address(name='bad'), address(name='agent-klabauter-codex-machine-a-u811'),
+    address(name='agent-klabauter-codex-machine-a-u81', provider='grok'),
+])
+def test_discovery_refuses_malformed_owned_binding(tmp_path, monkeypatch, capsys, row):
     settings, locks = tmp_path / 'settings', tmp_path / 'locks'
-    write_binding(settings / 'host-sessions/codex', address(name='bad'))
+    write_binding(settings / 'host-sessions/codex', row)
     locks.mkdir()
     (locks / f'{SID}.lock').touch()
     monkeypatch.setattr(router._roster(), 'delivery_settings_home', lambda: settings)

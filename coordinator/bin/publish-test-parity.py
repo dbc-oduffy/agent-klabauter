@@ -176,6 +176,8 @@ def _run(args: argparse.Namespace, repo: Path, log_path: Path | None = None) -> 
                 printed_details.add(f.detail)
                 for line in f.detail.splitlines():
                     print(f"    {line}")
+        elif f.kind == "flag":
+            print(f"FLAG {f.nodeid} (deliberate_wall_clock: passes at source, failed transformed again on a lone re-run; not a divergence)")
         else:
             print(f"DIVERGES {f.nodeid}")
             if f.xf_detail and f.xf_detail not in printed_details:
@@ -187,7 +189,8 @@ def _run(args: argparse.Namespace, repo: Path, log_path: Path | None = None) -> 
     counts = getattr(findings, "counts", None) or parity.ParityCounts()
     print(f"PARITY-SUMMARY modules={counts.total} pass={counts.passed} source-fails={counts.source_fails} "
           f"diverges={counts.diverges} uncollected={counts.uncollected} deselected={counts.deselected} "
-          f"unpublished={counts.unpublished} partial={'yes' if counts.partial else 'no'}")
+          f"unpublished={counts.unpublished} partial={'yes' if counts.partial else 'no'}"
+          + (f" flags={counts.flags}" if counts.flags else ""))
     for line in parity.scope_lines(run.scope):
         print(line)
     unmeasured = parity.unmeasured(counts)

@@ -434,7 +434,7 @@ Sending a mid-run revision to a warp run:
   pre_existing ([{nodeid, reason}]: failing tests ruled red at base, not this run's);
   base_ref (git ref every premise check of the run's plan evaluates against);
   bind_plan (str: repo-relative path of an approved plan under docs/plans; takes only run_id and from);
-  stop_after ("plan": park the run after planning);
+  stop_after ("plan": park the run after planning; refused on a staged or halted run recorded XS; engine_ask.submit stop_after "none" clears it on resume);
   exit_criterion (str: replaces the exit criterion of the run's bound sizing);
   protest_pm_verbatim ({row_id, reasons}: replies the pm_verbatim_protest halt, changes no row); retract_note ({note_id, reason});
   retract_row ({row_id, reason}: withdraws one open, unclaimed revision row); claim (bool, records the ruling as work; needs verbatim).
@@ -444,6 +444,9 @@ Sending a mid-run revision to a warp run:
   add_writes ([{chunk, path, reason}]: admits an edit already made into that plan row's writes, no new work);
   widen_row ([{chunk, path, reason}]: widens one open plan row's writes with a path not yet edited, witnessed;
   a closed row refuses);
+  move_widened ({path, from, to, reason}: moves one widened path from one open plan row to another, witnessed;
+  refuses a path the source never held, a closed row, the source's own planned write and a path another live
+  run owns; combines with note only; briefs change at the next stage or resume);
   park_rows ([{row, reason}]: parks plan rows pending PM review; reason required);
   widened ([{row, path}]: adds a path to that plan row's writes);
   unwiden ([{row, reason}]: withdraws an open engine-written W<n> footprint row and its widen records; refuses

@@ -41,6 +41,7 @@ CRASH_TRIGGERS: Dict[str, Tuple[str, ...]] = {
     "block-editor-kill-by-name": ("taskkill", "stop-process", "spps", "pkill", "killall", "kill"),
     "deny-kill-by-port-or-tree": ("kill", "stop-process", "spps", "fuser", ".sh", ".bash", ".ps1", ".py"),
     "guard-repo-setup-claude-home-refusal": ("repo-setup-args-and-register", "scaffold_structure"),
+    "guard-ue-automation-nullrhi": ("unrealeditor",),
 }
 
 #: invariant: advisory guards only, never a `CRASH_TRIGGERS` key: the fail-closed-guard ratchet tests read that map as
@@ -76,6 +77,7 @@ ROWS: Dict[str, GuardRow] = {
     "guard-host-subagent-bash-ban": GuardRow("guard_host_subagent_bash_ban", ("Bash",), ALWAYS),
     "guard-host-subagent-bash-spawn-shapes": GuardRow("guard_host_subagent_bash_spawn_shapes", _CMD, ALWAYS),
     "guard-subagent-heavy-ue-launch": GuardRow("guard_subagent_heavy_ue_launch", _CMD, ALWAYS),
+    "guard-ue-automation-nullrhi": GuardRow("guard_ue_automation_nullrhi", _CMD, CRASH_TRIGGERS["guard-ue-automation-nullrhi"]),
     "block-subagent-destructive-action": GuardRow("block_subagent_destructive_action", _CMD, ALWAYS),
     "block-illegal-filename": GuardRow("block_illegal_filename", _CMD, ALWAYS),
     "check-test-suite-invocation": GuardRow("check_test_suite_invocation", _CMD, ALWAYS),

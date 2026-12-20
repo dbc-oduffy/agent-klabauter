@@ -40,7 +40,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     HALT_JUDGE_MISSING, HALT_RAG_CORPUS_DOWN, RECORD_DIR_ROOT, RUN_DIR_ROOT, judge_missing_refire_next_action,
     record_terminal_judge_at, refire_next_action_for, stamp_run_stage_at,
     HALT_PARKED, HALT_WAITS_ON_FIELD, STOP_AFTER_KEY, STOP_AFTER_PLAN, parked_next_action, parked_waits_on_detail,
-    parked_waits_on_reason,
+    parked_waits_on_reason, SIZED_XS_FIELD, SIZED_XS_REASON, STOP_AFTER_CLEAR, sized_xs_refire_next_action,
     HALT_CITATION_UNBACKED, HALT_DEPENDENTS_UNSTARTED, HALT_DESIGN_REVIEW, HALT_EXEC_REFUSED, HALT_MISALIGNED,
     HALT_NO_DISPATCHABLE_EXECUTOR, HALT_RESEARCH, HALT_RESEARCH_BELT, HALT_REVIEW_BLOCKED, HALT_REVIEWER_UNREADY,
     HALT_SPLIT, HALT_SCOUT_NO_SHELL_CALL, with_lineage_stop_after,
@@ -1371,6 +1371,8 @@ def write_halt_marker(
     `refused_paths` (a landing refusal's differing paths) lands as `refused_paths: [{path, measured, landing}]`, every path kept (`refused_path_entries`).
     """
     sizing_rel = sizing_rel or _next_action_sizing(Path(record_dir), next_action)
+    prior = _read(Path(record_dir)) or {}
+    plan_rel, blocking, blocking_items = _carried_halt_fields(prior, sizing_rel, plan_rel, blocking, blocking_items)
     payload = {
         "status": STATUS_HALTED,
         "halted": halted,
@@ -1400,7 +1402,16 @@ def write_halt_marker(
         payload[HALT_WAITS_ON_FIELD] = waits_on
         if not reason:
             payload[HALT_REASON_FIELD] = parked_waits_on_reason(waits_on)
-        if not accepted and sizing_rel:
+        xs_writes = _sized_xs_writes(Path(record_dir), sizing_rel) if not plan_rel and waits_on == {STOP_AFTER_KEY: STOP_AFTER_PLAN} else None
+        if xs_writes is not None:
+            payload[SIZED_XS_FIELD] = True
+            payload[HALT_REASON_FIELD] = SIZED_XS_REASON
+            if not (accepted and is_refire_next_action(next_action) and next_action.get("stop_after") == STOP_AFTER_CLEAR):
+                next_action = sized_xs_refire_next_action(
+                    run_id=Path(record_dir).name, sizing_rel=_norm(sizing_rel), writes=xs_writes
+                )
+            accepted = True
+        elif not accepted and sizing_rel:
             next_action, accepted = _parked_envelope(Path(record_dir), _norm(sizing_rel), plan_rel, waits_on, next_action), True
     if HALT_REASON_FIELD not in payload:
         payload[HALT_REASON_FIELD] = halt_reason_for(halted)
@@ -1457,7 +1468,6 @@ def write_halt_marker(
     splits = find_split_trees(root) if root is not None else []
     if splits:
         payload[HALT_LIVE_BREAKAGE_FIELD] = splits
-    prior = _read(Path(record_dir)) or {}
     if fire_id:
         payload[HALT_FIRE_FIELD] = fire_id
     history = _history_after(prior, halted, fire_id)
@@ -1496,9 +1506,31 @@ def _history_after(prior: dict, halted: str, fire_id: Optional[str]) -> list:
     """The `history` list the marker replacing `prior` carries."""
     earlier = prior.get(HALT_HISTORY_FIELD)
     history = [h for h in earlier if isinstance(h, dict)] if isinstance(earlier, list) else []
-    if is_new_halt(prior, halted, fire_id):
+    resumed_halt = (
+        prior.get("status") == STATUS_RESUMED and isinstance(prior.get("halted"), str) and bool(prior.get("halted"))
+        and not payload_is_terminal(prior)
+    )
+    if is_new_halt(prior, halted, fire_id) or resumed_halt:
         history.append({k: v for k, v in prior.items() if k != HALT_HISTORY_FIELD})
     return history[-HALT_HISTORY_MAX:]
+
+
+def _carried_halt_fields(prior: dict, sizing_rel: Optional[str], plan_rel, blocking, blocking_items) -> tuple:
+    """`(plan_rel, blocking, blocking_items)` with each one the caller left None filled from `prior` when `prior` is a
+    halted or resumed marker of the same sizing; a given value, the empty list included, is kept. A landed, closed,
+    superseded or sizing-less prior carries nothing."""
+    if prior.get("status") not in (STATUS_HALTED, STATUS_RESUMED) or not sizing_rel:
+        return plan_rel, blocking, blocking_items
+    prior_sizing = prior.get("sizing_rel")
+    if not isinstance(prior_sizing, str) or _norm(prior_sizing) != _norm(sizing_rel):
+        return plan_rel, blocking, blocking_items
+    if plan_rel is None and isinstance(prior.get(HALT_PLAN_FIELD), str) and prior[HALT_PLAN_FIELD]:
+        plan_rel = prior[HALT_PLAN_FIELD]
+    if blocking is None and isinstance(prior.get(HALT_BLOCKING_FIELD), list):
+        blocking = tuple(prior[HALT_BLOCKING_FIELD])
+    if blocking_items is None and isinstance(prior.get(HALT_BLOCKING_ITEMS_FIELD), list):
+        blocking_items = list(prior[HALT_BLOCKING_ITEMS_FIELD])
+    return plan_rel, blocking, blocking_items
 
 
 def _parked_waits_on(record_dir: Path) -> "list | dict":
@@ -1512,6 +1544,23 @@ def _parked_waits_on(record_dir: Path) -> "list | dict":
     except Exception:  # noqa: BLE001 -- an unreadable wait record reads as the stop-after park
         blockers = []
     return blockers or {STOP_AFTER_KEY: STOP_AFTER_PLAN}
+
+
+def _sized_xs_writes(record_dir: Path, sizing_rel: Optional[str]) -> Optional[list]:
+    """The sizing's slice writes (possibly empty) when `sizing_rel` names a recorded, non-intake XS sizing; None otherwise."""
+    root = _target_root(record_dir)
+    if not sizing_rel or root is None:
+        return None
+    from coordinator_core.ops.dispatch_emit import sizing_fire
+    from coordinator_core.ops.sizing_intake_contract import needs_size_stage
+
+    try:
+        sizing = sizing_fire.load_sizing(root, _norm(sizing_rel), record_dir.name)
+        if needs_size_stage(sizing) or sizing_fire.resolve_arm(sizing) != sizing_fire.ARM_XS:
+            return None
+        return sizing_fire.slice_writes(sizing)
+    except Exception:  # noqa: BLE001 -- an unreadable or unsized sizing is no XS claim: the plain park stands
+        return None
 
 
 def _parked_envelope(record_dir: Path, sizing_rel: str, plan_rel: Optional[str], waits_on: object, given: object) -> dict:
@@ -3252,6 +3301,8 @@ def named_effective_stop_after(rd: Path, call_value: object) -> Optional[str]:
     derivation the hook echo and the op preflight share."""
     from coordinator_core.ops.dispatch_emit.ask_contract import lineage_stop_after
 
+    if call_value == STOP_AFTER_CLEAR:
+        return None
     if isinstance(call_value, str) and call_value:
         return call_value
     return lineage_stop_after(_root_or_parent(rd), rd.name)

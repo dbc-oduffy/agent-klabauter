@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -121,7 +123,8 @@ def test_injector_spawns_no_window_child_not_in_process(on_windows):
     assert isinstance(inj, Injector)
     res = inj.inject(1234)
     assert res.ok
-    assert calls["cmd"] == [sys.executable, "-m", "coordinator_core.idle_compact.inject_windows", "1234"]
+    assert calls["cmd"] == [sys.executable, "-P", "-m", "coordinator_core.idle_compact.inject_windows", "1234"]
+    assert calls["kw"]["env"]["PYTHONPATH"].split(os.pathsep)[0] == str(Path(iw.__file__).resolve().parents[2])
     assert calls["kw"]["creationflags"] & 0x08000000
 
 

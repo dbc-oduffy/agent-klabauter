@@ -217,7 +217,7 @@ def test_missing_cache_reads_unknown_and_queues_one_verdict_spawn(tmp_path, monk
     out = rf.freshness_precondition(str(tmp_path), **kw)
     assert out["state"] == "unknown" and out["refresh_queued"] is False
     rf.freshness_precondition(str(tmp_path), **kw)
-    assert len(spawns) == 1 and spawns[0][1:4] == ["-m", "coordinator_core.ops.rag_freshness", "--fetch"]
+    assert len(spawns) == 1 and spawns[0][1:5] == ["-P", "-m", "coordinator_core.ops.rag_freshness", "--fetch"]
     rf.freshness_precondition(str(tmp_path), **{**kw, "now": 1000.0 + rf.VERDICT_MARKER_TTL_SECONDS + 1})
     assert len(spawns) == 2
 

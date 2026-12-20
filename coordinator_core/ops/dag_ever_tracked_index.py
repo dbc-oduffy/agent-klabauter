@@ -83,15 +83,17 @@ def _rebuild_ever_tracked_index(params: dict, repo_root: Path | None = None) -> 
             pass
         return {"started": False, "pid": None, "index_path": index, "reason": admission.reason}
 
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(Path(__file__).resolve().parents[2]), env.get("PYTHONPATH")]))
     kwargs: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
-                    "stderr": subprocess.DEVNULL, "close_fds": True, "cwd": root}
+                    "stderr": subprocess.DEVNULL, "close_fds": True, "cwd": root, "env": env}
     if os.name == "nt":
         kwargs.update(leaf_spawn_creationflags())
     else:
         kwargs["start_new_session"] = True
     try:
         child = subprocess.Popen(
-            [sys.executable, "-m", "coordinator_core.ever_tracked_index", "rebuild", "--repo", root],
+            [sys.executable, "-P", "-m", "coordinator_core.ever_tracked_index", "rebuild", "--repo", root],
             **kwargs,
         )
     except BaseException:

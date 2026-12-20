@@ -1249,3 +1249,108 @@ def test_branch0_gate_and_list_targets_read_rows_at_source_ref(tmp_path):
     )
     assert rc == 0, out
     assert out.strip().endswith("agent-x")
+
+
+def _g(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t.test", *args],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+
+def _commit_setup(percolate_root: Path) -> str:
+    if not (percolate_root / ".git").exists():
+        _g(percolate_root, "init", "-q")
+    _g(percolate_root, "add", "setup/publish-targets.portable")
+    _g(percolate_root, "commit", "-q", "-m", "rows")
+    return _g(percolate_root, "rev-parse", "HEAD")
+
+
+def test_a_setup_repo_that_lacks_the_ref_is_read_at_its_own_head_not_its_working_copy(tmp_path):
+    percolate_root, source_dir = _make_percolate_root(tmp_path, "agent-x")
+    _commit_setup(percolate_root)
+    portable = percolate_root / "setup" / "publish-targets.portable"
+    portable.write_text(portable.read_text(encoding="utf-8").replace("agent-x|", "claude-x|"), encoding="utf-8")
+    elsewhere = "d" * 40
+
+    rc, out = _run_cli(["branch0-gate", "agent-x", "--percolate-root", str(percolate_root), "--source-ref", elsewhere])
+    assert rc == 0, out
+    assert out.strip() == f"CONFIGURED:{source_dir}"
+
+    rc, out = _run_cli(["branch0-gate", "agent-x", "--percolate-root", str(percolate_root)])
+    assert rc == 1 and "MISSING_TARGET_ENTRY" in out
+
+
+def test_a_commit_without_the_registry_refuses_instead_of_reading_the_working_copy(tmp_path):
+    percolate_root, _source_dir = _make_percolate_root(tmp_path, "agent-x")
+    _g(percolate_root, "init", "-q")
+    (percolate_root / "README").write_text("r\n", encoding="utf-8")
+    _g(percolate_root, "add", "README")
+    _g(percolate_root, "commit", "-q", "-m", "no registry")
+    bare = _g(percolate_root, "rev-parse", "HEAD")
+    _commit_setup(percolate_root)
+
+    rc, out = _run_cli(["branch0-gate", "agent-x", "--percolate-root", str(percolate_root), "--source-ref", bare])
+    assert rc == 1 and "MISSING_TARGETS" in out
+
+    rc, out = _run_cli(["list-targets", "--percolate-root", str(percolate_root), "--source-ref", bare])
+    assert rc == 1
+
+    rc, out = _run_cli(["branch0-gate", "agent-x", "--percolate-root", str(percolate_root)])
+    assert rc == 0, out
+
+
+def _source_repo_with_plugin(tmp_path: Path) -> tuple[Path, str, str]:
+    """A source repo whose commit `with_ignore` tracks `plugin/.percolate-ignore`; checked out at `without`."""
+    repo = tmp_path / "source-repo"
+    repo.mkdir()
+    _g(repo, "init", "-q")
+    (repo / "f.txt").write_text("f\n", encoding="utf-8")
+    _g(repo, "add", "f.txt")
+    _g(repo, "commit", "-q", "-m", "plain")
+    without = _g(repo, "rev-parse", "HEAD")
+    (repo / "plugin").mkdir()
+    (repo / "plugin" / ".percolate-ignore").write_text("", encoding="utf-8")
+    _g(repo, "add", "plugin/.percolate-ignore")
+    _g(repo, "commit", "-q", "-m", "plugin")
+    with_ignore = _g(repo, "rev-parse", "HEAD")
+    return repo, without, with_ignore
+
+
+def _registry_naming(percolate_root: Path, source_dir: Path) -> None:
+    portable = percolate_root / "setup" / "publish-targets.portable"
+    portable.write_text(f"agent-x|mirror|{source_dir}|{percolate_root.parent / 'dest'}\n", encoding="utf-8")
+    (percolate_root.parent / "dest").mkdir(exist_ok=True)
+    _commit_setup(percolate_root)
+
+
+def test_a_source_directory_that_exists_only_at_the_named_commit_passes_the_gate(tmp_path):
+    percolate_root, _ = _make_percolate_root(tmp_path, "agent-x")
+    repo, without, with_ignore = _source_repo_with_plugin(tmp_path)
+    _g(repo, "checkout", "-q", "--detach", without)
+    assert not (repo / "plugin").exists()
+    _registry_naming(percolate_root, repo / "plugin")
+
+    rc, out = _run_cli(
+        ["branch0-gate", "agent-x", "--percolate-root", str(percolate_root), "--source-ref", with_ignore]
+    )
+    assert rc == 0, out
+    assert out.strip() == f"CONFIGURED:{repo / 'plugin'}"
+
+    rc, out = _run_cli(["branch0-gate", "agent-x", "--percolate-root", str(percolate_root), "--source-ref", without])
+    assert rc == 1 and "MISSING_IGNORE" in out
+
+
+def test_an_untracked_ignore_file_does_not_satisfy_the_gate_at_a_commit(tmp_path):
+    percolate_root, _ = _make_percolate_root(tmp_path, "agent-x")
+    repo, without, _with_ignore = _source_repo_with_plugin(tmp_path)
+    _g(repo, "checkout", "-q", "--detach", without)
+    (repo / "plugin").mkdir()
+    (repo / "plugin" / ".percolate-ignore").write_text("", encoding="utf-8")
+    _registry_naming(percolate_root, repo / "plugin")
+
+    rc, out = _run_cli(["branch0-gate", "agent-x", "--percolate-root", str(percolate_root), "--source-ref", without])
+    assert rc == 1 and "MISSING_IGNORE" in out
+
+    rc, out = _run_cli(["branch0-gate", "agent-x", "--percolate-root", str(percolate_root)])
+    assert rc == 0, out

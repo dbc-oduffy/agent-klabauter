@@ -152,6 +152,10 @@ Wire params:
                                      The reply adds ``run_id``.
     writes (list[str], optional)  — the ask's file footprint (XS); refused at
                                      emit when any path is outside repo root.
+    exact_tests (list[str], optional) — one exact per-run test list (files or
+                                     node ids), validated before anything is
+                                     minted and pinned to the run's record;
+                                     ask, plan and inventory routes only.
     sizing_path (str, optional)   — an existing sizing under
                                      ``state/sizings/``; implies the ASK route.
                                      Exclusive of plan/inventory/queue
@@ -261,7 +265,7 @@ import uuid
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 
 from coordinator_core._content_root_primitive import content_root_for
 from coordinator_core.atomic_replace import atomic_write_bytes
@@ -283,12 +287,17 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     RELAYED_ASK_FILE,
     RUN_DIR_ROOT,
     HALT_PARKED,
+    STOP_AFTER_CLEAR,
     STOP_AFTER_FILE,
     STOP_AFTER_KEY,
     STOP_AFTER_PLAN,
     lineage_stop_after,
+    park_discharged,
     record_dir,
+    stop_after_cleared,
+    stop_after_plan_live,
     write_resume_park_cut,
+    write_stop_after_clear,
     write_stop_after_marker,
 )
 from coordinator_core.ops.dispatch_emit import emit_failure as _emit_failure
@@ -1305,6 +1314,8 @@ def _start_requirements(ask_ctx: dict, *, all_of_pm_ask: bool) -> Optional[objec
         resumed_from=None if resumed_from == ask_ctx["run_id"] else resumed_from,
         chain_parent=ask_ctx.get("chain_parent") or None, em_family=ask_ctx.get("em_family"),
     )
+    if ask_ctx.get("stop_after_clear"):
+        write_stop_after_clear(root, run_dir_)
     if ask_ctx.get("stop_after") and not (run_dir_ / STOP_AFTER_FILE).is_file():
         write_stop_after_marker(run_dir_, ask_ctx["stop_after"], "dispatch.emit")
     elif not ask_ctx.get("stop_after") and (run_dir_ / STOP_AFTER_FILE).is_file():
@@ -1385,7 +1396,7 @@ def _inherited_stop_after(root: Path, run_id: str, chain_parent: Optional[str], 
                 own = _halted_run._read(record_dir(root, rid))
             except ValueError:
                 continue
-            if own and own.get("halted") == HALT_PARKED:
+            if own and park_discharged(own):
                 continue
         if lineage_stop_after(root, rid) == STOP_AFTER_PLAN:
             return STOP_AFTER_PLAN
@@ -1399,7 +1410,7 @@ def _inherited_stop_after(root: Path, run_id: str, chain_parent: Optional[str], 
             continue
         if not marker or marker.get("status") not in (_halted_run.STATUS_HALTED, _halted_run.STATUS_RESUMED):
             continue
-        if marker.get("halted") == HALT_PARKED or (rd / "manifest.json").is_file():
+        if park_discharged(marker) or (rd / "manifest.json").is_file():
             continue
         if lineage_stop_after(root, rid) == STOP_AFTER_PLAN:
             return STOP_AFTER_PLAN
@@ -1711,6 +1722,7 @@ _PARAM_FIELDS = (
     Field("chained_from", "str"),
     Field("required_reviewers", "str_list"),
     Field("hold_rows", "str_list"),
+    Field("exact_tests", "str_list"),
     Field("hold_reason", "str"),
     Field("fanout_group", "str"),
     Field("blob_pins", "str_list"),
@@ -3353,6 +3365,144 @@ def _bind_chain_carry(params: dict, reply: dict, carry_id: str) -> None:
     atomic_write_bytes(path, json.dumps(carry, ensure_ascii=True).encode("utf-8"))
 
 
+_EXACT_PINS_MADE: "contextvars.ContextVar[Optional[list]]" = contextvars.ContextVar("dispatch_emit_exact_pins", default=None)
+_EXACT_CREATED_EXTRA: "contextvars.ContextVar[tuple]" = contextvars.ContextVar("dispatch_emit_exact_created", default=())
+_EXACT_OFF_ROUTE_KEYS = ("queue", "profile", "pipeline", "from_sizing", "cloud_spawn")
+
+
+def _exact_tests_root(params: dict, repo_root: Optional[Path]) -> Optional[Path]:
+    """The repo the exact list is validated and pinned in; None when no root resolves."""
+    sizing = params.get("sizing_path")
+    try:
+        if sizing:
+            return _sizing_root(params, repo_root, str(sizing))
+    except (ValueError, OSError):
+        return None
+    if params.get("ask"):
+        given = repo_root or params.get("target_root")
+        return Path(given) if given else None
+    if repo_root:
+        return Path(repo_root)
+    for value in (aliased_param(params, "plan_path", "plan"), params.get("inventory_path")):
+        if isinstance(value, str) and value.strip():
+            found = _repo_root_for_plan(value)
+            if found is not None:
+                return found
+    given = params.get("target_root") or params.get("repo_root")
+    return Path(given) if given else _caller_root(params, repo_root)
+
+
+def _declared_test_writes(params: dict, root: Path) -> tuple[str, ...]:
+    """Test files the rows of `plan_path`, or of every plan `inventory_path` lists, declare in `writes`; an
+    unreadable plan adds none (the emit refuses it itself). An ask route adds the test files of its `writes`."""
+    from pathlib import PurePosixPath
+
+    from coordinator_core.ops.dispatch_emit.pathspec import _is_test_file
+    from coordinator_core.ops.dispatch_emit.spine_read import load_rows_memo
+
+    declared: list[str] = [w for w in (params.get("writes") or ()) if isinstance(w, str)]
+    texts: list[str] = []
+    plan, inventory = aliased_param(params, "plan_path", "plan"), params.get("inventory_path")
+    try:
+        if inventory:
+            inv = Path(inventory)
+            inv_root = _inventory_repo_root(inv)
+            specs = {_strip_backtick(r.get("spec path", "")) for r in parse_chunk_table(read_input_text(inv))}
+            texts = [read_input_text(inv_root / s) for s in sorted(specs) if s.endswith(".md")]
+        elif plan:
+            texts = [read_input_text(Path(plan))]
+    except (OSError, ValueError):
+        texts = []
+    for text in texts:
+        for row in load_rows_memo(text).rows:
+            declared.extend(w for w in (row.get("writes") or ()) if isinstance(w, str))
+    return tuple(dict.fromkeys(
+        w.replace("\\", "/") for w in declared if _is_test_file(PurePosixPath(w.replace("\\", "/")))
+    ))
+
+
+def _named_prior_runs(params: dict) -> tuple[str, ...]:
+    return tuple(v for v in (params.get("resume_run_id"), params.get("reserved_run_id")) if isinstance(v, str) and v)
+
+
+def _exact_tests_door(params: dict, repo_root: Optional[Path]) -> tuple[Optional[tuple], Optional[dict]]:
+    """`(validated list, None)`, `(None, None)` when the call carries no list, or `(None, refusal reply)`.
+    Runs before a run id is reserved or anything is written. A prior run the call names, whose pin holds a
+    different list, is refused: a changed list is a new run."""
+    raw = params.get("exact_tests")
+    if raw is None:
+        return None, None
+    from coordinator_core.ops.dispatch_emit import exact_tests as _exact
+
+    def refuse(why: str, problems=()) -> tuple[None, dict]:
+        reply = {"ok": False, "refused": "exact_tests", "error": f"dispatch.emit exact_tests refused: {why}"}
+        if problems:
+            reply["problems"] = list(problems)
+        return None, reply
+
+    off = [k for k in _EXACT_OFF_ROUTE_KEYS if params.get(k)] + (["research"] if params.get("research") is True else [])
+    if off:
+        return refuse(f"the {', '.join(off)} route takes no exact test list; the ask, plan and inventory routes do")
+    root = _exact_tests_root(params, repo_root)
+    if root is None:
+        return refuse("no repo root resolves for the list; pass target_root")
+    created = (*_declared_test_writes(params, root), *_EXACT_CREATED_EXTRA.get())
+    try:
+        tests = _exact.validate(root, raw, created=created)
+    except _exact.ExactTestsRefused as exc:
+        return refuse("; ".join(exc.problems), exc.problems)
+    try:
+        for prior_id in _named_prior_runs(params):
+            prior = _exact.read_pin(root, prior_id)
+            if prior is not None and prior != tests:
+                return refuse(f"run {prior_id} pins a different list; a changed list is a new run, so submit it fresh")
+    except ValueError as exc:
+        return refuse(str(exc))
+    return tests, None
+
+
+def _pin_exact_tests(root: Path, run_id: str, tests: Sequence[str]) -> None:
+    """Pin `tests` under `run_id`'s record before anything composes; a pin this call creates is ledgered so a
+    refused emit removes it."""
+    from coordinator_core.ops.dispatch_emit import exact_tests as _exact
+
+    path = record_dir(root, run_id) / _exact.PIN_NAME
+    existed, dir_absent = path.exists(), not path.parent.exists()
+    try:
+        _exact.write_pin(root, run_id, tests)
+    except _exact.ExactTestsPinError as exc:
+        raise ValueError(f"{exc}; a changed list is a new run, so emit it to a new output path") from exc
+    if not existed:
+        ledger = _EXACT_PINS_MADE.get()
+        if ledger is not None:
+            ledger.append((path, dir_absent))
+
+
+def _drop_exact_pins(ledger: list) -> None:
+    for path, dir_absent in reversed(ledger):
+        path.unlink(missing_ok=True)
+        if dir_absent:
+            try:
+                path.parent.rmdir()
+            except OSError:
+                pass
+    ledger.clear()
+
+
+def _ask_exact_pin_list(params: dict, root: Path, run_id: str) -> Optional[tuple]:
+    """The list an ask run pins: the call's own, else the pin of a prior run the call names (a refire)."""
+    if params.get("exact_tests"):
+        return tuple(params["exact_tests"])
+    from coordinator_core.ops.dispatch_emit import exact_tests as _exact
+
+    for prior_id in _named_prior_runs(params):
+        if prior_id != run_id:
+            prior = _exact.read_pin(root, prior_id)
+            if prior is not None:
+                return prior
+    return None
+
+
 @register_op("dispatch.emit")
 def _dispatch_emit(
     params: dict,
@@ -3429,6 +3579,12 @@ def _dispatch_emit(
     if params.get("abandon_run"):
         return _abandon_run(params, repo_root)
     params = _anchor_relative_paths(params, repo_root)
+    exact_list, exact_refusal = _exact_tests_door(params, repo_root)
+    if exact_refusal is not None:
+        return exact_refusal
+    if exact_list is not None:
+        params = {**params, "exact_tests": list(exact_list)}
+    pins_made: list = []
     resume_hint = params.get("resume_run_id")
     resume_hint = resume_hint if isinstance(resume_hint, str) and resume_hint else None
     if resume_hint and params.get("sizing_path") and params.get("reserved_run_id") is None:
@@ -3468,6 +3624,7 @@ def _dispatch_emit(
         announced_before = _announced_failure_read(liveness_root, premint or _announced_param_id(params))
         from coordinator_core.ops.dispatch_emit.requirements_ledger import RoutingUnresolved
 
+        pins_token = _EXACT_PINS_MADE.set(pins_made)
         try:
             reply = _dispatch_emit_body(
                 params,
@@ -3477,6 +3634,8 @@ def _dispatch_emit(
                 _tagged_row_ids=_tagged_row_ids,
                 _writes=writes,
             )
+            if isinstance(reply, dict) and reply.get("error") and not reply.get("path"):
+                _drop_exact_pins(pins_made)
             if (
                 carry_id is not None
                 and (params.get("ask") or params.get("sizing_path"))
@@ -3492,12 +3651,15 @@ def _dispatch_emit(
             return reply
         except ScriptOverCapError:
             # The over-cap re-entry cuts parts from the tranche record this emit minted.
+            _drop_exact_pins(pins_made)
             raise
         except RoutingUnresolved as exc:
             writes.rollback()
+            _drop_exact_pins(pins_made)
             return {"ok": False, "refused": exc.code, "error": f"{exc.code}: {exc}"}
         except BaseException as exc:
             writes.rollback()
+            _drop_exact_pins(pins_made)
             if isinstance(exc, Exception):
                 _record_failed_emit(
                     params, liveness_root, premint, f"{type(exc).__name__}: {exc}", announced_before,
@@ -3505,6 +3667,7 @@ def _dispatch_emit(
                 )
             raise
         finally:
+            _EXACT_PINS_MADE.reset(pins_token)
             _sizing_fire.RESUME_PIN_RUN_ID.reset(pin_token)
             _runner_emit._HEADLESS_RUNNER.reset(runner_token)
             _EMIT_LIVENESS.reset(stack_token)
@@ -4130,6 +4293,7 @@ def _dispatch_emit_body(
         resumes_ask = None
         resumed_from = None
         resumed_real = None  # the `resumed_from` ids this fire truly resumes; notes and superseded lookups resume nothing
+        settled_unmarked = None  # a spent unmarked run this fire closed; stamped with the final `run_id`
         from coordinator_core.ops.dispatch_emit.ask_gate import token_spent as _token_spent
 
         chain_parent = _chain_parent_param(ask_root, params)
@@ -4171,6 +4335,15 @@ def _dispatch_emit_body(
 
             preferred_ask = None
             hook_found_none = params.get("halted_resolved") == "none" and not hinted and reserved_param is None
+            if not hinted and not hook_found_none and reserved_param is None:
+                from coordinator_core.ops.dispatch_emit.unmarked_run import ACTION_SETTLED, settle_unmarked
+
+                try:
+                    unmarked_action, unmarked_id = settle_unmarked(ask_root, sizing_rel, _receipt_session_id(params) or None)
+                except (OSError, ValueError):
+                    unmarked_action, unmarked_id = None, None
+                if unmarked_action == ACTION_SETTLED and unmarked_id:
+                    settled_unmarked = unmarked_id
             if hinted:
                 preferred = reserved_param
             elif hook_found_none:
@@ -4248,6 +4421,13 @@ def _dispatch_emit_body(
             # Trap: a chained script under its parent's id collides on state/warp and the hop refuses it.
             run_id = f"warp-{_unstamped_stem(sizing_rel)}-{run_stamp}" if sizing_rel else f"ask-{run_stamp}"
             reserved_parent, rebound, output_redirect = None, False, None
+        if settled_unmarked:
+            from coordinator_core.ops.dispatch_emit import halted_run as _halted_run
+
+            try:
+                _halted_run.stamp_refire_successor(record_dir(ask_root, settled_unmarked), run_id)
+            except (OSError, ValueError):
+                pass
         from coordinator_core.ops.dispatch_emit import requirements_ledger as route_ledger
 
         verified = route_ledger.route_from_lineage(
@@ -4269,11 +4449,29 @@ def _dispatch_emit_body(
             if intake_doc is not None and isinstance(intake_doc.get("em_analysis"), dict)
             else None
         )
-        effective_stop = (
-            params.get(STOP_AFTER_KEY)
-            or sizing_stop
-            or _inherited_stop_after(ask_root, run_id, chain_parent, resumes_ask, resumed_real, reserved_parent)
-        )
+        param_stop = params.get(STOP_AFTER_KEY)
+        stop_clear = param_stop == STOP_AFTER_CLEAR
+        if (
+            param_stop == STOP_AFTER_PLAN and sizing_doc is not None
+            and not chain_parent and params.get("launcher_child") is not True
+        ):
+            from coordinator_core.ops.dispatch_emit.sizing_fire import xs_stop_after_refusal
+
+            xs_refusal = xs_stop_after_refusal(sizing_doc, param_stop)
+            if xs_refusal:
+                raise ValueError(f"dispatch.emit {xs_refusal}")
+        if stop_clear:
+            effective_stop = None
+        elif param_stop:
+            effective_stop = param_stop
+        elif stop_after_cleared(ask_root, run_id):
+            # A cleared run keeps only a marker written on it since the clear (a later revise re-arms it).
+            effective_stop = STOP_AFTER_PLAN if stop_after_plan_live(record_dir(ask_root, run_id)) else None
+        else:
+            effective_stop = (
+                sizing_stop
+                or _inherited_stop_after(ask_root, run_id, chain_parent, resumes_ask, resumed_real, reserved_parent)
+            )
         if effective_stop not in (None, STOP_AFTER_PLAN):
             raise ValueError(
                 f"dispatch.emit {STOP_AFTER_KEY} takes only {STOP_AFTER_PLAN!r}, got {effective_stop!r}"
@@ -4285,6 +4483,7 @@ def _dispatch_emit_body(
             )
         ask_ctx = {
             "stop_after": effective_stop,
+            "stop_after_clear": stop_clear,
             "chain_parent": chain_parent,
             "root": ask_root, "prompt": prompt, "sizing_rel": sizing_rel, "run_id": run_id,
             "reserved_parent": reserved_parent, "rebound": rebound, "output_redirect": output_redirect,
@@ -4472,7 +4671,7 @@ def _dispatch_emit_body(
                     spine_text, spine_path = mint_spine(
                         inventory_path,
                         max_rows=None if params.get("review_only_rows") else (params.get("max_rows") or DEFAULT_MAX_INVENTORY_ROWS),
-                        part=(int(part[0]), int(part[1])) if part else None,
+                        part=(int(part[0]), int(part[1]), *part[2:]) if part else None,
                         skip_landed=bool(params.get("skip_landed")),
                         skipped_out=resume_skipped,
                         row_budget=mint_budget,
@@ -4817,6 +5016,9 @@ def _dispatch_emit_body(
                 and params.get("launcher_child") is True
                 and _run_token.escrow(Path(ask_ctx["root"]), ask_ctx["run_id"], ask_run_token)
             )
+            ask_exact = _ask_exact_pin_list(params, Path(ask_ctx["root"]), ask_ctx["run_id"])
+            if ask_exact:
+                _pin_exact_tests(Path(ask_ctx["root"]), ask_ctx["run_id"], ask_exact)
             staged_prompts: dict[str, str] = {}
             ask_ctx["carried_notes"] = _live_carried_notes(
                 Path(ask_ctx["root"]), ask_ctx["run_id"], ask_ctx.get("resumes_ask") or ask_ctx.get("resumed_from")
@@ -4950,6 +5152,14 @@ def _dispatch_emit_body(
             from coordinator_core.ops.review_findings_ledger import _session_targets_path
 
             _writes.track(_session_targets_path(Path(targets_root), emitting_session_id))
+        plan_script_path = _terminal_commit_script_path(guarded_path, repo_root, plan_path, target_root)
+        if params.get("exact_tests"):
+            from coordinator_core.ops.dispatch_emit import emit as _belt_emit
+
+            pin_root = _exact_tests_root(params, repo_root)
+            if pin_root is None:
+                raise ValueError("dispatch.emit exact_tests: no repo root resolves to pin the list in")
+            _pin_exact_tests(pin_root, _belt_emit._belt_run_id(plan_script_path, plan_path), params["exact_tests"])
         try:
             script = emit_script(
                 plan_path,
@@ -4962,7 +5172,7 @@ def _dispatch_emit_body(
                 agent_type_host=agent_type_host,
                 preamble=preamble,
                 box_terms=box_terms,
-                script_path=_terminal_commit_script_path(guarded_path, repo_root, plan_path, target_root),
+                script_path=plan_script_path,
                 findings_out=plan_findings,
                 landed_rows=frozenset(params["landed_rows"]) if params.get("landed_rows") is not None else None,
                 owed_test_rows=frozenset(params.get("owed_test_rows") or ()),
@@ -5683,11 +5893,17 @@ def _emit_lanes(params: dict, repo_root: Optional[Path]) -> dict:
                     for plan, owner in lane_map["falsifier_review_part"].items()
                     if owner == part_id
                 )
-                reply = _dispatch_emit(
-                    {**inner, "inventory_path": str(sub_path), "output_path": str(script_path)},
-                    repo_root,
-                    only_review_plans=review_here,
+                whole_created = _EXACT_CREATED_EXTRA.set(
+                    _declared_test_writes(params, root) if params.get("exact_tests") else ()
                 )
+                try:
+                    reply = _dispatch_emit(
+                        {**inner, "inventory_path": str(sub_path), "output_path": str(script_path)},
+                        repo_root,
+                        only_review_plans=review_here,
+                    )
+                finally:
+                    _EXACT_CREATED_EXTRA.reset(whole_created)
                 part["script"] = script_path.relative_to(root).as_posix()
                 part["bytes"] = script_path.stat().st_size
                 emitted[part_id] = {"part": part_id, **reply}

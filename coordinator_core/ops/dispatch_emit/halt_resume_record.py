@@ -340,12 +340,12 @@ def inherited_stop_after(root: Union[str, Path], record_dir: Union[str, Path]) -
     exists, so the plan stage is behind it and a resume can only execute), or no ancestor carries
     one. Spawns nothing."""
     from coordinator_core.ops.dispatch_emit import halted_run
-    from coordinator_core.ops.dispatch_emit.ask_contract import HALT_PARKED, lineage_stop_after
+    from coordinator_core.ops.dispatch_emit.ask_contract import lineage_stop_after, park_discharged
 
     if (Path(record_dir) / "manifest.json").is_file():
         return None
     marker = halted_run._read(Path(record_dir))
-    if marker and marker.get("halted") == HALT_PARKED:
+    if marker and park_discharged(marker):
         return None
     return lineage_stop_after(Path(root), Path(record_dir).name)
 

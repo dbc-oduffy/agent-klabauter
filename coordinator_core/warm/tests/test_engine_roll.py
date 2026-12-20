@@ -276,6 +276,10 @@ def _installer_checkout(root):
     src = root / "coordinator" / "bin"
     src.mkdir(parents=True)
     shutil.copy(REAL_INSTALLER, src / "unimatrix-install.py")
+    shutil.copytree(
+        REAL_INSTALLER.parent / "_unimatrix", src / "_unimatrix",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
     return root
 
 

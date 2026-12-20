@@ -164,6 +164,52 @@ def test_successor_that_recorded_its_park_stages(tmp_path: Path) -> None:
     assert (record_dir(tmp_path, _ANCESTOR) / STOP_AFTER_FILE).exists()
 
 
+def _xs_run_sizing(root, tshirt: str) -> None:
+    import yaml
+
+    rel = "state/sizings/2026-12-19-xs.yaml"
+    doc = {
+        "schema": "sizing-object", "name": "xs", "intent": "x", "estimate": {"tshirt": tshirt, "provisional": True},
+        "route": {"XS": "dispatch", "M": "plan"}[tshirt], "detents": [], "fork": None, "xl_exit": None, "status": "sized",
+        "premise": {"provenance": "not-applicable", "evidence": "fixture"}, "interaction_mode": "pm",
+    }
+    (root / rel).parent.mkdir(parents=True, exist_ok=True)
+    (root / rel).write_text(yaml.safe_dump(doc), encoding="utf-8", newline="\n")
+    (record_dir(root, _RUN) / "run.json").write_text(json.dumps({"sizing_rel": rel}), encoding="utf-8")
+
+
+def test_an_xs_run_with_no_plan_parks_with_sized_xs_in_the_park_source(tmp_path: Path) -> None:
+    _seed(tmp_path)
+    _marker(tmp_path, json.dumps({"stop_after": "plan"}))
+    _xs_run_sizing(tmp_path, "XS")
+
+    reply = _handler({"run_id": _RUN, "writes": []}, repo_root=tmp_path)
+
+    assert reply[PARKED_REPLY_KEY] == "plan" and reply["plan_path"] is None
+    assert reply[PARK_SOURCE_REPLY_KEY]["sized_xs"] is True
+    assert not (record_dir(tmp_path, _RUN) / "manifest.json").exists()
+
+
+def test_an_m_run_with_no_plan_and_an_xs_run_with_a_plan_carry_no_sized_xs(tmp_path: Path) -> None:
+    _seed(tmp_path)
+    _marker(tmp_path, json.dumps({"stop_after": "plan"}))
+    _xs_run_sizing(tmp_path, "M")
+    assert "sized_xs" not in _handler({"run_id": _RUN, "writes": []}, repo_root=tmp_path)[PARK_SOURCE_REPLY_KEY]
+    _xs_run_sizing(tmp_path, "XS")
+    assert "sized_xs" not in _handler(_params(), repo_root=tmp_path)[PARK_SOURCE_REPLY_KEY]
+
+
+def test_a_sized_xs_halt_does_not_discharge_its_marker_so_a_plain_refire_parks_again(tmp_path: Path) -> None:
+    _seed(tmp_path)
+    marker = _marker(tmp_path, json.dumps({"stop_after": "plan"}))
+    (record_dir(tmp_path, _RUN) / "halted.json").write_text(json.dumps({"halted": "parked", "sized_xs": True}), encoding="utf-8")
+
+    reply = _handler(_params(), repo_root=tmp_path)
+
+    assert reply[PARKED_REPLY_KEY] == "plan"
+    assert marker.exists()
+
+
 def test_unrelated_ancestor_marker_does_not_park(tmp_path: Path) -> None:
     _seed(tmp_path)
     adir = record_dir(tmp_path, _ANCESTOR)

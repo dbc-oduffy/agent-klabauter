@@ -136,7 +136,7 @@ def test_admission_detaches_without_wait(ceremony_request, tmp_path, monkeypatch
     result = ops._launch("pickup", {"artifact_path": ceremony_request["artifact_path"], "session_id": ceremony_request["session_id"]}, tmp_path)
     assert result["state"] == "accepted"
     assert result["pid"] == 4567
-    assert "-m" in captured["argv"]
+    assert captured["argv"][1:3] == ["-P", "-m"]
     assert captured["env"]["COORDINATOR_SESSION_ID"] == ceremony_request["session_id"]
     assert (Path(result["run_dir"]) / "request.json").is_file()
 

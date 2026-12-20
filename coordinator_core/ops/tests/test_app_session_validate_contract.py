@@ -170,7 +170,7 @@ def test_write_run_spec_refuses_env_mapping(tmp_path):
 
 def test_runner_argv(tmp_path):
     assert c.runner_argv(tmp_path) == [
-        sys.executable, "-m", c.RUN_MODULE, "--run-dir", str(tmp_path)
+        sys.executable, "-P", "-m", c.RUN_MODULE, "--run-dir", str(tmp_path)
     ]
 
 

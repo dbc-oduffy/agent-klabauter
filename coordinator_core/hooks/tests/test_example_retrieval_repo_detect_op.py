@@ -49,7 +49,7 @@ def test_banner_freshness_and_nudge_compose_in_order(tmp_path, monkeypatch):
     repo = _repo(tmp_path, rag_dir=True, verdict="current")
     lines = hook.compose_session_context(str(repo)).split("\n")
     assert lines[0] == "example-retrieval-repo: fresh (HEAD aligned)"
-    assert lines[1].startswith("Use example-retrieval-repo before Grep/Glob for symbols")
+    assert lines[1].startswith("Use the project index before Grep/Glob for symbols")
     assert "mcp__project-rag__project_symbol_brief" in lines[1]
     assert len(lines) == 2
 
@@ -84,7 +84,7 @@ def test_a_queued_refresh_leaves_no_freshness_line(tmp_path, monkeypatch):
 def test_a_non_current_freshness_line_withholds_the_nudge(tmp_path, monkeypatch):
     _quiet(monkeypatch)
     repo = _repo(tmp_path, rag_dir=True, verdict="stale")
-    assert "Use example-retrieval-repo before" not in hook.compose_session_context(str(repo))
+    assert "Use the project index before" not in hook.compose_session_context(str(repo))
 
 
 def test_no_rag_dir_means_no_nudge(tmp_path, monkeypatch):

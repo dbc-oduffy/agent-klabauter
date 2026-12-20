@@ -409,6 +409,35 @@ def test_a_control_the_script_stays_silent_on_exits_one(mod, monkeypatch, plugin
     assert rc == 0, out
 
 
+def test_a_control_whose_only_answer_is_the_friction_log_is_not_silent(mod, monkeypatch, plugin, settings, tmp_path, capsys):
+    rc, out = _rules(mod, monkeypatch, plugin, settings, tmp_path, capsys,
+                     [_row(_CONFIG, expect="run", control=True)], {_CONFIG: "friction"}, skips=False)
+    assert rc == 0, out
+
+
+def test_a_skip_on_an_event_the_leg_is_never_registered_for_is_not_wrong(mod, monkeypatch, plugin, settings, tmp_path, capsys):
+    row = _row(payload={**_BASH_LS, "hook_event_name": "PostToolUse"})
+    rc, out = _rules(mod, monkeypatch, plugin, settings, tmp_path, capsys, [row], {_SPAWN: "prints"})
+    assert rc == 0, out
+
+
+def test_a_ledger_key_renamed_by_the_mirror_still_gives_the_leg_its_reason(mod):
+    ledger = mod.load_ledger()
+    entry = next(e for name, e in ledger.items() if name.endswith("_abort_banner"))
+    assert mod.leg_descriptions(["some_other_name_abort_banner.py"], ledger) == (
+        [f"some_other_name_abort_banner.py ({entry.reason})"], [])
+    assert mod.leg_descriptions(["unknown-leg.py"], ledger) == ([], ["unknown-leg.py"])
+
+
+@pytest.mark.parametrize("tool, lowered", [("Bash", "nice -n 10 python3 a.py"), ("PowerShell", "PriorityClass='BelowNormal'; python a.py")])
+def test_the_separately_registered_launch_guard_deny_is_recorded_against_the_priority_rewrite(mod, tool, lowered):
+    rows = mod.load_recorded_divergences()
+    deny = {"permissionDecisionReason": "[guard] box-degrading runaway spawn: current-launch thread caps missing"}
+    row = mod.recorded_divergence(rows, "PreToolUse", tool, deny, {"updatedInput": {"command": lowered}})
+    assert row is not None and row.leg == _SPAWN
+    assert mod.recorded_divergence(rows, "PreToolUse", tool, deny, {}) is None
+
+
 def test_a_case_labelled_run_that_was_skipped_exits_one(mod, monkeypatch, plugin, settings, tmp_path, capsys):
     rc, out = _rules(mod, monkeypatch, plugin, settings, tmp_path, capsys, [_row(expect="run")], {_SPAWN: "silent"})
     assert rc == 1

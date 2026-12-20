@@ -59,3 +59,22 @@ def test_malformed_line_still_raises(tmp_path: Path) -> None:
     (rdir / in_run_widen.WIDEN_RECORD_NAME).write_text('{"unwiden": "W2"}\nnot json\n', encoding="utf-8")
     with pytest.raises(kept_work.WideningEvidenceError):
         kept_work.manifest_paths([rdir])
+
+
+def test_manifest_paths_covers_a_moved_path_and_matches_a_dot_slash_record(tmp_path: Path) -> None:
+    rdir = _run(tmp_path, [{"id": "C1", "writes": ["c.py"]}, {"id": "C2", "writes": ["d.py"]}], {})
+    (rdir / in_run_widen.WIDEN_RECORD_NAME).write_text('{"row": "C1", "path": "./m.py"}\n', encoding="utf-8")
+    in_run_widen.record_move(rdir, "m.py", "C1", "C2", reason="r", witness="w")
+    in_run_widen.record_unwiden(rdir, "C1")
+    assert kept_work.manifest_paths([rdir]) == {"d.py", "m.py"}
+
+
+def test_a_move_line_with_a_blank_row_or_an_unknown_line_still_raises(tmp_path: Path) -> None:
+    rdir = _run(tmp_path, [{"id": "C1", "writes": ["c.py"]}], {})
+    sink = rdir / in_run_widen.WIDEN_RECORD_NAME
+    sink.write_text('{"move": "m.py", "from": "C1", "to": " "}\n', encoding="utf-8")
+    with pytest.raises(kept_work.WideningEvidenceError):
+        kept_work.manifest_paths([rdir])
+    sink.write_text('{"mystery": 1}\n', encoding="utf-8")
+    with pytest.raises(kept_work.WideningEvidenceError):
+        kept_work.manifest_paths([rdir])

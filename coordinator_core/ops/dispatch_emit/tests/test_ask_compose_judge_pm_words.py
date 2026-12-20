@@ -76,7 +76,7 @@ def test_both_compose_criterion_judge_calls_share_the_kwargs_that_carry_coverage
 
     from coordinator_core.ops.dispatch_emit import emit
 
-    src = inspect.getsource(emit.compose_script)
+    src = inspect.getsource(emit._compose_script_body)
     assert src.count("compose_criterion_judge(") == 2
     assert src.count("**judge_brief_kwargs") == 2
     assert "coverage_report=_judge_coverage_report(" in src

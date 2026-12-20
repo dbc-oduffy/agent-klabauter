@@ -157,7 +157,7 @@ def _run_with_replies(script: str, reply: dict, replies: dict) -> dict:
 
 
 def _hold_calls(out: dict) -> list[dict]:
-    return [c for c in out["calls"] if c["label"] == "blitz-stage-read" and "Hold until they land" in c["prompt"]]
+    return [c for c in out["calls"] if c["label"] == "blitz-stage-read" and "parked `stage-wait`" in c["prompt"]]
 
 
 def test_a_stage_wait_park_holds_then_stages_once_the_blocker_lands(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -200,7 +200,10 @@ def test_a_parked_plan_blitz_ready_reply_halts_as_a_parked_terminal(monkeypatch:
 
 def test_a_blitz_ready_reply_with_neither_key_still_halts_as_not_whole(monkeypatch: pytest.MonkeyPatch) -> None:
     _slot_gate(monkeypatch)
-    out = blitz._run(_fill_gate(blitz._script(monkeypatch, {"planPath": blitz._PLAN, "readyOpReply": {"rows": []}}), blitz._GATE))
+    out = blitz._run(
+        _fill_gate(blitz._script(monkeypatch, {"planPath": blitz._PLAN, "readyOpReply": {"rows": []}}), blitz._GATE),
+        read={"stage_reply": None},
+    )
     assert out["result"]["halted_by"]["reason"] == "stage manifest relay is not whole: manifest_handle"
 
 
@@ -294,6 +297,37 @@ def test_a_stop_after_park_on_a_reused_plan_claims_every_unclaimed_register_row_
     halt = out["result"]["halted_by"]
     assert halt["halted"] == HALT_PARKED and halt["plan"] == handle._PLAN
     assert "ledger-replan" in _labels_before_halt_commit(out)
+
+
+def test_an_xs_stop_after_script_halts_sized_xs_with_the_clear_call_and_dispatches_no_executor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_contract import SIZED_XS_FIELD, SIZED_XS_REASON
+
+    monkeypatch.setattr(e2e, "_HARNESS", e2e._HARNESS.replace("const phase =", "const log = () => {};\nconst phase =", 1))
+    scout, decision, verdict, _rel = e2e._fixture(tmp_path, monkeypatch, capsys, "XS", "ceo", [])
+    assert verdict["arm"] == "xs"
+    out = e2e._run_script(_emit_time_script(), e2e._stub(scout, decision, verdict))
+    result = out["result"]
+    assert "route" not in result, result
+    halt = result["halted_by"]
+    assert halt["halted"] == HALT_PARKED, halt
+    assert halt[SIZED_XS_FIELD] is True and halt["reason"] == SIZED_XS_REASON
+    assert halt["plan"] is None and halt["waits_on"] == {"stop_after": STOP_AFTER_PLAN}
+    action = halt["next_action"]
+    assert action["kind"] == "refire" and action["stop_after"] == "none"
+    assert '"stop_after": "none"' in action["call"] and '"resume_run_id": "run-1"' in action["call"]
+    assert '"sizing":' in action["call"]
+    blob = json.dumps(halt)
+    assert "Plan landed" not in blob and "after plan" not in blob
+    labels = out["seen"]["labels"]
+    assert not [lab for lab in labels if lab and lab.startswith(("work:", "C", "executor", "plan"))], labels
+
+
+def test_the_stage_park_halt_swaps_in_the_sized_xs_halt_for_an_xs_arm_or_a_sized_xs_park_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_contract import SIZED_XS_REASON
+
+    script = handle._script(monkeypatch)
+    assert "_parkSource?.sized_xs === true" in script and json.dumps(SIZED_XS_REASON) in script
+    assert "parked after plan: stop_after=plan marker " in script
 
 
 def _labels_before_halt_commit(out: dict) -> list[str]:

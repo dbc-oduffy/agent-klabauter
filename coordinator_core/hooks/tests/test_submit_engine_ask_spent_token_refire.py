@@ -253,3 +253,63 @@ def test_a_claim_past_its_deadline_is_retired(tmp_path: Path) -> None:
 
     time.sleep(0.05)
     assert token_retired(root, ASK_RUN) is True
+
+
+def test_refire_of_a_spent_unmarked_run_closes_it_superseded_and_names_the_minted_run(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    root = _repo(tmp_path)
+    rd = _spent_unmarked_run(root)
+
+    out = mod.evaluate(_payload(root, {"sizing": SIZING}), emit=_Emit())
+
+    assert _hso(out)["permissionDecision"] == "allow"
+    marker = halted_run.read_strict(rd)
+    assert marker is not None and marker["status"] == halted_run.STATUS_SUPERSEDED
+    evidence = marker[halted_run.SUPERSEDED_EVIDENCE_FIELD]
+    assert evidence["kind"] == halted_run.SUPERSEDED_BY_REFIRE and evidence["successor"] == "ask-20261013T000000-abcdef"
+
+
+def test_a_live_spent_unmarked_run_is_left_unsettled_by_the_refire(tmp_path: Path, monkeypatch) -> None:
+    from coordinator_core.warm import live_runs
+
+    root = _repo(tmp_path)
+    rd = _spent_unmarked_run(root)
+    monkeypatch.setattr(live_runs, "run_is_live", lambda *_a, **_k: True)
+
+    mod.evaluate(_payload(root, {"sizing": SIZING}), emit=_Emit())
+
+    assert not (rd / "halted.json").exists()
+
+
+def test_the_overlap_lookup_of_a_spent_unmarked_run_writes_no_marker(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    rd = _spent_unmarked_run(root)
+    run_token.mint(root, WARP_RUN, f"scratch/warp/{WARP_RUN}.workflow.mjs", sizing_rel=SIZING)
+    (rd / TOKEN_SPENT_FILE).write_text("{}\n", encoding="utf-8")
+
+    assert mod._unmarked_emitted_run(root, SIZING, include_spent=True) == WARP_RUN
+    assert not (rd / "halted.json").exists()
+
+
+def test_a_run_known_only_to_the_sizing_index_is_refused_from_another_repository_and_writes_no_marker(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import json
+
+    root = _repo(tmp_path)
+    rd = root / "state" / "warp" / WARP_RUN
+    rd.mkdir(parents=True)
+    (rd / "run.json").write_text(json.dumps({"sizing_rel": SIZING}), encoding="utf-8")
+    (rd / "run-stage.json").write_text(json.dumps({"stage": "staged"}), encoding="utf-8")
+    run_token.mint(root, WARP_RUN, f"scratch/warp/{WARP_RUN}.workflow.mjs", sizing_rel=SIZING)
+    monkeypatch.setattr(mod, "_unmarked_emitted_run", lambda *_a, **_k: None)
+    monkeypatch.setattr(mod, "_adopt_unmarked_run", lambda *_a, **_k: "other-repo")
+    emit = _Emit()
+
+    out = mod.evaluate(_payload(root, {"sizing": SIZING}), emit=emit)
+
+    assert _hso(out)["permissionDecision"] == "deny"
+    assert "other-repo" in _hso(out)["permissionDecisionReason"]
+    assert not (rd / "halted.json").exists()
+    assert not emit.calls

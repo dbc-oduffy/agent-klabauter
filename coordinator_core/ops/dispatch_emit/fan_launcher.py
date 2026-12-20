@@ -707,3 +707,107 @@ def write_launcher(
     written = claimed_write.create_exclusive(target, script)
     emission_receipt._write_emission_receipt(written, None, {"session_id": session_id or ""})
     return written
+
+
+_MULTI_META_JS = (
+    "export const meta = { name: 'engine-ask-multi-repo', "
+    "description: 'Starts every repo of a multi-repo asks submission from one script' }\n"
+)
+
+_PER_REPO_CONSTANTS = ("REPO_ROOT", "PARENT_ID", "CHILDREN", "EMITTED")
+_PER_REPO_LINE_RE = re.compile(r"^const (REPO_ROOT|PARENT_ID|CHILDREN|EMITTED) = (.*);$")
+
+_MULTI_TAIL_JS = """
+const _settled = await parallel(LAUNCHERS.map((L) => async () => {
+  try {
+    return await _launchRepo(L.repo, L.parent_id, L.children, L.emitted);
+  } catch (e) {
+    return { status: 'failed', error: String(e && e.message ? e.message : e) };
+  }
+}));
+const _entries = Array.isArray(_settled) ? _settled : [];
+const _launchers = LAUNCHERS.map((L, i) => ({
+  scriptPath: L.scriptPath,
+  repo: L.repo,
+  parent_id: L.parent_id,
+  run_ids: L.run_ids,
+  result: (_entries[i] === null || _entries[i] === undefined || typeof _entries[i] !== 'object')
+    ? { status: 'failed', error: 'launcher threw' }
+    : _entries[i],
+}));
+const _halted = _launchers.find((l) => l.result.halted_by);
+return { launchers: _launchers, ...(_halted ? { halted_by: _halted.result.halted_by } : {}) };
+"""
+
+
+def _split_launcher(path: Path) -> tuple[str, dict]:
+    """(shared body text, the four per-repo values) of one launcher file; ``ValueError`` naming the file when it is not one."""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"combine_launchers: {path} is not UTF-8 text") from exc
+    if not text.startswith(_META_JS):
+        raise ValueError(f"combine_launchers: {path} does not open with the launcher meta line")
+    kept: list[str] = []
+    values: dict = {}
+    for line in text[len(_META_JS):].split("\n"):
+        m = _PER_REPO_LINE_RE.match(line)
+        if m is None:
+            kept.append(line)
+            continue
+        name = m.group(1)
+        if name in values:
+            raise ValueError(f"combine_launchers: {path} declares {name} twice")
+        try:
+            values[name] = json.loads(m.group(2))
+        except ValueError as exc:
+            raise ValueError(f"combine_launchers: {path} carries a {name} that is not JSON") from exc
+    missing = [n for n in _PER_REPO_CONSTANTS if n not in values]
+    if missing:
+        raise ValueError(f"combine_launchers: {path} lacks {', '.join(missing)}")
+    if not isinstance(values["REPO_ROOT"], str) or not isinstance(values["PARENT_ID"], str):
+        raise ValueError(f"combine_launchers: {path} has a REPO_ROOT or PARENT_ID that is not a string")
+    for name in ("CHILDREN", "EMITTED"):
+        if not isinstance(values[name], list):
+            raise ValueError(f"combine_launchers: {path} has a {name} that is not a list")
+    return "\n".join(kept), values
+
+
+def combine_launchers(launchers: Sequence[Path]) -> str:
+    """The text of one script that starts every launcher's runs itself, so no ``workflow()`` call sits under another.
+
+    Holds the launcher body once inside ``async function _launchRepo(REPO_ROOT, PARENT_ID, CHILDREN, EMITTED)`` and calls
+    it once per launcher under ``parallel()``. Returns ``{launchers: [{scriptPath, repo, parent_id, run_ids, result}], halted_by?}``;
+    a repo whose launch threw has ``result = {status: 'failed', error}`` and never stops another repo. Reads the files only.
+
+    Raises ``ValueError`` naming the file for an empty list, a file that is not a launcher ``write_launcher`` wrote, or a body
+    that differs from the first file's."""
+    if not launchers:
+        raise ValueError("combine_launchers: no launchers")
+    shared: Optional[str] = None
+    entries = []
+    for path in launchers:
+        body, values = _split_launcher(Path(path))
+        if shared is None:
+            shared = body
+        elif body != shared:
+            raise ValueError(f"combine_launchers: {path} differs from {launchers[0]} outside its per-repo constants")
+        entries.append(
+            {
+                "scriptPath": Path(path).as_posix(),
+                "repo": values["REPO_ROOT"],
+                "parent_id": values["PARENT_ID"],
+                "run_ids": [c.get("run_id") if isinstance(c, Mapping) else None for c in values["CHILDREN"]],
+                "children": values["CHILDREN"],
+                "emitted": values["EMITTED"],
+            }
+        )
+    assert shared is not None
+    return (
+        _MULTI_META_JS
+        + "const LAUNCHERS = " + json.dumps(entries, ensure_ascii=True) + ";\n"
+        + "async function _launchRepo(REPO_ROOT, PARENT_ID, CHILDREN, EMITTED) {"
+        + shared
+        + "\n}\n"
+        + _MULTI_TAIL_JS
+    )

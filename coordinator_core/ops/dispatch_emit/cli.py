@@ -117,7 +117,7 @@ from coordinator_core.ops.dispatch_emit.inventory_mint import (
     part_script_name,
     spine_path_for,
 )
-from coordinator_core.ops.dispatch_emit.ask_contract import ASK_SOURCES, STOP_AFTER_PLAN
+from coordinator_core.ops.dispatch_emit.ask_contract import ASK_SOURCES, STOP_AFTER_CLEAR, STOP_AFTER_PLAN
 from coordinator_core.ops.dispatch_emit.tranche_chain import stall_summary
 from coordinator_core.ops.dispatch_emit.emission_receipt import receipt_unlanded
 from coordinator_core.ops.dispatch_emit.run_id_occupancy import spent_run_reason
@@ -394,6 +394,15 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="ROW[,ROW...]",
         help="with --only-incomplete: restrict the re-emit to these incomplete rows; every other "
         "incomplete row is held out. Exclusive of --hold",
+    )
+    parser.add_argument(
+        "--exact-test",
+        dest="exact_tests",
+        action="append",
+        default=[],
+        metavar="PATH-OR-NODE",
+        help="one test file or pytest node id of the run's exact test list (repeatable); "
+        "dispatch.emit validates it before anything is minted and every test leg obeys it",
     )
     parser.add_argument(
         "--pin-blob",
@@ -735,10 +744,10 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--stop-after",
         dest="stop_after",
-        choices=[STOP_AFTER_PLAN],
+        choices=[STOP_AFTER_PLAN, STOP_AFTER_CLEAR],
         default=None,
         help="ask route: end the emitted script at the plan wave (no stage/execute/review); "
-        "--ask/--sizing only",
+        "'none' clears a recorded stop on a resume; --ask/--sizing only",
     )
     parser.add_argument(
         "--ask-source",
@@ -1142,6 +1151,18 @@ def _whole_set_part_count(params: dict, args) -> "Optional[int]":
         return None
 
 
+def _lone_row_error(row_order: list, index: int, part_over: "ScriptOverCapError", item_order: "Optional[list]" = None) -> Exception:
+    """The `InventoryPartError` for a part that is one row and still over the cap: no cut is finer."""
+    from coordinator_core.ops.dispatch_emit.inventory_mint import InventoryPartError
+
+    row = row_order[index - 1] if 0 < index <= len(row_order) else "?"
+    item = f" (plan item {item_order[index - 1]})" if item_order and 0 < index <= len(item_order) else ""
+    return InventoryPartError(
+        f"no supported split exists: row {row} alone composes to {part_over.script_size} bytes{item}, "
+        f"over the {_emit._WORKFLOW_SCRIPT_BYTE_CAP}-byte Workflow script cap"
+    )
+
+
 def _emit_inventory_parts(
     params: dict,
     repo_root: "Optional[Path]",
@@ -1183,14 +1204,18 @@ def _emit_inventory_parts(
         InventoryMintError,
         InventoryPartError,
         placeable_items,
+        placeable_rows,
     )
 
     try:
         item_order = placeable_items(params["inventory_path"], bool(params.get("skip_landed")))
+        row_order = placeable_rows(params["inventory_path"], bool(params.get("skip_landed")))
     except (InventoryMintError, OSError):
         item_order = []
+        row_order = []
     if item_order:
         count = min(count, len(item_order))
+    by_row = False
     index = 0
     while True:
         results: list = []
@@ -1198,7 +1223,7 @@ def _emit_inventory_parts(
             for index in range(1, count + 1):
                 part_params = {
                     **params,
-                    "inventory_part": [index, count],
+                    "inventory_part": [index, count, True] if by_row else [index, count],
                     "output_path": str(out_dir / part_script_name(run_id, index)),
                 }
                 part_result = _dispatch_emit(part_params, repo_root=repo_root)
@@ -1206,13 +1231,19 @@ def _emit_inventory_parts(
                 results.append(part_result)
             break
         except ScriptOverCapError as part_over:
-            if item_order and count >= len(item_order):
-                raise InventoryPartError(
-                    f"plan item {item_order[index - 1]} alone composes to "
-                    f"{part_over.script_size} bytes, over the {_emit._WORKFLOW_SCRIPT_BYTE_CAP}-byte "
-                    "Workflow script cap; no finer cut exists"
-                ) from part_over
-            count += 1
+            if by_row:
+                if count >= len(row_order):
+                    raise _lone_row_error(row_order, index, part_over) from part_over
+                grown = -(-count * part_over.script_size // _emit._WORKFLOW_SCRIPT_BYTE_CAP)
+                count = min(len(row_order), max(count + 1, grown))
+            elif item_order and count >= len(item_order):
+                if len(row_order) <= len(item_order):
+                    raise _lone_row_error(row_order, index, part_over, item_order) from part_over
+                # One plan item per part is not fine enough: cut between its rows.
+                by_row = True
+                count = len(item_order) + 1
+            else:
+                count += 1
         except InventoryTooLargeError:
             if over is not None or count >= 2 * whole_set_count:
                 raise
@@ -2306,6 +2337,8 @@ def _main(argv: "list[str]") -> int:
         params["fanout_group"] = args.fanout
     if args.pin_blob:
         params["blob_pins"] = list(args.pin_blob)
+    if args.exact_tests:
+        params["exact_tests"] = list(args.exact_tests)
     if is_ask_route:
         params["ask"] = args.ask if args.ask is not None else True
         if args.sizing:
@@ -2677,6 +2710,16 @@ def _main(argv: "list[str]") -> int:
         print(json.dumps({"hand_back": hand_back.line}, indent=2, sort_keys=True))
         print(hand_back.line, file=sys.stderr)
         return EXIT_OK
+    except ScriptOverCapError as exc:
+        if args.plan and not args.inventory:
+            print(
+                f"emit-dispatch-workflow: ERROR — no supported split exists for a direct plan emit: {exc}. "
+                "Emit the plan through the inventory route (`--inventory <record>`), which cuts parts.",
+                file=sys.stderr,
+            )
+        else:
+            print(f"emit-dispatch-workflow: ERROR — {exc}", file=sys.stderr)
+        return EXIT_DATA_ERROR
     except PipelineEmitRefused as exc:
         for reason in exc.reasons:
             print(f"emit-dispatch-workflow: ERROR — {reason}", file=sys.stderr)

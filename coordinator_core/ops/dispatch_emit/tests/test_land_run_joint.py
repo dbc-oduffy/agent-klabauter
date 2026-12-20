@@ -402,6 +402,43 @@ def test_a_path_advanced_at_head_over_the_run_hunk_still_refuses_overlap(repo, l
     assert SHARED in reply["error"] and _git(repo, "rev-parse", "HEAD").strip() == head
 
 
+_BLOCK = "def f():\n    x = 1\n    return x\n"
+
+
+def _with_block(text: str) -> str:
+    rows = text.splitlines(keepends=True)
+    return "".join(rows[:4]) + _BLOCK + "".join(rows[4:])
+
+
+def _compose_run_a(repo: Path, head_text: str) -> tuple:
+    """`compose_path` over SHARED for one run whose own image is BASE plus the block, with HEAD at `head_text`."""
+    from coordinator_core.authoring_leaks import HeadView
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+
+    _advance(repo, SHARED, head_text)
+    common = resolve_git_common_dir(repo)
+    runs = [(A, _blob(repo, BASE), _blob(repo, _with_block(BASE)))]
+    return joint.compose_path(repo, HeadView(repo, {SHARED}), common, SHARED, runs)
+
+
+def test_a_run_hunk_already_at_head_in_shifted_context_composes_once(repo):
+    head_text = _edit(_with_block(BASE), 1, "HEAD-ONE")
+    data, why = _compose_run_a(repo, head_text)
+    assert why is None
+    assert data.decode("utf-8").replace("\r\n", "\n") == head_text
+
+
+def test_a_run_hunk_only_partly_at_head_still_refuses_overlap(repo):
+    data, why = _compose_run_a(repo, _edit(_with_block(BASE), 6, "    x = 2"))
+    assert data is None and why.kind == joint.REFUSED_OVERLAP
+
+
+def test_a_real_overlap_with_head_still_refuses_overlap(repo):
+    rows = BASE.splitlines(keepends=True)
+    data, why = _compose_run_a(repo, "".join(rows[:4]) + "other()\n" + "".join(rows[4:]))
+    assert data is None and why.kind == joint.REFUSED_OVERLAP
+
+
 def test_a_co_tenant_print_contributes_nothing_and_does_not_leave_the_run_partial(repo, leg):
     a_text = _edit(BASE, 1, "A-ONE")
     foreign = _edit(_edit(a_text, 8, "B-EIGHT"), 4, "FOREIGN")

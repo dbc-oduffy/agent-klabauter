@@ -53,6 +53,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     RELAYED_ASK_HEADING,
     ROWS_DROPPED_WITHOUT_REASON,
     RUN_DIR_ROOT,
+    SIZED_XS_FIELD,
     SPINE_SUFFIX,
     STOP_AFTER_FILE,
     STOP_AFTER_PLAN,
@@ -61,6 +62,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     OwedRow,
     StageManifest,
     delivery_note_rel,
+    park_discharged,
     record_dir,
     stamp_plan_phase,
     stamp_run_stage,
@@ -144,6 +146,7 @@ from coordinator_core.ops.dispatch_emit.self_dr_discharge import discharge_claus
 from coordinator_core.ops.dispatch_emit.sizing_fire import ARM_XS, OUTSIDE_CREDIT_REASON, SizingFireRefused, load_sizing, resolve_arm, sizing_memo
 from coordinator_core.ops.dispatch_emit.spine_read import (
     EM_OWNED_REASONS,
+    FOREIGN_LANDED_REASON,
     InvalidChangeKindError,
     NON_DISPATCHABLE_DISPOSITIONS,
     SpineReadError,
@@ -404,6 +407,33 @@ _PYTEST_COMMAND = re.compile(
     re.MULTILINE,
 )
 _EXIT_CRITERIA_HEADING = re.compile(r"^##\s+(Exit criteria\b[^\n]*?)\s*$", re.MULTILINE)
+_UE_TARGET_TOKEN = re.compile(r"(?<![\w:/.-])ue:[^\s`'\"<>]+::[^\s`'\"<>]+")
+
+
+def _declared_ue_targets(section: str, root: Path) -> tuple[str, ...]:
+    """`ue:<uproject>::<filter>` tokens named in `section`, each validated by `parse_ue_target` with a
+    repo-relative `.uproject` inside `root`; invalid tokens are dropped. They ride `manifest.test_targets`
+    to the host headless leg."""
+    from coordinator_core.ue_automation.headless_contract import parse_ue_target
+
+    found: dict[str, None] = {}
+    for token in _UE_TARGET_TOKEN.findall(section):
+        token = token.rstrip(".,;)")
+        try:
+            uproject, test_filter = parse_ue_target(token)
+        except ValueError:
+            continue
+        rel = uproject.replace("\\", "/")
+        path = PurePosixPath(rel)
+        if (
+            not re.fullmatch(r"(?:\./)?[\w. -]+(?:/[\w. -]+)*", rel)
+            or path.suffix.lower() != ".uproject"
+            or ".." in path.parts
+            or not contained_path(root / path, [root])
+        ):
+            continue
+        found[f"ue:{path.as_posix()}::{test_filter}"] = None
+    return tuple(found)
 
 
 def _declared_target(token: str, root: Path, *, any_runner: bool = False) -> Optional[str]:
@@ -442,13 +472,16 @@ def _sizing_test_targets(sizing: Optional[Mapping], root: Path) -> tuple[str, ..
     return tuple(targets)
 
 
-def _declared_pytest_targets(plan_text: str, root: Path, sizing: Optional[Mapping] = None) -> tuple[str, ...]:
+def _declared_pytest_targets(
+    plan_text: str, root: Path, sizing: Optional[Mapping] = None, source: Optional[list] = None
+) -> tuple[str, ...]:
     """Return repo-relative pytest targets named by commands in the plan's Test surface,
     else in its first `## Exit criteria...` section; the first section yielding targets wins.
     A node ID (`file.py::test_x`) is kept whole; its file part is validated as a file target is.
     With none named there, the run sizing's `test_targets:` list is read instead; it may name a non-pytest
     file (e.g. a vitest spec), which runs through the repo's declared JS/TS runner; with none declared the test
-    leg refuses it typed test-runner-undeclared."""
+    leg refuses it typed test-runner-undeclared. `source`, when given, receives `"plan"` or `"sizing"`, the
+    place the returned targets were read from."""
     from coordinator_core.bash_guards._heavy_command_class import _pytest_targets
 
     headings = ["Test surface"]
@@ -472,8 +505,14 @@ def _declared_pytest_targets(plan_text: str, root: Path, sizing: Optional[Mappin
                 target = _declared_target(token, root)
                 if target:
                     targets[target] = None
+        for ue_target in _declared_ue_targets(section, root):
+            targets[ue_target] = None
         if targets:
+            if source is not None:
+                source.append("plan")
             return tuple(targets)
+    if source is not None:
+        source.append("sizing")
     return _sizing_test_targets(sizing, root)
 
 
@@ -506,6 +545,19 @@ def _test_scope(waves, root: Path, probes: Optional[dict] = None) -> tuple[tuple
         }
     except NoWritesDeclaredError as exc:
         return (), {"reason": str(exc), "unmapped_paths": [], "testable_omissions": []}
+
+
+_ASK_TEST_TOKEN = re.compile(r"[\w./-]+\.py(?:::[\w\[\]-]+)?")
+
+
+def _ask_named_tests(ask_text: Optional[str], root: Path) -> tuple[str, ...]:
+    """Test paths the ask text names that validate as declared targets and exist under `root`."""
+    found: dict[str, None] = {}
+    for token in _ASK_TEST_TOKEN.findall(ask_text or ""):
+        target = _declared_target(token, root)
+        if target and (root / target.split("::", 1)[0]).is_file():
+            found[target] = None
+    return tuple(found)
 
 
 _CPP_SUFFIXES = (".cpp", ".h", ".hpp", ".inl")
@@ -1051,8 +1103,9 @@ def _only_rows(
 
 
 def _is_closed_exclusion(e: Mapping) -> bool:
-    """A row the plan already counts done: landed by a checkpoint, or closed by a `disposition`."""
-    return e.get("reason") in ("checkpoint-landed", "disposition")
+    """A row the plan already counts done: landed by a checkpoint, closed by a `disposition`, or
+    standing for another repo's work that repo already landed (`foreign-landed`)."""
+    return e.get("reason") in ("checkpoint-landed", "disposition", FOREIGN_LANDED_REASON)
 
 
 _DRAFT_STATUS = re.compile(r"^status:\s*['\"]?draft\b", re.MULTILINE)
@@ -2534,6 +2587,29 @@ def _carried_fence(record: Path) -> Optional[list]:
     return fence if isinstance(fence, list) else None
 
 
+def _exact_pin_for_stage(root: Path, run_id: str, prior: str, declared_writes: Sequence[str]) -> tuple[str, ...]:
+    """The exact test list this stage obeys, re-validated with the plan's declared test writes as `created`;
+    () for a run with no pin. A run with no pin of its own inherits its `prior` run's, which
+    `halt_refire.inherit_predecessor_state` does not copy. Raises `AskStageError` on an unreadable pin or an
+    entry that no longer resolves."""
+    from coordinator_core.ops.dispatch_emit import exact_tests
+
+    try:
+        pin = exact_tests.read_pin(root, run_id)
+        if pin is None and prior and prior != run_id:
+            pin = exact_tests.read_pin(root, prior)
+            if pin is not None:
+                exact_tests.write_pin(root, run_id, pin)
+        if pin is None:
+            return ()
+        created = [w for w in declared_writes if _is_test_file(PurePosixPath(w.replace("\\", "/")))]
+        return exact_tests.validate(root, pin, created=created)
+    except exact_tests.ExactTestsRefused as exc:
+        raise AskStageError(f"exact test list is no longer honoured: {'; '.join(exc.problems)}") from exc
+    except exact_tests.ExactTestsPinError as exc:
+        raise AskStageError(str(exc)) from exc
+
+
 def _in_sizing_memo(fn):
     """Run `fn` inside one `sizing_memo` scope: the sizing its stage re-reads is parsed once."""
 
@@ -2616,6 +2692,7 @@ def stage(
     classify_receiver: Optional[Callable[[str, bool], object]] = None,
     plan_parse: Optional["_PlanParse"] = None,
     family_report: Optional[dict] = None,
+    target_reasons: Optional[dict] = None,
     gate_hashes: Optional[dict] = None,
     exact_rows: bool = False,
     slot_granted: Optional[Collection[str]] = None,
@@ -2627,6 +2704,9 @@ def stage(
 
     `gate_hashes`, when given, is filled with `{row_id: sha256}` of each row text the ruling gate judged.
     `family_report`, when given, is filled with `_family_routing_report`'s `family_routes` / `warnings`.
+    `target_reasons`, when given, is filled with `{test target: reason}` for each of the manifest's `test_targets`
+    whose source this stage tagged (declared-by-plan, declared-by-sizing, locator-scope, resume-own-scope,
+    run-writes-test-file); a target the exact pin supplies carries no tag.
 
     `only_rows` (a resume: the halted plan's incomplete row ids) stages just those rows; the rest
     are landed, so an edge onto one is satisfied. A resume row the re-plan retired is reported in the
@@ -2883,8 +2963,19 @@ def stage(
             named += "; dropped by the resume set: " + ", ".join(resume_only)
         if blocking_drops:
             _record_staging_drops(record, run_id, [{"id": d["id"], "reason": d["reason"]} for d in blocking_drops])
+        em_owed = None
+        if owed and not (gated or plan_held or closed or blocking_drops):
+            from coordinator_core.ops.dispatch_emit.em_owed_halt import owed_handover
+
+            unsatisfied = {e["id"] for e in exclusions if e.get("predecessors_unsatisfied")}
+            em_owed = owed_handover(
+                plan_posix,
+                [{**o.to_json(), "predecessors_unsatisfied": o.id in unsatisfied} for o in owed],
+                raw_by_id,
+            )
         refusal = AskStageError(
             f"the spine derives zero dispatchable rows{named}",
+            em_owed=em_owed,
             owed_em_ids=[o.id for o in owed],
             plan_path=plan_posix,
             gated_rows=[
@@ -2962,11 +3053,34 @@ def stage(
         intent = intent + ("\n" if intent else "") + em_block
     widen_probes: dict = {}
     with leg("test_scope"):
-        declared_targets = _declared_pytest_targets(plan_text, root, sizing=run_sizing)
+        declared_source: list = []
+        declared_targets = _declared_pytest_targets(plan_text, root, sizing=run_sizing, source=declared_source)
         test_targets, no_test_target = (
             (declared_targets, None) if declared_targets else _test_scope(waves, root, widen_probes)
         )
+        reasons: dict[str, str] = dict.fromkeys(
+            test_targets, f"declared-by-{declared_source[-1]}" if declared_targets else "locator-scope"
+        )
+        if not test_targets:
+            named_targets = _ask_named_tests(ask_text, root)
+            if named_targets:
+                test_targets, no_test_target = named_targets, None
+                reasons.update(dict.fromkeys(named_targets, "ask-named-test"))
         wave_test_targets = _wave_test_scopes(waves, root, widen_probes)
+        exact_pin = _exact_pin_for_stage(
+            root, run_id, _refire_prior(record, resume_snap),
+            [*writes, *(w for raw in raw_by_id.values() for w in (raw.get("writes") or ()) if isinstance(w, str))],
+        )
+        exact_not_run: tuple[str, ...] = ()
+        if exact_pin:
+            from coordinator_core.ops.dispatch_emit import exact_tests as _exact
+
+            derived = (*test_targets, *(t for v in wave_test_targets.values() for t in v))
+            exact_not_run = tuple(_exact.narrow(exact_pin, derived)[1])
+            wave_test_targets = {
+                k: tuple(kept) for k, v in wave_test_targets.items() if (kept := _exact.narrow(exact_pin, v)[0])
+            }
+            test_targets, no_test_target = exact_pin, None
 
     after = {node.row.id: tuple(node.after) for node in dag_from_waves(waves, order=order).nodes}
     premise_ids = _premise_row_ids(raw_by_id)
@@ -3445,12 +3559,20 @@ def stage(
         review_code = _dedupe_preserve_order(
             [*review_code, *review_floor.code_paths(commit_pathspec_or_none(dropped_landed) or [])]
         )
-        if not test_targets and dropped_landed:
+        if not test_targets and dropped_landed and not exact_pin:
             # invariant: a resume whose rows all delivered (withheld own delta) still measures their files' tests.
             own_scope, _ = _test_scope([list(dropped_landed)], root, widen_probes)
             if own_scope:
                 test_targets, no_test_target = own_scope, None
-    if declared_targets:
+                reasons.update(dict.fromkeys(own_scope, "resume-own-scope"))
+    if exact_pin:
+        # invariant: the list wins over the run's own new tests; one it omits is reported, never run.
+        omitted = tuple(
+            p for p in dict.fromkeys((*declared, *review_code))
+            if isinstance(p, str) and _is_test_file(PurePosixPath(p)) and not _exact.covers(exact_pin, p)
+        )
+        exact_not_run = tuple(dict.fromkeys((*exact_not_run, *omitted)))
+    elif declared_targets:
         # invariant: declared targets narrow the locator's scope but never drop a test file the run writes or reviews.
         have = {t.split("::", 1)[0] for t in test_targets}
         extra = tuple(
@@ -3460,6 +3582,15 @@ def stage(
             )
         )
         test_targets = (*test_targets, *extra)
+        for path in extra:
+            reasons.setdefault(path, "run-writes-test-file")
+    from coordinator_core.ops.dispatch_emit import run_test_targets
+
+    supplied_dirs = [record, *([record_dir(root, refire_prior)] if refire_prior else [])]
+    merged_targets = run_test_targets.merge(test_targets, supplied_dirs)
+    if merged_targets != tuple(test_targets):
+        reasons.update({t: "revise-supplied" for t in merged_targets if t not in reasons})
+        test_targets, no_test_target = merged_targets, None
     from coordinator_core.ops.plan_tasks_mutate import read_em_discharges
 
     em_owed = em_owed_test_criterion(list(raw_by_id.values()), declared, read_em_discharges(plan_path))
@@ -3518,7 +3649,11 @@ def stage(
         applied_order=tuple(applied_order),
         unhonoured_order=tuple(unhonoured_order),
         remaining_rows=remaining_rows,
+        exact_tests=exact_pin,
+        exact_tests_not_run=exact_not_run,
     )
+    if target_reasons is not None:
+        target_reasons.update({t: reasons[t] for t in test_targets if t in reasons})
     if dropped_rows:
         _record_staging_drops(record, run_id, dropped_rows)
     # Work-entry state, after every stage-owned write and before the manifest is published: the view
@@ -4569,7 +4704,7 @@ def _consume_park_marker(root: Path, run_id: str) -> Optional[dict]:
     if source is None:
         return None
     halted = halted_run._read(dir_)  # bounded: a stalled read raises IoIndeterminate to `_handler`
-    if not (isinstance(halted, dict) and halted.get("halted") == HALT_PARKED):
+    if not (isinstance(halted, dict) and park_discharged(halted)):
         return source
     if stop_after_plan_live(dir_):
         try:
@@ -5050,7 +5185,12 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
     park_source = _consume_park_marker(root, run_id)
     if park_source is not None:
         stamp_run_stage(root, run_id, "halted")
-        return {PARKED_REPLY_KEY: STOP_AFTER_PLAN, "plan_path": params.get("plan_path") or None, PARK_SOURCE_REPLY_KEY: park_source}
+        plan_path = params.get("plan_path") or None
+        if not plan_path:
+            run_dir = record_dir(root, run_id)
+            if halted_run._sized_xs_writes(run_dir, halted_run._record_sizing(run_dir)) is not None:
+                park_source = {**park_source, SIZED_XS_FIELD: True}
+        return {PARKED_REPLY_KEY: STOP_AFTER_PLAN, "plan_path": plan_path, PARK_SOURCE_REPLY_KEY: park_source}
     digest = ask_stage_receipt.params_digest(params)
     plan_parse: Optional[_PlanParse] = None
     with leg("preflight"):
@@ -5059,6 +5199,13 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
         prior_dir = record_dir(root, run_id)
     except ValueError:
         prior_dir = None
+    if prior_dir is not None:
+        from coordinator_core.ops.dispatch_emit import run_test_targets
+
+        supplied = run_test_targets.read([prior_dir])
+        if supplied:
+            # invariant: a target supplied after the last stage re-stages the run instead of replaying its receipt.
+            digest = ask_stage_receipt.params_digest({**params, "supplied_test_targets": supplied})
     slot_granted: Optional[frozenset[str]] = None
     slot_sha = ""
     order_entries: Optional[list[str]] = None
@@ -5120,6 +5267,7 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
             return {ask_stage_receipt.STAGE_IN_FLIGHT_KEY: ask_stage_receipt.in_flight(prior_dir, digest) or {}}
     stamp = None
     family_report: dict = {}
+    target_reasons: dict = {}
     gate_hashes: dict = {}
     ledger_retired = params.get("retired_rows") if params.get("ledger_resume") is True else None
     try:
@@ -5135,6 +5283,7 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
         stage(
             root,
             family_report=family_report,
+            target_reasons=target_reasons,
             gate_hashes=gate_hashes,
             run_id=run_id,
             plan_rel=params.get("plan_path") or None,
@@ -5167,6 +5316,7 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
             ask_stage_receipt.write(
                 record_dir(root, run_id), digest, handle, spine_sha, gate_text_sha256=gate_hashes,
                 slot_sha=slot_sha, order_entries=order_entries,
+                test_selection=target_reasons,
             )
         engine_identity.append_stage_start_receipt(root, run_id, "ask_stage")
         if prior_dir is not None:
@@ -5199,6 +5349,8 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
         if getattr(exc, "owed_em_ids", None):
             reply["owed_em_ids"] = exc.owed_em_ids
             reply["owed_plan"] = exc.plan_path
+            if getattr(exc, "em_owed", None):
+                reply["em_owed"] = exc.em_owed
             if getattr(exc, "owed_memo_rows", None):
                 reply["owed_memo_rows"] = exc.owed_memo_rows
         if getattr(exc, "gated_rows", None):

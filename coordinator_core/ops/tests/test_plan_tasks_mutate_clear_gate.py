@@ -557,3 +557,56 @@ def test_clear_gate_writes_only_shared_set_keys():
     from coordinator_core.ops.plan_tasks_mutate import _clearance_fields
 
     assert set(_clearance_fields("ev")) <= GATE_CLEARANCE_KEYS
+
+
+_ROW_FOREIGN = """\
+- id: E1
+  title: Another repo lands it
+  change_kind: script-edit
+  surface: other/path.py
+  queue_scope: project
+  writes: []
+  external_gate:
+    - owner_repo: coordinator-content-repo
+      condition: DoE lands the flip
+      requires: landed-work
+      blocks: execution
+  body: |
+    The owner repo lands this.
+- id: C5
+  title: Dependent chunk
+  change_kind: script-edit
+  surface: some/path.py
+  queue_scope: project
+  writes:
+    - some/path.py
+  depends_on:
+    - chunk: E1
+      gate_kind: output-consumption-runtime
+      note: reads what E1 lands
+  body: |
+    Do the thing.
+"""
+
+
+def test_clear_gate_on_foreign_landed_row_releases_dependent_not_the_row(tmp_path, monkeypatch):
+    from coordinator_core import machine_resolver
+
+    monkeypatch.setattr(machine_resolver, "registry_get", lambda key: None)
+    repo = _make_git_repo(tmp_path)
+    plan = _seed_plan(repo, "g.md", _PLAN.format(rows=_ROW_FOREIGN))
+
+    def _state() -> tuple:
+        exclusions: list = []
+        rows = read_spine(plan, exclusions)
+        return [r.id for r in rows], {e["id"]: e["reason"] for e in exclusions}
+
+    assert _state() == ([], {"E1": "external_gate", "C5": "transitive_gate_closure"})
+    before = plan.read_bytes()
+    assert _call(repo, plan, id="E1", evidence="")["exit_code"] == 1
+    assert plan.read_bytes() == before
+
+    result = _call(repo, plan, id="E1")
+
+    assert result["exit_code"] == 0 and result["applied"] is True, result
+    assert _state() == (["C5"], {"E1": "foreign-landed"})

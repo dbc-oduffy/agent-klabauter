@@ -40,6 +40,28 @@ def _run_helper(cwd):
     return r.returncode, r.stdout, r.stderr
 
 
+def test_state_root_child_runs_with_p_so_the_cwd_never_outranks_the_engine(tmp_path: Path, monkeypatch) -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("standup_under_test", HELPER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    engine = tmp_path / "engine"
+    engine.mkdir()
+    seen = {}
+
+    class Done:
+        returncode = 0
+        stdout = "/x\n"
+        stderr = ""
+
+    monkeypatch.setattr(module, "_resolve_agent_klabauter_root_silent", lambda: str(engine))
+    monkeypatch.setattr(module.subprocess, "run", lambda argv, **kw: seen.update(argv=argv, env=kw["env"]) or Done())
+    assert module._resolve_state_root("--x") == "/x"
+    assert seen["argv"][1:4] == ["-P", "-m", "coordinator_core.state_root"]
+    assert seen["env"]["PYTHONPATH"].split(os.pathsep)[0] == str(engine)
+
+
 def test_no_bash_literal_in_source() -> None:
     with open(HELPER, "r", encoding="utf-8") as fh:
         source = fh.read()

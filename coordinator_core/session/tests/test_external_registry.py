@@ -1,9 +1,13 @@
 """register_current resolves the Codex ancestor from `host_pid` and classifies against `env`, not the engine's own."""
+import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
 
 from coordinator_core.session import external_registry as registry
+from coordinator_core.session import host_session_registry as host_registry
 
 SID = "00000000-0000-4000-8000-0000000000bb"
 PARENT = "00000000-0000-4000-8000-0000000000cc"
@@ -69,3 +73,44 @@ def test_close_codex_teammate_ignores_a_subagent_caller(tmp_path, monkeypatch) -
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
     registry.close_codex_teammate({"agent_id": SID, "tool_name": "close_agent"}, host_pid=1)
     assert not list(tmp_path.rglob("*.json"))
+
+
+def test_codex_writers_share_allocation_through_publication(tmp_path, monkeypatch) -> None:
+    import psutil
+
+    monkeypatch.setattr(psutil, "Process", lambda _: SimpleNamespace(
+        parents=lambda: [_proc("codex", ["codex"], pid=77)]))
+    monkeypatch.setattr(host_registry.socket, "gethostname", lambda: "box")
+    draws = iter(("u81", "u81", "8bd"))
+    monkeypatch.setattr(host_registry, "_draw_codex_suffix", lambda: next(draws))
+    ready, publish, second_started = Event(), Event(), Event()
+    original_write = registry.atomic_write_bytes
+    target = tmp_path / f"{SID}.json"
+
+    def pause_publication(path, data, **kwargs):
+        if path == target:
+            ready.set()
+            assert publish.wait(2)
+        return original_write(path, data, **kwargs)
+
+    def register_second():
+        second_started.set()
+        return host_registry.register_current({"session_id": PARENT, "cwd": str(tmp_path)}, tmp_path, env={})
+
+    monkeypatch.setattr(registry, "atomic_write_bytes", pause_publication)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(registry.register_current, {"session_id": SID, "cwd": str(tmp_path)}, tmp_path, env={})
+        try:
+            assert ready.wait(2)
+            with pytest.raises(host_registry.LockTimeout):
+                with host_registry.codex_address_lock(tmp_path, "codex", timeout=0):
+                    pytest.fail("Codex namespace unlocked before row publication")
+            second = pool.submit(register_second)
+            assert second_started.wait(2)
+            assert list(tmp_path.glob("*.json")) == []
+        finally:
+            publish.set()
+        rows = (first.result(), second.result())
+    assert [row["name"].rsplit("-", 1)[-1] for row in rows] == ["u81", "8bd"]
+    for row in rows:
+        assert json.loads((tmp_path / f'{row["session_id"]}.json').read_bytes()) == row

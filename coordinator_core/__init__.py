@@ -177,6 +177,7 @@ _ENGINE_SITE_DIR_NAME = "engine-site"
 
 
 def _prepend_engine_site() -> None:
+    # Historic name: engine-site is appended last (engine_interpreter.append_site).
     try:
         from coordinator_core._settings_home import settings_home
 
@@ -184,7 +185,7 @@ def _prepend_engine_site() -> None:
         if (home / _ENGINE_SITE_DIR_NAME).is_dir():
             from coordinator_core.install import engine_interpreter
 
-            engine_interpreter.prepend_site(home)
+            engine_interpreter.append_site(home)
     except Exception:
         return
 

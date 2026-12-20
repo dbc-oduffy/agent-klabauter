@@ -80,6 +80,41 @@ def _testable_writes(writes: Sequence[str], declared: Sequence[str] = ()) -> lis
     return sorted(out)
 
 
+def _run_targets(root: Path, run_id: str, writes: Sequence[str]) -> tuple[list[str], list[dict]]:
+    """`(targets, not_run)`: `_testable_writes` narrowed by the run's exact test list. A production `.py` write stays
+    (the leg derives its tests and narrows them itself); every test target the list leaves out is a `not_run`
+    entry. A run with no pin, or an unreadable one (no target; `_empty_refusal` says why), is unchanged or empty."""
+    from coordinator_core.ops.dispatch_emit import exact_tests
+
+    found = _testable_writes(writes, _declared_targets(root, run_id))
+    try:
+        pin = exact_tests.read_pin(Path(root), run_id)
+    except exact_tests.ExactTestsPinError:
+        return [], []
+    if pin is None:
+        return found, []
+    from coordinator_core.ops.dispatch_emit.clean_overlay_verify import _is_test_path
+    from coordinator_core.ops.dispatch_emit.retest_targeted import narrow_to_run_pin
+
+    product = [p for p in found if p.endswith(".py") and "::" not in p and not _is_test_path(p)]
+    listed, skipped = narrow_to_run_pin(Path(root), run_id, [p for p in found if p not in product])
+    return sorted({*product, *listed}), skipped
+
+
+def _empty_refusal(root: Path, run_id: str, skipped: Sequence[dict]) -> dict:
+    """The not-green answer for a run with nothing to rerun: its unreadable exact pin, every target outside its
+    exact test list (carrying `not_run`), else `NO_TESTABLE_WRITE`."""
+    from coordinator_core.ops.dispatch_emit import exact_tests
+
+    try:
+        exact_tests.read_pin(Path(root), run_id)
+    except exact_tests.ExactTestsPinError as exc:
+        return _refusal(f"the run's exact test pin could not be read: {exc}"[:300])
+    if skipped:
+        return {**_refusal(f"{exact_tests.SKIP_REASON}: " + ", ".join(e["test"] for e in skipped)), "not_run": list(skipped)}
+    return _refusal(NO_TESTABLE_WRITE)
+
+
 def _python_writes(writes: Sequence[str]) -> list[str]:
     """`_testable_writes` over the written paths alone (no declared targets); the name `land_run` still calls."""
     return _testable_writes(writes)
@@ -238,9 +273,9 @@ def rerun_stale_tests(root: Path, run_dir: Path, run_id: str, writes: Sequence[s
     from coordinator_core.ops.dispatch_emit.ledger_test_freshness import TESTS_RAN_AT_KEY
 
     root = Path(root)
-    py = _testable_writes(writes, _declared_targets(root, run_id))
+    py, not_run = _run_targets(root, run_id, writes)
     if not py:
-        return _refusal(NO_TESTABLE_WRITE)
+        return _empty_refusal(root, run_id, not_run)
     touched = [w for w in py if w.endswith(".py") and "::" not in w]
     direct = [w for w in py if w not in touched]
     try:
@@ -251,7 +286,7 @@ def rerun_stale_tests(root: Path, run_dir: Path, run_id: str, writes: Sequence[s
         def _leg(budget_s: float) -> Mapping:
             return test_leg_run.run(
                 list(direct), base_sha="HEAD", head_sha=None, base_export_out=None, budget_s=budget_s,
-                cwd=str(root), touched=touched, run_id=run_id, declared_run=run_id,
+                cwd=str(root), touched=touched, run_id=run_id, declared_run=run_id, exact_run=run_id,
             )
 
         result = _leg(RERUN_BUDGET_S)
@@ -273,8 +308,12 @@ def rerun_stale_tests(root: Path, run_dir: Path, run_id: str, writes: Sequence[s
     result = _excuse_red_at_base(result)
     result, designed_red = _drop_non_gating(result, root)
     failing = [str(i) for i in result.get("failing") or []]
+    from coordinator_core.ops.dispatch_emit import exact_tests
+
+    skipped = [*not_run, *(e for e in result.get("not_run") or []
+                           if isinstance(e, dict) and e.get("reason") == exact_tests.SKIP_REASON and e not in not_run)]
     counts = {"tests_run": result.get("tests_run"), "tests_failed": len(failing),
-              **({"designed_red": designed_red} if designed_red else {})}
+              **({"designed_red": designed_red} if designed_red else {}), **({"not_run": skipped} if skipped else {})}
     foreign = _foreign_dependency(result)
     cause = None if foreign else _unmeasured_cause(result)
     if cause is not None:
@@ -422,7 +461,7 @@ def _spawn_detached(root: Path, run_dir: Path, run_id: str, py: Sequence[str]) -
         if not admission.admitted:
             return False
         kwargs: dict = {"start_new_session": True} if hasattr(os, "fork") else {"creationflags": ds._windows_detached_flags()}
-        argv = [exe, "-m", __name__, "--root", str(root), "--run-dir", str(run_dir), "--run-id", run_id, "--writes", *py]
+        argv = [exe, "-P", "-m", __name__, "--root", str(root), "--run-dir", str(run_dir), "--run-id", run_id, "--writes", *py]
         child = subprocess.Popen(
             argv, cwd=str(root), env=ds._child_env(str(root), None),
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, **kwargs,
@@ -449,9 +488,9 @@ def rerun_deferred(
     the cause; a fresh child is started and that failure (never `pending`) is returned.
     """
     root = Path(root)
-    py = _testable_writes(writes, _declared_targets(root, run_id))
+    py, not_run = _run_targets(root, run_id, writes)
     if not py:
-        return _refusal(NO_TESTABLE_WRITE)
+        return _empty_refusal(root, run_id, not_run)
     try:
         found = _usable_result(root, run_id, py)
         if found is not None:
@@ -497,9 +536,9 @@ def wait_for_result(root: Path, run_id: str, writes: Sequence[str], timeout_s: f
     `unfinished: True` and the cause in `detail`.
     """
     root = Path(root)
-    py = _testable_writes(writes, _declared_targets(root, run_id))
+    py, not_run = _run_targets(root, run_id, writes)
     if not py:
-        return {**_refusal(NO_TESTABLE_WRITE), "unfinished": True}
+        return {**_empty_refusal(root, run_id, not_run), "unfinished": True}
     deadline = time.monotonic() + max(float(timeout_s), 0.0)
     while True:
         marker = _read_json(_state_dir(root, run_id) / PENDING_NAME)
@@ -561,7 +600,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         result["error"] = result["detail"]
     try:
         finished_at = datetime.now(timezone.utc).isoformat()
-        outcome = {**result, "writes": _testable_writes(args.writes, _declared_targets(root, args.run_id)),
+        outcome = {**result, "writes": _run_targets(root, args.run_id, args.writes)[0],
                    "started_at": started_at, "finished_at": finished_at}
         ran = result.get("tests_run")
         if error is None and isinstance(ran, int) and not isinstance(ran, bool) and ran >= 1:

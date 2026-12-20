@@ -45,3 +45,30 @@ def test_foreign_caller_stays_refused(run):
     _log_takeover(run, DEAD, TAKER)
     with pytest.raises(ledger.RoutingUnresolved):
         ledger.recover_verified_route(run, RUN, _route("stranger"))
+
+
+@pytest.fixture
+def ownerless(tmp_path, monkeypatch):
+    """A halted run whose local records were evicted: only its tracked record dir is left, naming no session."""
+    d = record_dir(tmp_path, RUN)
+    d.mkdir(parents=True)
+    (d / "halted.json").write_text(json.dumps({"status": "halted"}), encoding="utf-8")
+    monkeypatch.setattr("coordinator_core.ops.dispatch_emit.halted_run.fire_live", lambda *a: False)
+    monkeypatch.setattr("coordinator_core.warm.live_runs.run_owner_holds", lambda *a: False)
+    return tmp_path
+
+
+def test_a_run_whose_records_name_no_owner_goes_to_the_authenticated_caller(ownerless):
+    assert ledger.recover_verified_route(ownerless, RUN, _route(TAKER)) == _route(TAKER)
+    assert ledger.verified_route(ledger.read_run(ledger.run_dir(ownerless, RUN))) == _route(TAKER)
+
+
+def test_an_ownerless_run_a_live_driver_holds_stays_refused(ownerless, monkeypatch):
+    monkeypatch.setattr("coordinator_core.warm.live_runs.run_owner_holds", lambda *a: True)
+    with pytest.raises(ledger.RoutingUnresolved, match="live driver"):
+        ledger.recover_verified_route(ownerless, RUN, _route(TAKER))
+
+
+def test_an_ownerless_run_without_an_authenticated_caller_stays_refused(ownerless):
+    with pytest.raises(ledger.RoutingUnresolved):
+        ledger.recover_verified_route(ownerless, RUN, None)

@@ -79,10 +79,21 @@ def test_fire_workflow_gives_a_launcher_script_a_cap_above_the_floor(repo, monke
     assert record["max_turns"] > fire.DEFAULT_MAX_TURNS
 
 
+def _fake_claude_spawns(monkeypatch):
+    """Trap: `fire.subprocess` is the shared module, and a settled fire's halt-commit thread runs git through it,
+    so only a claude command may count as a fire."""
+    real = fire.subprocess.Popen
+
+    def popen(command, *a, **k):
+        return (_FakePopen if command[0] == "claude" else real)(command, *a, **k)
+
+    monkeypatch.setattr(fire.subprocess, "Popen", popen)
+
+
 def _failed_fire(repo, monkeypatch, *, stage=None, manifest_rows=None, fire_id="a" * 32, **extra):
     """A dead-pid running fire whose log is an error_max_turns envelope, with a launcher script on disk."""
     _patch_plugin_dir(monkeypatch)
-    monkeypatch.setattr(fire.subprocess, "Popen", lambda *a, **k: _FakePopen(*a, **k))
+    _fake_claude_spawns(monkeypatch)
     monkeypatch.setattr(fire.time, "sleep", lambda *_: None)
     monkeypatch.setattr(fire, "_pid_alive", lambda pid: False)
     script = Path(repo) / "launcher.mjs"

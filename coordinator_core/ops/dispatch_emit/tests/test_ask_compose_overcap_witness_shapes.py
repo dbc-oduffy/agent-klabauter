@@ -21,6 +21,7 @@ pytestmark = pytest.mark.skipif(not _PLUGIN_ROOT, reason="plugin root does not r
 def _production_inputs(monkeypatch):
     monkeypatch.setattr(prompt_fragments, "HOIST_ENABLED", True)
     monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", _PLUGIN_ROOT)
+    monkeypatch.setenv("COORDINATOR_SESSION_ID", "00000000-0000-4000-8000-0000000000a1")
 
 
 def _build(tmp_path: Path, rows: int, plan_bytes: int) -> tuple[Path, str, str]:

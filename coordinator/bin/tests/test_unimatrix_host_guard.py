@@ -435,22 +435,25 @@ def test_stub_deny_passes_through_untouched(tmp_path, monkeypatch):
 
 
 def _real_engine_root():
-    try:
-        sys.path.insert(0, str(BIN.parent / "hooks" / "scripts"))
-        import _engine_root
-        root, _kind, _prov = _engine_root.resolve_agent_klabauter_root_with_provenance()
-        root = Path(root)
-        return str(root) if (root / "coordinator_core" / "host_hooks" / "codex_adapter.py").is_file() else None
-    except Exception:
+    """An engine root holding the Codex adapter, or None when this box has none."""
+    adapter = Path("coordinator_core") / "host_hooks" / "codex_adapter.py"
+    if (REPO / adapter).is_file():
+        return str(REPO)
+    scripts = BIN.parent / "hooks" / "scripts"
+    if not (scripts / "_engine_root.py").is_file():
         return None
+    sys.path.insert(0, str(scripts))
+    import _engine_root
+    root, _kind, _prov = _engine_root.resolve_agent_klabauter_root_with_provenance()
+    return str(root) if root and (Path(root) / adapter).is_file() else None
 
 
-def test_real_codex_adapter_renders_nested_deny():
+def test_real_codex_adapter_renders_nested_deny(tmp_path):
     root = _real_engine_root()
     if root is None:
         pytest.skip("engine root unresolvable: published agent-klabauter not found")
     payload = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": "s",
-                          "cwd": root, "tool_input": {"command": "p4 submit -d x"}})
+                          "cwd": str(tmp_path), "tool_input": {"command": "git push --force origin main"}})
     answer, state = hg.guard("codex", payload, root, budget_secs=5.0)
     assert state == "engine" and "hookSpecificOutput" in answer, (answer, state)
     out = answer["hookSpecificOutput"]

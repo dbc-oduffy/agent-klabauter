@@ -156,7 +156,7 @@ def _candidates(root: Path) -> List[Dict[str, Any]]:
             continue
         from coordinator_core.ops.dispatch_emit.spine_read import coded_or_withheld
 
-        target = _LANDED_STATUS if coded_or_withheld(text) else _TARGET_STATUS
+        target = _LANDED_STATUS if coded_or_withheld(text, root) else _TARGET_STATUS
         if status == _TARGET_STATUS and target != _LANDED_STATUS:
             continue
         out.append(

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import shutil
@@ -154,6 +155,41 @@ def _threads(box, *, child: bool = True, path: str = "/nonexistent/rollout.jsonl
     if child:
         data[CHILD_ID] = {"id": CHILD_ID, "sessionId": CHILD_ID, "parentThreadId": ROOT_ID, "cwd": "/work/repo"}
     (box.fake_dir / "threads.json").write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_a_deleted_session_folder_still_reaches_codexs_own_listener(box, monkeypatch) -> None:
+    host = box.host()
+    start = session_server._proc().proc_start(host.pid)
+    gone = str(box.short_base / "gone" / "s")
+    listener = str(box.short_base / "listener")
+    asked = []
+    monkeypatch.setattr(session_server, "_daemon_listener", lambda sock: asked.append(sock) or listener)
+    session_server.write_record(SESSION_ID, gone, host.pid, start)
+    assert session_server.read_record(SESSION_ID) == {
+        "sock": listener, "host_pid": host.pid, "host_start": start, "relocated": True}
+    assert asked == [gone]
+
+
+def test_the_daemon_listener_is_named_by_the_requested_path_and_must_be_an_owned_socket(monkeypatch) -> None:
+    import socket as socketlib
+
+    requested = f"/nonexistent/{uuid.uuid4().hex}/s"
+    folder = Path(f"/tmp/codex-daemon-{os.getuid()}")
+    made_folder = not folder.exists()
+    folder.mkdir(mode=0o700, exist_ok=True)
+    path = folder / hashlib.sha256(requested.encode()).hexdigest()
+    assert session_server._daemon_listener(requested) is None
+    try:
+        path.write_text("", encoding="utf-8")
+        assert session_server._daemon_listener(requested) is None
+        path.unlink()
+        with socketlib.socket(socketlib.AF_UNIX, socketlib.SOCK_STREAM) as server:
+            server.bind(str(path))
+            assert session_server._daemon_listener(requested) == str(path)
+    finally:
+        path.unlink(missing_ok=True)
+        if made_folder:
+            folder.rmdir()
 
 
 def test_record_roundtrip_and_refusals(box) -> None:

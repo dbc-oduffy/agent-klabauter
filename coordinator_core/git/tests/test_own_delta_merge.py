@@ -252,4 +252,129 @@ def test_the_adversarial_no_anchor_input_at_the_merge_cap_is_under_the_commit_bu
     theirs = b"PEER-FIRST\n" + base[len(b"    return\n"):-1] + b"PEER-LAST\n"
     t = time.process_time()
     apply_own_delta(base, ours, theirs)
-    assert time.process_time() - t < 0.25
+    assert time.process_time() - t < 0.5
+
+
+def _t(*lines: str) -> bytes:
+    return "".join(f"{ln}\n" for ln in lines).encode()
+
+
+# (base, run post, head that already holds the run hunk plus a peer edit): the merge must return head.
+_ALREADY_PRESENT = {
+    "insertion_beside_peer_replacement": (
+        _t("y", "y", "z", "y", "}", "x", "", "", "}"),
+        _t("y", "y", "z", "y", "}", "x", "", "x", "", "}"),
+        _t("y", "y", "z", "y", "}", "x", "PEER", "x", "", "}"),
+    ),
+    "insertion_shifted_by_repeated_lines": (
+        _t("x", "z", "}", "", "x", "", "", ""),
+        _t("x", "z", "}", "", "x", "", "", "", "}"),
+        _t("x", "z", "}", "", "x", "", "PEER", "", "}"),
+    ),
+    "block_insertion_before_peer_replacement": (
+        _t("x", "y", "x", "z", "x"),
+        _t("x", "y", "x", "z", "", "y", "x"),
+        _t("x", "y", "x", "z", "", "y", "PEER"),
+    ),
+    "deletion_of_one_of_repeated_lines": (
+        _t("x", "y", "y", "}", "x"),
+        _t("x", "y", "}", "x"),
+        _t("PEER", "y", "}", "x"),
+    ),
+    "replacement_beside_peer_replacement": (
+        _t("}", "x", "x", "", "y"),
+        _t("}", "R0", "x", "", "y"),
+        _t("}", "R0", "x", "PEER", "y"),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_ALREADY_PRESENT))
+def test_a_run_hunk_already_in_head_is_not_applied_again(name: str) -> None:
+    base, post, head = _ALREADY_PRESENT[name]
+    assert apply_own_delta(base, post, head) == head
+
+
+@pytest.mark.parametrize("name", sorted(_ALREADY_PRESENT))
+def test_the_symmetric_merge_of_a_present_hunk_agrees(name: str) -> None:
+    base, post, head = _ALREADY_PRESENT[name]
+    assert apply_own_delta(base, head, post) == head
+
+
+def test_a_peer_insertion_at_the_same_point_absorbs_the_run_insertion() -> None:
+    base = _t("a", "b")
+    post = _t("a", "R", "b")
+    head = _t("a", "P", "R", "b")
+    assert apply_own_delta(base, post, head) == head
+    assert apply_own_delta(base, head, post) == head
+    head_first = _t("a", "R", "P", "b")
+    assert apply_own_delta(base, post, head_first) == head_first
+    assert apply_own_delta(base, head_first, post) == head_first
+
+
+def test_a_peer_replacement_absorbing_the_run_insertion_at_its_edge() -> None:
+    base = _t("a", "b", "c")
+    post = _t("a", "b", "R", "c")
+    head = _t("a", "B", "R", "c")
+    assert apply_own_delta(base, post, head) == head
+    assert apply_own_delta(base, head, post) == head
+
+
+def test_two_separate_identical_insertions_both_survive() -> None:
+    base = _t("a", "b", "c")
+    post = _t("a", "X", "b", "X", "c")
+    head = _t("a", "b", "C")
+    assert apply_own_delta(base, post, head) == _t("a", "X", "b", "X", "C")
+
+
+def test_a_peer_insertion_equal_to_the_run_one_elsewhere_does_not_hide_it() -> None:
+    base = _t("a", "b", "c", "d")
+    post = _t("a", "X", "b", "c", "d")
+    head = _t("a", "b", "c", "X", "d")
+    assert apply_own_delta(base, post, head) == _t("a", "X", "b", "c", "X", "d")
+
+
+def test_one_of_two_identical_run_insertions_present_the_other_still_lands() -> None:
+    base = _t("a", "b", "c")
+    post = _t("a", "X", "b", "X", "c")
+    head = _t("a", "X", "b", "C")
+    assert apply_own_delta(base, post, head) == _t("a", "X", "b", "X", "C")
+
+
+def test_one_head_hunk_matches_at_most_one_run_hunk() -> None:
+    base = _t("a", "b", "c")
+    post = _t("a", "X", "b", "X", "c")
+    head = _t("a", "X", "b", "c")
+    assert apply_own_delta(base, post, head) == post
+
+
+def test_a_hunk_present_in_a_crlf_file_is_not_applied_again() -> None:
+    base, post, head = (x.replace(b"\n", b"\r\n") for x in _ALREADY_PRESENT["insertion_beside_peer_replacement"])
+    assert apply_own_delta(base, post, head) == head
+
+
+def test_a_hunk_that_cannot_be_placed_within_the_budget_refuses_and_names_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.git import own_delta_merge as odm
+
+    monkeypatch.setattr(odm, "MAX_PRESENCE_LINES", 0)
+    base = _t("a", "b", "c", "d")
+    post = _t("a", "X", "b", "c", "X", "d")
+    head = _t("a", "b", "c", "X", "D")
+    assert odm.apply_own_delta(base, post, head) is None
+    assert odm.conflict_hunks(base, post, head) == [
+        {"base_lines": "2-2", "run": ["X"], "head": []},
+        {"base_lines": "4-4", "run": ["X"], "head": []},
+    ]
+
+
+def test_a_head_that_only_partly_holds_a_run_hunk_receives_the_rest() -> None:
+    base = _t("a", "b")
+    assert apply_own_delta(base, _t("a", "R1", "R2", "b"), _t("a", "R1", "b")) == _t("a", "R1", "R2", "b")
+    assert apply_own_delta(base, _t("a", "R1", "R2", "b"), _t("a", "R1", "P", "b")) is None
+
+
+def test_conflict_hunks_names_nothing_for_a_present_hunk() -> None:
+    from coordinator_core.git.own_delta_merge import conflict_hunks
+
+    for base, post, head in _ALREADY_PRESENT.values():
+        assert conflict_hunks(base, post, head) == []

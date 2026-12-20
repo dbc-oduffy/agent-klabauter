@@ -794,24 +794,56 @@ def _yes_no(flag):
     return "-" if not isinstance(flag, bool) else "yes" if flag else "no"
 
 
+_IP_HOSTS_WAIT_SECONDS = 1.0
+_IP_HOSTS_TTL_SECONDS = 60.0
+_ip_hosts_memo = None
+
+
+def _resolve_hosts(hosts, wait_seconds):
+    """host -> its ip literals, for the names that answer within `wait_seconds` in all; a slow name is left out.
+
+    trap: `getaddrinfo` has no timeout and waits 5-30 s on a powered-off box, so each name gets a daemon thread."""
+    import socket
+    import threading
+
+    found = {}
+
+    def look(host):
+        try:
+            found[host] = [info[4][0].split("%", 1)[0].lower()
+                           for info in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)]
+        except (OSError, UnicodeError):
+            pass
+
+    threads = [threading.Thread(target=look, args=(host,), daemon=True) for host in dict.fromkeys(hosts)]
+    for thread in threads:
+        thread.start()
+    deadline = time.monotonic() + wait_seconds
+    for thread in threads:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    return dict(found)
+
+
 def _member_ip_hosts():
     """ip literal -> member host name, from the verified membership; {} when membership is unusable.
 
-    Only called when a listed row's box stamp is an IP, so the common listing resolves nothing."""
-    import socket
+    Only called when a listed row's box stamp is an IP, so the common listing resolves nothing. Held for
+    `_IP_HOSTS_TTL_SECONDS`, because a listing asks once per row."""
+    global _ip_hosts_memo
+    if _ip_hosts_memo is not None and time.monotonic() - _ip_hosts_memo[0] < _IP_HOSTS_TTL_SECONDS:
+        return _ip_hosts_memo[1]
     try:
         roster = _sibling("unimatrix-roster.py", "unimatrix_roster_send")
         mem = _sibling("unimatrix-membership.py", "unimatrix_membership_send")
-        members = mem.verified_members(roster.settings_home())
+        hosts = [m["host"] for m in mem.verified_members(roster.settings_home())]
     except Exception:
         return {}
+    resolved = _resolve_hosts(hosts, _IP_HOSTS_WAIT_SECONDS)
     out = {}
-    for m in members:
-        try:
-            for info in socket.getaddrinfo(m["host"], None, type=socket.SOCK_STREAM):
-                out.setdefault(info[4][0].split("%", 1)[0].lower(), m["host"])
-        except (OSError, UnicodeError):
-            continue
+    for host in hosts:
+        for ip in resolved.get(host, ()):
+            out.setdefault(ip, host)
+    _ip_hosts_memo = (time.monotonic(), out)
     return out
 
 

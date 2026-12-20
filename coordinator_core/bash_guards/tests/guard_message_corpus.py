@@ -1730,6 +1730,22 @@ CONFINEMENT_ROWS: List[CorpusRow] = [
         False,
     ),
     CorpusRow(
+        "guard-ue-automation-nullrhi",
+        "guard-ue-automation-nullrhi-fire",
+        'UnrealEditor-Cmd.exe proj.uproject -ExecCmds="Automation RunTests Foo"',
+        True,
+        _DENY,
+        False,
+    ),
+    CorpusRow(
+        "guard-ue-automation-nullrhi",
+        "guard-ue-automation-nullrhi-control",
+        'UnrealEditor-Cmd.exe proj.uproject -ExecCmds="Automation RunTests Foo" -nullrhi',
+        False,
+        _DENY,
+        False,
+    ),
+    CorpusRow(
         "guard-uncapped-pytest-plugin",
         "guard-uncapped-pytest-plugin-fire",
         "pytest -p adhoc_plugin tests/",

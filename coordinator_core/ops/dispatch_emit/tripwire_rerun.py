@@ -23,14 +23,24 @@ _OWNER_SENDER = None
 def launch(root: Path, run_dir: Optional[Path], landed_sha: str, verdict: Optional[Mapping]) -> Optional[list]:
     """Start one detached `tripwire_rerun` process over exactly `verdict[tripwires_not_run]` at `landed_sha`: it runs
     `test_leg_run` writing `<run_dir>/tripwire-rerun.json`, then reacts to a red result. Returns its argv, or None
-    when nothing was launched (no tripwires, no run dir or sha, spawn refused). `--touched` routes the leg through
+    when nothing was launched (no tripwires, no run dir or sha, spawn refused, or none left in the run's exact test
+    list; the verdict's `tripwires_not_run` keeps the rest). `--touched` routes the leg through
     the shared-clone mirror at the sha. Never awaited and never raises: the land has already happened."""
     raw = verdict.get(TRIPWIRES_NOT_RUN_KEY) if isinstance(verdict, Mapping) else None
     files = list(dict.fromkeys(f for f in raw if isinstance(f, str) and f)) if isinstance(raw, (list, tuple)) else []
     if not files or run_dir is None or not landed_sha:
         return None
+    from coordinator_core.ops.dispatch_emit.exact_tests import ExactTestsPinError
+    from coordinator_core.ops.dispatch_emit.retest_targeted import narrow_to_run_pin
+
+    try:
+        files, _not_run = narrow_to_run_pin(Path(root), Path(run_dir).name, files)
+    except ExactTestsPinError:
+        return None  # an unreadable exact pin launches nothing: it never reads as an ordinary run
+    if not files:
+        return None
     args = ["--run-id", Path(run_dir).name, "--head-sha", landed_sha]
-    for f in files:
+    for f in dict.fromkeys(f.split("::")[0] for f in files):
         args += ["--touched", f]
     args += ["--out", str(Path(run_dir) / RERUN_RECORD), "--", *files]
     try:

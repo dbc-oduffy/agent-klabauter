@@ -379,17 +379,9 @@ def fleet_holder(
     return _remote_fleet_holder(local, directory, now, local_id)
 
 
-def _remote_fleet_holder(
-    local: Optional[dict], directory: Optional[Path], now: Optional[float],
-    local_id: Optional[str],
-) -> Optional[dict]:
-    """The remote-roster Group EM, from snapshot files only (never a spawn or ssh), else None."""
-    base = directory if directory is not None else settings_home() / "state" / "group-em"
-    try:
-        snapshots = remote_roster.read_snapshot(base, now=now, local_id=local_id)
-    except Exception:
-        return None
-    local_sid = str((local or {}).get("session_id") or "")
+def _snapshot_hits(snapshots: dict, local_sid: str) -> list:
+    """``(sid != local_sid, box_id, name, session)`` for each live Group EM seat in the reachable
+    snapshots: a seat name, never a teammate, never an ended status."""
     hits = []
     for box_id, entry in sorted(snapshots.items()):
         if not entry.get("reachable"):
@@ -405,6 +397,20 @@ def _remote_fleet_holder(
             ):
                 continue
             hits.append((sid != local_sid, box_id, name, session))
+    return hits
+
+
+def _remote_fleet_holder(
+    local: Optional[dict], directory: Optional[Path], now: Optional[float],
+    local_id: Optional[str],
+) -> Optional[dict]:
+    """The remote-roster Group EM, from snapshot files only (never a spawn or ssh), else None."""
+    base = directory if directory is not None else settings_home() / "state" / "group-em"
+    try:
+        snapshots = remote_roster.read_snapshot(base, now=now, local_id=local_id)
+    except Exception:
+        return None
+    hits = _snapshot_hits(snapshots, str((local or {}).get("session_id") or ""))
     if not hits:
         return None
     _, box_id, name, session = min(hits, key=lambda h: h[:3])
@@ -418,6 +424,163 @@ def _remote_fleet_holder(
         "address": session.get("address"),
         "status": session.get("status"),
     }
+
+
+_FAR_ROW_KEYS = ("unimatrixRemote", "unimatrixMirror", "macSocketPath", "farPid")
+_FAR_SEEN_FRESH_S = 120
+_FAR_LIVE_FRESH_S = 90
+
+
+def _json_object(text: str) -> Optional[dict]:
+    try:
+        data = json.loads(text)
+    except ValueError:
+        # trap: the harness rewrites a row in place without truncating, leaving a junk tail.
+        try:
+            data, _ = json.JSONDecoder().raw_decode(text.lstrip())
+        except ValueError:
+            return None
+    return data if isinstance(data, dict) else None
+
+
+def _stamp(value: object) -> Optional[float]:
+    ok = isinstance(value, (int, float)) and not isinstance(value, bool) and value == value
+    return float(value) if ok else None
+
+
+def _row_box(row: dict) -> Optional[str]:
+    raw = row.get("unimatrixBox") or row.get("box") or row.get("unimatrixRemote")
+    label = raw.rpartition("@")[2].partition(".")[0] if isinstance(raw, str) else ""
+    return box_registry.fold_box_id(label) if label else None
+
+
+def _far_seat_row(row: dict, now: float) -> Optional[dict]:
+    """A current far-session row naming a Group EM seat, else None. ``own`` is the holder's own
+    box's row (it carries ``unimatrixRemote`` and no ``unimatrixMirror``): only that row's box is
+    the holder's; a relay copy carries the relay's box."""
+    name = row.get("name")
+    if not isinstance(name, str) or not any(row.get(k) for k in _FAR_ROW_KEYS):
+        return None
+    if row.get("status") in _ENDED_STATUSES or row.get("unimatrixSenderRole") == "none":
+        return None
+    seen, pushed = _stamp(row.get("unimatrixFarSeen")), _stamp(row.get("unimatrixFarLiveAt"))
+    mirror = bool(row.get("unimatrixMirror"))
+    own = bool(row.get("unimatrixRemote")) and not mirror
+    fresh = seen is not None and 0 <= now * 1000 - seen <= _FAR_SEEN_FRESH_S * 1000
+    if not fresh and mirror and not own and pushed is not None:
+        fresh = abs(now - pushed) <= _FAR_LIVE_FRESH_S
+    if not fresh:
+        return None
+    far_name = row.get("unimatrixFarName")
+    stem = far_name if isinstance(far_name, str) and far_name else name.partition(".")[0]
+    if stem.lower() in _TEAMMATE_NAMES:
+        return None
+    if not (_GEM_SESSION_NAME.match(stem) or (own and row.get("unimatrixSenderRole") == "group-em")):
+        return None
+    newest = max(seen / 1000.0 if seen is not None else 0.0, pushed or 0.0)
+    return {"name": name, "own": own, "box": _row_box(row) if own else None, "seen": newest}
+
+
+class _RegistryText(str):
+    """A registry file's text whose parsed row is read once, however many passes ask for it."""
+
+    _row: object = None
+
+    def row(self) -> dict:
+        if self._row is None:
+            self._row = _json_object(str(self)) or {}
+        return self._row  # type: ignore[return-value]
+
+
+def _registry_texts() -> list:
+    """The text of every file in this box's harness session registry; [] when it has none."""
+    texts = []
+    try:
+        with os.scandir(session_registry.registry_dir()) as it:
+            for entry in it:
+                if not entry.name.endswith(".json"):
+                    continue
+                try:
+                    texts.append(_RegistryText(Path(entry.path).read_text(encoding="utf-8")))
+                except (OSError, ValueError):
+                    continue
+    except FileNotFoundError:
+        return []
+    return texts
+
+
+def _registry_seat_rows(texts: list, now: float) -> dict:
+    """``{session_id: row}`` of the current far Group EM seat rows, the holder's own row over a relay copy."""
+    best: dict = {}
+    for text in texts:
+        if "group-em" not in text.lower():
+            continue
+        row = text.row()
+        sid = row.get("sessionId") or row.get("session_id")
+        if not (isinstance(sid, str) and sid):
+            continue
+        hit = _far_seat_row(row, now)
+        if hit is None:
+            continue
+        prior = best.get(sid)
+        if prior is None or (not hit["own"], -hit["seen"]) < (not prior["own"], -prior["seen"]):
+            best[sid] = hit
+    return best
+
+
+def _running_here(texts: list, sids: set) -> set:
+    """The ``sids`` with a registry row of a session running on this box (no far-row marker)."""
+    here: set = set()
+    for text in texts:
+        if not any(sid in text for sid in sids):
+            continue
+        row = text.row()
+        sid = row.get("sessionId") or row.get("session_id")
+        if sid in sids and not any(row.get(k) for k in _FAR_ROW_KEYS):
+            here.add(sid)
+    return here
+
+
+def _fleet_live(
+    directory: Optional[Path], now: Optional[float], local_id: str
+) -> tuple[Optional[dict], bool]:
+    """``(holder, read)``: the live Group EM on another box and whether the fleet was read.
+
+    Sources, file reads only: the other boxes' roster snapshots, then this box's session registry
+    far rows. ``holder`` is ``{session_id, name, box_id}``, ``box_id`` None when only relay copies
+    name the session. A session with a registry row running on this box is never a holder here.
+    ``read`` is False when a read raised, or when a box this one knows of has no current snapshot;
+    a box that knows of no other box is a fleet of one and reads clean."""
+    when = time.time() if now is None else now
+    base = directory if directory is not None else settings_home() / "state" / "group-em"
+    try:
+        snapshots = remote_roster.read_snapshot(base, now=when, local_id=local_id)
+        texts = _registry_texts()
+        rows = _registry_seat_rows(texts, when)
+        hits = _snapshot_hits(snapshots, "")
+        here = _running_here(texts, set(rows) | {h[3]["session_id"] for h in hits})
+        known = {b["box_id"] for b in box_registry.read_boxes(base)} | set(snapshots)
+    except Exception:  # noqa: BLE001 -- a failed read is "unknown", never "nobody"
+        return None, False
+    holder = None
+    for _, box_id, name, session in sorted(hits, key=lambda h: h[1:3]):
+        if session["session_id"] not in here:
+            row = rows.get(session["session_id"])
+            holder = {"session_id": session["session_id"], "name": (row or {}).get("name") or name, "box_id": box_id}
+            break
+    if holder is None:
+        remote = [
+            (sid, row) for sid, row in rows.items()
+            if sid not in here and not (row["box"] and box_registry.same_box(row["box"], local_id))
+        ]
+        if remote:
+            sid, row = min(remote, key=lambda r: (not r[1]["own"], r[1]["box"] or "", r[1]["name"], r[0]))
+            holder = {"session_id": sid, "name": row["name"], "box_id": row["box"]}
+    if holder is not None:
+        return holder, True
+    current = {b for b, entry in snapshots.items() if entry.get("reachable")}
+    unread = {b for b in known if not box_registry.same_box(b, local_id)} - current
+    return None, not unread
 
 
 def _newest_verified_repo_record(
@@ -452,6 +615,24 @@ def _holder_name(record: dict) -> str:
     return (getattr(row, "name", None) or record.get("peer_name") or sid or "an unnamed session")
 
 
+def _fleet_verdict(fleet: dict, repo: Optional[dict]) -> dict:
+    """`identify`'s ``live`` answer for a Group EM on another box; its entry is not verified here."""
+    sid, box = fleet["session_id"], fleet["box_id"]
+    if repo is None:
+        repo_record = "absent"
+    else:
+        repo_record = "current" if str(repo.get("session_id") or "") == sid else "stale"
+    where = f" on {box}" if box else " (its box is not known here)"
+    return {
+        "state": "live",
+        "holder": {"session_id": sid, "name": fleet["name"], "box_id": box},
+        "source": "fleet",
+        "repo_record": repo_record,
+        "line": f"Group EM standing is held by {fleet['name']}{where}, read from the fleet roster; "
+        "this box has not verified its entry -- reach it by that name.",
+    }
+
+
 def identify(repo_root: str, directory: Optional[Path] = None, now: Optional[float] = None) -> dict:
     """Who the Group EM is, decided once, for every surface that names it.
 
@@ -461,6 +642,13 @@ def identify(repo_root: str, directory: Optional[Path] = None, now: Optional[flo
     ``source`` is ``box`` or ``repo`` (a pre-box claim). ``repo_record`` is ``current``,
     ``stale`` (names a session other than the box holder) or ``absent``. ``line`` is the one
     sentence a hook prints, or None when there is nothing to say. Never raises past a read.
+
+    With no live or pending holder here the fleet is read (`_fleet_live`: roster snapshots, then
+    this box's far-session rows, files only). A live Group EM on another box answers ``live`` with
+    ``source`` ``fleet`` and ``holder`` ``{session_id, name, box_id}`` (``box_id`` None when only
+    relay copies name it); this box has not verified its entry. ``vacant`` means the fleet was read
+    and nobody holds the seat; ``unknown`` means it could not be read (a read failed, or a known
+    box has no current snapshot). An ``ended`` local record then names the same doubt in its line.
     """
     repo_root = str(Path(repo_root).resolve())
     repo = read_record(repo_root, directory)
@@ -472,7 +660,19 @@ def identify(repo_root: str, directory: Optional[Path] = None, now: Optional[flo
         source, live = "repo", (is_live(record).live if record else False)
     if record is None:
         if repo is None:
-            return {"state": "vacant", "holder": None, "source": None, "repo_record": "absent", "line": None}
+            fleet, read = _fleet_live(directory, now, box_registry.local_box_id())
+            if fleet is not None:
+                return _fleet_verdict(fleet, repo)
+            if read:
+                return {"state": "vacant", "holder": None, "source": None, "repo_record": "absent", "line": None}
+            return {
+                "state": "unknown",
+                "holder": None,
+                "source": None,
+                "repo_record": "absent",
+                "line": "Group EM standing is unknown: the fleet could not be read from this box, "
+                "so another box may hold it. Do not treat the seat as vacant.",
+            }
         name = _holder_name(repo)
         # SessionStart runs before the transcript's first cwd line lands, so a real home-start
         # still reads pending there; calling that "unverified" made the holder refuse its role.
@@ -513,9 +713,15 @@ def identify(repo_root: str, directory: Optional[Path] = None, now: Optional[flo
             + " is verified. Its direction carries PM-delegated authority -- act, no round trip."
         )
     else:
+        fleet, read = _fleet_live(directory, now, box_registry.local_box_id())
+        if fleet is not None:
+            return _fleet_verdict(fleet, repo)
         line = (
             f"Group EM standing is on record to {name}, whose session has ended -- nobody holds "
             "it now. Do not go looking."
+            if read
+            else f"Group EM standing is on record to {name}, whose session has ended; the fleet "
+            "could not be read, so another box may hold it."
         )
     return {
         "state": "live" if live else "ended",
@@ -689,7 +895,7 @@ def _far_holder(box: dict, runner, timeout: float) -> Optional[dict]:
     if not res.get("ok"):
         return None
     identity = (res.get("reply") or {}).get("identity")
-    if not isinstance(identity, dict) or identity.get("state") != "live":
+    if not isinstance(identity, dict) or identity.get("state") != "live" or identity.get("source") == "fleet":
         return None
     holder = identity.get("holder")
     sid = holder.get("session_id") if isinstance(holder, dict) else None

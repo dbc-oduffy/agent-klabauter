@@ -13,6 +13,8 @@ from coordinator_core.ops.dispatch_emit.executor_economy import (
     EXCERPT_MAX_SYMBOLS_PER_FILE,
 )
 
+ACCEPTANCE_LABEL = "Acceptance (verbatim):"
+
 _TOP_LEVEL = re.compile(r"^(?:async def|def|class)\s+([A-Za-z_]\w*)")
 
 
@@ -100,11 +102,13 @@ def _file_line(path: str, repo_root: Path, row_body: str, cache: dict) -> str:
 
 def excerpt_block(
     row_body: str, paths, repo_root, head_sha: str, cache: dict,
-    plan_path: str | None = None, row_id: str | None = None,
+    plan_path: str | None = None, row_id: str | None = None, acceptance: str = "",
 ) -> str:
     """EXCERPT_HEADING, the row body, per-path symbol spans and a staleness note, capped at EXCERPT_MAX_BYTES.
 
-    An over-cap cut lands on a whole sentence or line and names ``plan_path``'s ``row_id``."""
+    An over-cap cut lands on a whole sentence or line and names ``plan_path``'s ``row_id``.
+    A non-empty ``acceptance`` is appended after the cap, verbatim and uncut, under ACCEPTANCE_LABEL;
+    empty, the block is unchanged."""
     pointer = full_text_pointer(plan_path, row_id)
     # The body takes at most half the budget so a long row body cannot crowd out the symbol spans.
     parts = [EXCERPT_HEADING, _cap(row_body.rstrip("\n"), EXCERPT_MAX_BYTES // 2, pointer)]
@@ -113,4 +117,7 @@ def excerpt_block(
     parts.append(
         f"Spans are at compose HEAD {head_sha}; a predecessor row writing the file shifts them (re-locate by name)."
     )
-    return _cap("\n".join(parts), EXCERPT_MAX_BYTES, pointer)
+    block = _cap("\n".join(parts), EXCERPT_MAX_BYTES, pointer)
+    if acceptance.strip():
+        block += f"\n{ACCEPTANCE_LABEL}\n{acceptance}"
+    return block

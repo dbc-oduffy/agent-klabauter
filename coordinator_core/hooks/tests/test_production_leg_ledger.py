@@ -123,7 +123,7 @@ def test_grep_scope_and_bulk_priority_dispositions():
 
 def test_recorded_divergences_name_a_ledger_leg_a_marker_and_a_reason():
     legs = {row.leg: row for row in RECORDED_DIVERGENCES}
-    assert set(legs) == {"guard-home-root-write", "guard-loop-arming-cadence"}
+    assert set(legs) == {"guard-home-root-write", "guard-loop-arming-cadence", "guard-runaway-spawn"}
     for row in RECORDED_DIVERGENCES:
         assert row.leg in PRODUCTION_LEG_LEDGER
         assert row.marker and row.reason.strip()

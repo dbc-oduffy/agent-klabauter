@@ -157,6 +157,7 @@ EXPECTED: Dict[str, _Expected] = {
     "piped-pytest-exit-advisory": _Expected(("Bash", "PowerShell")),
     "check-test-suite-invocation": _Expected(("Bash", "PowerShell")),
     "guard-uncapped-pytest-plugin": _Expected(("Bash", "PowerShell")),
+    "guard-ue-automation-nullrhi": _Expected(("Bash", "PowerShell")),
     "rewrite-repo-root-search": _Expected(("Bash", "PowerShell")),
     "grep-via-bash-guard": _Expected(("Bash", "PowerShell")),
     "inprocess-search": _Expected(("Bash", "PowerShell")),

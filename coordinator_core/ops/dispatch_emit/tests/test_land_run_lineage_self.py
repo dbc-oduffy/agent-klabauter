@@ -64,7 +64,11 @@ def repo(tmp_path, monkeypatch):
         "rows": [], "write_baseline": baseline, "review_declared_paths": [LINEAGE_PY, STRANGER_PY],
     }))
     _write(tmp_path, "reports/C1.md", "DONE: C1\n")
-    chunks = (ChunkCommit(id="C1", title="C1", paths=(LINEAGE_PY, STRANGER_PY), report="reports/C1.md"),)
+    _write(tmp_path, "reports/C2.md", "DONE: C2\n")
+    chunks = (
+        ChunkCommit(id="C1", title="C1", paths=(LINEAGE_PY,), report="reports/C1.md"),
+        ChunkCommit(id="C2", title="C2", paths=(STRANGER_PY,), report="reports/C2.md"),
+    )
     _write(tmp_path, "run.mjs", render_marker(CommitRequest(chunks=chunks, session_id=None, repo_root=None, plan_path=None)) + "\n")
     _write(tmp_path, LINEAGE_PY, "A = 1\n")
     _write(tmp_path, STRANGER_PY, "B = 1\n")

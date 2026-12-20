@@ -549,10 +549,13 @@ def _spawn_runner(argv: list, cwd: str, log_path: Path):
         kwargs["start_new_session"] = True
     else:
         kwargs["creationflags"] = _windows_detached_flags()
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(Path(__file__).resolve().parents[2]), env.get("PYTHONPATH")]))
     with open(log_path, "ab") as log:
         return subprocess.Popen(
             argv,
             cwd=cwd,
+            env=env,
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=subprocess.STDOUT,

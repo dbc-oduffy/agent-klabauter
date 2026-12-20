@@ -306,7 +306,7 @@ def _rag_dir_present(cwd: str) -> bool:
 
 def nudge_text(cwd: str, plugin_root: Optional[str] = None) -> str:
     """The tier-1 example-retrieval-repo nudge: one line naming the first tier-1 tool and how to load it."""
-    return f'Use example-retrieval-repo before Grep/Glob for symbols: ToolSearch("select:mcp__project-rag__{_TIER1_TOOLS[0]}").'
+    return f'Use the project index before Grep/Glob for symbols: ToolSearch("select:mcp__project-rag__{_TIER1_TOOLS[0]}").'
 
 
 def compose_session_context(cwd: str, plugin_root: Optional[str] = None) -> str:

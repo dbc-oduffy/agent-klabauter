@@ -93,6 +93,7 @@ HALT_PHASE = {
     "test_indeterminate": "test",
     "test_leg_over_budget": "test",
     "tests_not_run": "test",
+    "exact_tests_drift": "test",
     "test_runner_undeclared": "test",
     "test_relay_invalid": "test",
     "test_relay_hook_denied": "test",

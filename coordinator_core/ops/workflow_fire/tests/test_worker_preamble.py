@@ -240,8 +240,9 @@ def test_review_commands_bind_the_loaded_engine_at_delivery(backend, monkeypatch
     command = "python -m coordinator_core.ops.test_leg_run --out scratch/res.json -- tests/test_x.py"
     export = "python3 -m coordinator_core.ops.dispatch_emit.clean_overlay_verify --export-run"
     prompt = with_worker_preamble(backend, f"Run `{command}` or `{export}`. Then run python -m pytest.")
-    assert sys.executable in prompt
-    assert str(Path(worker_preamble.__file__).resolve().parents[3]) in prompt
+    delivered = prompt.replace("\\", "/")
+    assert Path(sys.executable).as_posix() in delivered
+    assert Path(worker_preamble.__file__).resolve().parents[3].as_posix() in delivered
     assert command not in prompt and export not in prompt
     assert "coordinator_core.ops.test_leg_run --out scratch/res.json -- tests/test_x.py" in prompt
     assert "coordinator_core.ops.dispatch_emit.clean_overlay_verify --export-run" in prompt
@@ -281,7 +282,7 @@ def test_rendered_review_legs_never_deliver_a_bare_engine_module(executor, tmp_p
     assert not re.search(r"(?<![\w./\\])python(?:3(?:\.\d+)?)?\s+-m\s+coordinator_core\.", delivered)
     assert "coordinator_core.ops.test_leg_run" in delivered
     assert "halt-reverify-tests.json" in delivered
-    assert sys.executable in delivered
+    assert sys.executable.replace("\\", "/") in delivered.replace("\\", "/")
 
 
 
@@ -497,6 +498,38 @@ def test_module_entry_point_prints_the_gate_block_for_a_declared_repo(tmp_path):
     assert declared_out.returncode == 0 and plain_out.returncode == 0, declared_out.stderr + plain_out.stderr
     assert "GATE ENV." in declared_out.stdout and "-m pytest" in declared_out.stdout and "/pin/a" in declared_out.stdout
     assert "GATE ENV" not in plain_out.stdout
+
+
+def _windows_runtime(monkeypatch, wp, python, root, home):
+    from pathlib import PureWindowsPath
+
+    monkeypatch.setattr(wp, "_engine_command_runtime", lambda: (python, PureWindowsPath(root)))
+    monkeypatch.setattr(wp, "settings_home", lambda: PureWindowsPath(home))
+
+
+def test_a_windows_worker_command_runs_in_powershell_and_in_git_bash(host, monkeypatch):
+    wp = host("nt")
+    _windows_runtime(monkeypatch, wp, r"C:\Users\o\Python312\python.exe", r"C:\dev\agent-klabauter", r"C:\Users\o\.agent-coordinator-settings")
+    out = wp.with_worker_preamble("codex", "as its own Bash call\n\npython -m coordinator_core.ops.agent_leg_remote --argv abc")
+    assert out.endswith(
+        "C:/Users/o/Python312/python.exe C:/dev/agent-klabauter/coordinator_core/run_engine_module.py "
+        "C:/dev/agent-klabauter --home C:/Users/o/.agent-coordinator-settings coordinator_core.ops.agent_leg_remote --argv abc"
+    )
+
+
+@pytest.mark.parametrize("python", [r"C:\Program Files\Python\python.exe", r"C:\o'x\python.exe", r"\\srv\py\python.exe", r"C:\a$b\python.exe"])
+def test_a_windows_path_that_needs_quotes_keeps_the_call_operator(host, monkeypatch, python):
+    wp = host("nt")
+    _windows_runtime(monkeypatch, wp, python, r"C:\dev\eng", r"C:\h")
+    out = wp.with_worker_preamble("codex", "python -m coordinator_core.x")
+    assert "& '" + python.replace("'", "''") + "' " in out
+    assert out.endswith(wp.CALL_OPERATOR_NOTE)
+
+
+def test_the_call_operator_note_is_absent_when_no_command_carries_one(host, monkeypatch):
+    wp = host("nt")
+    _windows_runtime(monkeypatch, wp, r"C:\py\python.exe", r"C:\dev\eng", r"C:\h")
+    assert wp.CALL_OPERATOR_NOTE not in wp.with_worker_preamble("codex", "python -m coordinator_core.x")
 
 
 def test_shell_for_resolves_a_worker_backend_to_powershell_on_windows_unless_the_prompt_names_bash(host):

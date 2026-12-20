@@ -341,3 +341,63 @@ def test_a_bare_not_run_reply_without_a_structured_refusal_still_reaches_the_eng
     out = _drive({**_FULL, "exec_status": "not_run", "halt": {"kind": "note"}}, _OK_ENGINE, [], tmp_path)
     assert len(out["ops"]) == 1 and out["halted"] is None
 
+
+_SMART = "tests covering touched files pass for O\u2019Duffy\u2019s choice."
+_SPLIT_ARG = {
+    "exec_status": "ran", "exit_code": 2, "stdout": "", "sizing_present": False,
+    "stderr": "sizing-assemble: unrecognized argument 'Duffys choice.'\n",
+}
+_PARSE_ERROR = {
+    "exec_status": "ran", "exit_code": 1, "stdout": "", "sizing_present": False,
+    "stderr": "ParserError: The string is missing the terminator: '.\n",
+}
+
+
+@pytest.mark.parametrize("refusal", [_SPLIT_ARG, _PARSE_ERROR], ids=["split-argument", "parse-error"])
+def test_a_split_criterion_refusal_is_assembled_by_the_engine_op_over_the_intact_fields(tmp_path: Path, refusal: dict) -> None:
+    out = _drive({**_FULL, "exit_criterion": _SMART, **refusal}, _OK_ENGINE, [], tmp_path)
+    assert [c["label"] for c in out["calls"]] == ["size"]
+    (call,) = out["ops"]
+    assert call["params"]["fields"]["exit_criterion"] == _SMART
+    assert out["halted"] is None
+
+
+def test_a_split_criterion_refusal_on_the_reword_reply_is_assembled_by_the_engine_op(tmp_path: Path) -> None:
+    first = {**_FULL, **_CRITERION_REFUSAL, "exec_status": "ran"}
+    out = _drive(first, _OK_ENGINE, [{"exit_criterion": _SMART, **_SPLIT_ARG}], tmp_path)
+    assert [c["label"] for c in out["calls"]] == ["size", "size-reword"]
+    (call,) = out["ops"]
+    assert call["params"]["fields"]["exit_criterion"] == _SMART
+    assert out["halted"] is None
+
+
+def test_a_split_criterion_refusal_without_an_engine_op_still_halts(tmp_path: Path) -> None:
+    out = _drive({**_FULL, "exit_criterion": _SMART, **_SPLIT_ARG}, None, [], tmp_path)
+    assert out["ops"] == []
+    assert "sizing-assemble failed (exit 2)" in out["halted"]["reason"]
+
+
+def test_an_unrelated_exit_two_refusal_still_halts_without_the_engine_op(tmp_path: Path) -> None:
+    first = {**_FULL, **_SPLIT_ARG, "stderr": "sizing-assemble: --tshirt must be one of XS, S\n"}
+    out = _drive(first, _OK_ENGINE, [], tmp_path)
+    assert out["ops"] == []
+    assert "sizing-assemble failed (exit 2)" in out["halted"]["reason"]
+
+
+def test_the_reword_and_retry_prompts_give_the_bash_and_powershell_commands() -> None:
+    script = _compose()
+    assert "const _qps = " in script and "const _psWord = " in script
+    assert script.count("_reassembleCmdOf(") >= 4
+    for needle in ("\\n\\nPowerShell:\\n", "U+2019", "run exactly the one command matching your worker shell"):
+        assert needle in script
+
+
+def test_the_retry_prompt_carries_both_commands_with_the_criterion_quoted_per_shell(tmp_path: Path) -> None:
+    out = _drive({**_FULL, "exit_criterion": _SMART, "exec_status": "ran", "exit_code": 0, "stdout": "not run", "stderr": ""},
+                 None, [{**_FULL, "exit_criterion": _SMART, "exec_status": "ran", "exit_code": 0, "stdout": "{}", "sizing_present": True}], tmp_path)
+    retry = next(c["prompt"] for c in out["calls"] if c["label"] == "size-retry")
+    bash, powershell = retry.split("PowerShell:\n", 1)
+    assert "--exit-criterion 'tests covering touched files pass for O\u2019Duffy\u2019s choice.'" in bash
+    assert "--exit-criterion 'tests covering touched files pass for O\u2019\u2019Duffy\u2019\u2019s choice.'" in powershell
+    assert "$env:COORDINATOR_SETTINGS_HOME" in powershell and "$env:COORDINATOR_SETTINGS_HOME" not in bash.split("Bash:\n", 1)[1]
+

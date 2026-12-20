@@ -1,4 +1,4 @@
-"""ask_stage_receipt: match, mismatch, missing receipt, edited manifest, and the partial window."""
+"""ask_stage_receipt: match, mismatch, missing receipt, edited manifest, the partial window, and the test-selection reasons."""
 
 from __future__ import annotations
 
@@ -234,3 +234,20 @@ def test_handler_answers_a_stalled_claim_with_error(tmp_path, monkeypatch):
     monkeypatch.setattr(ask_stage, "record_dir", lambda root, run_id: tmp_path / run_id)
     reply = ask_stage._handler({"run_id": "r1", "plan_path": "p.md"}, repo_root=tmp_path)
     assert reply["error"].startswith(ask_stage.STAGE_CLAIM_STALLED)
+
+
+def test_handler_receipt_carries_a_reason_for_each_manifest_test_target(tmp_path):
+    from coordinator_core.ops.dispatch_emit import ask_stage
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.tests.test_stage_manifest_declared_test_targets import PLAN_REL, _repo
+
+    root = _repo(tmp_path, "Run `python -m pytest pkg/tests/test_named.py`.")
+    (root / ".git").mkdir()
+    reply = ask_stage._handler({"run_id": "r1", "plan_path": PLAN_REL, "writes": ["pkg/a.py"]}, repo_root=root)
+    assert "manifest_handle" in reply, reply
+    record = record_dir(root, "r1")
+    targets = json.loads((record / "manifest.json").read_text(encoding="utf-8"))["test_targets"]
+    receipt = json.loads((record / r.RECEIPT_NAME).read_text(encoding="ascii"))
+    assert targets == ["pkg/tests/test_named.py"]
+    assert set(receipt["test_selection"]) == set(targets)
+    assert receipt["test_selection"]["pkg/tests/test_named.py"] == "declared-by-plan"

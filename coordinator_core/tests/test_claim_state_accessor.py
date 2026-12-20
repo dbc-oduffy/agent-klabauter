@@ -471,6 +471,61 @@ def test_comparator_never_touches_disagreement_flag(workspace):
     assert report.verdict == "holder-mismatch"
 
 
+def _stage_state(workspace, stage_text, *, live=True):
+    common_dir, handoff = workspace
+    claim_dir = _write_claim_dir(common_dir, handoff.name, "sess-s", "2026-12-19T10:00:00Z")
+    if stage_text is not None:
+        (claim_dir / "stage").write_text(stage_text, encoding="utf-8")
+    _write_handoff(handoff)
+    with mock.patch.object(claim_state, "cs_claim_holder_live", return_value=live):
+        return claim_state.resolve_claim_state(handoff, common_dir=common_dir)
+
+
+@pytest.mark.parametrize(
+    "stage_text, expected",
+    [("brief\n", "brief"), ("apply\n", "apply"), (None, None), ("", None), ("mystery\n", None)],
+)
+def test_ledger_stage_is_the_recorded_stage_or_none(workspace, stage_text, expected):
+    state = _stage_state(workspace, stage_text)
+    assert state.holder == "sess-s"
+    assert state.ledger_stage == expected
+
+
+def test_ledger_stage_unreadable_degrades_to_none(workspace):
+    common_dir, handoff = workspace
+    claim_dir = _write_claim_dir(common_dir, handoff.name, "sess-s")
+    (claim_dir / "stage").write_bytes(b"\xff\xfe\x00")
+    _write_handoff(handoff)
+    with mock.patch.object(claim_state, "cs_claim_holder_live", return_value=True):
+        state = claim_state.resolve_claim_state(handoff, common_dir=common_dir)
+    assert state.ledger_stage is None
+
+
+def test_dead_holder_ledger_stage_never_reaches_the_mirror_answer(workspace):
+    common_dir, handoff = workspace
+    claim_dir = _write_claim_dir(common_dir, handoff.name, "sess-dead")
+    (claim_dir / "stage").write_text("brief\n", encoding="utf-8")
+    _write_handoff(handoff, claimed_by="sess-m", status="claimed")
+    with mock.patch.object(claim_state, "cs_claim_holder_live", return_value=False):
+        state = claim_state.resolve_claim_state(handoff, common_dir=common_dir)
+    assert state.source == "mirror"
+    assert state.ledger_stage is None
+
+
+def test_no_claim_has_no_ledger_stage(workspace):
+    common_dir, handoff = workspace
+    _write_handoff(handoff)
+    state = claim_state.resolve_claim_state(handoff, common_dir=common_dir)
+    assert state.ledger_stage is None
+
+
+def test_stage_literals_match_session_claims():
+    from coordinator_core.session import claims
+
+    assert claim_state.CLAIM_STAGE_BRIEF == claims.CLAIM_STAGE_BRIEF
+    assert claim_state.CLAIM_STAGE_APPLY == claims.CLAIM_STAGE_APPLY
+
+
 def test_import_cycle_stays_broken():
     import coordinator_core.claim_state  # noqa: F401
     import coordinator_core.ops  # noqa: F401

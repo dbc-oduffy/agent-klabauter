@@ -432,6 +432,23 @@ def test_newer_index_check_records_not_newer_when_local_is_current(monkeypatch: 
     assert nim.read_marker(tmp_path)["newer_available"] is False
 
 
+def test_newer_index_check_leaves_the_marker_alone_while_a_refresh_is_running(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from coordinator_core.index_distribution import newer_index_marker as nim
+
+    (tmp_path / ".structural-index").mkdir()
+    (tmp_path / manifest.LOCAL_INDEX_REV_RELPATH).write_text(
+        '{"started_at": "2026-10-29T00:00:00Z", "finished_at": null, "exit_code": null, "pending": true}',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv(manifest.NEWER_INDEX_RELEASE_REPO_ENV, "o/r")
+    calls = _gh_run(monkeypatch, stdout=_RELEASE)
+    code, out = manifest.newer_index_check(tmp_path)
+    assert code == 0 and "still running" in out
+    assert calls == [] and nim.read_marker(tmp_path) is None
+
+
 def test_newer_index_check_unreadable_local_rev_writes_null_and_does_not_raise(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

@@ -429,6 +429,44 @@ def test_a_live_write_or_unknown_claimant_still_blocks(tmp_path, monkeypatch, ki
     assert rd.live_foreign_claims(Path(root), ["pkg/mod.py peer"], "HEAD") == ["pkg/mod.py peer"]
 
 
+def _judge_fragment():
+    fragment = _v5_fragment()
+    fragment["execute_review"]["stages"].append(
+        {"kind": "judge", "agents": [{"agentType": "coordinator:criterion-judge", "model": "opus",
+                                      "effort": "low", "schema": "judge-result"}]}
+    )
+    schemas = {**_STAGE_SCHEMAS, "judge-result": {"type": "object", "properties": {"status": {"type": "string"}},
+                                                  "required": ["status"]}}
+    return fragment, schemas
+
+
+def test_every_prompt_naming_a_commit_says_read_it_never_check_it_out():
+    fragment, schemas = _judge_fragment()
+    kw = dict(
+        fragment=fragment, stage_schemas=schemas, plan_path="p.md", run_record_rel="r.md",
+        plan_id="pln-1", run_base_sha="a" * 40, head_sha="b" * 40, claims=_CLAIMS,
+    )
+    sentence = rd._READ_NOT_CHECKOUT
+    assert "git show" in sentence and "git diff" in sentence and "never check it out" in sentence
+    judged = rd.compose_reverify_script(**kw)
+    merged = rd.compose_reverify_script(rerun_tests=True, **kw)
+    assert judged.count(sentence) == 2  # delivery verifier + judge, once each
+    assert merged.count(sentence) == 2  # delivery verifier + the merged tests-and-judge leg, once each
+    assert "Step 1 -- scoped tests" in merged and "--isolated-export" in merged
+    assert rd._tests_prompt("b" * 40, "p.md", "a" * 40).count(sentence) == 1
+    assert rd._tests_prompt("b" * 40, "p.md", "a" * 40, read_note=False).count(sentence) == 0
+    assert rd._prime_run_prompt(["pytest x"], "b" * 40, "p.md", None).count(sentence) == 1
+
+
+def test_the_diff_sha_delivery_prompt_carries_the_sentence_once():
+    fragment, schemas = _judge_fragment()
+    script = rd.compose_reverify_script(
+        fragment=fragment, stage_schemas=schemas, plan_path="p.md", run_record_rel="r.md",
+        plan_id="pln-1", run_base_sha="a" * 40, head_sha="b" * 40, claims=[], diff_sha="c" * 40,
+    )
+    assert script.count(rd._READ_NOT_CHECKOUT) == 2
+
+
 def test_degraded_host_reverify_script_names_no_all_tools_type_and_merges_tests_and_judge():
     import re
 

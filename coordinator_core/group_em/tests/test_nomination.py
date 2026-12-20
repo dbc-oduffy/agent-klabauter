@@ -35,6 +35,15 @@ def _human_entered(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(nomination, "entry_status", lambda *a, **k: {"status": "verified"})
 
 
+@pytest.fixture(autouse=True)
+def _own_session_registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """`identify` reads this box's session registry; a developer's real sessions never decide a test."""
+    sessions = tmp_path / "claude" / "sessions"
+    sessions.mkdir(parents=True)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    return sessions
+
+
 @pytest.fixture
 def repo_root(tmp_path: Path) -> str:
     root = tmp_path / "repo"
@@ -1274,3 +1283,179 @@ def test_home_start_refuted_displaces_nobody(repo_root, record_dir, monkeypatch:
         _REAL_CLAIM(repo_root, "sid-challenger", directory=record_dir, entry_kind="home-start")
 
     assert nomination.read_record(repo_root, record_dir) == before
+
+
+_HOLDER_SID = "2e74d0fc-3a1a-409c-8c6d-c411248f58cd"
+
+
+@pytest.fixture
+def fleet_box(monkeypatch: pytest.MonkeyPatch) -> None:
+    """This box is `box-me`; the fleet is read at `_NOW`; any spawn fails the test."""
+    import subprocess
+
+    monkeypatch.setattr(nomination.box_registry, "local_box_id", lambda home=None: "box-me")
+
+    def spawned(*a, **k):
+        pytest.fail("identify must read files, never spawn or ssh")
+
+    monkeypatch.setattr(subprocess, "run", spawned)
+    monkeypatch.setattr(subprocess, "Popen", spawned)
+
+
+def _session_row(registry: Path, stem: str, **fields) -> None:
+    row = {"sessionId": _HOLDER_SID, "name": "group-em-d1.machine-a-lan", "status": "busy", **fields}
+    (registry / f"{stem}.json").write_text(json.dumps(row), encoding="utf-8")
+
+
+def _own_row(registry: Path, **fields) -> None:
+    _session_row(registry, "own", **{
+        "unimatrixRemote": "example-operator@machine-a-lan", "unimatrixBox": "machine-a",
+        "unimatrixFarName": "group-em-d1", "unimatrixSenderRole": "group-em",
+        "unimatrixFarSeen": int((_NOW - 5) * 1000), **fields,
+    })
+
+
+def _relay_row(registry: Path, stem: str, box: str, **fields) -> None:
+    _session_row(registry, stem, **{
+        "name": f"group-em-d1.{box}", "unimatrixMirror": True, "unimatrixBox": box,
+        "unimatrixFarLiveAt": _NOW - 5, **fields,
+    })
+
+
+def _identify_at_now(repo_root, record_dir) -> dict:
+    return nomination.identify(repo_root, record_dir, now=_NOW)
+
+
+def test_identify_names_the_group_em_on_another_box_from_its_own_row(
+    repo_root, record_dir, fleet_box, _own_session_registry
+) -> None:
+    _own_row(_own_session_registry)
+    _relay_row(_own_session_registry, "relay-a", "gipsy")
+    _relay_row(_own_session_registry, "relay-b", "machine-b")
+    out = _identify_at_now(repo_root, record_dir)
+    assert out["state"] == "live" and out["source"] == "fleet" and out["repo_record"] == "absent"
+    assert out["holder"] == {"session_id": _HOLDER_SID, "name": "group-em-d1.machine-a-lan", "box_id": "machine-a"}
+    assert "group-em-d1.machine-a-lan on machine-a" in out["line"] and "not verified" in out["line"]
+    assert "gipsy" not in out["line"] and "machine-b" not in out["line"]
+
+
+def test_identify_with_only_relay_copies_names_the_holder_and_no_box(
+    repo_root, record_dir, fleet_box, _own_session_registry
+) -> None:
+    _relay_row(_own_session_registry, "relay-a", "gipsy")
+    _relay_row(_own_session_registry, "relay-b", "machine-b")
+    out = _identify_at_now(repo_root, record_dir)
+    assert out["state"] == "live" and out["source"] == "fleet"
+    assert out["holder"]["session_id"] == _HOLDER_SID and out["holder"]["box_id"] is None
+    assert "box is not known" in out["line"] and "gipsy" not in out["line"]
+
+
+def test_identify_names_the_group_em_a_box_snapshot_shows(repo_root, record_dir, fleet_box) -> None:
+    _publish(record_dir, "box-win", [_gem_row("sid-remote", "group-em-56"), _gem_row("sid-peer", "coordinator-content-repo-em")])
+    out = _identify_at_now(repo_root, record_dir)
+    assert out["state"] == "live" and out["source"] == "fleet"
+    assert out["holder"] == {"session_id": "sid-remote", "name": "group-em-56", "box_id": "box-win"}
+    assert "group-em-56 on box-win" in out["line"]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"unimatrixFarSeen": int((_NOW - 600) * 1000)},
+        {"status": "ended"},
+        {"unimatrixSenderRole": "none"},
+        {"name": "group-em-assistant.machine-a-lan", "unimatrixFarName": "group-em-assistant"},
+        {"name": "worker-group-em-1.machine-a-lan", "unimatrixFarName": "worker-group-em-1", "unimatrixSenderRole": "x"},
+    ],
+)
+def test_identify_ignores_stale_ended_teammate_and_non_seat_rows(
+    repo_root, record_dir, fleet_box, _own_session_registry, fields
+) -> None:
+    _own_row(_own_session_registry, **fields)
+    out = _identify_at_now(repo_root, record_dir)
+    assert out["state"] == "vacant" and out["line"] is None
+
+
+def test_identify_never_names_a_session_running_here_as_a_holder_elsewhere(
+    repo_root, record_dir, fleet_box, _own_session_registry
+) -> None:
+    _session_row(_own_session_registry, "local", name="group-em-d1")
+    _relay_row(_own_session_registry, "relay-a", "gipsy")
+    _publish(record_dir, "box-win", [_gem_row(_HOLDER_SID, "group-em-d1")])
+    assert _identify_at_now(repo_root, record_dir)["state"] == "vacant"
+
+
+def test_identify_is_unknown_when_a_known_box_has_no_current_snapshot(
+    repo_root, record_dir, fleet_box
+) -> None:
+    _publish(record_dir, "box-old", [], fetched_at=_NOW - 10_000)
+    out = _identify_at_now(repo_root, record_dir)
+    assert out["state"] == "unknown" and out["holder"] is None and "could not be read" in out["line"]
+    _publish(record_dir, "box-old", [], fetched_at=_NOW)
+    assert _identify_at_now(repo_root, record_dir)["state"] == "vacant"
+
+
+def test_identify_is_unknown_when_a_registered_box_was_never_read(
+    repo_root, record_dir, fleet_box, far_home
+) -> None:
+    _register_far("box-far", "far-host")
+    far_dir = far_home / "state" / "group-em"
+    assert nomination.identify(repo_root, far_dir, now=_NOW)["state"] == "unknown"
+
+
+def test_identify_is_unknown_when_the_fleet_read_fails(
+    repo_root, record_dir, fleet_box, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*a, **k):
+        raise RuntimeError("unreadable")
+
+    monkeypatch.setattr(nomination.remote_roster, "read_snapshot", broken)
+    assert _identify_at_now(repo_root, record_dir)["state"] == "unknown"
+
+
+def test_identify_ended_record_says_nobody_holds_it_only_when_the_fleet_was_read(
+    repo_root, record_dir, fleet_box, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_registry_name(monkeypatch)
+    nomination.claim(repo_root, "sid-h", peer_name="gem-1", directory=record_dir)
+    _stub_live(monkeypatch, False, "pid_not_running")
+    assert "nobody holds it" in _identify_at_now(repo_root, record_dir)["line"]
+    _publish(record_dir, "box-old", [], fetched_at=_NOW - 10_000)
+    out = _identify_at_now(repo_root, record_dir)
+    assert out["state"] == "ended" and "nobody holds" not in out["line"] and "could not be read" in out["line"]
+    _publish(record_dir, "box-win", [_gem_row("sid-remote", "group-em-56")])
+    out = _identify_at_now(repo_root, record_dir)
+    assert out["state"] == "live" and out["holder"]["box_id"] == "box-win"
+
+
+def test_identify_fleet_line_fits_the_doe_head_leg_budget(repo_root, record_dir, fleet_box) -> None:
+    name = "n" * 64
+    _publish(record_dir, "box-win", [_gem_row("sid-remote", "group-em-" + name[:55])])
+    line = _identify_at_now(repo_root, record_dir)["line"]
+    assert name[:20] in line and len(line.encode("utf-8")) <= 250
+
+
+def test_identify_reads_hundreds_of_session_files_inside_the_time_bar(
+    repo_root, record_dir, fleet_box, _own_session_registry
+) -> None:
+    import time
+
+    for n in range(440):
+        (_own_session_registry / f"s{n}.json").write_text(
+            json.dumps({"sessionId": f"sid-{n}", "name": f"worker-{n}", "status": "busy", "cwd": "/x" * 40}),
+            encoding="utf-8",
+        )
+    _own_row(_own_session_registry)
+    started = time.perf_counter()
+    out = _identify_at_now(repo_root, record_dir)
+    assert out["state"] == "live" and time.perf_counter() - started < 0.5
+
+
+@pytest.mark.parametrize("entry_status", ["relayed", "verified"])
+def test_who_fleet_never_records_a_third_boxs_holder_as_the_asked_boxs(
+    repo_root, record_dir, far_home, entry_status
+) -> None:
+    _register_far("box-far", "far-host")
+    relayed = _identity(source="fleet", entry_status=entry_status)
+    relayed["holder"]["box_id"] = "box-third"
+    assert nomination.who_fleet(repo_root, record_dir, _far_runner({"far-host": relayed}, [])) is None

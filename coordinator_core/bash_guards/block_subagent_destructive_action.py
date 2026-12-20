@@ -3322,6 +3322,61 @@ def _commit_route_line(deny_kind: str) -> str:
 
 _NO_VERDICT = "\0no-verdict"
 
+_HEAD_MOVE_DENY_KIND = "git checkout/switch (moves HEAD in the shared tree)"
+_CHECKOUT_PATH_ONLY_FLAGS = frozenset({"--ours", "--theirs", "-p", "--patch", "-2", "-3"})
+_SWITCH_MOVE_FLAGS = frozenset({"-c", "-C", "--create", "--force-create", "-d", "--detach", "--orphan"})
+
+
+def _head_move_exempt(seg: str) -> bool:
+    """True when the target repo is a fixture repo under this session's own scratchpad."""
+    ctx = _SP_CTX.get()
+    if ctx is None:
+        return False
+    dash_c = _dash_c_value(seg)
+    if dash_c is None and ctx[2]:
+        return False
+    target = _scratchpad_target(dash_c if dash_c is not None else ".")
+    return target is not None and os.path.exists(os.path.join(target[0], ".git"))
+
+
+def _operand_on_disk(seg: str, operand: str) -> bool:
+    """True when `operand` names an existing path under the caller's cwd (or its `git -C` dir)."""
+    cwd = _RM_CWD.get()
+    if not cwd or any(c in operand for c in "$`*?"):
+        return False
+    dash_c = _dash_c_value(seg)
+    base = cwd if dash_c is None else (dash_c if os.path.isabs(dash_c) else os.path.join(cwd, dash_c))
+    try:
+        return os.path.lexists(os.path.join(base, operand))
+    except (OSError, ValueError):
+        return False
+
+
+def _head_move_verdict(seg: str, subcmd: str, remaining: List[str]) -> Optional[str]:
+    """Deny kind for a `git checkout`/`git switch` that moves HEAD (a commit, branch, `-`, `--detach`,
+    `-b`, `--orphan`, any switch target) outside a scratchpad fixture repo, else None. A lone
+    checkout operand that names a path on disk, or two or more operands, is a path checkout and
+    keeps its earlier verdict."""
+    flags = [t for t in remaining if t.startswith("-") and t != "-"]
+    operands = [t for t in remaining if not t.startswith("-") or t == "-"]
+    if subcmd == "switch":
+        moves = bool(operands) or any(
+            f in _SWITCH_MOVE_FLAGS or f.startswith(("--create=", "--force-create=", "--orphan="))
+            or (f[1:2] != "-" and set(f[1:]) & set("cCd"))
+            for f in flags
+        )
+    else:
+        if any(f in _CHECKOUT_PATH_ONLY_FLAGS or f.startswith("--pathspec-from-file") for f in flags):
+            return None
+        moves = any(
+            f in ("--detach", "--orphan") or f.startswith("--orphan=")
+            or (f[1:2] != "-" and set(f[1:]) & set("bBd"))
+            for f in flags
+        ) or (len(operands) == 1 and not _operand_on_disk(seg, operands[0]))
+    if not moves or _head_move_exempt(seg):
+        return None
+    return _HEAD_MOVE_DENY_KIND
+
 # Master switch for the declared-delete marker channel (git rm / tracked rm admission and the
 # executor-brief marker line). Dormant by default.
 from coordinator_core.bash_guards._declared_delete_license import DECLARED_DELETE_CHANNEL_LIVE as _DECLARED_DELETE_CHANNEL_LIVE
@@ -3805,7 +3860,7 @@ def _evaluate_git_segment_anchored(
     if subcmd == "push":
         return None
     if subcmd in ("checkout", "switch"):
-        return None
+        return _head_move_verdict(seg, subcmd, list(remaining or ()))
     if subcmd == "branch":
         return None
     if subcmd == "stash":
@@ -5009,6 +5064,14 @@ def _build_reason(
             "Commit the merge through the engine:\n"
             f"    {_REF_ONLY_MERGE_ROUTE}\n"
             "Or run `git read-tree -m -u <old> <merge>` earlier in the same command."
+        )
+    if deny_kind == _HEAD_MOVE_DENY_KIND:
+        return (
+            "BLOCKED: this command moves HEAD for every session sharing the tree.\n\n"
+            f"  Subagent: {agent_id} ({effective_type})\n"
+            f"  Denied:   {deny_kind}\n"
+            f"  Command:  {cmd_safe}\n\n"
+            "Instead: read a commit with `git show <rev>:<path>` or `git diff <rev>`."
         )
     if deny_kind == _GIT_MERGE_DENY_KIND:
         return (

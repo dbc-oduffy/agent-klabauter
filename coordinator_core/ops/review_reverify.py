@@ -254,7 +254,32 @@ def _only_existing_targets(repo_root: Path, picked: dict, own: Iterable[str]) ->
     return out
 
 
-def _inventory_without_snapshot(repo_root: Path, run_key: str, session: str, message: str) -> dict:
+def _narrow_to_exact_list(repo_root: Path, picked: dict, pin_run_id: str) -> Tuple[dict, Optional[str]]:
+    """``picked`` cut to the tests the run's exact list covers, the cut ones moved to ``tripwires_not_selected``;
+    ``(picked, None)`` untouched when the run has no pin. An unreadable pin empties the selection and is the error."""
+    if not pin_run_id:
+        return picked, None
+    from coordinator_core.ops.dispatch_emit import exact_tests
+
+    try:
+        pin = exact_tests.read_pin(repo_root, pin_run_id)
+    except exact_tests.ExactTestsPinError as exc:
+        return {"owned": [], "tripwires": [], "tripwires_not_selected": [], "notice": ""}, str(exc)
+    if pin is None:
+        return picked, None
+    _kept, skipped = exact_tests.narrow(pin, [*picked.get("owned", []), *picked.get("tripwires", [])])
+    out = dict(picked)
+    out["owned"] = [p for p in picked.get("owned", []) if p not in skipped]
+    out["tripwires"] = [p for p in picked.get("tripwires", []) if p not in skipped]
+    out["tripwires_not_selected"] = list(dict.fromkeys([*picked.get("tripwires_not_selected", []), *skipped]))
+    if skipped:
+        out["notice"] = "; ".join(filter(None, [picked.get("notice", ""), f"{len(skipped)} test(s) {exact_tests.SKIP_REASON}"]))
+    return out, None
+
+
+def _inventory_without_snapshot(
+    repo_root: Path, run_key: str, session: str, message: str, exact_run_id: str = ""
+) -> dict:
     """The list-mode reply when no snapshot exists: ``error`` stays None so the test leg runs, ``snapshot_missing`` and
     ``degraded`` name the gap, and the run's declared paths (when ``run_key`` names a readable run) stand in for the edits."""
     declared: List[str] = []
@@ -279,6 +304,8 @@ def _inventory_without_snapshot(repo_root: Path, run_key: str, session: str, mes
             picked = _only_existing_targets(repo_root, picked, declared)
         except TripwireScanUnavailable as exc:
             scan_error = f"tripwire scan unavailable: {exc}"
+    picked, pin_error = _narrow_to_exact_list(repo_root, picked, exact_run_id or run_key)
+    scan_error = "; ".join(filter(None, [scan_error, pin_error])) or None
     return {
         "edited": declared, "created": [], "foreign": [], "outside_declared": [], "scope_files": [],
         "owned": picked["owned"], "tripwires": picked["tripwires"],
@@ -433,60 +460,15 @@ def _red_at_head(
     return red, record, error
 
 
-_FOREIGN_MERGE_LINE_CAP = 20000
-
-
 def _merge_foreign_delta(own: bytes, post: bytes, head: bytes) -> Optional[bytes]:
-    """``head`` plus the hunks ``post`` adds over ``own`` (the worktree's foreign hunks). ``apply_own_delta``
-    refuses an image over its line cap; a larger test file is merged here, still up to a bound, and a hunk
-    colliding with a HEAD change answers None as it does there.
+    """``head`` plus the hunks ``post`` adds over ``own`` (the worktree's foreign hunks), exactly as
+    ``apply_own_delta`` decides it: a hunk already in head applies once, and a collision or an undecidable hunk
+    answers None, whatever the file size up to ``MAX_FOLD_LINES``.
 
-    trap: a co-tenant test file past the cap answered None, so every foreign red in it stayed unattributed."""
-    import difflib
+    trap: a second copy of the merge rule here guessed where ``apply_own_delta`` refused."""
+    from coordinator_core.git.own_delta_merge import apply_own_delta
 
-    from coordinator_core.git.own_delta_merge import MAX_MERGE_LINES, apply_own_delta
-
-    merged = apply_own_delta(own, post, head)
-    if merged is not None:
-        return merged
-    sizes = [len(x.splitlines()) for x in (own, post, head)]
-    if max(sizes) <= MAX_MERGE_LINES or max(sizes) > _FOREIGN_MERGE_LINE_CAP:
-        return None
-
-    def edits(base: List[bytes], other: List[bytes]) -> List[Tuple[int, int, Tuple[bytes, ...]]]:
-        matcher = difflib.SequenceMatcher(None, base, other, autojunk=False)
-        return [
-            (i1, i2, tuple(other[j1:j2])) for tag, i1, i2, j1, j2 in matcher.get_opcodes() if tag != "equal"
-        ]
-
-    def collide(a: Tuple[int, int, tuple], b: Tuple[int, int, tuple]) -> bool:
-        if a[0] == a[1] and b[0] == b[1]:
-            return a[0] == b[0]
-        if a[0] == a[1]:
-            return b[0] < a[0] < b[1]
-        if b[0] == b[1]:
-            return a[0] < b[0] < a[1]
-        return a[0] < b[1] and b[0] < a[1]
-
-    base = own.splitlines(keepends=True)
-    ours = edits(base, post.splitlines(keepends=True))
-    theirs = edits(base, head.splitlines(keepends=True))
-    combined = list(theirs)
-    for edit in ours:
-        if edit in theirs:
-            continue
-        if any(collide(edit, t) for t in theirs):
-            return None
-        combined.append(edit)
-    combined.sort(key=lambda e: (e[0], e[1]))
-    out: List[bytes] = []
-    pos = 0
-    for i1, i2, lines in combined:
-        out.extend(base[pos:i1])
-        out.extend(lines)
-        pos = i2
-    out.extend(base[pos:])
-    return b"".join(out)
+    return apply_own_delta(own, post, head)
 
 
 def _written_print(repo_root: Path, run_id: str, rel: str) -> Optional[bytes]:
@@ -1816,6 +1798,7 @@ def review_reverify(
     revise_notes: Optional[list] = None,
     verdict_context: Optional[dict] = None,
     setup_errors: Optional[Dict[str, str]] = None,
+    exact_run_id: str = "",
 ) -> dict:
     """List the review edits since the snapshot, or (``failing`` given) invert the findings those
     tests implicate; ``probe`` opens or closes the pre-review probe. ``ruled_foreign`` (``{node id: owning
@@ -1852,7 +1835,8 @@ def review_reverify(
     if manifest is None:
         if revert or shape:
             return _fail(f"no pre-review snapshot for {slice_prefix}", revert, shape)
-        return _inventory_without_snapshot(repo_root, run_key, session, f"no pre-review snapshot for {slice_prefix}")
+        return _inventory_without_snapshot(
+            repo_root, run_key, session, f"no pre-review snapshot for {slice_prefix}", exact_run_id)
     recorded_base = manifest.get("base")
     if isinstance(recorded_base, str) and recorded_base and recorded_base != base:
         return _fail(f"base {base} does not match the snapshot base {recorded_base}", revert, shape)
@@ -1927,6 +1911,10 @@ def review_reverify(
                 from coordinator_core.ops.dispatch_emit.landing_targeted_tests import ZERO_RUN_FOREIGN_FOOTPRINT
 
                 out.update({"tests_run": 0, "zero_run_cause": ZERO_RUN_FOREIGN_FOOTPRINT, "owner_run": owner_run})
+        narrowed, pin_error = _narrow_to_exact_list(repo_root, picked, exact_run_id or run_key)
+        if narrowed is not picked:
+            out.update({k: narrowed[k] for k in ("owned", "tripwires", "tripwires_not_selected", "notice")})
+            out["error"] = "; ".join(filter(None, [out["error"], pin_error])) or None
         if derived:
             out["derived_from"] = derived
         if unreadable:
@@ -2313,7 +2301,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     optional ``sidecars`` (list[str]), optional ``failing_before`` (list[str]), optional
     ``failing_at_base`` (list[str]), optional ``probe`` (``"open"`` or ``"close"``), optional
     ``run_id`` and ``plan_path`` (a probe open refuses a path another halted run withholds), optional
-    ``run_key`` (a run whose owned_red ids join ``failing_at_base``), optional
+    ``run_key`` (a run whose owned_red ids join ``failing_at_base``), optional ``exact_run_id`` (the run whose
+    exact test list narrows list mode's ``owned`` and ``tripwires``; ``run_key`` when absent), optional
     ``cause_files`` (``{node id: [paths]}``; the caller must supply it for a node to class
     ``sibling_owned``), optional ``failing_output`` (``{node id: failure text}``; absent
     ``cause_files``, the dirty repo paths named by the node id and its text are derived as cause files).
@@ -2388,6 +2377,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         run_id=str(params.get("run_id") or ""),
         plan_path=str(params.get("plan_path") or ""),
         run_key=str(params.get("run_key") or ""),
+        exact_run_id=str(params.get("exact_run_id") or ""),
         base_export_path=base_export_path,
         export_failing_path=export_failing_path,
         leg_passed=[str(i) for i in params["leg_passed"]] if isinstance(params.get("leg_passed"), list) else None,

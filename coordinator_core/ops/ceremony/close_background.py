@@ -601,7 +601,7 @@ def _landed_row_shas(ctx: JobContext, shas: Sequence[str], rows: Mapping[str, di
     return out
 
 
-def _land_if_withheld(text: str) -> str:
+def _land_if_withheld(text: str, root: "Optional[Path]" = None) -> str:
     """``text`` with the plan's status advanced to ``landed`` when every open row is withheld behind an
     uncleared gate or ``needs_slot`` (the rung ``roadmap.plan_gate`` counts as coded); else unchanged."""
     from coordinator_core.ops.dispatch_emit.spine_read import coded_or_withheld
@@ -609,7 +609,7 @@ def _land_if_withheld(text: str) -> str:
 
     if (_read_field(text, "status") or "").lower() not in ("draft", "reviewed", "approved", "executing"):
         return text
-    if not coded_or_withheld(text):
+    if not coded_or_withheld(text, root):
         return text
     crlf = "\r\n" in text
     try:
@@ -716,7 +716,7 @@ def _coded_stamp(ctx: JobContext) -> LegResult:
             return _leg("failed", f"{plan}: stamped spine refused: {exc}", ctx)
         if not flipped_all:
             continue
-        updated = _land_if_withheld(updated)
+        updated = _land_if_withheld(updated, ctx.root)
         invalid = check_plan_tasks_source(updated)
         if invalid is not None and check_plan_tasks_source(original) is None:
             return _leg("failed", f"{plan}: stamped spine fails schema: {invalid}", ctx)

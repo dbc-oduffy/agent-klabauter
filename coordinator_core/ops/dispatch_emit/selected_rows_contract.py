@@ -16,4 +16,5 @@ PARAMS = (
     ("run_id", "str", True),
     ("plan_path", "str", False),
     ("rows", "str_list", True),
+    ("exact_tests", "str_list", False),
 )

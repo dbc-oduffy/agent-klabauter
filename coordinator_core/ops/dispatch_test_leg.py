@@ -218,6 +218,14 @@ def _plan_test_targets(plan_file: Path, root: Optional[Path] = None) -> "list[st
     if not isinstance(doc, dict):
         return []
     base = root if root is not None else plan_file.parent
+    from coordinator_core.ops.dispatch_emit import exact_tests
+
+    try:
+        pinned = exact_tests.read_pin(base, plan_file.parent.name)
+    except exact_tests.ExactTestsPinError:
+        return []  # an unreadable pin yields no targets: the caller's validation error, never an ordinary run
+    if pinned:
+        return list(pinned)
     try:
         resume = json.loads((plan_file.parent / "resume.json").read_text(encoding="utf-8"))
         rel = resume.get("resume_plan_rel") if isinstance(resume, dict) else None
@@ -258,10 +266,12 @@ def _subprocess_leg(root: Path, plan_file: Path, targets: "list[str]") -> dict:
         scratch = tempfile.TemporaryDirectory(prefix="test-leg-")
         out = Path(scratch.name) / "test-leg.measure.json"
     out.unlink(missing_ok=True)
+    from coordinator_core.ops.test_leg_remote import _engine_env
     try:
         done = subprocess.run(
-            [sys.executable, "-m", "coordinator_core.ops.test_leg_run", "--repo-root", str(root), "--out", str(out), "--", *targets],
-            capture_output=True, text=True, timeout=LEG_TIMEOUT_S, cwd=str(root), **no_console_creationflags(),
+            [sys.executable, "-P", "-m", "coordinator_core.ops.test_leg_run", "--repo-root", str(root), "--out", str(out), "--", *targets],
+            capture_output=True, text=True, timeout=LEG_TIMEOUT_S, cwd=str(root), env=_engine_env(),
+            **no_console_creationflags(),
         )
         result = json.loads(out.read_text(encoding="utf-8"))
     except subprocess.TimeoutExpired as exc:
@@ -327,11 +337,12 @@ def _measuring_refusal(detail: str, out: Path) -> CallerFacingValidationError:
 def _start_detached_measurement(root: Path, plan_file: Path, targets: "list[str]", out: Path, lock: Path) -> None:
     """Start `test_leg_run` as a detached child writing `out`, and record its pid/started_at in `lock`."""
     out.unlink(missing_ok=True)
-    argv = [sys.executable, "-m", "coordinator_core.ops.test_leg_run", "--repo-root", str(root), "--out", str(out), "--", *targets]
+    from coordinator_core.ops.test_leg_remote import _engine_env
+    argv = [sys.executable, "-P", "-m", "coordinator_core.ops.test_leg_run", "--repo-root", str(root), "--out", str(out), "--", *targets]
     posix = {} if os.name == "nt" else {"start_new_session": True}
     with (plan_file.parent / _MEASURE_LOG_FILE).open("wb") as log:
         child = subprocess.Popen(
-            argv, cwd=str(root), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+            argv, cwd=str(root), env=_engine_env(), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
             **posix, **no_console_creationflags(),
         )
     _CHILDREN[child.pid] = child
@@ -478,7 +489,7 @@ def _detached_reply(plan_file: Path, root: Path, plan_id: str, sha: str, targets
     if test_leg_job.receipt_is_live(receipt):
         return {"status": "test-leg-running", **reply, "job_id": (receipt or {}).get("job_id", job)}
     pid = test_leg_remote._spawn_detached(
-        [sys.executable, "-m", "coordinator_core.ops.test_leg_job", str(root), str(plan_file), sha], paths[0].parent
+        [sys.executable, "-P", "-m", "coordinator_core.ops.test_leg_job", str(root), str(plan_file), sha], paths[0].parent
     )
     current = test_leg_job.read_receipt(plan_file, root)
     child_wrote = bool(current) and current.get("job_id") == job and current.get("pid") == pid or test_leg_job.receipt_is_live(current)

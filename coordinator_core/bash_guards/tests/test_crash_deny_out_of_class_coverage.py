@@ -33,6 +33,7 @@ from coordinator_core.bash_guards import (
     block_push_pr_non_owned_remote,
     block_empty_source_push,
     guard_uncapped_pytest_plugin,
+    guard_ue_automation_nullrhi,
     block_editor_kill_by_name,
     block_kill_by_port_or_tree,
     block_whole_filesystem_scan,
@@ -292,6 +293,11 @@ _DENIED: List[Tuple[str, str, Runner]] = [
         "guard-uncapped-pytest-plugin",
         "python -m pytest -p myplugin tests/",
         _check_module(guard_uncapped_pytest_plugin, _bash),
+    ),
+    (
+        "guard-ue-automation-nullrhi",
+        'UnrealEditor-Cmd P.uproject -ExecCmds="Automation RunTests Foo;Quit"',
+        _check_module(guard_ue_automation_nullrhi, _bash),
     ),
     (
         "block-editor-kill-by-name",

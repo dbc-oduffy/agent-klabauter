@@ -132,6 +132,7 @@ def _drain_queued_sessions() -> list:
 DISCOVERY_CYCLE_RING = 64
 DISCOVERY_CYCLE_LOG_CPU_MS = 50
 DISCOVERY_FLOOR_SECONDS = 30
+ROW_SETTLE_NS = 2_000_000_000  # a session file read this soon after its mtime is read again next call; above any file clock tick
 KEY_RESTORE_GRACE_SECONDS = 5.0  # a sender holding the pre-restore token is accepted this long
 GROK_SWEEP_SECONDS = 30
 GROK_NOTICE_GIVE_UP_S = 3600
@@ -6475,8 +6476,8 @@ class Router:
     def _session_rows(self, *, strict=False) -> list:
         """Every readable session entry in the registry, listed or not.
 
-        One listing and one stat per file on every call; a file is read again only when its (mtime, size) moved.
-        Each caller gets its own row copies."""
+        One listing and one stat per file on every call; a file is read again when its stamp moved, or when it was
+        last read within ROW_SETTLE_NS of its mtime. Each caller gets its own row copies."""
         rows = []
         try:
             files = os.listdir(self.sessions_dir)
@@ -6494,11 +6495,13 @@ class Router:
             try:
                 path = os.path.join(self.sessions_dir, f)
                 st = os.stat(path)
-                stamp = (st.st_mtime_ns, st.st_size)
+                stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
                 hit = prior.get(path)
-                if hit is None or hit[0] != stamp:
+                if hit is None or hit[0] != stamp or not hit[2]:
+                    # trap: a same-length rewrite inside one clock tick keeps the stamp, so a fresh file is not cached
+                    settled = time.time_ns() - st.st_mtime_ns > ROW_SETTLE_NS
                     with open(path, encoding="utf-8") as stream:
-                        hit = (stamp, json.load(stream))
+                        hit = (stamp, json.load(stream), settled)
                 row = hit[1]
                 parsed[path] = hit
             except FileNotFoundError:

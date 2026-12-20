@@ -186,3 +186,18 @@ def test_a_moved_head_takes_the_candidate_hunks_shifted_past_them(fx: Fixture) -
     expected = moved.replace("line2\n", "line2 c3\n")
     assert out["ok"] is True, out
     assert _git(fx.main, "show", f"{out['commit']}:{GATE}") == expected.rstrip("\n")
+
+
+def test_a_session_refusal_names_the_failed_condition_and_the_live_runs(fx: Fixture) -> None:
+    out = fx.call(run_id=None, session_id="99999999-2222-4333-8444-555555555555")
+    assert "no single live run of session" in out["error"]
+    assert "run unresolved: no live run is owned by this session" in out["error"]
+    assert f"candidate runs: {RUN}" in out["error"]
+
+
+def test_the_unknown_run_refusals_name_the_live_run_ids(fx: Fixture) -> None:
+    unknown = fx.call(run_id="ask-20261212T000000-ffffff")
+    assert f"candidate runs: {RUN}" in unknown["error"]
+    _write(fx.main, "docs/plans/other.md", _plan())
+    foreign = fx.call(plan_path="docs/plans/other.md")
+    assert "foreign run" in foreign["error"] and f"candidate runs: {RUN}" in foreign["error"]

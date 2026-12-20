@@ -157,6 +157,8 @@ _GATE_SLOT = "gate_slot_filled_by_run"
 def _script(monkeypatch) -> str:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
     monkeypatch.setattr(ask_compose, "compose_time_gate_reply", lambda *a, **k: {_GATE_SLOT: True})
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
+    monkeypatch.setattr(ask_compose._emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
     return compose_ask_script(
         repo_root="REPO", prompt=None, sizing_rel=_SIZING, run_id="run-1", session_id=None,
         wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub",

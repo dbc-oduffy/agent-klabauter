@@ -152,9 +152,12 @@ from coordinator_core.ops.dispatch_emit.run_id_occupancy import family_spent_rea
 from coordinator_core.ops.dispatch_emit.wave_map import transitive_dependents
 from coordinator_core.ops.dispatch_emit.spine_read import (
     EM_OWNED_REASONS,
+    FOREIGN_LANDED_REASON,
     NON_DISPATCHABLE_DISPOSITIONS,
     SpineReadError,
+    _foreign_landed_in_plan,
     _has_uncleared_execution_gate,
+    _repo_root_of,
     in_run_edge_key,
     load_rows_memo,
     read_spine,
@@ -1124,7 +1127,7 @@ def _plan_sub_rows(
     in_run: frozenset = frozenset(),
     landed: Optional[Dict[Tuple[str, str], str]] = None,
     keep_coded: frozenset = frozenset(),
-):
+) -> object:
     """`spec_path` (a Chunk-table row's spec cell) -> the LIST of dispatchable
     ``EmitterRow`` objects `spine_read.read_spine` derives from it, or
     `None` when `spec_path` is not a plan carrying its own `` ```yaml
@@ -1161,7 +1164,9 @@ def _plan_sub_rows(
             )
         except (OSError, SpineReadError):
             rows = None
-        held = [e for e in exclusions if e.get("reason") not in ("disposition", "checkpoint-landed")]
+        held = [
+            e for e in exclusions if e.get("reason") not in ("disposition", "checkpoint-landed", FOREIGN_LANDED_REASON)
+        ]
         if rows == [] and exclusions and not held:
             spine_cache[plan_path] = _LandedSpine()
         elif rows == [] and held:
@@ -1207,16 +1212,34 @@ def _in_run_plan_chunks(
             continue
         seen.add(rel)
         out[(rel, "*")] = row_id
+        foreign = _foreign_landed_chunk_ids(inventory_path, spec_path, plan_cache)
         for chunk, raw in raw_rows.items():
-            if (rel, chunk) in (landed or {}) or not _chunk_open_dispatchable(raw):
+            if (rel, chunk) in (landed or {}) or not _chunk_open_dispatchable(raw, foreign):
                 continue
             out[(rel, chunk)] = f"{row_id}.{chunk}"
     return out
 
 
-def _chunk_open_dispatchable(raw: dict) -> bool:
-    """True for a plan row this mint may dispatch: open, not deferred, not operator-run, gates clear."""
+def _foreign_landed_chunk_ids(
+    inventory_path: Path, spec_path: str, plan_cache: Dict[Path, Dict[str, dict]]
+) -> frozenset:
+    """Ids of the plan's rows that stand for another repo's already-landed work
+    (`spine_read.foreign_landed_owners`); empty when the plan is unreadable or sits outside a repo."""
+    rows = _plan_raw_rows_by_id(inventory_path, spec_path, plan_cache)
+    plan_path = _resolve_spec_plan_path(inventory_path, spec_path)
+    try:
+        text = plan_path.read_text(encoding="utf-8")
+    except OSError:
+        return frozenset()
+    return frozenset(_foreign_landed_in_plan(text, list(rows.values()), _repo_root_of(plan_path)))
+
+
+def _chunk_open_dispatchable(raw: dict, foreign_landed: frozenset = frozenset()) -> bool:
+    """True for a plan row this mint may dispatch: open, not deferred, not operator-run, gates clear,
+    and not a foreign-landed row (its id in `foreign_landed`: it counts as landed, never minted)."""
     return not (
+        raw.get("id") in foreign_landed
+        or
         with_canonical_disposition(raw).get("disposition") in NON_DISPATCHABLE_DISPOSITIONS
         or raw.get("deferred") is True
         or raw.get("deferred_until")
@@ -1296,8 +1319,9 @@ def _classify_done_unlanded(
         raw_rows = _plan_raw_rows_by_id(inventory_path, spec_path, plan_cache) if spec_path else {}
         bare = _bare_plan_row_id(row_id)
         if rel and raw_rows and row_id not in raw_rows and bare not in raw_rows:
+            foreign = _foreign_landed_chunk_ids(inventory_path, spec_path, plan_cache)
             for chunk, raw in raw_rows.items():
-                if (rel, chunk) in family_landed or not _chunk_open_dispatchable(raw):
+                if (rel, chunk) in family_landed or not _chunk_open_dispatchable(raw, foreign):
                     continue
                 mid = f"{row_id}.{chunk}"
                 paths = [
@@ -2036,22 +2060,61 @@ def _order_part_items(
     return order, excluded
 
 
+def _order_part_rows(
+    rows: List[dict], row_ids: List[str], item_ids: List[str]
+) -> Tuple[List[str], Dict[str, str]]:
+    """`(order, excluded)` of the row-level cut: `_order_part_items` with each row its own
+    unit. A later row writing a path an earlier row writes is ordered after it, unless a
+    declared dependency makes that a cycle, in which case the declared edges alone order."""
+    items = list(row_ids)
+    last_writer: Dict[str, str] = {}
+    shared: List[dict] = []
+    for row in rows:
+        edges = list(row.get("depends_on", []))
+        have = {e["chunk"] for e in edges}
+        for path in row.get("writes", []) or []:
+            prior = last_writer.get(path)
+            if prior is not None and prior != row["id"] and prior not in have:
+                edges.append({"chunk": prior})
+                have.add(prior)
+            last_writer[path] = row["id"]
+        shared.append({**row, "depends_on": edges})
+    try:
+        return _order_part_items(shared, row_ids, items, item_ids)
+    except InventoryPartError:
+        return _order_part_items(rows, row_ids, items, item_ids)
+
+
 def select_part(
     rows: List[dict],
     item_ids: List[str],
     index: int,
     count: int,
     excluded_out: Optional[Dict[str, str]] = None,
+    by_row: bool = False,
 ) -> List[dict]:
     """The rows of part `index` (1-based) of `count`: whole plan items ordered so
     every in-set predecessor sits in the same or an EARLIER part, balanced by row
     count. An edge onto a row in an earlier part is dropped (the part's wave
     commit discharges it before this part runs). Items waiting on a chunk no row
     emits, and their dependents, are in no part and land in `excluded_out`. Only
-    a cycle between plan items raises `InventoryPartError`."""
-    owners = _row_item_ids(rows, item_ids)
-    items: List[str] = list(dict.fromkeys(owners))
-    order, excluded = _order_part_items(rows, owners, items, item_ids)
+    a cycle between plan items raises `InventoryPartError`.
+
+    `by_row` cuts a plan item's own rows apart: each row is its own unit, in
+    dependency order, and rows writing one path keep table order when no
+    declared dependency forbids it. `excluded_out` stays keyed by plan item."""
+    item_owners = _row_item_ids(rows, item_ids)
+    if by_row:
+        owners = [row["id"] for row in rows]
+        order, excluded_rows = _order_part_rows(rows, owners, item_ids)
+        excluded = {}
+        for owner, item in zip(owners, item_owners):
+            if owner in excluded_rows:
+                excluded.setdefault(item, excluded_rows[owner])
+    else:
+        owners = item_owners
+        items = list(dict.fromkeys(owners))
+        order, excluded = _order_part_items(rows, owners, items, item_ids)
     if excluded_out is not None:
         excluded_out.update(excluded)
     if not order:
@@ -2687,7 +2750,7 @@ def _tranche_inventory(
 def mint_spine(
     inventory_path: str,
     max_rows: Optional[int] = None,
-    part: Optional[Tuple[int, int]] = None,
+    part: Optional[Tuple[int, ...]] = None,
     skip_landed: bool = False,
     skipped_out: Optional[List[str]] = None,
     row_budget: Optional[int] = None,
@@ -2813,11 +2876,13 @@ def mint_spine(
         if tranche_out is not None:
             tranche_out.update(report)
     if part is not None:
-        index, count = part
+        index, count, *cut_flags = part
         all_ids = [_strip_backtick(r["id"]) for r in chunk_rows]
         before = set(_row_item_ids(rows, all_ids))
         held_back: Dict[str, str] = {}
-        rows = select_part(rows, all_ids, index, count, excluded_out=held_back)
+        rows = select_part(
+            rows, all_ids, index, count, excluded_out=held_back, by_row=bool(cut_flags and cut_flags[0])
+        )
         run_id = part_run_id(run_id, index)
         in_part = list(dict.fromkeys(_row_item_ids(rows, all_ids)))
         if part_items_out is not None:
@@ -2889,4 +2954,15 @@ def placeable_items(inventory_path: str, skip_landed: bool = False) -> List[str]
     all_ids = [_strip_backtick(r["id"]) for r in chunk_rows]
     owners = _row_item_ids(rows, all_ids)
     order, _ = _order_part_items(rows, owners, list(dict.fromkeys(owners)), all_ids)
+    return order
+
+
+def placeable_rows(inventory_path: str, skip_landed: bool = False) -> List[str]:
+    """The row ids `select_part(..., by_row=True)` places, in part order: the ceiling on a
+    row-level part count, since one row per part is the finest cut. `len` is the row total."""
+    path = Path(inventory_path)
+    chunk_rows = parse_chunk_table(path.read_text(encoding="utf-8"))
+    rows = mint_rows(chunk_rows, inventory_path=path, skip_landed=skip_landed)
+    all_ids = [_strip_backtick(r["id"]) for r in chunk_rows]
+    order, _ = _order_part_rows(rows, [row["id"] for row in rows], all_ids)
     return order

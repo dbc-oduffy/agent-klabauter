@@ -728,8 +728,8 @@ def _posix_background_preexec(prior) -> "Callable[[], None]":
         try:
             os.nice(POSIX_BACKGROUND_NICE)
         except PermissionError:
-            # At Darwin nice 19, lowering priority further is already a no-op.
-            if sys.platform != "darwin" or os.getpriority(os.PRIO_PROCESS, 0) != 19:
+            # trap: Darwin's `nice` utility reaches 20, where os.nice raises; 19 and 20 are already the floor.
+            if sys.platform != "darwin" or os.getpriority(os.PRIO_PROCESS, 0) < 19:
                 raise
         if cpus:
             os.sched_setaffinity(0, cpus)

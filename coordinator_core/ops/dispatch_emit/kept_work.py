@@ -332,24 +332,34 @@ def _checkpoint_widens(record_dir: Path) -> set[str]:
     except (OSError, UnicodeError) as exc:
         raise WideningEvidenceError(str(ledger)) from exc
 
-    rows: dict[str, set[str]] = {}
+    live: list[dict] = []
+    dead: set[str] = set()
     for line in lines:
         try:
             entry = json.loads(line)
         except ValueError as exc:
             raise WideningEvidenceError(str(ledger)) from exc
-        if isinstance(entry, dict):
+        if not isinstance(entry, dict):
+            raise WideningEvidenceError(str(ledger))
+        folded = dict(entry)
+        if "row" in entry or "path" in entry:
             row = entry.get("row")
             path = _norm(entry.get("path"))
-            unwiden = entry.get("unwiden")
-            if isinstance(unwiden, str) and unwiden.strip() and "row" not in entry and "path" not in entry:
-                rows.pop(unwiden, None)
-                continue
-            if isinstance(row, str) and row.strip() and path and "unwiden" not in entry:
-                rows.setdefault(row, set()).add(path)
-                continue
-        raise WideningEvidenceError(str(ledger))
-    return set().union(*rows.values())
+            if not (isinstance(row, str) and row.strip() and path) or "unwiden" in entry or "move" in entry:
+                raise WideningEvidenceError(str(ledger))
+            folded["path"] = path
+        elif "move" in entry:
+            move = _norm(entry.get("move"))
+            names = (entry.get("from"), entry.get("to"))
+            if not move or not all(isinstance(n, str) and n.strip() for n in names):
+                raise WideningEvidenceError(str(ledger))
+            folded["move"] = move
+        elif "unwiden" in entry:
+            if not (isinstance(entry["unwiden"], str) and entry["unwiden"].strip()):
+                raise WideningEvidenceError(str(ledger))
+        if not in_run_widen.fold_record(live, dead, folded):
+            raise WideningEvidenceError(str(ledger))
+    return {r["path"] for r in live}
 
 
 def manifest_paths(record_dirs: Iterable[Path]) -> Optional[set[str]]:
@@ -437,35 +447,19 @@ def _repin_halt_context(root: Path, plan: str, record_dir: Path) -> Optional[tup
     sizing = _norm(resume.get("sizing"))
     if not sizing or (marker.get("sizing_rel") and _norm(marker["sizing_rel"]) != sizing):
         return None
-    if "halt_id" not in marker:
-        from datetime import datetime
+    from datetime import datetime
 
-        from coordinator_core.ops.dispatch_emit.ask_contract import RUN_STAGE_FILE
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_STAGE_FILE
 
-        stage_record = halt_resume_record.bounded_json_object(record_dir / RUN_STAGE_FILE) or {}
-        at = stage_record.get("last_activity_at")
-        if stage_record.get("stage") != "halted" or not isinstance(at, str):
-            return None
-        try:
-            halted_at = datetime.fromisoformat(at)
-        except ValueError:
-            return None
-        return (sizing, halted_at.timestamp()) if halted_at.tzinfo is not None else None
-    halt_id = marker.get("halt_id")
-    if not isinstance(halt_id, str) or not halt_id:
+    stage_record = halt_resume_record.bounded_json_object(record_dir / RUN_STAGE_FILE) or {}
+    at = stage_record.get("last_activity_at")
+    if stage_record.get("stage") != "halted" or not isinstance(at, str):
         return None
     try:
-        from coordinator_core.ops.dispatch_emit.halt_resume_record import ledger_key, read_halt_ledger
-    except ImportError:
+        halted_at = datetime.fromisoformat(at)
+    except ValueError:
         return None
-    key = ledger_key(marker.get("deliverable_id"), marker.get("sizing_rel"), record_dir.name)
-    events = [
-        entry for entry in read_halt_ledger(root, key)
-        if entry.get("halt_id") == halt_id and entry.get("run_id") == record_dir.name
-    ]
-    if len(events) != 1 or type(events[0].get("at")) not in (int, float):
-        return None
-    return sizing, events[0]["at"]
+    return (sizing, halted_at.timestamp()) if halted_at.tzinfo is not None else None
 
 
 def _repin_audit_matches(record_dir: Path, recorded: str, current: str, halt_at: float) -> bool:

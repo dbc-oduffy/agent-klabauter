@@ -183,6 +183,7 @@ _PS_COMMAND_FOR: Dict[str, Callable[[Any], str]] = {
     "guard_no_optional_locks": lambda mod: "git status",
     "guard_reap_stale_git_lock": lambda mod: "git status",
     "guard_uncapped_pytest_plugin": lambda mod: "pytest -p adhoc_plugin tests/",
+    "guard_ue_automation_nullrhi": lambda mod: 'UnrealEditor-Cmd.exe proj.uproject -ExecCmds="Automation RunTests Foo"',
     # Lands at the repo root (cwd = os.getcwd(), a git checkout) so the guard reaches a verdict.
     "rewrite_repo_root_search": lambda mod: "grep -rn foo .",
     # The four below entered this table on 2026-08-30, when the meta-test

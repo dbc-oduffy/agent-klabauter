@@ -56,6 +56,7 @@ GUARD_DENY_CLASS: Dict[str, str] = {
     "guard-disk-fill": BOX_DEGRADING,
     "guard-heavy-command-admission": BOX_DEGRADING,
     "guard-uncapped-pytest-plugin": BOX_DEGRADING,
+    "guard-ue-automation-nullrhi": BOX_DEGRADING,
     "block-external-workspace-vcs-write": BOX_DEGRADING,
     "block-editor-kill-by-name": BOX_DEGRADING,
     "deny-kill-by-port-or-tree": BOX_DEGRADING,

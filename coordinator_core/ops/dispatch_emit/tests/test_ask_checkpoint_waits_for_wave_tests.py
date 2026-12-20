@@ -28,7 +28,7 @@ def test_no_gate_emits_the_machinery_byte_identically():
 
 
 def test_emit_route_passes_only_the_owed_gates_gate():
-    source = inspect.getsource(emit.compose_script)
+    source = inspect.getsource(emit._compose_script_body)
     assert "pre_commit_gate_js=_OWED_GATES_GATE_FN" in source
     assert "_WAVE_TESTS_GATE_FN" not in source
     assert emit._OWED_GATES_GATE_FN != _GATE
@@ -177,7 +177,7 @@ def test_wave_verify_prompts_bound_pytest_only_and_keep_the_hang_report():
         assert emit._js_string_literal(emit._test_runner_clause(None) + clause) in js
         assert "r = await agent(" in js and "Promise.race" not in js
     assert "return false" not in owed.split("const status")[1]
-    assert ask.split("const status")[1].count("return false") == 1
+    assert ask.split("const status")[1].count("return false") == 2
 
 
 @pytest.mark.spawns_process

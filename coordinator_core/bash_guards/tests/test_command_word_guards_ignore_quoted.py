@@ -72,6 +72,7 @@ EXEMPT = {
     "guard_doctrine_surface_bash_write": "matches write targets under governed surfaces; strips heredocs already",
     "guard_deploy_dirty_tree": "matches the deploy script path through resolve_command_positions",
     "guard_uncapped_pytest_plugin": "matches pytest flags through resolve_command_positions",
+    "guard_ue_automation_nullrhi": "matches an Unreal automation argv through resolve_command_positions; strips heredocs already",
     "block_noncanonical_branch_creation": "tokenized via resolve_command_positions; needs live repo state to fire",
     "block_topic_branch": "tokenized via resolve_command_positions; needs live repo state to fire",
     "block_held_push": "tokenized via resolve_command_positions; needs a held branch in repo state to fire",

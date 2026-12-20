@@ -8,7 +8,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit.ask_contract import STOP_AFTER_FILE, STOP_AFTER_PLAN
-from coordinator_core.ops.dispatch_emit.tests.test_revise_reused_sizing import _bound, _rows, repo  # noqa: F401
+from coordinator_core.ops.dispatch_emit.tests.test_revise_reused_sizing import REL, _bound, _rows, repo  # noqa: F401
 
 
 def _marker(repo, run_id):
@@ -44,9 +44,80 @@ def test_not_emitted_run_refuses_and_writes_nothing(repo):
     assert not rl.run_dir(repo, "run-never").exists()
 
 
-def _staged(repo, run_id="run-one"):
+def _size(repo, tshirt):
+    """Rewrites the fixture sizing's recorded estimate, the one fact the XS stop refusal reads."""
+    path = repo / REL
+    path.write_text(path.read_text(encoding="utf-8").replace("tshirt: XS", f"tshirt: {tshirt}"), encoding="utf-8")
+
+
+def _staged(repo, run_id="run-one", tshirt="M"):
+    _size(repo, tshirt)
     _bound(repo, run_id, ask="first ask")
     (rl.run_dir(repo, run_id) / "manifest.json").write_text("{}", encoding="utf-8")
+
+
+def test_staged_xs_run_refuses_stop_after_plan_and_writes_nothing(repo):
+    _staged(repo, tshirt="XS")
+    rows = _rows(repo)
+    with pytest.raises(rl.LedgerRefused, match="recorded XS"):
+        rl.revise(repo, "run-one", stop_after="plan")
+    assert _successors(repo) == []
+    assert not (rl.run_dir(repo, "run-one") / STOP_AFTER_FILE).exists()
+    assert _rows(repo) == rows
+
+
+def test_halted_xs_run_refuses_stop_after_plan_and_writes_nothing(repo):
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    _size(repo, "XS")
+    _bound(repo, "run-one", ask="first ask")
+    halted_run.write_halt_marker(rl.run_dir(repo, "run-one"), halted="stalled", sizing_rel=REL)
+    with pytest.raises(rl.LedgerRefused, match="recorded XS"):
+        rl.revise(repo, "run-one", stop_after="plan")
+    assert not (rl.run_dir(repo, "run-one") / STOP_AFTER_FILE).exists()
+
+
+def test_revise_of_a_sized_xs_halt_names_the_halts_own_clear_call(repo):
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    _size(repo, "XS")
+    _bound(repo, "run-one", ask="first ask")
+    halted_run.write_halt_marker(
+        rl.run_dir(repo, "run-one"), halted="parked", sizing_rel=REL,
+        next_action={"kind": "refire", "call": "Workflow({name: \"x\", args: {\"stop_after\": \"none\"}})"},
+        extra={"sized_xs": True},
+    )
+    call = halted_run.read_strict(rl.run_dir(repo, "run-one"))["next_action"]["call"]
+    reply = rl._handler({"run_id": "run-one", "verbatim": "also cover Windows"}, repo_root=repo)
+    assert reply["next"]["call"] == call and '"stop_after": "none"' in call
+
+
+def test_revise_of_a_plain_halt_keeps_its_named_refire_call(repo):
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    _size(repo, "M")
+    _bound(repo, "run-one", ask="first ask")
+    (rl.run_dir(repo, "run-one") / "ask.md").write_text("first ask\n", encoding="utf-8")
+    halted_run.write_halt_marker(rl.run_dir(repo, "run-one"), halted="stalled", sizing_rel=REL)
+    reply = rl._handler({"run_id": "run-one", "verbatim": "also cover Windows"}, repo_root=repo)
+    assert '"resume_run_id": "run-one"' in reply["next"]["call"]
+
+
+def test_live_unstaged_xs_run_still_accepts_stop_after_plan(repo):
+    _size(repo, "XS")
+    _bound(repo, "run-one", ask="first ask")
+    rl.revise(repo, "run-one", stop_after="plan")
+    assert _marker(repo, "run-one")["stop_after"] == STOP_AFTER_PLAN
+
+
+def test_halted_m_run_still_accepts_stop_after_plan(repo):
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    _size(repo, "M")
+    _bound(repo, "run-one", ask="first ask")
+    halted_run.write_halt_marker(rl.run_dir(repo, "run-one"), halted="stalled", sizing_rel=REL)
+    rl.revise(repo, "run-one", stop_after="plan")
+    assert _marker(repo, "run-one")["stop_after"] == STOP_AFTER_PLAN
 
 
 def _successors(repo, staged="run-one"):

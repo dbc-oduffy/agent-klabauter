@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 from pathlib import Path
 from typing import Optional
 
@@ -15,6 +16,58 @@ from coordinator_core.ops.dispatch_emit.halt_refire import ROUTE_LANDED, exit_ne
 
 QUALIFYING_HALTS = frozenset({"criterion_not_met", "ledger-check"})
 _RECORD_OP = "dispatch.record_halted_run_landed"
+
+
+def _mutate_call(params: dict) -> str:
+    """A `coordinator-invoke plan.tasks.mutate` call, its JSON shell-quoted."""
+    return f"coordinator-invoke plan.tasks.mutate {shlex.quote(json.dumps(params, separators=(',', ':')))}"
+
+
+def _discharge_call(plan_rel: str, row_id: str, reason: object, raw: dict) -> str:
+    """The call `plan.tasks.mutate` accepts to close the owed row `row_id` (placeholders in angle brackets)."""
+    from coordinator_core.ops.dispatch_emit.em_only_act import row_is_em_performed
+    from coordinator_core.ops.dispatch_emit.memo_rows import _is_memo_send_row, memo_row_slug
+    from coordinator_core.ops.dispatch_emit.spine_read import memo_close_route
+
+    if _is_memo_send_row(raw):
+        return memo_close_route(row_id, memo_row_slug(raw))
+    if reason == "operator":
+        return _mutate_call({
+            "verb": "resolve", "plan_path": plan_rel, "id": row_id, "disposition": "coded", "disposition_ref": "<sha>",
+        })
+    call = {"verb": "em-discharge", "plan_path": plan_rel, "id": row_id, "text": "<what you did>"}
+    if not row_is_em_performed(raw):
+        call = {**call, "commit": "<sha>", "evidence": "<proof>"}
+    return _mutate_call(call)
+
+
+def owed_handover(plan_rel: str, exclusions: list, raw_by_id: dict) -> Optional[dict]:
+    """The `em_owed` field for a plan whose only blockers are rows the EM or an operator owes, else None.
+
+    `exclusions` are the spine exclusions of the open rows. Root rows (an owned reason other than
+    `withheld_by_owed_dependency`, not flagged `predecessors_unsatisfied`) carry a `discharge` call;
+    withheld and unsatisfied rows are listed in `waiting` and carry none. Any other exclusion reason, or no root row, is None."""
+    from coordinator_core.ops.dispatch_emit.spine_read import EM_OWNED_REASONS
+
+    rows: list = []
+    waiting: list = []
+    for e in exclusions:
+        reason = e.get("reason")
+        row_id = e.get("id")
+        if reason not in EM_OWNED_REASONS or not isinstance(row_id, str):
+            return None
+        if reason == "withheld_by_owed_dependency" or e.get("predecessors_unsatisfied"):
+            waiting.append(row_id)
+            continue
+        raw = raw_by_id.get(row_id)
+        rows.append({
+            "id": row_id,
+            "detail": e.get("detail") or "",
+            "discharge": _discharge_call(plan_rel, row_id, reason, raw if isinstance(raw, dict) else {}),
+        })
+    if not rows:
+        return None
+    return {"plan": plan_rel, "rows": rows, "waiting": waiting}
 
 
 def _open_rows(root: Path, plan_rel: str) -> Optional[list]:

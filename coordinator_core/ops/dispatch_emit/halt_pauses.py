@@ -844,16 +844,22 @@ def _restored_to_halted(base: Path, run_id: str, marker: dict) -> dict:
     return restored
 
 
+def _resumer_session_id(session_id: object) -> str:
+    """The calling session: `session_id` when a non-empty string, else the carried or resolved one; `""` when none."""
+    from coordinator_core.session.core import carried_session_id, in_warm_served_request, resolve_session_id
+
+    if isinstance(session_id, str) and session_id:
+        return session_id
+    return carried_session_id() or ("" if in_warm_served_request() else resolve_session_id())
+
+
 def _record_resumer_as_driver(base: Path, run_id: str, session_id: object) -> str:
     """Append the resuming session (`session_id`, else the carried or resolved one) to the run's
     `driver_session_ids`; returns that session id, `""` when none resolved. An absent run-stage record or a
     failed write records nothing."""
     from coordinator_core.ops.dispatch_emit.ask_contract import record_driver_session_at
-    from coordinator_core.session.core import carried_session_id, in_warm_served_request, resolve_session_id
 
-    sid = session_id if isinstance(session_id, str) and session_id else (
-        carried_session_id() or ("" if in_warm_served_request() else resolve_session_id())
-    )
+    sid = _resumer_session_id(session_id)
     if not sid:
         return ""
     try:
@@ -861,6 +867,27 @@ def _record_resumer_as_driver(base: Path, run_id: str, session_id: object) -> st
     except (ValueError, OSError):
         pass
     return sid
+
+
+def _rehalt_dead_resumer(base: Path, run_id: str, marker: dict) -> bool:
+    """True when `marker` is `resumed`, the run-stage names a fire that is not landed, and neither a live fire nor a
+    live owner holds the run, so `halted_run.rehalt_if_resumer_dead` rewrote it `halted`. A live or unknown owner, an
+    unreadable stage or an unreadable fire registry leaves the marker as read. Writes: call it from `resume_paused` only."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+    from coordinator_core.warm.live_runs import run_owner_holds
+
+    if marker.get("status") != halted_run.STATUS_RESUMED:
+        return False
+    stage = read_run_stage(base, run_id) or {}
+    fire = stage.get("fire_id")
+    if not (isinstance(fire, str) and fire) or stage.get("stage") in ("landed", "complete"):
+        return False
+    try:
+        if halted_run.fire_live(base, run_id) or run_owner_holds(base, run_id):
+            return False
+        return halted_run.rehalt_if_resumer_dead(base, run_id, f"resumer fire {fire} ended with no live owner; re-halted by resume_paused")
+    except (ValueError, OSError):
+        return False
 
 
 def resume_gate_refusal(base, run_id: object, params: Optional[dict] = None) -> Optional[str]:
@@ -911,6 +938,8 @@ def resume_paused(params: dict, root) -> dict:
         marker = halted_run.read_strict(record_dir(base, run_id))
     except ValueError as exc:
         return _err(f"{RESUME_PAUSED_OP}: {UNREADABLE_KIND}: {exc}")
+    if marker is not None and _rehalt_dead_resumer(base, run_id, marker):
+        marker = halted_run.read_strict(record_dir(base, run_id))
     if marker is None:
         marker = _owner_lost_halt(base, run_id)
     if marker is not None and marker.get("status") != STATUS_HALTED:
@@ -940,17 +969,24 @@ def resume_paused(params: dict, root) -> dict:
 
         if halted_record_deferred.pending(base, run_id) is not None:
             deferred_records = halted_record_deferred.flush(base, base / ".git", run_id)
-    before = _stage_identity(base, run_id)
+    caller = _resumer_session_id(params.get("session_id"))
+    before = _stage_identity(base, run_id, caller)
     files_before = _snapshot_record_files(record_dir(base, run_id))
     journaled = _journaled_provider_hash(base, run_id)
-    text, reason = halt_resume_build.recompose_script(base, run_id)
-    if text is None:
-        return _err(
-            f"{RESUME_PAUSED_OP}: cannot compose the resume script for {run_id}: {reason}. Clear that cause, "
-            f"then rerun `{resume_command_for(run_id)}` to recompose it."
-        )
-    after = _stage_identity(base, run_id)
-    changed = _identity_changes(before, after)
+    adopted = False
+    while True:
+        text, reason = halt_resume_build.recompose_script(base, run_id)
+        if text is None:
+            return _err(
+                f"{RESUME_PAUSED_OP}: cannot compose the resume script for {run_id}: {reason}. Clear that cause, "
+                f"then rerun `{resume_command_for(run_id)}` to recompose it."
+            )
+        after = _stage_identity(base, run_id, caller)
+        changed = _identity_changes(before, after)
+        if changed and not adopted and _is_own_adopt(before, after, caller):
+            adopted, before = True, after
+            continue
+        break
     if changed:
         _restore_record_files(record_dir(base, run_id), files_before)
         return _err(
@@ -1013,15 +1049,27 @@ _HEARTBEAT_FIELDS = frozenset({"last_activity_at"})
 _RESTORE_SKIP = frozenset({"run-stage.json", halted_run.HALTED_FILE})
 
 
-def _stage_identity(base: Path, run_id: str) -> dict:
+def _is_own_adopt(before: dict, after: dict, caller: str) -> bool:
+    """True when the only change between the reads is `session_id` moving to the calling session: same fire, the
+    stage still `halted`, and every other field of the record (`adopt_sha256`) unchanged."""
+    return bool(
+        caller and before["valid"] and after["valid"] and before["worker"] != caller and after["worker"] == caller
+        and before["fire_id"] == after["fire_id"] and before["stage"] == after["stage"] == "halted"
+        and before["adopt_sha256"] == after["adopt_sha256"]
+    )
+
+
+def _stage_identity(base: Path, run_id: str, caller: str = "") -> dict:
     """One read of the run-stage file as `fire_id`, `worker`, `stage` and `run_stage_sha256` (None each when the
-    file is absent), plus `valid`: False when the file exists but is unreadable or not a JSON object."""
+    file is absent), plus `valid`: False when the file exists but is unreadable or not a JSON object. `caller`'s own
+    id is left out of `driver_session_ids` before hashing; another session's id still changes the hash.
+    `adopt_sha256` is the same hash with `session_id` also left out."""
     import hashlib
 
     from coordinator_core.ops.dispatch_emit.ask_contract import RUN_STAGE_FILE
 
     path = record_dir(base, run_id) / RUN_STAGE_FILE
-    empty = {"fire_id": None, "worker": None, "stage": None, "run_stage_sha256": None, "valid": True}
+    empty = {"fire_id": None, "worker": None, "stage": None, "run_stage_sha256": None, "adopt_sha256": None, "valid": True}
     try:
         raw = path.read_bytes()
     except FileNotFoundError:
@@ -1036,11 +1084,18 @@ def _stage_identity(base: Path, run_id: str) -> dict:
     if not isinstance(data, dict):
         return {**empty, "run_stage_sha256": digest, "valid": False}
     stable = {k: v for k, v in data.items() if k not in _HEARTBEAT_FIELDS}
+    if caller and isinstance(stable.get("driver_session_ids"), list):
+        drivers = [s for s in stable["driver_session_ids"] if s != caller]
+        if drivers:
+            stable["driver_session_ids"] = drivers
+        else:
+            del stable["driver_session_ids"]
     digest = hashlib.sha256(json.dumps(stable, sort_keys=True).encode("utf-8")).hexdigest()
+    adopt = hashlib.sha256(json.dumps({k: v for k, v in stable.items() if k != "session_id"}, sort_keys=True).encode("utf-8")).hexdigest()
     fire, worker = _fire_and_worker(data)
     stage = data.get("stage")
     return {"fire_id": fire, "worker": worker, "stage": stage if isinstance(stage, str) else None,
-            "run_stage_sha256": digest, "valid": True}
+            "run_stage_sha256": digest, "adopt_sha256": adopt, "valid": True}
 
 
 def _identity_changes(before: dict, after: dict) -> list:

@@ -9,6 +9,7 @@
     "{{item}}",
     "{{item.<field>}}",
     "{{scratch_dir}}",
+    "{{fire_backend}}",
     "{{stage.<id>.output}}"
   ],
   "x-output-markers": [
@@ -313,6 +314,12 @@
           "type": "string",
           "pattern": "^[A-Za-z][A-Za-z0-9_]*$",
           "description": "Name of a boolean field of this stage's own inline schema. When the stage returns it false, the run halts after this stage and returns the stage's remedy list."
+        },
+        "fire_check": {
+          "x-status": "proposed",
+          "type": "boolean",
+          "default": false,
+          "description": "The stage runs before any scout and receives the fire's backend as {{fire_backend}} in its template, and nowhere else. Legal on one stage, which needs halts_unless and carries no fan_out, when or optional."
         },
         "web_caller": {
           "type": "boolean",

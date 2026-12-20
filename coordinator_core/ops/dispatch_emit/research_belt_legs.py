@@ -216,6 +216,8 @@ def _pre_prompt_js(repo_root: str, ask_text: str, run_dir_js: str, sizing_js: st
         "            + 'writes it there and no corpus-basis.md. Reply DONE with the path you wrote, or ABSTAIN with the reason you could not.')\n"
         f"        + ' Create output_dir first if it does not exist ({mkdir_note}). Both paths are absolute: use them exactly, never a path relative to your working directory. '\n"
         "        + 'The gate reads found_path and nowhere else; a file written to another directory is reported missing.'\n"
+        "        + ' Write the sizing path above verbatim as the sizing field; when found_path already holds a file naming another sizing, '\n"
+        "        + 'it is from an earlier sizing of this run, so rewrite it under this one and never leave it or abstain because it exists.'\n"
         f"        + {_lit(spray)};\n"
         "    }"
     )

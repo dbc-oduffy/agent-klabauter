@@ -5,9 +5,12 @@ Keeps `<repo>/.structural-index/` current by running example-retrieval-repo's
 `project_rag_scripts/structural_index_refresh.py ensure` at ceremony gates. Contract:
 `<example-retrieval-repo>/project_rag_scripts/structural_index_templates/README.md`.
 
-Always exits 0. Prints one line only when it did something notable. Silent exit 0 when
-Example-retrieval-repo is not on this box (registry key `repos.project_rag`) or when the kill-switch
-`COORDINATOR_STRUCTURAL_INDEX_REFRESH_OFF` is set to a non-empty value.
+The launcher always exits 0: exit 0 means the launcher ran, not that the export succeeded.
+The export's final status is the receipt's (and, when the launcher waited for it, the printed
+line's). Prints one line only when it did something notable. Silent exit 0 when
+Example-retrieval-repo is not on this box (registry key `repos.project_rag`), when the kill-switch
+`COORDINATOR_STRUCTURAL_INDEX_REFRESH_OFF` is set to a non-empty value, or when an export
+finished well with nothing to do.
 
 A missing `status.json` or `full_rebuild_required` means a cold build (~3 min): started
 detached, not waited on. Otherwise `ensure` runs with a short wait (~4 s when nothing
@@ -15,9 +18,14 @@ drifted); on timeout it is left running detached. `ensure` runs under THIS inter
 must carry the pinned tree-sitter grammars -- ensure refuses rather than emit a partial index.
 
 Every run's outcome (started_at, finished_at, exit_code, stderr_tail) lands in
-`<repo>/.structural-index/refresh-last.json`, written by the detached `--run-and-record` wrapper.
-A launch refused for memory (`post_close_admission.admit`) instead writes a record with
-`exit_code` null and a `deferred` reason, and spawns nothing.
+`<repo>/.structural-index/refresh-last.json`. The receipt is in exactly one state: absent (nothing
+recorded); deferred (`exit_code` null and a `deferred` reason: a launch refused for memory by
+`post_close_admission.admit`, nothing spawned); launched (`pending` true, `finished_at` and
+`exit_code` null: written before the child starts, so an earlier run's exit 0 is never read as
+this run's); finished (the detached `--run-and-record` wrapper's `exit_code`, zero or not; a
+launch that failed to start ends here as a failure). Every write replaces the whole file.
+The wrapper exits with the export's exit code; a lock held by another run leaves that run's
+receipt to finalize.
 
 The wrapper kills an `ensure` tree that accrues no CPU (and has no suspended member) for
 NO_PROGRESS_WINDOW_S, recording exit code NO_PROGRESS_EXIT; a progressing tree is never killed.
@@ -104,7 +112,8 @@ def run_and_record(rag: Path, root: Path) -> int:
     """Run `ensure` to completion, capture stderr, and write refresh-last.json.
 
     The detached child's body: nothing else observes a detached run's outcome. Never raises;
-    a record that cannot be written is dropped.
+    a record that cannot be written is dropped. A lock held by another run (ALREADY_RUNNING)
+    writes nothing: that run's wrapper owns the receipt's final state.
     """
     stamp = "%Y-%m-%dT%H:%M:%SZ"
     started = time.strftime(stamp, time.gmtime())
@@ -128,6 +137,8 @@ def run_and_record(rag: Path, root: Path) -> int:
         lines = lines[-(STDERR_TAIL_LINES - 1):] + [
             f"structural-index: ensure tree killed after {NO_PROGRESS_WINDOW_S:g}s with no CPU progress"
         ]
+    if rc == ALREADY_RUNNING:
+        return rc
     record = {
         "started_at": started,
         "finished_at": time.strftime(stamp, time.gmtime()),
@@ -220,12 +231,24 @@ POSIX_NICE = 10
 
 
 def _write_record(root: Path, record: dict) -> None:
+    """Replace the receipt whole (temp file, then rename), so a reader never sees half a record."""
+    tmp = None
     try:
         path = record_path(root)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(record, indent=2), encoding="utf-8", newline="\n")
+        tmp = path.with_name(f".{path.name}.{time.time_ns()}.tmp")
+        tmp.write_text(json.dumps(record, indent=2), encoding="utf-8", newline="\n")
+        tmp.replace(path)
     except OSError:
-        pass
+        if tmp is not None:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def _utc_now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
 def admit_launch(root: Path) -> tuple[Optional[object], str]:
@@ -263,6 +286,8 @@ def spawn_ensure(rag: Path, root: Path) -> "Optional[subprocess.Popen]":
     outlives us; the wrapper runs `ensure` and records the outcome.
 
     Returns None, spawning nothing, when admission defers; the deferral lands in refresh-last.json.
+    The launched (pending) receipt is written before Popen, so the child's final record can never
+    be overwritten by it; a Popen that fails ends the receipt as a failure.
     The wrapper starts at below-normal CPU priority (CPU only); `ensure` inherits it.
     The START notice posts only after a successful Popen, carrying the child's PID; a failed
     Popen propagates and posts nothing.
@@ -270,10 +295,13 @@ def spawn_ensure(rag: Path, root: Path) -> "Optional[subprocess.Popen]":
     """
     verdict, reason = admit_launch(root)
     if verdict is None:
-        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        stamp = _utc_now()
         _write_record(root, {"started_at": stamp, "finished_at": stamp, "exit_code": None,
                              "deferred": reason, "stderr_tail": []})
         return None
+    started = _utc_now()
+    _write_record(root, {"started_at": started, "finished_at": None, "exit_code": None,
+                         "pending": True, "stderr_tail": []})
     cmd = [_python(), str(Path(__file__).resolve()), "--run-and-record",
            "--root", str(root), "--rag", str(rag)]
     kwargs: dict = {
@@ -290,7 +318,12 @@ def spawn_ensure(rag: Path, root: Path) -> "Optional[subprocess.Popen]":
     else:
         kwargs["start_new_session"] = True
         kwargs["preexec_fn"] = _child_preexec
-    proc = subprocess.Popen(cmd, **kwargs)
+    try:
+        proc = subprocess.Popen(cmd, **kwargs)
+    except Exception as exc:
+        _write_record(root, {"started_at": started, "finished_at": _utc_now(), "exit_code": -1,
+                             "stderr_tail": [f"launch failed: {type(exc).__name__}: {exc}"]})
+        raise
     post_start(verdict, proc.pid)
     return proc
 
@@ -308,16 +341,20 @@ def refresh(root: Path, timeout: float, env: Optional[dict] = None) -> Optional[
     proc = spawn_ensure(rag, root)
     if proc is None:
         return "structural-index: refresh deferred (insufficient memory); index may be stale"
+    receipt = record_path(root)
     if cold:
-        return "structural-index: cold build started in background (~3 min)"
+        return (f"structural-index: cold build started in background (~3 min); refresh launched, "
+                f"final status pending (receipt: {receipt})")
     try:
         rc = proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
-        return f"structural-index: refresh still running in background (>{timeout:g}s)"
+        return (f"structural-index: refresh launched, still running in background (>{timeout:g}s); "
+                f"final status pending (receipt: {receipt})")
     if rc == ALREADY_RUNNING:
-        return None
+        return (f"structural-index: another refresh holds the lock; its final status is pending "
+                f"(receipt: {receipt})")
     if rc != 0:
-        return f"structural-index: ensure exited {rc}; index may be stale"
+        return f"structural-index: ensure exited {rc}; index may be stale (receipt: {receipt})"
     mode = ((read_status(root) or {}).get("refresh") or {}).get("mode")
     return None if mode in (None, "noop") else f"structural-index: refreshed ({mode})"
 
@@ -340,6 +377,8 @@ def flag_staleness(root: Path, env: Optional[dict] = None) -> Optional[str]:
         last = json.loads(record_path(root).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         last = None
+    if isinstance(last, dict) and last.get("pending"):
+        return "structural-index: refresh launched, final status pending; index may be stale"
     if isinstance(last, dict) and (last.get("deferred") or last.get("exit_code") not in (0, ALREADY_RUNNING)):
         return "structural-index: last refresh did not complete; index may be stale"
     return None
@@ -365,8 +404,7 @@ def main(argv: Optional[list] = None) -> int:
 
 def _run(args: argparse.Namespace) -> int:
     if args.run_and_record:
-        run_and_record(Path(args.rag), Path(args.root).resolve())
-        return 0
+        return run_and_record(Path(args.rag), Path(args.root).resolve())
     try:
         root = Path(args.root).resolve()
         line = flag_staleness(root) if args.flag_only else refresh(root, args.timeout)

@@ -65,6 +65,10 @@ def _plan_rel(root: Path, plan_path: str) -> Optional[str]:
     return rel if (root / rel).is_file() else None
 
 
+def _candidates(live: list) -> str:
+    return "candidate runs: " + (", ".join(str(r.get("run_id")) for r in live[:10]) or "none")
+
+
 def _resolve_run(root: Path, params: dict, plan_rel: str) -> tuple[Optional[dict], Optional[str]]:
     """``(live run record, None)`` of the one live run that works *plan_rel* and that the params name, else
     ``(None, refusal)``. A ``run_id`` and a ``session_id`` naming different runs refuse."""
@@ -80,18 +84,23 @@ def _resolve_run(root: Path, params: dict, plan_rel: str) -> tuple[Optional[dict
             return None, f"{OP_NAME} {name} must be a non-empty string"
     probe = f"checkpoint(wave 0): 1 row — x\n\nCheckpoint-Plan: {plan_rel}\n"
     if session_id is not None:
-        resolved = checkpoint_hunks.checkpoint_run_id(root, probe, session_id)
+        resolution = checkpoint_hunks.resolve_checkpoint_run(root, probe, session_id)
+        resolved = resolution.run_id
         if resolved is None:
-            return None, f"{OP_NAME}: no single live run of session {session_id} works plan {plan_rel}"
+            return None, (f"{OP_NAME}: no single live run of session {session_id} works plan {plan_rel}"
+                          f" ({resolution.reason})")
         if run_id is not None and run_id != resolved:
             return None, f"{OP_NAME}: run {run_id} is not the live run {resolved} of session {session_id}; foreign run"
         run_id = resolved
-    record = next((r for r in run_token.live_records(root) if r.get("run_id") == run_id), None)
+    live = list(run_token.live_records(root))
+    record = next((r for r in live if r.get("run_id") == run_id), None)
     if record is None:
-        return None, f"{OP_NAME}: unknown run {run_id}: no live run record names it"
+        return None, (f"{OP_NAME}: unknown run {run_id}: no live run record names it"
+                      f" ({_candidates(live)})")
     own = checkpoint_hunks._record_plan(root, record)
     if not own or not checkpoint_plan_matches(plan_rel, own):
-        return None, f"{OP_NAME}: run {run_id} works plan {own or 'unknown'}, not {plan_rel}; foreign run"
+        return None, (f"{OP_NAME}: run {run_id} works plan {own or 'unknown'}, not {plan_rel}; foreign run"
+                      f" ({_candidates(live)})")
     return record, None
 
 
@@ -243,8 +252,10 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     if isinstance(named_run, str) and named_run.strip():
         from coordinator_core.ops.dispatch_emit import run_token
 
-        if not any(r.get("run_id") == named_run for r in run_token.live_records(root)):
-            return _refuse(f"{OP_NAME}: unknown run {named_run}: no live run record names it")
+        live_runs = list(run_token.live_records(root))
+        if not any(r.get("run_id") == named_run for r in live_runs):
+            return _refuse(f"{OP_NAME}: unknown run {named_run}: no live run record names it"
+                           f" ({_candidates(live_runs)})")
     plan_rel = _plan_rel(root, plan_path)
     if plan_rel is None:
         return _refuse(f"{OP_NAME} needs plan_path to name an existing plan file under the repo: {plan_path}")

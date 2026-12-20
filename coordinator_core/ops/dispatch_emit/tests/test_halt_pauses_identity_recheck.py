@@ -133,8 +133,8 @@ def test_an_unchanged_stage_resumes_and_the_reply_is_built_from_the_post_recompo
     reads = []
     real = halt_pauses._stage_identity
 
-    def spy(base, run_id):
-        reads.append(real(base, run_id))
+    def spy(base, run_id, *rest):
+        reads.append(real(base, run_id, *rest))
         return reads[-1]
 
     monkeypatch.setattr(halt_pauses, "_stage_identity", spy)

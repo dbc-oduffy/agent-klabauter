@@ -289,12 +289,15 @@ def _run_entries(root: Path, rid: str, unread: list[str]) -> list[Entry]:
     if not ok:
         unread.append(f"{rid}:{in_run_widen.WIDEN_RECORD_NAME}")
     live: list[dict] = []
+    dead: set[str] = set()
     for rec in recs:
-        tomb = rec.get("unwiden")
-        if isinstance(tomb, str) and tomb and "row" not in rec and "path" not in rec:
-            live = [r for r in live if r["row"] != tomb]
-        elif isinstance(rec.get("row"), str) and isinstance(rec.get("path"), str) and _norm(rec["path"]):
-            live.append(rec)
+        if isinstance(rec.get("path"), str) and not _norm(rec["path"]):
+            continue
+        folded = dict(rec)
+        for key in ("path", "move"):
+            if isinstance(folded.get(key), str):
+                folded[key] = _norm(folded[key])
+        in_run_widen.fold_record(live, dead, folded)
     out.extend(Entry(_norm(r["path"]), "widened", None, in_run_widen.WIDEN_RECORD_NAME) for r in live)
 
     run = rl.read_run(home)

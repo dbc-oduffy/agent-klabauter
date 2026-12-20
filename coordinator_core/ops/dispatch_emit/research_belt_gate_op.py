@@ -16,7 +16,7 @@ import stat
 import tomllib
 from os import scandir
 from pathlib import Path, PurePosixPath
-from typing import Any, NamedTuple, Optional, Sequence
+from typing import Any, Callable, NamedTuple, Optional, Sequence
 
 import yaml
 
@@ -734,12 +734,83 @@ def _lineage_cap() -> int:
     return rl.CARRIED_HOP_CAP
 
 
+def _run_sizings(run_id: str, root: Path) -> set[str]:
+    """The run's bound `sizing_rel` and its `earlier_sizings`, each repo-relative; absent or mistyped fields count as none."""
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+
+    data = _run_json(root, run_id) or {}
+    earlier = data.get(rl.EARLIER_SIZINGS_FIELD)
+    names = [data.get("sizing_rel"), *(earlier if isinstance(earlier, list) else [])]
+    return {r for r in (_rel(s, root) for s in names if isinstance(s, str)) if r}
+
+
+def _superseded(run_dir: Path, root: Path, sizing: str) -> bool:
+    """True when `sizing` is one the run was rebound away from."""
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+
+    earlier = (_run_json(root, run_dir.name) or {}).get(rl.EARLIER_SIZINGS_FIELD)
+    return isinstance(earlier, list) and any(isinstance(s, str) and _rel(s, root) == sizing for s in earlier)
+
+
+def _own_sizings(run_dir: Path, root: Path, sizing: str) -> set[str]:
+    """Every sizing the run or a run it continues was bound to; empty when `sizing` is itself superseded for the run."""
+    if _superseded(run_dir, root, sizing):
+        return set()
+    held = _run_sizings(run_dir.name, root)
+    for prev in _lineage_chain(run_dir, root):
+        held |= _run_sizings(prev, root)
+    return held
+
+
+def _rekeyed(raw: bytes, sizing: str, held: Callable[[], set[str]], root: Path) -> Optional[bytes]:
+    """`raw` unchanged when it names `sizing` or is not a found object with a sizing string (`_check_found` judges it); the document with `sizing` substituted when its sizing is in `held()`; None when it names any other sizing.
+    invariant: `held` is called only for a file naming another sizing."""
+    if not sizing:
+        return raw
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return raw
+    named = doc.get("sizing") if isinstance(doc, dict) else None
+    if not (isinstance(named, str) and named.strip()) or _rel(named, root) == sizing:
+        return raw
+    if _rel(named, root) not in held():
+        return None
+    return (json.dumps({**doc, "sizing": sizing}, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def _found_bytes(base: Path, run_dir: Path, plugin: str, root: Path, sizing: str) -> Optional[bytes]:
+    """The provider's own found file re-keyed to `sizing` (rewritten when it changed), else the carried lineage file."""
+    raw = _read(base / FOUND_FILE)
+    if raw is None:
+        return _carry_lineage_found(base, run_dir, plugin, root, sizing)
+    new = _rekeyed(raw, sizing, lambda: _own_sizings(run_dir, root, sizing), root)
+    if new is None or new == raw:
+        return raw
+    atomic_write_bytes(base / FOUND_FILE, new)
+    return new
+
+
 def _carry_lineage_found(base: Path, run_dir: Path, plugin: str, root: Path, sizing: str = "") -> Optional[bytes]:
-    """Copy the nearest lineage or same-sizing run's `pre-planning/<plugin>` found file (and its basis file, when present) into `base`; return the found bytes, else None."""
+    """Copy the nearest lineage or same-sizing run's `pre-planning/<plugin>` found file (re-keyed to `sizing` when it names a sizing this run or the source run held; a candidate naming any other sizing is passed over) and its basis file, when present, into `base`; return the found bytes, else None."""
+    own: Optional[set[str]] = None
+    stale = _superseded(run_dir, root, sizing)
     for prev in _lineage_runs(run_dir, root, sizing):
         for top in (record_homes.home_rel("warp"), "scratch/warp"):
             src = root / top / prev / SLOT_PRE_PLANNING / plugin
             raw = _read(src / FOUND_FILE)
+            if raw is None:
+                continue
+
+            def held(prev: str = prev) -> set[str]:
+                nonlocal own
+                if stale:
+                    return set()
+                if own is None:
+                    own = _own_sizings(run_dir, root, sizing)
+                return own | _run_sizings(prev, root)
+
+            raw = _rekeyed(raw, sizing, held, root)
             if raw is None:
                 continue
             base.mkdir(parents=True, exist_ok=True)
@@ -821,9 +892,7 @@ def _pre_planning(
     for p in providers:
         plugin = p["plugin"]
         base = run_dir / SLOT_PRE_PLANNING / plugin
-        raw = _read(base / FOUND_FILE)
-        if raw is None:
-            raw = _carry_lineage_found(base, run_dir, plugin, root, sizing)
+        raw = _found_bytes(base, run_dir, plugin, root, sizing)
         if raw is None and _provider_undispatched(run_dir, plugin):
             remedy = _REFIRE_REMEDY
             return _halt(
@@ -995,9 +1064,7 @@ def _carry_only(run_dir: Path, providers: list[dict], sizing: str, root: Path) -
     for p in providers:
         plugin = p["plugin"]
         base = run_dir / SLOT_PRE_PLANNING / plugin
-        raw = _read(base / FOUND_FILE)
-        if raw is None:
-            raw = _carry_lineage_found(base, run_dir, plugin, root, sizing)
+        raw = _found_bytes(base, run_dir, plugin, root, sizing)
         if raw is None:
             return gap
         try:
@@ -1672,7 +1739,7 @@ def _gate(params: dict, repo_root: Optional[Path] = None) -> dict:
     """Verdict for the research-belt `slot` of run `run_id`.
 
     Params: ``run_id``, ``slot`` (`pre-planning` or `end-of-run`), ``providers`` (the resolver's provider
-    rows), ``sizing`` (the run's sizing path; owed by pre-planning), optional ``research`` (true: the run
+    rows), ``sizing`` (the run's sizing path; owed by pre-planning; a found file naming a sizing this run or a run it continues was bound to is re-keyed to it before the check, any other sizing still halts), optional ``research`` (true: the run
     has no building step, so `corpus-basis.md` is not owed, and a knowledge gap is carried forward as ``commissions`` on an ok
     reply whatever their sources), optional ``answers`` (true: read each commission's answer under
     `pre-planning/research-leg/`; all valid publishes with a `## Research answers` section, else halts `knowledge_gap`

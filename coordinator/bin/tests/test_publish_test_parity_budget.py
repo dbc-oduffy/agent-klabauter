@@ -3,6 +3,7 @@ and spends a constant number of git spawns however many files the tree holds."""
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -66,6 +67,7 @@ def _sweep(repo: Path):
     src = parity._mem_extract(entries, repo, parity.DEFAULT_TARGET)
     try:
         xf = parity._mem_sweep(src, parity.DEFAULT_TARGET)
+        src.prefetch(src.surface)  # the sweep no longer reads files its index answers; a reader of every file fetches them in one batch
         return {rel: xf.read(xf.xf_rel(rel)) for rel in src.surface if xf.has(xf.xf_rel(rel))}, xf.changed_src
     finally:
         src.close()
@@ -90,6 +92,7 @@ def test_git_spawns_do_not_grow_with_file_count(tmp_path, counters):
     spawns = {}
     for n in (6, 60):
         counters["git"] = 0
+        shutil.rmtree(tmp_path / "memo", ignore_errors=True)  # each size starts with no sweep index, so both read every file
         _sweep(_seed(tmp_path, n))
         spawns[n] = counters["git"]
     assert spawns[60] <= K_GIT_SPAWNS
@@ -117,17 +120,6 @@ def _plant_tree(root: Path) -> dict[str, bytes]:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(body)
     return files
-
-
-def test_link_tree_mirrors_every_file_as_a_hardlink(tmp_path):
-    files = _plant_tree(tmp_path / "src")
-    (tmp_path / "src" / "hollow" / "deeper").mkdir(parents=True)
-    parity._link_tree(tmp_path / "src", tmp_path / "xf")
-    for rel, body in files.items():
-        linked = tmp_path / "xf" / rel
-        assert linked.read_bytes() == body
-        assert linked.stat().st_nlink == 2
-    assert (tmp_path / "xf" / "hollow" / "deeper").is_dir()
 
 
 def test_rmtree_removes_a_read_only_tree_and_leaves_a_sibling_alone(tmp_path):

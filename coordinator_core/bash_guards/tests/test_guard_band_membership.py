@@ -66,6 +66,7 @@ CONFINEMENT_DENY_NAMES = [
     "guard-msys-ps-wait",
     "guard-codex-exec-windows-sandbox",
     "guard-uncapped-pytest-plugin",
+    "guard-ue-automation-nullrhi",
     "block-approval-sentinel-creation",
     "block-doctrine-guard-lowering",
     "block-worktree-sentinel-creation",

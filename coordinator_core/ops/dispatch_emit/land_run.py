@@ -806,7 +806,7 @@ def _halt_commit_on_head(root: Path, params: dict, head: str) -> Optional[dict]:
     """The landed reply (through `land_run_halt._reconcile_landing`) when HEAD is this run's halt
     record commit, else None."""
     run_id, token = params.get("run_id"), params.get("run_token")
-    from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM
+    from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, halted_run_id
 
     halted = params.get(HALTED_RECORD_PARAM)
     try:
@@ -818,7 +818,7 @@ def _halt_commit_on_head(root: Path, params: dict, head: str) -> Optional[dict]:
             meta = commit_walk.commit_meta(resolve_git_common_dir(root), head)
         subject = ((meta or {}).get("message") or "").split("\n", 1)[0]
         if not (isinstance(run_id, str) and run_id and token is not None and isinstance(halted, dict)
-                and subject == f"warp: record halted {run_id} run artifacts"):
+                and halted_run_id(subject) == run_id):
             return None
         return land_run_halt.resend_reply(root, params, land_run_halt._reconcile_landing(
             root, run_id, token, params.get("script_path"), halted,
@@ -2352,6 +2352,42 @@ def _unlanded_pairs(root: Path, chunks: Sequence, withhold_reason: Mapping, cach
             if reason is not None and (chunk.id, p, reason) not in pairs:
                 pairs.append((chunk.id, p, reason))
     return pairs
+
+
+def _landing_contents(
+    root: Path, request, credited_chunks: Sequence, unfinished: Collection[str], landed_ids: Collection[str],
+    unlanded: Sequence, unlanded_rows: Collection[str], withhold_reason: Mapping, landing: Collection[str],
+    held_ids: Collection[str],
+) -> dict:
+    """``{"holds", "left_out", "rows_left"}`` of a normal landing (`halt_commit_contents.contents`): the declared code
+    files not in `landing` with their reasons, and each row of the run that did not land. Reads only; a failed
+    dirty read adds no unfinished-row file."""
+    from coordinator_core.ops.dispatch_emit import halt_commit_contents as hcc
+
+    why: dict = {}
+    for row, p, reason in unlanded:
+        if reason != "reverted" and p not in landing:
+            why.setdefault(p, str(reason))
+    credited_ids = {c.id for c in credited_chunks}
+    other = [c for c in request.chunks if c.id in unfinished and c.id not in credited_ids]
+    other_paths = list(dict.fromkeys(p for c in other for p in c.paths))
+    if other_paths:
+        try:
+            changed, ignored, _head = _dirty_among(root, other_paths)
+            dirty = changed - ignored
+        except Exception:  # noqa: BLE001 -- the landing stands; an unreadable store names no unfinished file
+            dirty = set()
+        for c in other:
+            for p in c.paths:
+                if p in dirty and p not in landing and p not in why:
+                    why[p] = str(withhold_reason.get(p) or f"row {c.id} did not finish")
+    rows_left: dict = {}
+    for row in sorted(unlanded_rows):
+        rows_left[row] = next((str(r) for rw, _p, r in unlanded if rw == row), "did not land")
+    for c in request.chunks:
+        if c.id not in credited_ids and c.id not in landed_ids and c.id not in rows_left:
+            rows_left[c.id] = "held" if c.id in held_ids else "did not finish"
+    return hcc.contents(landing, why, why, rows_left)
 
 
 def _subject_rows_left(contributing: Sequence, manifest, left_paths: Sequence[str], unlanded: Sequence) -> list:
@@ -4848,11 +4884,13 @@ def _ask_trailers(root: Path, plan_path: Optional[str], record_abs: Optional[Pat
     return out
 
 
-def _subject(contributing: list, fallback: str) -> str:
+def _subject(contributing: list, fallback: str, phrase: str = "") -> str:
     ids = ", ".join(c.id for c in contributing)
     titles = "; ".join(c.title for c in contributing if c.title.strip())
     if not ids:
         return fallback
+    if phrase:
+        ids = f"{ids} ({phrase})"
     return f"{ids}: {titles}" if titles else ids
 
 
@@ -5206,12 +5244,15 @@ def _on_warm_request_path() -> bool:
 
 def _new_red_gate(
     root: Path, touched: Sequence[str], deleted: Sequence[str], blobs: Mapping[str, str],
+    run_id: Optional[str] = None,
 ) -> dict:
     """The test leg over the landing's python paths: their tests plus each module's direct importers, run in the
     in the working tree at the post-land tree and re-run at the pre-land tip. `{}` when nothing could run;
     otherwise `new_red` (node ids red post-land and green at the tip, normalized), `pre_existing`,
     `importer_targets`, `targets_run`, and `advisory` when the leg could not measure (setup, timeout,
-    interpreter): an unmeasured landing proceeds, never refuses. A bulk test, outside the op budget."""
+    interpreter): an unmeasured landing proceeds, never refuses. A bulk test, outside the op budget.
+    With `run_id` the leg runs as that run's `exact_run`: importers outside its exact test list are not run and
+    come back as `not_run`; an unreadable pin is an `advisory`."""
     from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 
     py = sorted({p.replace("\\", "/") for p in (*touched, *deleted) if p.endswith(".py")})
@@ -5232,7 +5273,7 @@ def _new_red_gate(
 
             result = test_leg_run.run(
                 [], base_sha=head, head_sha=post, base_export_out=None, budget_s=_NEW_RED_BUDGET_S,
-                cwd=str(root), touched=py,
+                cwd=str(root), touched=py, **({"exact_run": run_id} if run_id else {}),
             )
     except Exception as exc:  # noqa: BLE001 -- an unmeasurable gate never refuses a recoverable landing
         return {"new_red": [], "advisory": f"new-red gate not run: {type(exc).__name__}: {exc}"[:300], "base": ""}
@@ -5240,6 +5281,11 @@ def _new_red_gate(
         "base": head, "new_red": list(result.get("new_red") or []), "pre_existing": list(result.get("pre_existing") or []),
         "importer_targets": list(result.get("importer_targets") or []), "targets_run": list(result.get("targets_run") or []),
     }
+    if run_id and result.get("not_run"):
+        out["not_run"] = list(result["not_run"])
+    if run_id and result.get("zero_run_cause") == "exact-list-pin-unreadable":
+        out["advisory"] = ("new-red gate unmeasured: the run's exact test pin is unreadable: "
+                           + str((result.get("failing_detail") or [{}])[0].get("message") or ""))[:300]
     if result.get("over_budget") or (result.get("status_after") == "fail" and not out["new_red"] and not out["pre_existing"]):
         detail = result.get("summary") or "; ".join(
             m for m in (str(d.get("message") or "").strip() for d in result.get("failing_detail") or []) if m
@@ -6804,7 +6850,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     if token_state.get("since_halt_close") is not None and not candidates and not (set(deleted) - set(art_deleted)):
         _exclude_withheld()
         return {
-            "committed": False, "nothing_to_commit": True,
+            "committed": False, "nothing_to_commit": True, "holds": None,
             "run_artifacts": {"landed": [], "withheld": {**art_withheld, **art_dropped}},
             "stranded": {c: sorted(ps) for c, ps in stranded.items()},
             **_peer_held_left(peer_held),
@@ -6944,7 +6990,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         if not paths and not deleted:
             _exclude_withheld()
             return {
-                "committed": False, "nothing_to_commit": True,
+                "committed": False, "nothing_to_commit": True, "holds": None,
                 **({ALREADY_LANDED_KEY: True} if declared else {}),
                 "run_artifacts": {"landed": [], "withheld": {**art_withheld, **art_dropped}},
                 "stranded": {c: sorted(ps) for c, ps in stranded.items()},
@@ -7361,11 +7407,24 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             reread_artifacts = owned.drop_expectations(expected)
 
     # ---- the message
+    landing_contents = _landing_contents(
+        root, request, credited_chunks, incomplete | held_ids, landed_ids, unlanded, unlanded_rows,
+        withhold_reason, set(paths) | set(deleted), held_ids,
+    )
+    from coordinator_core.ops.dispatch_emit import halt_commit_contents as _hcc
+
     subject = (
         f"review anchor: {request.plan_path} -- delivery PASS, no product files" if anchor_only
-        else _subject(contributing, f"review trail: {inline_review['integration_stem']}")
+        else _subject(
+            contributing, f"review trail: {inline_review['integration_stem']}",
+            _hcc.left_out_phrase(landing_contents["left_out"]),
+        )
     )
     paragraphs = [subject]
+    if landing_contents["left_out"] or landing_contents["rows_left"]:
+        paragraphs.append("\n".join(_hcc.body_lines(
+            landing_contents["holds"], landing_contents["left_out"], landing_contents["rows_left"],
+        )))
     if deleted:
         paragraphs.append("Removes declared write(s): " + ", ".join(deleted))
     untrack_paths = _untracked_chunk_paths(root, request)
@@ -7874,7 +7933,10 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                 for p in partial_verdict["adopt"]:
                     settled_blobs.pop(p, None)
                 dependent_hunks_landed = partial_verdict["dependent_hunks_landed"]
-        new_red_gate = _new_red_gate(root, sorted(commit_set), list(commit_deleted), settled_blobs)
+        new_red_gate = _new_red_gate(
+            root, sorted(commit_set), list(commit_deleted), settled_blobs,
+            run_id=art_run_id if isinstance(art_run_id, str) and safe_id(art_run_id) else None,
+        )
         if new_red_gate.get("new_red"):
             _remove(root, receipt_paths)
             _reap_measured_export(root, measured_run)
@@ -8134,6 +8196,13 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     from coordinator_core.git.commit import sync_report
 
     reply.update(sync_report(outcome))
+    reply["holds"] = landing_contents["holds"]
+    # `declared_left` is read after the commit, so it reaches the reply only; the commit message names `landing_contents["left_out"]`.
+    reply["left_out"] = {
+        **landing_contents["left_out"],
+        **{p: why for p, why in declared_left.items() if _hcc._is_code(p)},
+    }
+    reply["rows_left"] = landing_contents["rows_left"]
     if script_source == "receipt":
         reply["script_source"] = script_source
     if merge_artifacts_reply is not None:

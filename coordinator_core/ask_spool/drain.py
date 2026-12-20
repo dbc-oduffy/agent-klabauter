@@ -3539,7 +3539,8 @@ def _close_never_launched(root: Path, run_id: str, reason: str, *, bound_sizing:
 def _superseded_parent(root: Path, run_id: str) -> str:
     """The `run.json` `resumed_from` / `chain_parent` run whose `halted.json` status is superseded or closed; "" when none. Read-only.
 
-    Such a child's baton work already landed or was closed, so the never-launched sweep must not refire it."""
+    Such a child's baton work already landed or was closed, so the never-launched sweep must not refire it. A parent
+    superseded into `run_id` itself does not count: this mint is the successor that close names."""
     from coordinator_core.ops.dispatch_emit import halted_run
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
@@ -3548,8 +3549,10 @@ def _superseded_parent(root: Path, run_id: str) -> str:
         parent = link.get(key)
         if not (isinstance(parent, str) and _SAFE_NAME.match(parent)) or parent == run_id:
             continue
-        status = _read_json_file(record_dir(root, parent) / halted_run.HALTED_FILE).get("status")
-        if status in (halted_run.STATUS_SUPERSEDED, halted_run.STATUS_CLOSED):
+        marker = _read_json_file(record_dir(root, parent) / halted_run.HALTED_FILE)
+        if _superseded_into(marker, run_id):
+            continue
+        if marker.get("status") in (halted_run.STATUS_SUPERSEDED, halted_run.STATUS_CLOSED):
             return parent
     return ""
 
@@ -3669,7 +3672,10 @@ def _handle_never_launched(
     do_reemit: Callable[[Path, dict], dict] = _default_reemit,
     superseders: Optional[Callable[[], list]] = None,
 ) -> None:
-    """One in-window candidate: stamp a found warp run, else notice and refire (or close when it cannot be refired)."""
+    """One in-window candidate: stamp a found warp run, else notice and refire (or close when it cannot be refired).
+
+    A run held by `run.hold`, or one a fire already executed (its run-stage can still read `minted`), is left alone."""
+    from coordinator_core.ops.dispatch_emit import run_hold, staged_stall, unlanded_ask
     from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, ask_warp_run, record_dir, stamp_run_stage_at
 
     if _has_run_dir(root / RUN_DIR_ROOT / run_id):
@@ -3687,6 +3693,10 @@ def _handle_never_launched(
     owner = stage.get("session_id")
     state = _read_json_file(rd / _NEVER_LAUNCHED_FILE)
     if state.get("fired"):
+        return
+    if unlanded_ask._hold_state(root, run_id).kind != run_hold.ABSENT or staged_stall.fire_progress_epoch(root, run_id) is not None:
+        return
+    if any(r.get("execution_started") is True for _, r in staged_stall.fire_records_for_run(root, run_id)):
         return
     superseded_by = _superseding_run(root, run_id, stage, held(), superseders() if superseders else [])
     if superseded_by:

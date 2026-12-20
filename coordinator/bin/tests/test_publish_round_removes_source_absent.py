@@ -4,6 +4,7 @@ The mirror row mirrors a default root and routes `bin` to a second root through 
 (the coordinator-claude shape: DoE default root, agent-klabauter routed root). `process_target` is the one
 fake: it stages the payload and reports the destination's tracked orphans as removals, as the
 orphan sweep does. Union, provenance filter, live-source refusal and landing are the real code.
+An explicit `--source-ref` judges removals by the named commit's tree, never the checkout.
 
 Run: python -m pytest coordinator/bin/tests/test_publish_round_removes_source_absent.py -q
 """
@@ -208,6 +209,49 @@ def test_a_file_the_routed_root_deleted_leaves_the_mirror_and_a_never_shipped_on
     assert (world.dest / "bin" / "foreign.txt").exists()
     assert "another publisher's" in out and "bin/foreign.txt" in out
     assert "bin/gone.py" not in out.split("another publisher's", 1)[1]
+
+
+def _ship_then_delete_in_default_root(world, rel: str) -> str:
+    """`rel` committed in the default root, mirrored, then deleted by a later source commit; returns that commit."""
+    _write(world.default_root / rel, "shipped\n")
+    _commit_all(world.default_repo, f"default: add {rel}")
+    _write(world.dest / rel, "shipped\n")
+    _commit_all(world.dest, f"mirror: ship {rel}")
+    (world.default_root / rel).unlink()
+    return _commit_all(world.default_repo, f"default: delete {rel}")
+
+
+def test_a_file_the_named_commit_deleted_leaves_the_mirror_while_the_checkout_still_holds_it(world):
+    named = _ship_then_delete_in_default_root(world, "old.txt")
+    world.omit.add("old.txt")
+    _write(world.default_root / "old.txt", "a dirty checkout copy\n")
+
+    rc, out = world.run("--source-ref", named)
+
+    assert rc == 0, out
+    assert "old.txt" not in world.head_files()
+    assert "bin/foreign.txt" in world.head_files()
+
+
+def test_a_removal_the_named_commit_still_holds_is_refused_with_an_explicit_ref(world):
+    from percolate.diff_commit import RemovalSourceLiveError
+
+    _write(world.default_root / "held.txt", "held\n")
+    _commit_all(world.default_repo, "default: add held.txt")
+    (world.default_root / "held.txt").unlink()
+    _commit_all(world.default_repo, "default: delete held.txt")
+    _write(world.default_root / "held.txt", "held\n")
+    named = _commit_all(world.default_repo, "default: restore held.txt")
+    _write(world.dest / "held.txt", "held\n")
+    head = _commit_all(world.dest, "mirror: ship held.txt")
+    (world.default_root / "held.txt").unlink()
+    world.omit.add("held.txt")
+
+    with pytest.raises(RemovalSourceLiveError):
+        world.run("--source-ref", named)
+
+    assert _git(world.dest, "rev-parse", "HEAD").strip() == head
+    assert "held.txt" in world.head_files()
 
 
 def test_a_removal_still_live_in_the_routed_root_is_refused_before_any_write(world):

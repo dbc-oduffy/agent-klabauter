@@ -2,8 +2,8 @@
 
 Pure: the one `git grep` that finds the referencers is run by the caller
 (`emit.compose_script`) and handed in as text. A referencer that a different
-row of the same wave writes is never added to this row (two writers of one
-file in one wave); it appears under "outside your writes" in the row's
+row of any wave declares is never added to this row (two writers of one
+file); it appears under "outside your writes" in the row's
 tests-exercising section instead, so the executor's PARTIAL cites it.
 A `*.golden.*` fixture a covering test names is widened the same way, so the
 byte-compared golden is regenerated with its generator.
@@ -110,11 +110,11 @@ def referencers(paths: Sequence[str], pairs: Sequence[tuple]) -> dict:
     return out
 
 
-def widen_row(row, wave_rows: Sequence, by_module: dict, pairs: Sequence[tuple] = ()) -> Widened:
+def widen_row(row, all_rows: Sequence, by_module: dict, pairs: Sequence[tuple] = ()) -> Widened:
     own = set(row.writes) if row.writes is not UNDECLARED else set()
     peers = {
         w
-        for other in wave_rows
+        for other in all_rows
         if other.id != row.id and other.writes is not UNDECLARED
         for w in other.writes
     }
@@ -136,11 +136,14 @@ def _exercising_sources(row) -> list:
     return [m for m in module_paths(row) if m.rsplit("/", 1)[-1] != "conftest.py"]
 
 
-def widen_waves(waves: list, run_grep) -> list:
+def widen_waves(waves: list, run_grep, add_writes: bool = True) -> list:
     """`waves` with each row's writes widened to importing tests and its body given the
     tests-exercising section. `run_grep(pattern, pathspecs)` returns `git grep` stdout, or
     None if it could not run; it is called once. Only import lines widen `writes`; a test
-    that merely names a source file is listed in the section, never written."""
+    that merely names a source file is listed in the section, never written. A file any
+    other row of any wave declares is never added; a file several rows would add goes to the
+    last of them in wave order, then row order. `add_writes=False` keeps each row's
+    writes and still appends the section."""
     # Deferred: dispatch_row_lint imports this module at load.
     from coordinator_core.ops.dispatch_emit import dispatch_row_lint
 
@@ -158,16 +161,24 @@ def widen_waves(waves: list, run_grep) -> list:
     pairs = parse_grep(output)
     by_module = referencers(modules, pairs)
     result = []
+    all_rows = [row for wave in waves for row in wave]
+    widened = [widen_row(row, all_rows, by_module, pairs) for row in all_rows]
+    last_adder = {}
+    for index, w in enumerate(widened):
+        for path in w.writes:
+            last_adder[path] = index
+    index = -1
     for wave in waves:
         new_wave = []
         for row in wave:
-            w = widen_row(row, wave, by_module, pairs)
-            writes = [*row.writes, *w.writes] if w.writes else row.writes
+            index += 1
+            w = Widened(tuple(p for p in widened[index].writes if last_adder[p] == index), ())
+            writes = [*row.writes, *w.writes] if w.writes and add_writes else row.writes
             exercising = sorted(
                 {t for s in _exercising_sources(row) for t in dispatch_row_lint.tests_exercising(s, pairs)}
             )
             section = dispatch_row_lint.tests_exercising_section(writes, exercising, pattern)
-            if not w.writes and section is None:
+            if (not w.writes or not add_writes) and section is None:
                 new_wave.append(row)
                 continue
             body = row.body

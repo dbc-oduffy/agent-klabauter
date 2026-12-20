@@ -1218,7 +1218,10 @@ class _Clock(datetime):
 
 
 def _once(tmp_path: Path, capsys: pytest.CaptureFixture) -> list[str]:
-    assert watch._cli(["--repo-root", str(tmp_path), "--group-em-session-id", "g", "--once"]) == 0
+    assert watch._cli([
+        "--repo-root", str(tmp_path), "--caller-session-id", "sid-cli",
+        "--group-em-session-id", "g", "--once",
+    ]) == 0
     return [line for line in capsys.readouterr().out.splitlines() if line.startswith("SATURATION")]
 
 
@@ -1802,6 +1805,12 @@ def test_transient_codex_peer_departure_emits_no_gone(key) -> None:
     [
         "coordinator-content-repo-codex-machine-a-2454",
         "box-b:coordinator-content-repo-codex-machine-a-2455",
+        "coordinator-content-repo-codex-machine-a-u81",
+        "coordinator-content-repo-codex-machine-a-8bd",
+        "box-b:coordinator-content-repo-codex-machine-a-8bd",
+        "coordinator-content-repo-codex-machine-a-abc",
+        "coordinator-content-repo-codex-machine-a-000",
+        "coordinator-content-repo-codex-machine-a-008",
         "coordinator-content-repo-agy-machine-a-7",
         "coordinator-content-repo-grok-machine-a-12",
         "coordinator-content-repo-mistral-machine-a-13",
@@ -1829,7 +1838,12 @@ def test_registry_minted_worker_address_is_transient(provider, tmp_path) -> None
 
 @pytest.mark.parametrize(
     "key",
-    ["3e0f6c1a-1111-4222-8333-444455556666", "agent-klabauter-em", "codex-lead", "coordinator-content-repo-codex-machine-a", "my-codex-box-x", "my-codex-box-0"],
+    [
+        "3e0f6c1a-1111-4222-8333-444455556666", "agent-klabauter-em", "codex-lead",
+        "coordinator-content-repo-codex-machine-a", "my-codex-box-x", "my-codex-box-0",
+        "my-codex-box-u8", "my-codex-box-u811", "my-codex-box-U81", "my-codex-box-é81",
+        "my-grok-box-u81",
+    ],
 )
 def test_named_em_departure_still_emits_gone(key) -> None:
     (_p, _d, _n, _io), emitted = _gone_poll(
@@ -2175,7 +2189,10 @@ def test_cli_once_runs_one_tick_and_returns_its_code(tmp_path: Path) -> None:
     with mock.patch.object(watch, "tick_once", return_value=0) as ticker, mock.patch.object(
         watch, "main", side_effect=AssertionError("--once must not arm the poll loop")
     ):
-        rc = watch._cli(["--repo-root", str(tmp_path), "--group-em-session-id", "group-em-1", "--once"])
+        rc = watch._cli([
+            "--repo-root", str(tmp_path), "--caller-session-id", "sid-cli",
+            "--group-em-session-id", "group-em-1", "--once",
+        ])
     assert rc == 0
     assert ticker.call_args.kwargs["group_em_session_id"] == "group-em-1"
 
@@ -3115,7 +3132,7 @@ def test_cli_defaults_to_box_scope_and_repo_flag_narrows(tmp_path: Path) -> None
     repo.mkdir()
     for argv, expected in (([], True), (["--scope", "repo"], False)):
         with mock.patch.object(watch, "tick_once", return_value=0) as tick:
-            watch._cli(["--repo-root", str(repo), "--once", *argv])
+            watch._cli(["--repo-root", str(repo), "--caller-session-id", "sid-cli", "--once", *argv])
         assert tick.call_args.kwargs["box_wide"] is expected
 
 
@@ -3298,7 +3315,10 @@ def test_until_event_exits_0_on_a_poll_error_line(tmp_path: Path) -> None:
 
 def test_cli_until_event_dispatches_to_until_event(tmp_path: Path) -> None:
     with mock.patch.object(watch, "until_event", return_value=0) as ue:
-        rc = watch._cli(["--repo-root", str(tmp_path), "--until-event", "--tick-interval-seconds", "30"])
+        rc = watch._cli([
+            "--repo-root", str(tmp_path), "--caller-session-id", "sid-cli",
+            "--until-event", "--tick-interval-seconds", "30",
+        ])
     assert rc == 0
     assert ue.call_args.kwargs["tick_interval_seconds"] == 30.0
 
@@ -3417,7 +3437,10 @@ def test_batch_seconds_keeps_polling_then_emits_one_batch(tmp_path: Path) -> Non
 
 def test_cli_batch_seconds_reaches_until_event(tmp_path: Path) -> None:
     with mock.patch.object(watch, "until_event", return_value=0) as ue:
-        watch._cli(["--repo-root", str(tmp_path), "--until-event", "--batch-seconds", "45"])
+        watch._cli([
+            "--repo-root", str(tmp_path), "--caller-session-id", "sid-cli",
+            "--until-event", "--batch-seconds", "45",
+        ])
     assert ue.call_args.kwargs["batch_seconds"] == 45.0
 
 

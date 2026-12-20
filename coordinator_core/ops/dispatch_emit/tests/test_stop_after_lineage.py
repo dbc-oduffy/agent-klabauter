@@ -108,3 +108,57 @@ def test_a_discharged_ancestor_hides_its_own_ancestry_but_an_unparked_resume_sti
     (halted / "halted.json").write_text(json.dumps({"halted": "gate"}))
     _run(tmp_path, "c2", resumed_from="h")
     assert ac.stop_after_source(tmp_path, "c2") == {"run_id": "gp", "from": "em", "inherited": True}
+
+
+def _halt(d: Path, **fields) -> None:
+    (d / "halted.json").write_text(json.dumps({"status": "halted", **fields}))
+
+
+def test_a_sized_xs_halt_does_not_discharge_its_marker_over_a_resume_edge(tmp_path: Path) -> None:
+    xs = _run(tmp_path, "xs", marker="plan")
+    _halt(xs, halted="parked", sized_xs=True)
+    _run(tmp_path, "again", resumed_from="xs")
+    assert ac.stop_after_source(tmp_path, "again")["run_id"] == "xs"
+    _halt(xs, halted="parked")
+    assert ac.stop_after_source(tmp_path, "again") is None
+
+
+def test_clear_drops_the_marker_and_every_ancestor_edge(tmp_path: Path) -> None:
+    _run(tmp_path, "gp", marker="plan")
+    xs = _run(tmp_path, "xs", marker="plan", chain_parent="gp")
+    _halt(xs, halted="parked", sized_xs=True)
+    ac.write_stop_after_clear(tmp_path, xs)
+    assert not (xs / ac.STOP_AFTER_FILE).exists()
+    assert json.loads((xs / ac.RESUME_PARK_CUT_FILE).read_text()) == {"cut": "clear"}
+    assert ac.stop_after_source(tmp_path, "xs") is None
+    _run(tmp_path, "again", resumed_from="xs")
+    assert ac.stop_after_source(tmp_path, "again") is None
+    assert ac.lineage_stop_after(tmp_path, "again") is None
+
+
+def test_a_revise_after_clear_rearms_the_runs_own_marker_only(tmp_path: Path) -> None:
+    _run(tmp_path, "gp", marker="plan")
+    xs = _run(tmp_path, "xs", chain_parent="gp")
+    ac.write_stop_after_clear(tmp_path, xs)
+    ac.write_stop_after_marker(xs, "plan", "em")
+    assert ac.stop_after_source(tmp_path, "xs") == {"run_id": "xs", "from": "em", "inherited": False}
+
+
+def test_resume_cut_writer_never_overwrites_a_clear_cut(tmp_path: Path) -> None:
+    _run(tmp_path, "gp", marker="plan")
+    xs = _run(tmp_path, "xs", chain_parent="gp")
+    ac.write_stop_after_clear(tmp_path, xs)
+    assert ac.write_resume_park_cut(tmp_path, xs) is False
+    assert json.loads((xs / ac.RESUME_PARK_CUT_FILE).read_text()) == {"cut": "clear"}
+
+
+def test_stop_after_cleared_reads_the_run_and_its_resumers(tmp_path: Path) -> None:
+    xs = _run(tmp_path, "xs", marker="plan")
+    assert ac.stop_after_cleared(tmp_path, "xs") is False
+    ac.write_stop_after_clear(tmp_path, xs)
+    _run(tmp_path, "again", resumed_from="xs")
+    _run(tmp_path, "chained", chain_parent="xs")
+    assert ac.stop_after_cleared(tmp_path, "xs") is True
+    assert ac.stop_after_cleared(tmp_path, "again") is True
+    assert ac.stop_after_cleared(tmp_path, "chained") is False
+    assert ac.stop_after_cleared(tmp_path, "nobody") is False

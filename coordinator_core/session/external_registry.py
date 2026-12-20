@@ -24,7 +24,10 @@ from collections.abc import Generator, Iterable, Mapping
 from coordinator_core._settings_home import settings_home
 from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.locked_write import held_lock
-from coordinator_core.session.host_session_registry import archived_row, drop_archived_copy, prior_row_text
+from coordinator_core.session.host_session_registry import (
+    allocate_codex_address, archived_row, codex_address_lock, drop_archived_copy, prior_row_text,
+    valid_codex_address,
+)
 
 _RMW_TIMEOUT = 0.25
 PROVIDERS = ("codex", "agy", "grok", "mistral", "muse")
@@ -111,7 +114,6 @@ def _sid(value) -> str:
     return value.lower()
 
 
-_ADDRESS = re.compile(r"[a-z0-9][a-z0-9-]{0,19}-codex-[a-z0-9][a-z0-9-]{0,11}-([1-9][0-9]{0,18})")
 _AGY_ADDRESS = re.compile(r"[a-z0-9][a-z0-9-]{0,19}-agy-[a-z0-9][a-z0-9-]{0,11}-([1-9][0-9]{0,18})")
 _AGY_FLEET_ADDRESS = re.compile(r"[a-z0-9][a-z0-9-]{0,19}-agy-([0-9]{2,19})-[a-z0-9][a-z0-9-]{0,11}")
 _AGY_ROUTER_NAME = re.compile(r"agy-[A-Za-z0-9._-]{1,60}")
@@ -133,7 +135,7 @@ def _valid_address_name(name: object, provider: str) -> bool:
     if not isinstance(name, str) or len(name) > 64:
         return False
     if provider == "codex":
-        return _ADDRESS.fullmatch(name) is not None
+        return valid_codex_address(name)
     if provider == "agy":
         return (_AGY_FLEET_ADDRESS.fullmatch(name) is not None or _AGY_ADDRESS.fullmatch(name) is not None
                 or _AGY_ROUTER_NAME.fullmatch(name) is not None)
@@ -173,7 +175,9 @@ def _retained_address(row, sid, provider: str = "codex"):
 
 
 def _allocate_address(directory: Path, cwd: str, *, provider: str = "codex", preferred_name: str | None = None) -> dict:
-    """Caller holds record lock; sequence lock is always acquired second."""
+    """Caller holds the row lock and, for Codex, the namespace lock."""
+    if provider == "codex":
+        return allocate_codex_address(directory, cwd)
     box = socket.gethostname()
     if provider == "muse":
         honored = isinstance(preferred_name, str) and len(preferred_name) <= 64 \
@@ -187,7 +191,7 @@ def _allocate_address(directory: Path, cwd: str, *, provider: str = "codex", pre
         return {"address_version": 1, "name": preferred_name, "box": box}
     pattern = (_AGY_ADDRESS if provider == "agy"
                else _GROK_ADDRESS if provider == "grok"
-               else _MISTRAL_ADDRESS if provider == "mistral" else _ADDRESS)
+               else _MISTRAL_ADDRESS if provider == "mistral" else _MUSE_ADDRESS)
     counter = directory / ".alias-sequence"
     with held_lock(counter, timeout=_RMW_TIMEOUT, holder_label="external-registry-alias-sequence"):
         try:
@@ -529,7 +533,8 @@ def register_current(payload: dict, directory: Path | None = None, *,
     destination = registry_dir(directory, provider=provider)
     destination.mkdir(parents=True, exist_ok=True)
     path = destination / f"{sid}.json"
-    with held_lock(path, timeout=_RMW_TIMEOUT, holder_label="external-registry-register"):
+    with (held_lock(path, timeout=_RMW_TIMEOUT, holder_label="external-registry-register"),
+          codex_address_lock(destination, provider)):
         observed_now = time.time()
         record["observed_at"] = observed_now
         if isinstance(record.get("session_start_model_evidence"), dict):

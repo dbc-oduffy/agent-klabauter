@@ -1426,6 +1426,36 @@ _ARGV_FIDELITY_CASES: list[tuple[str, str, str, list[str]]] = [
         "'value with ! bang'",
         ["value with ! bang"],
     ),
+    (
+        "cmd",
+        "doubled-straight-apostrophe-intact",
+        "'for O''Duffy''s choice.'",
+        ["for example-operator's choice."],
+    ),
+    (
+        "ps1",
+        "doubled-straight-apostrophe-intact",
+        "'for O''Duffy''s choice.'",
+        ["for example-operator's choice."],
+    ),
+    (
+        "cmd",
+        "doubled-smart-apostrophe-intact",
+        "'for O\u2019\u2019Duffy\u2019\u2019s choice.'",
+        ["for O\u2019Duffy\u2019s choice."],
+    ),
+    (
+        "ps1",
+        "doubled-smart-apostrophe-intact",
+        "'for O\u2019\u2019Duffy\u2019\u2019s choice.'",
+        ["for O\u2019Duffy\u2019s choice."],
+    ),
+    (
+        "ps1",
+        "undoubled-smart-apostrophe-split",
+        "'for O\u2019Duffy\u2019s choice.'",
+        ["for O", "Duffys choice."],
+    ),
 ]
 
 

@@ -911,8 +911,13 @@ _HEAD_READ = re.compile(r"""['"]HEAD(?:[~^:@][^'"]*)?['"]|\bHEAD[~^:@]""")
 def base_red_cleared(worktree_root: Path, params: Mapping, verdict: Optional[Mapping]) -> set[str]:
     """The ``base_red_ids`` the run does not own: a node whose file the retest ran (``verdict["tests"]``)
     or whose test source names ``HEAD`` as a quoted git ref in code (it compares committed state, so it can only go green after
-    the commit). A base-red node neither targeted nor reading HEAD is not cleared here."""
-    red = base_red_ids(params)
+    the commit). A base-red node neither targeted nor reading HEAD is not cleared here. The ids of the worktree's
+    ``.baseline-reds.json`` join ``base_red_ids``, read from disk and never from ``params``, and face the same filter."""
+    from coordinator_core.ops.dispatch_emit import baseline_reds
+
+    red = set(base_red_ids(params)) | {
+        norm_node_id(n) for n in baseline_reds.load_manifest(worktree_root)["test_ids"] if n
+    }
     if not red:
         return set()
     ran = {str(t).split("::")[0] for t in ((verdict or {}).get("tests") or [])}

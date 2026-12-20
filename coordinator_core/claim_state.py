@@ -213,6 +213,12 @@ class ClaimState:
             resolved to.
         mirror_holder: The raw mirror-side holder (None if the mirror carries
             no claimed_by/consumed_by), independent of `holder`/`source`.
+        ledger_stage: The stage the answering LIVE ledger claim recorded —
+            "brief" or "apply" — or None when no live ledger claim answered or
+            its stage file is missing, unreadable or unrecognised. Read-only
+            evidence: None never means "not brief-stage claimed", only
+            "not recorded", so a caller excluding on "brief" keeps every older
+            record's behaviour.
     """
 
     holder: Optional[str]
@@ -221,6 +227,7 @@ class ClaimState:
     disagreement: bool
     ledger_holder: Optional[str] = None
     mirror_holder: Optional[str] = None
+    ledger_stage: Optional[str] = None
 
 
 def _read_ledger_claim(claim_dir: Path) -> Optional[tuple]:
@@ -253,6 +260,24 @@ def _read_ledger_claim(claim_dir: Path) -> Optional[tuple]:
     except (OSError, ValueError):
         claimed_at = ""
     return session_id, (claimed_at or None)
+
+
+#: Spelled locally (session.claims is forbidden here); pinned to
+#: `session.claims.CLAIM_STAGE_BRIEF` / `CLAIM_STAGE_APPLY` by test_claim_state_accessor.
+CLAIM_STAGE_BRIEF = "brief"
+CLAIM_STAGE_APPLY = "apply"
+
+
+def _read_ledger_stage(claim_dir: Path) -> Optional[str]:
+    """The stage a claim-lock dir recorded (`brief` / `apply`), or None when the
+    stage file is missing, unreadable or holds anything else. Read-only; never
+    raises. Unlike `session.claims.claim_stage`, absence stays None rather than
+    reading as `apply`, so the caller sees what the ledger actually recorded."""
+    try:
+        raw = (claim_dir / "stage").read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return None
+    return raw if raw in (CLAIM_STAGE_BRIEF, CLAIM_STAGE_APPLY) else None
 
 
 MIRROR_READ_CAP = 4096
@@ -353,6 +378,7 @@ def resolve_claim_state(
 
     ledger_holder: Optional[str] = None
     ledger_claimed_at: Optional[str] = None
+    ledger_stage: Optional[str] = None
     if resolved_common_dir is not None:
         claim_dir = handoff_claim_dir(resolved_common_dir, handoff_path)
         record = _read_ledger_claim(claim_dir)
@@ -370,6 +396,7 @@ def resolve_claim_state(
             if holder_live:
                 ledger_holder = session_id
                 ledger_claimed_at = claimed_at
+                ledger_stage = _read_ledger_stage(claim_dir)
 
     mirror_holder, mirror_claimed_at = _read_mirror_claim(handoff_path)
 
@@ -383,6 +410,7 @@ def resolve_claim_state(
             disagreement=disagreement,
             ledger_holder=ledger_holder,
             mirror_holder=mirror_holder,
+            ledger_stage=ledger_stage,
         )
     if mirror_holder is not None:
         return ClaimState(

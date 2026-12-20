@@ -28,6 +28,12 @@ SIZING_USAGE = (
     "fill the command above exactly as written and run it once."
 )
 
+#: Follows a prompt whose command kept the PowerShell call operator: no one spelling of a path with a space runs in both shells.
+CALL_OPERATOR_NOTE = (
+    "SHELL FORM. A command above that starts with `& '` is written for PowerShell. If your shell is Bash, run it "
+    "without the leading `& ` and change nothing else; this overrides any instruction not to edit the command."
+)
+
 WORKER_BACKENDS = ("codex", "agy", "grok", "mistral", "muse")
 _PORTABLE_MODULE = re.compile(r"(?<![\w./\\-])python(?:3(?:\.\d+)?)?[ \t]+-m[ \t]+(coordinator_core(?:\.[A-Za-z_]\w*)+)")
 # A bare interpreter argv0 running `-m <other module>`, `-c`, or a script path: the shapes the module regex
@@ -101,8 +107,21 @@ def shell_for(text: str, backend: str | None = None) -> str:
     return "posix"
 
 
+#: A drive-absolute Windows path or a plain flag that neither PowerShell nor Bash needs quoted once its slashes lean forward.
+_PLAIN_WINDOWS_WORD = re.compile(r"[A-Za-z]:[\\/][\w.+/\\-]*|--?[A-Za-z][\w-]*", re.ASCII)
+
+
+def _windows_call(argv: tuple[str, ...]) -> str:
+    """`argv` as one command for a Windows worker: unquoted with forward slashes when every word allows it, which
+    PowerShell and Git Bash both run, else the PowerShell call operator.
+    Trap: a worker told "its own Bash call" runs it in Git Bash, where a leading `&` is a syntax error (exit 2)."""
+    if re.match(r"[A-Za-z]:", argv[0]) and all(_PLAIN_WINDOWS_WORD.fullmatch(word) for word in argv):
+        return " ".join(word.replace("\\", "/") for word in argv)
+    return "& " + " ".join(_ps_literal(word) for word in argv)
+
+
 def _quoted(value: str, shell: str = "posix") -> str:
-    return "& '" + value.replace("'", "''") + "'" if shell == "powershell" else shlex.quote(value)
+    return _windows_call((value,)) if shell == "powershell" else shlex.quote(value)
 
 
 def bind_engine_commands(
@@ -121,7 +140,7 @@ def bind_engine_commands(
     python, root = _engine_command_runtime()
     argv = (python, str(root.joinpath(*_RUNNER_REL)), str(root), "--home", str(settings_home()))
     if shell == "powershell":
-        prefix = "& " + " ".join("'" + value.replace("'", "''") + "'" for value in argv)
+        prefix = _windows_call(argv)
     else:
         prefix = shlex.join(argv)
     prompt = _PORTABLE_MODULE.sub(lambda match: f"{prefix} {match[1]}", prompt)
@@ -143,7 +162,7 @@ def _gated_pytest_command(python: str, gate: dict, shell: str) -> str:
         if joined:
             parts.append(f"$env:PYTHONPATH={_ps_literal(joined + os.pathsep)} + $env:PYTHONPATH")
         parts += [f"$env:{key}={_ps_literal(value)}" for key, value in env.items()]
-        parts.append(f"with-suite-mutex -- & {_ps_literal(python)} -m pytest")
+        parts.append(f"with-suite-mutex -- {_windows_call((python,))} -m pytest")
         return "; ".join(parts)
     assigns = []
     if joined:
@@ -187,6 +206,8 @@ def with_worker_preamble(backend: str, prompt: str, repo_root: Path | None = Non
         name = "sizing-assemble.exe" if os.name == "nt" else "sizing-assemble"
         prompt = prompt.replace(SIZING_ASSEMBLE_CMD, _quoted((settings_home() / "bin" / name).resolve().as_posix(), shell))
         prompt += "\n\n" + SIZING_USAGE
+    if shell == "powershell" and "& '" in prompt:
+        prompt += "\n\n" + CALL_OPERATOR_NOTE
     text = PREAMBLE + "\n\n" + prompt
     # Grok allow rules do not expand ${COORDINATOR_SETTINGS_HOME:-...}. Rewrite both
     # the flat and the nested spelling before the worker copies a command.

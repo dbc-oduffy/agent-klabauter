@@ -92,6 +92,19 @@ def test_receipt_lists_exactly_the_selected_rows_and_the_launcher_matches_it(tmp
     assert ask_stage_receipt.partial(record_dir(tmp_path, "r1")) is False
 
 
+def test_receipt_carries_a_reason_for_each_manifest_test_target(tmp_path: Path) -> None:
+    _repo(tmp_path)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_c2.py").write_text("", encoding="utf-8")
+    reply = op.stage_selected(tmp_path, _params(["C0", "C2"]))
+    assert reply.get("ok") is True, reply
+    targets = _manifest(tmp_path)["test_targets"]
+    assert targets
+    receipt = json.loads((record_dir(tmp_path, "r1") / "stage-receipt.json").read_text(encoding="ascii"))
+    assert sorted(receipt["test_selection"]) == sorted(targets)
+    assert all(receipt["test_selection"][t] for t in targets)
+
+
 def test_explicit_plan_stop_is_superseded_for_the_stage_and_kept_on_disk(tmp_path: Path) -> None:
     from coordinator_core.ops.dispatch_emit.ask_contract import STOP_AFTER_FILE, write_stop_after_marker
 

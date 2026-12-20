@@ -44,18 +44,51 @@ def land_returned_halt(record_dir: Path, result: dict, *, launched_at: float) ->
         rd = Path(record_dir)
         if isinstance(result.get("parent_id"), str) and isinstance(result.get("runs"), list):
             return _land_launcher_halts(rd, result["runs"], launched_at)
+        if isinstance(result.get("launchers"), list):
+            return _land_multi_repo_halts(rd, result["launchers"], launched_at)
         return _land_one(rd, result, launched_at)
     except Exception:
         return None
 
 
-def _land_launcher_halts(record_dir: Path, runs: list, launched_at: float) -> Optional[Path]:
+def _land_multi_repo_halts(record_dir: Path, launchers: list, launched_at: float) -> Optional[Path]:
+    """Land each repo's halted runs in that repo; a multi-repo result never reaches `_land_one` at its top level.
+    Returns the selected run's marker, if any. An entry that is malformed or fails is skipped."""
+    marker = None
+    for entry in launchers:
+        try:
+            result = entry.get("result") if isinstance(entry, dict) else None
+            repo = _str(entry.get("repo")) if isinstance(entry, dict) else None
+            if repo is None or not isinstance(result, dict) or not isinstance(result.get("runs"), list):
+                continue
+            landed = _land_launcher_halts(record_dir, result["runs"], launched_at, root=Path(repo))
+            marker = marker or landed
+        except Exception:
+            continue
+    return marker
+
+
+def _same_root(a: Path, b: Path) -> bool:
+    try:
+        return a.resolve() == b.resolve()
+    except OSError:
+        return False
+
+
+def _land_launcher_halts(
+    record_dir: Path, runs: list, launched_at: float, *, root: Optional[Path] = None
+) -> Optional[Path]:
+    """Land the halted `runs` of one launcher under `root` (default: the root of `record_dir`).
+
+    The selected run is read from `record_dir`'s own root; a run whose repo is another root lands only when its
+    submission shares the selected run's `tool_use_id` and script, so no repo this submission did not reach gets a marker."""
     from coordinator_core import warp_live
     from coordinator_core.ops._path_guard import safe_id
     from coordinator_core.ops.dispatch_emit import ask_contract
 
-    root = record_dir.parents[2]
-    selected = warp_live._read_json(warp_live._submission_path(root, record_dir.name)) or {}
+    own_root = record_dir.parents[2]
+    root = own_root if root is None else root
+    selected = warp_live._read_json(warp_live._submission_path(own_root, record_dir.name)) or {}
     marker = None
     for entry in runs:
         if not isinstance(entry, dict) or entry.get("status") != "halted" or not isinstance(entry.get("result"), dict):
@@ -65,7 +98,7 @@ def _land_launcher_halts(record_dir: Path, runs: list, launched_at: float) -> Op
             continue
         submission = warp_live._read_json(warp_live._submission_path(root, run_id)) or {}
         at = submission.get("submitted_at")
-        if run_id == record_dir.name:
+        if run_id == record_dir.name and _same_root(root, own_root):
             marker = _land_one(record_dir, entry["result"], launched_at, sizing_rel=_str(submission.get("sizing_rel")))
         elif (
             isinstance(at, (int, float)) and submission.get("tool_use_id") == selected.get("tool_use_id")

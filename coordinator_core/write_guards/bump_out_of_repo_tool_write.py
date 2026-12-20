@@ -961,13 +961,13 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         )
 
         # Cross-repo shape: the target sits in a git repo other than the
-        # session's. Only this shape, on author mode, outside a G-EM /
-        # general-work cwd, denies; every other bump shape advises.
+        # session's. Only this shape, on author mode, from a session neither
+        # launched in nor now in a G-EM / general-work root, denies; every other bump shape advises.
         cross_repo_shape = target_gitdir is not None
         denies = (
             cross_repo_shape
             and blocked
-            and not _cwd_is_exempt_session(payload_cwd)
+            and not (_cwd_is_exempt_session(payload_cwd) or _cwd_is_exempt_session(anchor))
         )
 
         raw_agent_id = payload.get("agent_id") or ""

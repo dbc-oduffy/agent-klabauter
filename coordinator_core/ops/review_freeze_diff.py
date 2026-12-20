@@ -118,6 +118,16 @@ Negative-spec (hard-won — do NOT reintroduce):
       ``review_trail_write.py`` is a heavily peer-trafficked file whose own
       call sites this fix does not touch.
 
+    - A non-UTF-8 file never refuses the freeze: its bytes become U+FFFD in the
+      frozen diff (always valid UTF-8; every other file's section and every hunk
+      line count is unchanged) and the reply's ``replaced_paths`` names it —
+      ``[]`` when nothing was replaced, ``None`` on an error. Never silent.
+    - A caller narrows a range with ``paths``; an exclusion such as
+      ``':(exclude)state/'`` reaches git unchanged, for a single range and a batch.
+    - A failed git spawn in the batch or worktree freeze raises ``FreezeGitError``
+      carrying ``cause`` and ``returncode``; its message names both, with stderr
+      or "(no stderr)" (a timeout has none).
+
 Cost: pending — measured cold (one CLI freeze with ``--paths`` against one
     without, process time and procs via
     ``coordinator_core.benchmarks.process_time.batched_process_time_ms``) as
@@ -208,6 +218,7 @@ def _error(message: str, uncovered_paths: Optional[List[str]] = None) -> dict:
         "head_sha": None,
         "empty": None,
         "uncovered_paths": uncovered_paths,
+        "replaced_paths": None,
         "error": message,
         "committed": False,
         "commit_sha": None,
@@ -315,17 +326,62 @@ class FreezeGitError(ValueError):
 
 
 def _git(args, *, cwd, input_data=None) -> GitResult:
+    """Run git and return its stdout as valid UTF-8 text with CR folded. A non-UTF-8 byte
+    becomes U+FFFD (never refuses); `stdout_bytes` keeps git's raw bytes so a caller can
+    name the files that changed (`_replaced_paths`)."""
     result = run_git(
         args, cwd=str(cwd), binary=True, wall_cap=dispatch_abandon.remaining(),
         input=input_data.encode("utf-8") if input_data is not None else None,
     )
     if not result.ok:
         return result
-    try:
-        text = result.stdout_bytes.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise ValueError(f"git output for review is not UTF-8 at byte {exc.start}") from exc
+    text = result.stdout_bytes.decode("utf-8", errors="replace")
     return result._replace(stdout=text.replace("\r\n", "\n").replace("\r", "\n"))
+
+
+#: A file section starts at a line beginning `diff --git `; every hunk line in git's raw bytes carries a
+#: prefix character, so this never matches file content.
+_DIFF_SECTION_START = re.compile(rb"^(?=diff --git )", re.MULTILINE)
+_REPLACED_FALLBACK_NAME = "(diff section with unparsed path)"
+
+
+def _printable_path(path: str) -> str:
+    """`path` safe to encode as UTF-8: a surrogate-escaped byte (from `_c_unquote`) prints as `\\xNN`."""
+    return path.encode("utf-8", errors="surrogateescape").decode("utf-8", errors="backslashreplace")
+
+
+def _replaced_paths(raw: bytes) -> List[str]:
+    """Repo-relative paths of the file sections in git's raw diff `raw` that are not valid UTF-8
+    (so `_git` replaced their bytes), in diff order. `[]` when all of `raw` is valid UTF-8, so a
+    file whose real content is U+FFFD is never named."""
+    try:
+        raw.decode("utf-8")
+        return []
+    except UnicodeDecodeError:
+        pass
+    names: List[str] = []
+    for section in _DIFF_SECTION_START.split(raw):
+        try:
+            section.decode("utf-8")
+            continue
+        except UnicodeDecodeError:
+            pass
+        found = sorted(_covered_paths_from_diff(section.decode("utf-8", errors="replace")) - {"/dev/null"})
+        for name in [_printable_path(p) for p in found] or [_REPLACED_FALLBACK_NAME]:
+            if name not in names:
+                names.append(name)
+    return names
+
+
+def _git_error(what: str, result: GitResult) -> FreezeGitError:
+    """The typed refusal for a failed git spawn. Trap: git can exit non-zero with empty stderr
+    (a timeout always does), so the cause and exit status are the only facts left."""
+    cause = getattr(result, "cause", "exit")  # the ceremony `GitResult` double carries no `cause`
+    return FreezeGitError(
+        f"{what}: cause {cause}, exit {result.returncode}: {result.stderr.strip() or '(no stderr)'}",
+        cause=cause,
+        returncode=result.returncode,
+    )
 
 
 def _parse_diff_git_header(rest: str) -> tuple[Optional[str], Optional[str]]:
@@ -509,11 +565,15 @@ def freeze_diff(
 
     Returns:
         On success: {"diff_path": str, "head_sha_path": str, "head_sha": str,
-                     "empty": bool, "uncovered_paths": [], "error": None,
+                     "empty": bool, "uncovered_paths": [],
+                     "replaced_paths": list[str], "error": None,
                      "committed": bool, "commit_sha": str | None,
                      "commit_error": str | None}
+                    (`replaced_paths` names each file of THIS request whose
+                    non-UTF-8 bytes the frozen diff carries as U+FFFD; `[]` if none.)
         On failure: {"diff_path": None, "head_sha_path": None, "head_sha": None,
-                     "empty": None, "uncovered_paths": list[str] | None, "error": str,
+                     "empty": None, "uncovered_paths": list[str] | None,
+                     "replaced_paths": None, "error": str,
                      "committed": False, "commit_sha": None, "commit_error": None}
                     (`uncovered_paths` is the unmatched entries on a coverage
                     refusal, `None` on any other error.)
@@ -547,20 +607,26 @@ def _is_binary_bytes(data: bytes) -> bool:
     return _BINARY_NULL_SNIFF in data
 
 
-def _synthesize_new_file_hunk(path: str, content: bytes) -> str:
-    """One `diff --git` stanza for a path untracked at base and present in
+def _synthesize_new_file_hunk(path: str, content: bytes) -> Tuple[str, bool]:
+    """`(stanza, replaced)`: one `diff --git` stanza for a path untracked at base and present in
     the worktree, shaped to match `git diff`'s own "new file" output (mode
     pinned to 100644 — this op never reads an executable bit) so a
     synthesized hunk composes byte-for-byte with a tracked-diff prefix in
-    reviewer tooling that already parses one."""
+    reviewer tooling that already parses one. `replaced` is True when `content` is not
+    valid UTF-8 and its bad bytes became U+FFFD."""
     header = (
         f"diff --git a/{path} b/{path}\n"
         "new file mode 100644\n"
         "index 0000000..0000000\n"
     )
     if _is_binary_bytes(content):
-        return header + f"Binary files /dev/null and b/{path} differ\n"
-    text = content.decode("utf-8", errors="surrogateescape")
+        return header + f"Binary files /dev/null and b/{path} differ\n", False
+    try:
+        text = content.decode("utf-8")
+        replaced = False
+    except UnicodeDecodeError:
+        text = content.decode("utf-8", errors="replace")
+        replaced = True
     trailing_newline = text.endswith("\n")
     lines = text.split("\n")
     if trailing_newline:
@@ -574,7 +640,7 @@ def _synthesize_new_file_hunk(path: str, content: bytes) -> str:
         + f"+++ b/{path}\n"
         + f"@@ -0,0 +1,{len(lines)} @@\n"
         + "".join(body_parts)
-    )
+    ), replaced
 
 
 #: `execute_review.prep_slice_id_for` ends every run-keyed prep slice id with `-prep`; a split prep adds `-N`.
@@ -659,16 +725,15 @@ def _freeze_diff_worktree(
     # stays bounded by batching: each spawn carries at most _ARGV_CHAR_BUDGET chars of pathspecs.
     diff_prefix = ["--no-optional-locks", "diff", "--src-prefix=a/", "--dst-prefix=b/", base, "--"]
     diff_parts: List[str] = []
+    replaced: List[str] = []
     for chunk in _pathspec_chunks([_git_pathspec(p) for p in paths]):
         dr = _git([*diff_prefix, *chunk], cwd=repo_root)
         if not dr.ok:
-            # Trap: git can exit non-zero with empty stderr, so the typed cause is the only fact left.
-            raise FreezeGitError(
-                f"git diff failed while freezing worktree base {base!r} over {len(paths)} path(s): "
-                f"cause {dr.cause}, exit {dr.returncode}: {dr.stderr.strip() or '(no stderr)'}",
-                cause=dr.cause,
-                returncode=dr.returncode,
+            raise _git_error(
+                f"git diff failed while freezing worktree base {base!r} over {len(paths)} path(s)", dr
             )
+        if "\ufffd" in dr.stdout:
+            replaced.extend(n for n in _replaced_paths(dr.stdout_bytes) if n not in replaced)
         diff_parts.append(dr.stdout)
     # Per-file diff sections are independent, so chunk outputs concatenate into one valid diff.
     diff_text = "".join(diff_parts)
@@ -687,7 +752,10 @@ def _freeze_diff_worktree(
         data = _read_worktree_path_bytes(repo_root, p)
         if data is None:
             continue  # absent everywhere -- _uncovered_paths reports it below
-        synthesized.append(_synthesize_new_file_hunk(p, data))
+        hunk, hunk_replaced = _synthesize_new_file_hunk(p, data)
+        synthesized.append(hunk)
+        if hunk_replaced and _printable_path(p) not in replaced:
+            replaced.append(_printable_path(p))
 
     if synthesized:
         diff_text = diff_text + "".join(synthesized)
@@ -731,6 +799,7 @@ def _freeze_diff_worktree(
         "head_sha": sha_content,
         "empty": not diff_text.strip(),
         "uncovered_paths": uncovered,
+        "replaced_paths": replaced,
         "error": None,
         "committed": False,
         "commit_sha": None,
@@ -943,10 +1012,7 @@ def freeze_diffs_batch(
     rev_parse_args = [normalized[i]["range"] for i in pending_idx] + ["HEAD"]
     rp = _git(["rev-parse", *rev_parse_args], cwd=repo_root)
     if not rp.ok:
-        raise ValueError(
-            f"git rev-parse failed while resolving freeze batch endpoints: "
-            f"{rp.stderr.strip()}"
-        )
+        raise _git_error("git rev-parse failed while resolving freeze batch endpoints", rp)
     lines = [ln.strip() for ln in rp.stdout.splitlines() if ln.strip()]
 
     cursor = 0
@@ -976,6 +1042,7 @@ def freeze_diffs_batch(
     diff_pending_idx = [i for i in pending_idx if i not in zero_commit_idx]
 
     per_pair_diff: Dict[int, str] = {}
+    per_pair_replaced: Dict[int, List[str]] = {}
     if diff_pending_idx:
         # `diff-tree --stdin` reads each line as `<commit> <parent>` and diffs
         # parent -> commit, so the NEW end (B) goes first: `A B` would print
@@ -986,13 +1053,13 @@ def freeze_diffs_batch(
             diff_argv += ["--", *(_git_pathspec(p) for p in shared_paths_list)]
         dt = _git(diff_argv, cwd=repo_root, input_data=stdin_payload)
         if not dt.ok:
-            raise ValueError(
-                f"git diff-tree --stdin failed for the freeze batch: {dt.stderr.strip()}"
-            )
-        diff_texts = _split_diff_tree_stdin_output(
-            dt.stdout, [endpoints[i][1] for i in diff_pending_idx]
-        )
+            raise _git_error("git diff-tree --stdin failed for the freeze batch", dt)
+        pair_shas = [endpoints[i][1] for i in diff_pending_idx]
+        diff_texts = _split_diff_tree_stdin_output(dt.stdout, pair_shas)
         per_pair_diff = dict(zip(diff_pending_idx, diff_texts))
+        if "\ufffd" in dt.stdout:
+            raw_pairs = _split_diff_tree_stdin_output(dt.stdout_bytes, pair_shas)
+            per_pair_replaced = {i: _replaced_paths(raw) for i, raw in zip(diff_pending_idx, raw_pairs)}
 
     diffs_dir = repo_root / "state" / "review-trail" / "diffs"
     diffs_dir.mkdir(parents=True, exist_ok=True)
@@ -1071,6 +1138,7 @@ def freeze_diffs_batch(
             "head_sha": result_head_sha,
             "empty": not diff_text.strip(),
             "uncovered_paths": [],
+            "replaced_paths": per_pair_replaced.get(i, []),
             "error": None,
             "committed": False,
             "commit_sha": None,
@@ -1128,7 +1196,10 @@ def freeze_diffs_batch(
     return results  # type: ignore[return-value]
 
 
-def _split_diff_tree_stdin_output(stdout: str, header_shas: List[str]) -> List[str]:
+_RAW_LINE = re.compile(rb"[^\n]*\n|[^\n]+")
+
+
+def _split_diff_tree_stdin_output(stdout, header_shas: List[str]) -> list:
     """Split `git diff-tree --stdin -p`'s combined output back into one diff
     per pair, returned in the same order as `header_shas` (the order the pairs
     were fed on stdin). `--stdin` fed two explicit tree-ish per line prints a
@@ -1145,17 +1216,20 @@ def _split_diff_tree_stdin_output(stdout: str, header_shas: List[str]) -> List[s
     collide with a caller-supplied sha, but matching the caller's own known
     values is exact where a generic hex-line pattern would only be probable.
     """
-    lines = stdout.splitlines(keepends=True)
-    segments: List[List[str]] = [[] for _ in header_shas]
+    raw = isinstance(stdout, bytes)
+    # Raw git bytes split on `\n` only, so a stray CR or a non-UTF-8 byte never moves a boundary.
+    lines = _RAW_LINE.findall(stdout) if raw else stdout.splitlines(keepends=True)
+    nl, empty = (b"\n", b"") if raw else ("\n", "")
+    shas = [s.encode("ascii") for s in header_shas] if raw else header_shas
+    segments: list = [[] for _ in header_shas]
     current = -1
     for line in lines:
-        stripped = line.rstrip("\n")
-        if current + 1 < len(header_shas) and stripped == header_shas[current + 1]:
+        if current + 1 < len(shas) and line.rstrip(nl) == shas[current + 1]:
             current += 1
             continue
         if current >= 0:
             segments[current].append(line)
-    return ["".join(chunk) for chunk in segments]
+    return [empty.join(chunk) for chunk in segments]
 
 
 @register_op("review.freeze_diff")

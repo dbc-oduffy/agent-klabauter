@@ -254,6 +254,19 @@ def test_a_tombstoned_widen_row_is_dropped_and_a_later_record_lifts_it(tmp_path:
     assert sorted(e.path for e in entries if e.kind == "widened") == ["w.py", "x.py"]
 
 
+def test_write_time_entries_lists_a_moved_path_after_the_source_is_unwidened(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import in_run_widen
+
+    home = _seed_run(tmp_path, RUN)
+    in_run_widen.record_widen(home, "W1", "./m.py")
+    in_run_widen.record_move(home, "m.py", "W1", "C2", reason="r", witness="w")
+    in_run_widen.record_unwiden(home, "W1")
+
+    entries, _ = odi.write_time_entries(tmp_path, RUN)
+
+    assert [e.path for e in entries if e.kind == "widened"] == ["m.py"]
+
+
 def test_the_journal_carries_no_merge_tag_so_merge_hunks_have_no_write_time_source() -> None:
     from coordinator_core.ops.dispatch_emit import own_edit_journal
 

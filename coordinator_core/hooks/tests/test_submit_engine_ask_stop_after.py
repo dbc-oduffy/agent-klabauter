@@ -1,4 +1,4 @@
-"""`stop_after` on the engine-ask submit hook: accepted at top level and per `asks` entry, value `plan` only."""
+"""`stop_after` on the engine-ask submit hook: accepted at top level and per `asks` entry; `plan`, and `none` on a call-level ask or sizing."""
 
 from __future__ import annotations
 
@@ -152,3 +152,72 @@ def test_a_non_plan_value_is_refused_naming_the_key_and_the_accepted_value(tmp_p
     assert "stop_after" in _reason(out)
     assert '"plan"' in _reason(out)
     assert not emit.calls and not fan.calls
+
+
+def _sizing(root: Path, tshirt: str) -> str:
+    rel = f"state/sizings/{tshirt.lower()}.yaml"
+    (root / rel).parent.mkdir(parents=True, exist_ok=True)
+    (root / rel).write_text(f"estimate:\n  tshirt: {tshirt}\nstatus: sized\n", encoding="utf-8")
+    return rel
+
+
+def test_the_clear_value_reaches_the_emit_op_for_ask_and_sizing(tmp_path):
+    root = _repo(tmp_path)
+    emit = _Emit()
+    assert _decision(mod.evaluate(_payload(root, {"ask": "a", "stop_after": "none"}), emit=emit)) != "deny"
+    assert emit.calls[0][0]["stop_after"] == "none"
+    emit = _Emit()
+    rel = _sizing(root, "M")
+    assert _decision(mod.evaluate(_payload(root, {"sizing": rel, "stop_after": "none"}), emit=emit)) != "deny"
+    assert emit.calls[0][0]["stop_after"] == "none"
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"asks": [{"ask": "a"}, {"ask": "b"}], "stop_after": "none"},
+        {"asks": [{"ask": "a"}, {"ask": "b", "stop_after": "none"}]},
+        {"asks": [{"ask": "a"}], "stop_after": "none"},
+    ],
+)
+def test_the_clear_value_is_refused_on_a_fan_out_of_asks(tmp_path, args):
+    emit, fan = _Emit(), _Fanout(["a", "b"])
+    out = mod.evaluate(_payload(_repo(tmp_path), args), emit=emit, fanout=fan)
+    assert _decision(out) == "deny"
+    assert '"plan"' in _reason(out)
+    assert not emit.calls and not fan.calls
+
+
+def test_the_refusal_of_an_unknown_value_names_both_accepted_values(tmp_path):
+    out = mod.evaluate(_payload(_repo(tmp_path), {"ask": "a", "stop_after": "execute"}), emit=_Emit())
+    assert _decision(out) == "deny"
+    assert '"plan"' in _reason(out) and '"none"' in _reason(out)
+
+
+def test_stop_after_plan_on_a_recorded_xs_sizing_is_refused_before_any_run_is_minted(tmp_path):
+    root = _repo(tmp_path)
+    rel = _sizing(root, "XS")
+    emit = _Emit()
+    out = mod.evaluate(_payload(root, {"sizing": rel, "stop_after": "plan", "writes": ["a.py"]}), emit=emit)
+    assert _decision(out) == "deny"
+    assert "recorded XS" in _reason(out)
+    assert not emit.calls
+    assert not (root / "state" / "warp").exists()
+
+
+def test_stop_after_plan_on_a_recorded_m_sizing_still_reaches_the_emit_op(tmp_path):
+    root = _repo(tmp_path)
+    rel = _sizing(root, "M")
+    emit = _Emit()
+    out = mod.evaluate(_payload(root, {"sizing": rel, "stop_after": "plan"}), emit=emit)
+    assert _decision(out) != "deny"
+    assert emit.calls[0][0]["stop_after"] == "plan"
+
+
+def test_the_clear_on_a_recorded_xs_sizing_is_not_refused_as_a_plan_stop(tmp_path):
+    root = _repo(tmp_path)
+    rel = _sizing(root, "XS")
+    emit = _Emit()
+    out = mod.evaluate(_payload(root, {"sizing": rel, "stop_after": "none", "writes": ["a.py"]}), emit=emit)
+    assert "recorded XS" not in _reason(out)
+    assert emit.calls and emit.calls[0][0]["stop_after"] == "none"

@@ -76,15 +76,20 @@ class _Fanout:
 
 
 class _Launch:
+    """Writes a real launcher through ``write_launcher``, with a canned emit reply naming each child's own script."""
+
     def __init__(self):
         self.calls: list[tuple[Path, list[str]]] = []
 
     def __call__(self, root, parent_id, children, session_id):
+        from coordinator_core.ops.dispatch_emit.fan_launcher import write_launcher
+
         self.calls.append((Path(root), [c.run_id for c in children]))
-        script = Path(root) / "scratch" / "warp" / f"{parent_id}.launcher.workflow.mjs"
-        script.parent.mkdir(parents=True, exist_ok=True)
-        script.write_text("// launcher\n", encoding="utf-8")
-        return script
+        emitted = [
+            {"path": (Path(root) / "scratch" / "warp" / f"{c.run_id}.workflow.mjs").as_posix(), "run_id": c.run_id, "fire_args": {}}
+            for c in children
+        ]
+        return write_launcher(Path(root), parent_id, children, session_id, emitted)
 
 
 def _payload(session: Path, args: dict) -> dict:

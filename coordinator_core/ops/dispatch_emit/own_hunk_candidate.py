@@ -722,6 +722,140 @@ def _replay_from(text: str, edits: list, wanted: set) -> set:
     return found
 
 
+def _departed(root: Path, rdir: Path) -> bool:
+    """True when the run behind `rdir` is halted, records at least one owner session, and every owner session reads
+    not live. A liveness read that raises counts as live."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import _read_json_object
+    from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_HALTED
+    from coordinator_core.session import liveness
+
+    if (_read_json_object(Path(rdir) / "halted.json") or {}).get("status") != STATUS_HALTED:
+        return False
+    owners = _owner_sessions(rdir)
+    if not owners:
+        return False
+    for sid in sorted(owners):
+        try:
+            live, _basis = liveness.session_live_with_basis(sid, cwd=str(root))
+        except Exception:  # noqa: BLE001 -- an unreadable owner is a live one
+            return False
+        if live:
+            return False
+    return True
+
+
+def _run_lines(root: Path, common: Path, name: str, rdir: Path, path: str, tree_lines: list) -> set:
+    """The stripped lines run `name` recorded (kept, printed or logged blobs) or journaled (new text) for `path`;
+    a blob or journal text equal to the tree is a copy of it and proves no authorship."""
+    from coordinator_core.ops.dispatch_emit import own_edit_journal as journal, run_write_prints
+
+    shas = set(_recorded(rdir, path)) | {
+        e["sha"] for e in run_write_prints.print_log(root, name) if e["path"] == run_write_prints._norm(path) and not e["dropped"]
+    }
+    found: set = set()
+    for sha in shas:
+        lines = _stripped(root, common, path, sha)
+        if lines is not None and lines != tree_lines:
+            found.update(lines)
+    for entry in journal.entries(rdir).get(journal.norm_path(path), []):
+        lines = [ln.strip() for ln in _key(str(entry.get("new") or "").encode("utf-8"))]
+        if lines != tree_lines:
+            found.update(lines)
+    return found
+
+
+def _departed_evidence(
+    root: Path, common: Path, path: str, tree_lines: list, wanted: set, peer_dirs: dict, skip: set,
+) -> tuple:
+    """`({run: lines of wanted it recorded}, blocked)` over the peers outside `skip`: `found` holds only runs that are
+    `_departed`; `blocked` is True when any other peer recorded one of `wanted`."""
+    found: dict = {}
+    blocked = False
+    for name, rdir in sorted(peer_dirs.items()):
+        if name in skip:
+            continue
+        lines = _run_lines(root, common, name, rdir, path, tree_lines) & wanted
+        if not lines:
+            continue
+        if _departed(root, rdir):
+            found[name] = lines
+        else:
+            blocked = True
+    return found, blocked
+
+
+def _ranges(numbers: list) -> str:
+    """`"3-5,9"` for ascending 1-based line numbers."""
+    spans: list = []
+    for n in numbers:
+        if spans and n == spans[-1][1] + 1:
+            spans[-1][1] = n
+        else:
+            spans.append([n, n])
+    return ",".join(_lines(a, b, False) for a, b in spans)
+
+
+def _inherited_split(
+    root: Path, common: Path, path: str, head: bytes, tree: bytes, pre_sha: str, drop: set, found: dict,
+) -> Optional[dict]:
+    """`{"bytes", "excluded"}` where `bytes` is `tree` with each pre-stage span (HEAD against the pre-stage blob
+    `pre_sha`) that holds a line of `drop` put back to HEAD's text, or None when that cannot be proved: an unreadable
+    blob, either diff too coarse to split, a span the run's own edits since the stage touch or adjoin, or nothing to
+    revert. `excluded` names each run in `found` for the lines it recorded (`inherited`) and the rest as `pre_stage`."""
+    from coordinator_core.git.git_objects import read_object
+    from coordinator_core.ops.dispatch_emit import kept_work, run_hunk_claims as rhc
+
+    obj = read_object(common, pre_sha)
+    pre = kept_work.checkin_form(root, path, obj[1]) if obj is not None and obj[0] == "blob" else None
+    if pre is None:
+        return None
+    head_keys, pre_keys, tree_keys = _key(head), _key(pre), _key(tree)
+    stage_ops, stage_coarse = rhc.anchored_opcodes(head_keys, pre_keys, line_budget=rhc.MAX_DIFFLIB_LINES)
+    since_ops, since_coarse = rhc.anchored_opcodes(pre_keys, tree_keys, line_budget=rhc.MAX_DIFFLIB_LINES)
+    if stage_coarse or since_coarse:
+        return None
+    reverts = [
+        (j1, j2, i1, i2) for tag, i1, i2, j1, j2 in stage_ops
+        if tag != "equal" and any(k.strip() in drop for k in pre_keys[j1:j2])
+    ]
+    unchanged = [(n, op) for n, op in enumerate(since_ops) if op[0] == "equal"]
+    placed: dict = {}
+    for a, b, h1, h2 in reverts:
+        home = next(
+            (n for n, (_t, i1, i2, _j1, _j2) in unchanged if (i1 < a < i2 if a == b else i1 <= a and b <= i2)), None
+        )
+        if home is None:
+            return None
+        placed.setdefault(home, []).append((a, b, h1, h2))
+    h_lines, t_lines = head.splitlines(True), tree.splitlines(True)
+    out: list = []
+    gone: list = []
+    for n, (tag, i1, i2, j1, j2) in enumerate(since_ops):
+        if tag != "equal":
+            out += t_lines[j1:j2]
+            continue
+        pos = i1
+        for a, b, h1, h2 in sorted(placed.get(n, [])):
+            out += t_lines[j1 + pos - i1:j1 + a - i1] + h_lines[h1:h2]
+            gone += range(j1 + a - i1, j1 + b - i1)
+            pos = b
+        out += t_lines[j1 + pos - i1:j2]
+    if not reverts:
+        return None
+    excluded: list = []
+    for name, lines in sorted(found.items()):
+        numbers = [j + 1 for j in gone if tree_keys[j].strip() in lines]
+        if numbers:
+            excluded.append({"lines": _ranges(numbers), "owner": name, "inherited": True})
+    named = set().union(*found.values())
+    rest = [j + 1 for j in gone if tree_keys[j].strip() not in named]
+    if rest:
+        excluded.append({"lines": _ranges(rest), "owner": "pre-stage", "pre_stage": True})
+    if not any(e.get("inherited") for e in excluded):
+        excluded.append({"lines": "all", "owner": ",".join(sorted(found)), "inherited": True})
+    return {"bytes": b"".join(out), "excluded": excluded}
+
+
 def _whole_file_own(
     root: Path, common: Path, run_id: str, path: str, head: bytes, tree: bytes, own_shas: set,
     peer_dirs: dict, parent_dir: Optional[Path],
@@ -733,7 +867,10 @@ def _whole_file_own(
     (`refused: pre-stage-dirt`, with `unexplained`; a baseline an earlier run of the chain wrote last is that run's
     work, so its own baseline is judged instead), and a peer of another owner session, live or not, whose
     recorded blob adds a line the tree also adds that nothing explains is named in `owner` with its count in
-    `peers`. Lines of any length count; only HEAD's lines and blank ones do not. A peer whose blob is the tree
+    `peers`. Pre-stage lines nothing else explains that a halted run of a departed session (`_departed`) recorded
+    are inherited: `bytes` omits them, `excluded` names that run (`inherited`) and the unrecorded rest (`pre_stage`);
+    a live, unreadable or non-halted peer recording one, or a split that cannot be proved, still refuses.
+    Lines of any length count; only HEAD's lines and blank ones do not. A peer whose blob is the tree
     ties and is named `ambiguous`, except the ask this run superseded (`parent_dir`): its bytes are this run's. An unreadable peer blob refuses. Trap: a same-session blob equal to the tree
     explains nothing, it would explain every line."""
     from coordinator_core.ops.dispatch_emit import run_write_prints
@@ -778,6 +915,7 @@ def _whole_file_own(
     for rdir in [*earlier, *([parent_dir] if parent_dir is not None else [])]:
         if pre_sha and _record_parts(rdir, path)[1] == pre_sha:
             pre_sha = _pre_stage_sha(rdir, path)
+    inherited: Optional[dict] = None
     if pre_sha:
         pre_lines = _stripped(root, common, path, pre_sha)
         if pre_lines is None:
@@ -796,10 +934,22 @@ def _whole_file_own(
                 root, run_id, path, head, unexplained, mine | _em_sessions(root, run_id), same,
             )
         if unexplained:
-            return {
-                "refused": PRE_STAGE_DIRT, "lines": "all", "owner": UNKNOWN_OWNER, "foreign": [],
-                "unexplained": len(unexplained),
-            }
+            found, blocked = _departed_evidence(
+                root, common, path, tree_lines, unexplained, peer_dirs,
+                set(same) | ({parent_dir.name} if parent_dir is not None else set()),
+            )
+            inherited = None if blocked or not found else _inherited_split(
+                root, common, path, head, tree, pre_sha, unexplained, found
+            )
+            if inherited is None:
+                refusal = {
+                    "refused": PRE_STAGE_DIRT, "lines": "all", "owner": UNKNOWN_OWNER, "foreign": [],
+                    "unexplained": len(unexplained),
+                }
+                if found:
+                    refusal["inherited"] = {name: len(lines) for name, lines in sorted(found.items())}
+                return refusal
+            explained.update(unexplained)
     differing: dict = {}
     tied: list = []
     candidates: list = []
@@ -841,7 +991,7 @@ def _whole_file_own(
             "peers": differing,
         }
     extra = {"ambiguous": [{"lines": "all", "owner": n} for n in tied]} if tied else {}
-    return {"bytes": tree, "excluded": [], **extra}
+    return {**(inherited or {"bytes": tree, "excluded": []}), **extra}
 
 
 def _joint_replay(root: Path, run_id: str, path: str, head: bytes, tree: bytes) -> Optional[dict]:

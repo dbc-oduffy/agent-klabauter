@@ -87,6 +87,20 @@ RECORDED_DIVERGENCES: Tuple[RecordedDivergence, ...] = (
             "the home root, so the engine answers its own advisory where production denies."
         ),
     ),
+    *(
+        RecordedDivergence(
+            leg="guard-runaway-spawn",
+            event="PreToolUse",
+            tool_regex=tool,
+            marker="box-degrading runaway spawn:",
+            native_marker=lowered,
+            reason=(
+                "The launch guard stays registered beside the door as its own script, so its deny still "
+                "reaches the session; the door answers only its own priority rewrite of the same command."
+            ),
+        )
+        for tool, lowered in (("Bash", "nice -n 10"), ("PowerShell", "BelowNormal"))
+    ),
     RecordedDivergence(
         leg="guard-loop-arming-cadence",
         event="PreToolUse",

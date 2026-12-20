@@ -124,3 +124,58 @@ def test_row_depending_on_a_withheld_chunk_is_withheld_not_minted(tmp_path):
     ids = [r["id"] for r in minted]
     assert ids == ["P1.C1", "P1.C4"]
     assert "P2" in withheld
+
+
+def _foreign_mint(tmp_path: Path, rows: list, gate_owner: str = "other-repo"):
+    (tmp_path / ".git").mkdir(exist_ok=True)
+    (tmp_path / "docs" / "plans").mkdir(parents=True)
+    (tmp_path / "state" / "mise-inventory").mkdir(parents=True)
+    e1 = rows[0]
+    e1["external_gate"] = [{"owner_repo": gate_owner, "requires": "landed-work", "cleared": True}]
+    (tmp_path / "docs" / "plans" / "p.md").write_text(
+        "---\ntitle: p\n---\n\n## Tasks\n\n```yaml plan-tasks\n" + yaml.safe_dump(rows, sort_keys=False) + "```\n",
+        encoding="utf-8",
+    )
+    inv = tmp_path / "state" / "mise-inventory" / "x.md"
+    inv.write_text(
+        "---\nrun_id: 20261006T000000-fixture\n---\n\n## Chunk table\n\n"
+        "| id | spec path | summary | footprint | deps | verification | complexity | disposition |\n"
+        "|---|---|---|---|---|---|---|---|\n"
+        "| P1 | `docs/plans/p.md` | s | `src/a.py` | — | v | S | pending |\n",
+        encoding="utf-8",
+    )
+    accounting: dict = {}
+    withheld: dict = {}
+    minted = im.mint_rows(
+        im.parse_chunk_table(inv.read_text(encoding="utf-8")),
+        inventory_path=inv,
+        accounting_out=accounting,
+        withheld_out=withheld,
+    )
+    return [r["id"] for r in minted], accounting, withheld
+
+
+def _foreign_rows():
+    e1 = _chunk("E1", ["src/e.py"])
+    e1["writes"] = []
+    return [e1, _chunk("C5", ["src/c.py"], deps=["E1"])]
+
+
+def test_foreign_landed_chunk_is_not_minted_and_its_dependent_is(tmp_path):
+    ids, _, withheld = _foreign_mint(tmp_path, _foreign_rows())
+    assert ids == ["P1.C5"]
+    assert withheld == {}
+
+
+def test_plan_with_only_a_foreign_landed_chunk_is_not_called_withheld(tmp_path):
+    ids, accounting, withheld = _foreign_mint(tmp_path, _foreign_rows()[:1])
+    assert ids == []
+    assert withheld == {}
+    assert "withheld" not in accounting.get("P1", "")
+
+
+def test_foreign_gate_chunk_with_its_own_writes_is_still_minted(tmp_path):
+    rows = _foreign_rows()
+    rows[0]["writes"] = ["src/e.py"]
+    ids, _, _ = _foreign_mint(tmp_path, rows)
+    assert ids == ["P1.E1", "P1.C5"]

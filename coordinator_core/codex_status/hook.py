@@ -82,7 +82,7 @@ def apply_title(value: dict, cwd: str, *, existing_server_only: bool = False) ->
                 connection = stack.enter_context(codex_app_server.connect_loopback(port, timeout=0.2))
             except codex_app_server.AppServerError:
                 pass
-        if connection is None and record and existing_server_only:
+        if connection is None and record and (existing_server_only or record.get("relocated")):
             connection = stack.enter_context(codex_app_server.connect_unix(record["sock"], timeout=0.2))
         if connection is None:
             if existing_server_only:

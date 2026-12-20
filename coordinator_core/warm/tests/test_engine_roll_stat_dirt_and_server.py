@@ -55,8 +55,9 @@ def _ff(clone: Path):
 def test_a_same_blob_size_change_is_not_dirt(clone_behind):
     clone = clone_behind
     _git(clone, "config", "core.autocrlf", "true")
-    (clone / "seed.txt").write_bytes(b"one\r\ntwo\r\n")
-    _git(clone, "update-index", "--refresh")
+    (clone / "seed.txt").unlink()
+    _git(clone, "checkout", "--", "seed.txt")
+    assert (clone / "seed.txt").read_bytes() == b"one\r\ntwo\r\n"
     (clone / "seed.txt").write_bytes(b"one\ntwo\n")  # same blob under autocrlf, new size
     assert "M seed.txt" in _git(clone, "status", "--porcelain", "--untracked-files=no")
 

@@ -40,6 +40,8 @@ import os
 import shutil
 from pathlib import Path
 
+import pytest
+
 _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _BIN_DIR = os.path.dirname(_TESTS_DIR)
 _COORDINATOR_DIR = os.path.dirname(_BIN_DIR)
@@ -79,6 +81,9 @@ def _build_published_mirror(root: str) -> str:
 
 
 _PUBLISH_TARGETS = os.path.join(_REPO_ROOT, "setup", "publish-targets.portable")
+_needs_publish_targets = pytest.mark.skipif(
+    not os.path.isfile(_PUBLISH_TARGETS), reason="the published mirror carries no setup/publish-targets.portable"
+)
 
 
 def _rows():
@@ -90,6 +95,7 @@ def _rows():
             yield line.split("|")
 
 
+@_needs_publish_targets
 def test_a_row_publishes_coordinator_lib_to_coordinator_lib() -> None:
     matches = [r for r in _rows() if len(r) > 4 and r[3] == "coordinator/lib" and r[4] == "coordinator/lib"]
     assert matches, (
@@ -98,6 +104,7 @@ def test_a_row_publishes_coordinator_lib_to_coordinator_lib() -> None:
     )
 
 
+@_needs_publish_targets
 def test_row_five_admits_percolate() -> None:
     lib_rows = [r for r in _rows() if len(r) > 6 and r[3] == "coordinator/lib"]
     assert lib_rows, "expected at least one coordinator/lib publish row"
@@ -108,6 +115,7 @@ def test_row_five_admits_percolate() -> None:
         )
 
 
+@_needs_publish_targets
 def test_both_klabauter_lib_rows_admit_install() -> None:
     wanted = {"agent-klabauter-lib", "agent-klabauter-coordinator-lib"}
     rows = {r[0]: r for r in _rows() if r[0] in wanted}

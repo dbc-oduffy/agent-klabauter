@@ -35,6 +35,20 @@ Usage:
                            [--paths <pathspec> ...] [--repo-root <path>]
                            [--worktree]
 
+    A code review that should not carry record trees excludes them with a git
+    exclusion pathspec (the caller chooses; nothing is excluded by default):
+        freeze-review-diff.py --range A..B --slice-id x --paths ':(exclude)state/' ':(exclude)docs/'
+    Exclusion entries are never reported as uncovered (exit 4).
+
+Non-UTF-8 files and git failures
+--------------------------------
+A file whose bytes are not UTF-8 never refuses the freeze: the frozen diff
+carries its bytes as U+FFFD and every other file's hunks are unchanged. Each
+such file is named on stderr (`note: bytes replaced ...`), one path per line;
+stdout stays the single diff-path line. A git failure during the freeze (a
+timeout, a kill, a failed spawn, a non-zero exit) exits 1 with one stderr
+line carrying the cause and git's exit status, and empty stdout.
+
 No open-loop trail record (RETIRED 2026-09-01)
 ---------------------------------------------
 This CLI used to write a ``verdict: pending`` ``state/review-trail/*.json``
@@ -193,7 +207,11 @@ def _resolve_repo_root(explicit: str) -> Path | None:
 def main(argv: list[str]) -> int:
     _bootstrap_engine()
     from coordinator_core.cli_entry import recording_declared_writes
-    from coordinator_core.ops.review_freeze_diff import _validate_slice_id, freeze_diff
+    from coordinator_core.ops.review_freeze_diff import (
+        FreezeGitError,
+        _validate_slice_id,
+        freeze_diff,
+    )
 
     parser = argparse.ArgumentParser(prog=_PROG, add_help=False)
     parser.add_argument("--range", dest="range_", default="")
@@ -241,10 +259,15 @@ def main(argv: list[str]) -> int:
         )
     ]
 
-    with recording_declared_writes(cwd=str(repo_root)):
-        result = freeze_diff(
-            repo_root, args.range_, args.slice_id, args.paths or None, worktree=args.worktree
-        )
+    try:
+        with recording_declared_writes(cwd=str(repo_root)):
+            result = freeze_diff(
+                repo_root, args.range_, args.slice_id, args.paths or None, worktree=args.worktree
+            )
+    except FreezeGitError as exc:
+        # The message already carries the cause and git's exit status.
+        print(f"{_PROG}: {exc}", file=sys.stderr)
+        return 1
     if result["error"] is not None:
         if result["uncovered_paths"]:
             print(
@@ -262,6 +285,15 @@ def main(argv: list[str]) -> int:
             f"(paths={args.paths or 'all'}) — froze an empty diff, not an error",
             file=sys.stderr,
         )
+    replaced = result.get("replaced_paths") or []
+    if replaced:
+        print(
+            f"{_PROG}: note: bytes replaced with U+FFFD (not UTF-8) in "
+            f"{len(replaced)} file(s):",
+            file=sys.stderr,
+        )
+        for name in replaced:
+            print(f"{_PROG}:   {name}", file=sys.stderr)
     if result["commit_error"] is not None:
         print(
             f"{_PROG}: note: freeze written but not committed: {result['commit_error']}",

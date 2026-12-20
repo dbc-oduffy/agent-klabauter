@@ -52,6 +52,7 @@ class TestFleetCapacityOps:
             ("groupem.job_ledger", OpClass.COMPUTE_ONLY),
             ("groupem.job_ledger_local", OpClass.COMPUTE_ONLY),
             ("groupem.job_progress", OpClass.MUTATING),
+            ("groupem.capacity_release", OpClass.MUTATING),
         ],
     )
     def test_classification(self, op: str, expected: OpClass) -> None:

@@ -29,7 +29,11 @@ Independently of any alias, a dead per-box `unimatrix-peer-router.py` is started
 `autolink-router.json`; a router holding its own lease, e.g. started by hand, counts as live).
 `UNIMATRIX_AUTOLINK_NO_ROUTER=1` turns that step off.
 
-Each link pass first replays what an absent host CLI deferred: `<settings home>/unimatrix/deferred-hosts.json`
+Each link pass first checks for an SSH engine roll waiting in `<settings home>/machine-local/engine-roll-requests/`
+(one directory listing); with a `.request` there it starts the clone's `engine_roll.py --serve-requests`, detached
+(`serve_engine_rolls`), and never waits for or claims the roll.
+
+Each link pass then replays what an absent host CLI deferred: `<settings home>/unimatrix/deferred-hosts.json`
 names hosts staged without their CLI; a foreign host (host_registry) holding `runtime-enroll` or a legacy action
 whose CLI now resolves (PATH plus the dirs a login agent omits) gets `unimatrix-install --enroll-runtime --hosts
 <id>` run in process and its entry cleared; an operator skip is honoured and a failure keeps the entry
@@ -288,6 +292,45 @@ def refresh_installed_copies(roster, now=time.time, clone_bin=_clone_bin) -> lis
         return []
 
 
+def serve_engine_rolls(roster, spawn, clone_bin=_clone_bin) -> bool:
+    """Start the box's `engine_roll.py --serve-requests`, detached, when an SSH engine roll left a request
+    waiting in `<settings home>/machine-local/engine-roll-requests/`; True when it was started.
+
+    Never claims a request or waits for a roll, and never raises: a failure is one line in autolink.log.
+    The child gets this home as COORDINATOR_SETTINGS_HOME and the host-CLI PATH, because the login agent's own
+    environment is bare and the new warm server inherits the child's for its whole life. `spawn` is called
+    as `spawn(cmd, env=env)`. With no request waiting, the one directory listing is the whole cost of a pass."""
+    try:
+        home = _home(roster)
+        if not next((home / "machine-local" / "engine-roll-requests").glob("*.request"), None):
+            return False
+    except Exception:  # noqa: BLE001 -- an unusable roster or home leaves nothing to start or log into
+        return False
+    try:
+        src = clone_bin(home)
+        if src is None:
+            raise RuntimeError("the box's klabauter clone does not resolve")
+        script = Path(src).parents[1] / "coordinator_core" / "warm" / "engine_roll.py"
+        if not script.is_file():
+            raise RuntimeError(f"{script} is missing")
+        configured = machine_local_value(roster, "coordinator.python")
+        python = configured if configured and os.path.isfile(configured) else pinned_python(roster)
+        env = {**os.environ, "COORDINATOR_SETTINGS_HOME": str(home), "PATH": _cli_search_path(Path.home())}
+        proc = spawn([python, str(script), "--serve-requests"], env=env)
+        line = f"engine roll request waiting; started {script} --serve-requests pid {getattr(proc, 'pid', '?')}"
+    except Exception as ex:  # noqa: BLE001 -- a failed start must not stop the link pass
+        line = f"engine roll request waiting; start failed: {type(ex).__name__}: {str(ex)[:160]}"
+        proc = None
+    try:
+        sdir = state_dir(roster)
+        sdir.mkdir(parents=True, exist_ok=True)
+        with open(sdir / "autolink.log", "a", encoding="utf-8") as fh:
+            fh.write(f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {line}\n")
+    except OSError:
+        pass
+    return proc is not None
+
+
 def state_dir(roster):
     return _home(roster) / "unimatrix"
 
@@ -450,9 +493,11 @@ def probe(roster, alias, key, run=subprocess.run, remote=None):
     return None
 
 
-def detached(cmd):
-    """Start `cmd` fully detached from this process and the session that ran it."""
+def detached(cmd, env=None) -> subprocess.Popen:
+    """Start `cmd` fully detached from this process and the session that ran it; `env` replaces the child's environment."""
     kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    if env is not None:
+        kw["env"] = env
     if sys.platform == "win32":
         flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
         return subprocess.Popen(cmd, creationflags=flags, **kw)
@@ -2117,6 +2162,7 @@ def link_pass(out=print, **kw) -> LinkSummary | None:
     """One `run()` with its spawn lines printed; a raised failure is one stderr line. The summary, else None."""
     try:
         roster = kw.get("roster") or _roster()
+        serve_engine_rolls(roster, detached, _clone_bin)
         refresh_installed_copies(roster)
         replay_deferred_hosts(roster, say=out)
         summary = run(**kw)

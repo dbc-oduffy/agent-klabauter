@@ -2368,6 +2368,10 @@ _BUDGETED_ENTRYPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
         "coordinator_core/ops/group_em_admission_spool_read.py",
         ("_groupem_admission_spool_read",),
     ),
+    "verify.ue_headless_test_leg": (
+        "coordinator_core/ops/ue_headless_test_leg.py",
+        ("_verify_ue_headless_test_leg",),
+    ),
     "groupem.file_cache_report": (
         "coordinator_core/ops/group_em_capacity_local.py",
         ("_groupem_file_cache_report",),
@@ -2379,6 +2383,10 @@ _BUDGETED_ENTRYPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
     "groupem.job_progress": (
         "coordinator_core/ops/group_em_fleet_capacity.py",
         ("_groupem_job_progress",),
+    ),
+    "groupem.capacity_release": (
+        "coordinator_core/ops/group_em_capacity_release.py",
+        ("_groupem_capacity_release",),
     ),
     "groupem.roll_call_document": (
         "coordinator_core/ops/group_em_roll_call_document.py",

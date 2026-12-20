@@ -288,3 +288,14 @@ def test_flag_off_write_is_advisory_only(repos, monkeypatch):  # noqa: F811
     assert result is not None
     assert not _is_deny(result)
     assert _reason(result) == _ADVISORY
+
+
+def test_a_session_launched_in_general_work_may_write_from_inside_the_other_repo(repos, monkeypatch):  # noqa: F811
+    from coordinator_core.session import general_work_scope
+
+    _armed(monkeypatch, repos)
+    cmd, inside = f"echo hi > {_posix(repos['foreign'] / 'out.txt')}", str(repos["foreign"])
+    assert _is_deny(_run(repos, cmd, cwd=inside))
+
+    monkeypatch.setattr(general_work_scope, "general_work_root", lambda: str(repos["anchor"]))
+    assert not _is_deny(_run(repos, cmd, cwd=inside))

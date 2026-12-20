@@ -2,7 +2,7 @@
 
 Purpose: on a PEP-668 externally-managed base interpreter the installer puts the
 declared third-party deps in ``<settings-home>/engine-site`` with one
-``pip install --target``; the engine bootstrap puts that directory on
+``pip install --target``; the engine bootstrap appends that directory to
 ``sys.path`` while its stamp matches the running interpreter's major.minor.
 No second interpreter exists; hooks and shims keep the system one.
 
@@ -51,12 +51,17 @@ def stamp(home: Optional[Path] = None) -> Optional[tuple[int, int]]:
     return read[0] if read else None
 
 
-def prepend_site(home: Optional[Path] = None) -> None:
-    """Put engine-site on sys.path only when its interpreter stamp matches."""
+def append_site(home: Optional[Path] = None) -> None:
+    """Put engine-site LAST on sys.path, only when its interpreter stamp matches.
+
+    Engine-site fills gaps and never overrides: a package already importable from
+    a project path or the interpreter's own site-packages keeps that copy and its
+    dist-info version; a package held only by engine-site still imports.
+    """
     if stamp(home) == tuple(sys.version_info[:2]):
         site = str(engine_site_dir(home))
         if site not in sys.path:
-            sys.path.insert(0, site)
+            sys.path.append(site)
 
 
 REMEDY = "python3 scripts/setup.py"

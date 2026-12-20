@@ -17,7 +17,7 @@ from pathlib import Path
 
 _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 
-_TARGETED_TESTS = ask_compose._TARGETED_TESTS_JS
+_TARGETED_TESTS = ask_compose._TARGETED_TESTS_GUARDED_JS
 
 
 def _compose(**over) -> str:
@@ -86,9 +86,9 @@ def test_staged_review_reverify_body_leaves_the_script_and_lands_in_the_sink() -
 
 def test_every_commit_params_block_carries_targeted_tests_verbatim() -> None:
     script = _compose(in_run_commit=True, script_path="scratch/warp/a.workflow.mjs", staged_out={})
-    # the one `_commitStage` call site (the commit and both re-commits), and the halt record: both read the one
+    # both arms of the one `_commitStage` call site (the commit and both re-commits), and the halt record: all read the one
     # shared `_targetedTests` arrow, which spells the expression once
-    assert script.count("targeted_tests: _targetedTests()") == 2
+    assert script.count("targeted_tests: _targetedTests()") == 3
     assert script.count(f"const _targetedTests = () => {_TARGETED_TESTS.removeprefix('targeted_tests: ').removesuffix(',')};") == 1
 
 

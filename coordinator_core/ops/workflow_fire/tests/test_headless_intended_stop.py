@@ -12,6 +12,9 @@ from coordinator_core.ops.workflow_fire.tests.test_headless import record
 
 RUN = 'run-20260101T000000-aaaaaa'
 FIRE = "coordinator-invoke dispatch.minted_run fire '{\"sizing\":\"s.yaml\"}'"
+EM_OWED = {'plan': 'docs/plans/p.md', 'waiting': ['C1'],
+           'rows': [{'id': 'E1', 'detail': 'protected AGENTS.md',
+                     'discharge': "coordinator-invoke plan.tasks.mutate '{\"verb\":\"em-discharge\"}'"}]}
 CASES = [
     ('handed_over', {'run_id': RUN, 'halted_by': {'halted': 'research', 'kind': 'research', 'route': 'research',
                                                   'reason': "research sizing s.yaml: the run's `fire` entry is the one call",
@@ -21,8 +24,18 @@ CASES = [
     ('waiting_for_answer', {'run_id': RUN, 'halted_by': {'halted': 'needs_context', 'reason': 'which repo?'}}),
     ('waiting_for_answer', {'run_id': RUN, 'halted_by': {'halted': 'refusal', 'belt_commissions_open': True,
                                                          'reason': 'research belt commissions still need answers'}}),
+    ('handed_over', {'run_id': RUN, 'halted_by': {'halted': 'nothing-executable', 'kind': 'nothing-executable',
+                                                  'reason': 'no executable rows', 'em_owed': EM_OWED}}),
 ]
 FAULTS = [
+    {'run_id': RUN, 'halted_by': {'halted': 'nothing-executable', 'kind': 'nothing-executable', 'reason': 'no executable rows'}},
+    {'run_id': RUN, 'halted_by': {'halted': 'nothing-executable', 'em_owed': {'plan': 'p.md', 'rows': [{'id': 'E1'}]}}},
+    {'run_id': RUN, 'halted_by': {'halted': 'nothing-executable', 'em_owed': {'plan': 'p.md', 'rows': []}}},
+    {'run_id': RUN, 'halted_by': {'halted': 'nothing-executable', 'em_owed': 'E1'}},
+    {'run_id': RUN, 'parent_id': 'p', 'halted_by': {'halted': 'nothing-executable', 'em_owed': EM_OWED},
+     'runs': [{'run_id': 'r2', 'halted_by': {'halted': 'refusal', 'reason': 'stage refused'}}]},
+    {'run_id': RUN, 'halted_by': {'halted': 'nothing-executable', 'em_owed': EM_OWED},
+     'launchers': [{'run_id': 'r2', 'status': 'ok', 'result': {'halted_by': {'halted': 'refusal'}}}]},
     {'run_id': RUN, 'halted_by': {'halted': 'refusal', 'reason': 'stage refused: research belt commissions still need answers'}},
     {'run_id': RUN, 'halted_by': {'halted': 'research', 'reason': 'no route'}},
     {'run_id': RUN, 'halted_by': {'leg': 'research-close', 'halted': 'close_refused', 'evidence_reason': 'missing_output'}},
@@ -48,6 +61,19 @@ def test_a_fault_halt_stays_failed_or_halted(tmp_path, value):
     result = _run(tmp_path, value)
     assert result['outcome'] in ('failed', 'halted')
     assert result['exit_code'] != 0
+
+
+def test_the_em_owed_reason_names_row_plan_command_and_waiting_rows():
+    _, reason, kind = intended_stop.classify(CASES[-1][1])
+    assert kind == 'nothing-executable'
+    assert 'E1 (protected AGENTS.md)' in reason and 'docs/plans/p.md' in reason and 'em-discharge' in reason
+    assert 'C1' in reason
+
+
+def test_a_fan_whose_children_all_carry_em_owed_still_hands_over():
+    value = {'run_id': RUN, 'parent_id': 'p', 'halted_by': {'halted': 'refusal', 'em_owed': EM_OWED},
+             'runs': [{'run_id': 'r2', 'halted_by': {'halted': 'refusal', 'em_owed': EM_OWED}}]}
+    assert intended_stop.classify(value)[0] == 'handed_over'
 
 
 def test_the_handover_basis_names_the_next_call(tmp_path):

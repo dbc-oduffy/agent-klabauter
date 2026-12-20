@@ -110,6 +110,39 @@ def test_identity_box_id_defaults_to_this_box_and_pending_is_reported(
     assert identity["entry_status"] == "pending"
 
 
+def test_identity_of_a_fleet_holder_carries_the_holders_box_and_is_never_verified_here(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    group_em = tmp_path / "settings" / "state" / "group-em"
+    nomination.remote_roster._write_snapshot(
+        group_em, "box-win", True,
+        [{"session_id": "sid-far", "name": "group-em-56", "cwd": "/x", "status": "busy", "address": "a"}],
+        1_800_000_000.0,
+    )
+    monkeypatch.setattr(nomination.time, "time", lambda: 1_800_000_000.0)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    identity = ges._groupem_standing({"repo_root": str(repo)})["identity"]
+    assert identity["state"] == "live" and identity["source"] == "fleet"
+    assert identity["holder"]["session_id"] == "sid-far" and identity["holder"]["name"] == "group-em-56"
+    assert identity["box_id"] == "box-win"
+    assert identity["nominated_at"] is None and identity["entry_status"] not in (None, "verified")
+
+
+def test_identity_unknown_when_the_fleet_cannot_be_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+
+    def broken(*a, **k):
+        raise RuntimeError("unreadable")
+
+    monkeypatch.setattr(nomination.remote_roster, "read_snapshot", broken)
+    identity = ges._groupem_standing({"repo_root": str(tmp_path)})["identity"]
+    assert identity["state"] == "unknown" and identity["box_id"] is None
+
+
 def test_identity_leg_stays_read_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo_root = _identity_fixture(tmp_path, monkeypatch, {"nominated_at": "2026-11-30T10:00:00Z"}, "verified")
     path = nomination._record_path(repo_root)

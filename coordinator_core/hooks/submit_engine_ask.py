@@ -93,7 +93,7 @@ from coordinator_core.warp_fire import SUBMIT_WORKFLOW_NAME, is_submit_name
 # Every `args` key this hook reads; a key outside it is refused by name. A key read below must be added here.
 _ARGS_KEYS: tuple[str, ...] = (
     "after_run", "ask", "asks", "baton", "brief", "brief_file", "chatty", "confirm_split", "context", "continue_held", "cross_repo_approved", "em_context",
-    "em_rationale", "em_size", "family", "fresh", "join", "preminted_run_id", "repo", "resume_in_place", "resume_run_id", "review_only", "route_preference", "sender", "takeover",
+    "em_rationale", "em_size", "exact_tests", "family", "fresh", "join", "preminted_run_id", "repo", "resume_in_place", "resume_run_id", "review_only", "route_preference", "sender", "takeover",
     "sizing",
     "source", "stop_after", "supersedes", "writes",
 )
@@ -115,6 +115,20 @@ def _em_size_param(tool_input: Mapping[str, Any], multi_ask: bool) -> tuple[Opti
     if multi_ask:
         return None, "em_size rides one run, not a set of sibling runs. Submit each ask on its own."
     return size, None
+
+
+def _exact_tests_param(tool_input: Mapping[str, Any], multi_ask: bool) -> tuple[Optional[list], Optional[str]]:
+    """(the exact test list or None, refusal) for the optional `args.exact_tests`: one run's list of test files or
+    node ids. The engine validates every entry before it mints anything."""
+    args = tool_input.get("args")
+    value = args.get("exact_tests") if isinstance(args, dict) else None
+    if value is None:
+        return None, None
+    if not (isinstance(value, list) and value and all(isinstance(v, str) and v.strip() for v in value)):
+        return None, "exact_tests must be a non-empty list of test files or node ids."
+    if multi_ask:
+        return None, "exact_tests rides one run, not a set of sibling runs. Submit each ask on its own."
+    return [v.strip() for v in value], None
 
 
 def _baton_param(tool_input: Mapping[str, Any]) -> tuple[Optional[str], Optional[str]]:
@@ -409,12 +423,16 @@ def _chatty_refusal(where: str, value: Any) -> Optional[str]:
     return f"{where}.{_CHATTY_KEY} must be true or false, got {value!r}."
 
 
-def _stop_after_refusal(where: str, value: Any) -> Optional[str]:
-    """Refusal text for a `stop_after` value other than the one accepted; None when absent or `plan`."""
-    from coordinator_core.ops.dispatch_emit.ask_contract import STOP_AFTER_KEY, STOP_AFTER_PLAN
+def _stop_after_refusal(where: str, value: Any, *, clear_ok: bool = False) -> Optional[str]:
+    """Refusal text for a `stop_after` value not accepted; None when absent or `plan`, and `none` when `clear_ok`.
 
-    if value is None or value == STOP_AFTER_PLAN:
+    `none` clears the plan stop on a resumed run; only a call-level `ask` or `sizing` takes it: a fan-out of new asks has no marker to clear."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import STOP_AFTER_CLEAR, STOP_AFTER_KEY, STOP_AFTER_PLAN
+
+    if value is None or value == STOP_AFTER_PLAN or (clear_ok and value == STOP_AFTER_CLEAR):
         return None
+    if clear_ok:
+        return f'{where}.{STOP_AFTER_KEY} must be "{STOP_AFTER_PLAN}" or "{STOP_AFTER_CLEAR}" (the accepted values), got {value!r}.'
     return f'{where}.{STOP_AFTER_KEY} must be "{STOP_AFTER_PLAN}" (the only accepted value), got {value!r}.'
 
 
@@ -3723,21 +3741,14 @@ def _launch_envelope(
     return _names_run(envelope, started)
 
 
-_MULTI_ROOT_JS = r"""export const meta = { name: 'engine-ask-multi-repo', description: 'Starts one launcher per repo of a multi-repo asks submission' }
-const LAUNCHERS = __LAUNCHERS__;
-const _settled = await parallel(LAUNCHERS.map((scriptPath) => () => workflow({ scriptPath: scriptPath })));
-return { launchers: LAUNCHERS.map((scriptPath, i) => ({
-  scriptPath: scriptPath,
-  result: (_settled[i] === null || _settled[i] === undefined) ? { status: 'failed', error: 'launcher threw' } : _settled[i],
-})) };
-"""
-
-
 def _write_multi_root_script(root: Path, launchers: Sequence[Path]) -> Path:
-    """A script under `root/scratch/warp/` that starts every per-repo launcher in parallel."""
-    import json
+    """A script under `root/scratch/warp/` that starts every repo's runs itself, from the launchers' shared body.
 
-    body = _MULTI_ROOT_JS.replace("__LAUNCHERS__", json.dumps([Path(p).as_posix() for p in launchers]))
+    The launcher files stay on disk for reuse; the script never starts them through `workflow()`. Raises `ValueError`
+    when `combine_launchers` refuses a launcher."""
+    from coordinator_core.ops.dispatch_emit.fan_launcher import combine_launchers
+
+    body = combine_launchers(launchers)
     script = root / "scratch" / "warp" / f"multi-repo-{uuid.uuid4().hex[:12]}.workflow.mjs"
     return _write_receipted_script(script, body)
 
@@ -3785,7 +3796,7 @@ def _multi_root_asks(
 
     Every refusal that needs no fan-out reply (cross-repo, missing context, `after` or `join` across repos,
     declared writes) runs for all groups before any group's fan-out. Each group then fans out once under its own
-    root and gets its own launcher; one script starts the launchers in parallel."""
+    root and gets its own launcher file; one script starts every repo's runs itself, at one workflow nesting level."""
     from coordinator_core import warp_live
     from coordinator_core.ops.dispatch_emit.cross_repo_write_refusal import is_remote_venue
 
@@ -3898,7 +3909,10 @@ def _multi_root_asks(
         recorded.append((root, ready, script))
 
     first_root = roots[next(iter(groups.values()))[0]]
-    entry = _write_multi_root_script(first_root, scripts)
+    try:
+        entry = _write_multi_root_script(first_root, scripts)
+    except (ValueError, OSError) as exc:
+        return _late(f"The multi-repo script could not be written: {exc}")
     call_id = payload.get("tool_use_id")
     transcript = payload.get("transcript_path") if isinstance(payload.get("transcript_path"), str) else None
     with contextlib.suppress(OSError):
@@ -4162,42 +4176,13 @@ def _unmarked_emitted_run(root: Path, sizing_rel: str, *, include_spent: bool = 
     neither (token expired and index entry gone) is not found. No git spawn; a landed, minted-only,
     marked or token-retired run is not one, unless `include_spent` (the overlap gate's own-footprint
     exclusion: a spent run's refire mints fresh, so the old run's footprint is still that refire's own)."""
-    import json
+    from coordinator_core.ops.dispatch_emit import unmarked_run
 
-    from coordinator_core.ops._path_guard import safe_id
-    from coordinator_core.ops.dispatch_emit import live_run_index, run_token
-    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_STAGE_FILE
-    from coordinator_core.ops.dispatch_emit.halted_run import HALTED_FILE, _norm
-    from coordinator_core.ops.dispatch_emit.requirements_ledger import read_run
-
-    norm = _norm(sizing_rel)
-    prefix = f"warp-{Path(norm).stem}-"
-    base = root / RECORD_DIR_ROOT
-    held = {r["run_id"] for r in run_token.live_records(root)}
-    indexed = live_run_index.read(root, _READ_DEADLINE_MS)
-    if isinstance(indexed, dict):
-        held.update(indexed)
-    names = sorted((n for n in held if n.startswith(prefix) and safe_id(n)), reverse=True)
-    for name in names:
-        rd = base / name
-        if (rd / HALTED_FILE).exists():
-            return None
-        try:
-            stage = json.loads((rd / RUN_STAGE_FILE).read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            continue  # a minted-only shell (e.g. a timed-out refire) hides no older run
-        except (OSError, ValueError):
-            return None
-        kind = stage.get("stage") if isinstance(stage, dict) else None
-        if kind in (None, "minted"):
-            continue
-        run = read_run(rd)
-        if run is None or run.get("sizing_rel") != norm:
-            return None
-        if kind not in ("staged", "halted"):
-            return None
-        return None if (not include_spent and _reservation_spent(root, name)) else name  # a spent token: the refire mints fresh
-    return None
+    found = unmarked_run.find_unmarked(root, sizing_rel, deadline_ms=_READ_DEADLINE_MS, include_bound=False)
+    if found is None:
+        return None
+    name, spent = found
+    return None if (spent and not include_spent) else name  # a spent token: the refire mints fresh
 
 
 def _adopt_unmarked_run(root: Path, run_id: str, session_id: str) -> Optional[str]:
@@ -4209,6 +4194,36 @@ def _adopt_unmarked_run(root: Path, run_id: str, session_id: str) -> Optional[st
     except (OSError, ValueError):
         return None
     return reply.get("adopter_repo") if reply.get("reason") == FOREIGN_ADOPTER else None
+
+
+def _settle_spent_unmarked(
+    root: Path, sizing_rel: str, session_id: Optional[str], retired: Optional[list]
+) -> tuple[Optional[str], Optional[str]]:
+    """Settle the sizing's staged unmarked run whose token is spent, so the fresh mint leaves no unsettled run
+    behind: the run is closed `superseded-by-refire` and appended to `retired`, which the mint's stamp names its
+    successor from. The lookup is deadline-bound and read-only; the marker writes run in a write leg.
+    Returns `(run_id, foreign_repo)`: the run id when the settle resumed an unspent run, else None; `foreign_repo`
+    names the repository of a live session that holds an unspent run, in which case nothing is written."""
+    from coordinator_core.ops.dispatch_emit import unmarked_run
+
+    try:
+        found = _bounded_call(("unmarked-any", str(root), sizing_rel), lambda: unmarked_run.find_unmarked(root, sizing_rel))
+    except (OSError, ValueError):
+        return None, None
+    if not isinstance(found, tuple):
+        return None, None
+    found_id, found_spent = found
+    if not found_spent and session_id:
+        foreign_repo = _adopt_unmarked_run(root, found_id, session_id)
+        if foreign_repo:
+            return found_id, foreign_repo
+    state, answer = _write_leg("settle unmarked run", lambda: unmarked_run.settle_unmarked(root, sizing_rel, session_id))
+    action, run_id = answer if state == "done" and isinstance(answer, tuple) else (unmarked_run.ACTION_NONE, None)
+    if action == unmarked_run.ACTION_SETTLED and isinstance(run_id, str):
+        if retired is not None:
+            retired.append(run_id)
+        return None, None
+    return (run_id if action == unmarked_run.ACTION_RESUME and isinstance(run_id, str) else None), None
 
 
 def _mark_unmarked_run_halted(root: Path, run_id: str, sizing_rel: str, session_id: Optional[str]) -> None:
@@ -4543,6 +4558,13 @@ def _resume_route(
                         "Resume from the run's repository."
                     ), None
             _mark_unmarked_run_halted(root, halted_id, sizing_rel, session_id)
+        else:
+            halted_id, foreign_repo = _settle_spent_unmarked(root, sizing_rel, session_id, retired)
+            if foreign_repo:
+                return _refuse(
+                    f"Run {halted_id} needs an adopter from {root}; session {session_id} is in {foreign_repo}. "
+                    "Resume from the run's repository."
+                ), None
     if halted_id is None and reserved_run_id is None:
         try:
             halted_id = _bounded_call(("own-records", str(root), sizing_rel), lambda: _reopen_own_records_run(root, sizing_rel))
@@ -5020,7 +5042,7 @@ def _evaluate(
     if route_refusal:
         return _refuse(route_refusal)
     call_stop = call_args.get("stop_after") if isinstance(call_args, dict) else None
-    stop_why = _stop_after_refusal("args", call_stop)
+    stop_why = _stop_after_refusal("args", call_stop, clear_ok=asks is None)
     if stop_why:
         return _refuse(stop_why)
     call_chatty = call_args.get(_CHATTY_KEY) if isinstance(call_args, dict) else None
@@ -5035,6 +5057,9 @@ def _evaluate(
     em_size, em_size_refusal = _em_size_param(payload["tool_input"], asks is not None and len(asks) > 1)
     if em_size_refusal:
         return _refuse(em_size_refusal)
+    exact_tests, exact_refusal = _exact_tests_param(payload["tool_input"], asks is not None and len(asks) > 1)
+    if exact_refusal:
+        return _refuse(exact_refusal)
     call_family, family_refusal = _call_family(payload["tool_input"], sizing_submitted)
     if family_refusal:
         return _refuse(family_refusal)
@@ -5284,6 +5309,12 @@ def _evaluate(
                 )
             return _refuse(f"The sizing read of {sizing_rel} outran its {_READ_DEADLINE_MS:.0f}ms budget. Next: submit again.")
         sizing_doc, reserved_run_id = {}, hinted
+    if sizing_rel and asks is None and call_stop is not None:
+        from coordinator_core.ops.dispatch_emit.sizing_fire import xs_stop_after_refusal
+
+        xs_stop_why = xs_stop_after_refusal(sizing_doc, call_stop)
+        if xs_stop_why:
+            return _refuse(xs_stop_why)
     if sizing_submitted and repo_arg and Path(repo_arg).is_absolute():
         sizing_own = _repo_root(None, payload)
         cross = _cross_repo_refusal(root, sizing_own, _has_research_block(sizing_doc), approved) or _main_branch_refusal(
@@ -5443,6 +5474,8 @@ def _evaluate(
             params[_CHATTY_KEY] = True
         if em_size is not None:
             params["em_size"] = em_size
+        if exact_tests is not None:
+            params["exact_tests"] = exact_tests
         if call_family is not None and call_family != "claude":
             params["family"] = call_family
     if approved:

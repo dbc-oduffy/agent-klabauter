@@ -802,6 +802,17 @@ def test_workflow_refresh_uses_existing_unix_socket_or_skips_without_a_proxy(tmp
     }
 
 
+def test_a_relocated_socket_is_dialled_directly_and_never_through_the_default_proxy(tmp_path, monkeypatch):
+    connection = _connection([], [SID], tmp_path)
+    _patch_app_server(monkeypatch, connection)
+    monkeypatch.setattr(hook.CodexAdapter, "proxy_argv", lambda self: pytest.fail("started a proxy"))
+    monkeypatch.setattr(hook.session_server, "read_record", lambda sid: {"sock": "listener", "relocated": True})
+    dialled = []
+    monkeypatch.setattr(hook.codex_app_server, "connect_unix",
+                        lambda path, *, timeout: dialled.append(path) or contextlib.nullcontext(connection))
+    assert hook.apply_title(value(), str(tmp_path))["updated"] and dialled == ["listener"]
+
+
 def test_workflow_event_updates_title_from_cache_without_collecting_usage(tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(hook, "cached_snapshot", lambda sid: value())

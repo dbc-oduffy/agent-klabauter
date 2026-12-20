@@ -188,6 +188,8 @@ def _groupem_fleet_capacity(params: dict, repo_root: Optional[Path] = None) -> d
         ram_avail_mb, cores, cores_physical, load_pct, jobs, age_s, stale}, ...],
         "live": [fleet_live row per box: alias, os, state, maxima, current use, sampled_at, last_seen],
         "table": str (``fleet_live.render``), "power_on": [str per UNREACHABLE box]} or {"error": str}.
+        ``roster_problem`` is present only when the signed membership did not verify: its cause, and the peer list
+        then comes from the BOX SPECS roster.
         A box with no fresh sample reads ``stale: true`` with its ``age_s`` (None when never
         stamped) and no measured fields; a far box that is ``ok`` in ``live`` reads ``stale: false`` with
         its ``age_s`` and measured fields instead. This box's stale sample is re-stamped in-process first.
@@ -204,7 +206,7 @@ def _groupem_fleet_capacity(params: dict, repo_root: Optional[Path] = None) -> d
         return {"error": "timeout must be a positive number"}
     try:
         from coordinator_core import ipc
-        from coordinator_core.group_em import fleet_live
+        from coordinator_core.group_em import fleet_live, member_box
 
         home = settings_home()
         local = box_registry.local_box_id(home)
@@ -213,7 +215,9 @@ def _groupem_fleet_capacity(params: dict, repo_root: Optional[Path] = None) -> d
         live = fleet_live.gather([] if local_only else boxes, timeout=per_box, local_id=local)
         live_by_id = {r.get("box_id"): r for r in live}
         now = time.time()
+        problem = None if local_only else member_box.roster_problem(home)
         return {
+            **({"roster_problem": problem} if problem else {}),
             "local_box_id": local,
             "boxes": [_fleet_row(b, local, live_by_id, now) for b in boxes],
             "live": live,

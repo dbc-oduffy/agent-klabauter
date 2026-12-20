@@ -419,6 +419,16 @@ def _claim_states_naming(directory: Path, repo_root: Path, sid: str, floor: Any 
         yield f, resolve_claim_state(f, repo_root=repo_root)
 
 
+def _held_only_by_brief_claim(state: Any) -> bool:
+    """True when the answering ledger claim is still at the `brief` stage and the
+    frontmatter names no holder: the session reserved the baton by reading it,
+    which is not a consume. A frontmatter stamp (this session's or a peer's)
+    makes the answer the stamp's, and a missing, unreadable or unrecognised
+    stage never excludes. `getattr` keeps an engine copy whose ClaimState lacks
+    `ledger_stage` on today's behaviour."""
+    return getattr(state, "ledger_stage", None) == "brief" and not state.mirror_holder
+
+
 def primary_consumed_handoff_scan(
     repo_root: Path, sid: str, floor: Any = _FLOOR_UNSET
 ) -> PrimaryScanResult:
@@ -461,6 +471,14 @@ def primary_consumed_handoff_scan(
     same-slot holder mismatch is left for callers to detect via
     `ledger_holder`/`mirror_holder`. This is that caller.
 
+    BRIEF-STAGE CLAIM IS NOT A CONSUME. A single-path `pickup-assemble brief`
+    takes a `brief`-stage ledger claim and stamps no frontmatter; a baton held
+    only by that claim was read, not picked up, so it is in neither `adopted`
+    nor `mirror_conflicts`. An `apply`-stage claim, a claim with no recorded
+    stage, and a brief-stage claim whose frontmatter names this session (an
+    `archive-stamp-cli claim-handoff` stamp) are consumed as before; a peer's
+    stamp is a `mirror_conflicts` entry as before.
+
     Negative-spec: does NOT release, demote, or otherwise mutate the
     conflicting ledger claim — read-only, like every other leg here. The
     conflict is reported to the caller so the disposition can decline to
@@ -473,7 +491,7 @@ def primary_consumed_handoff_scan(
     matches: list[Path] = []
     conflicts: list[Path] = []
     for f, state in _claim_states_naming(handoffs_dir, repo_root, sid, floor):
-        if state.holder != sid:
+        if state.holder != sid or _held_only_by_brief_claim(state):
             continue
         if state.mirror_holder and state.mirror_holder != sid:
             conflicts.append(f)
@@ -520,14 +538,16 @@ def detector_a(repo_root: Path, sid: str, floor: Any = _FLOOR_UNSET) -> str | No
     UNANCHORED regex `^(claimed_by|consumed_by): +<sid> *$` read directly off
     file text — replaced for the same reason as
     `primary_consumed_handoff_paths` above (a mirror-only read misses a claim
-    that survives only in the branch-independent ledger)."""
+    that survives only in the branch-independent ledger). A baton held only by
+    a `brief`-stage claim (see `primary_consumed_handoff_scan`) is not a
+    consume and is skipped."""
     archive_dir = repo_root / "archive" / "handoffs"
     if not archive_dir.is_dir():
         return None
     predecessor_re = re.compile(r"^predecessor:", re.MULTILINE)
     candidates = []
     for f, state in _claim_states_naming(archive_dir, repo_root, sid, floor):
-        if state.holder == sid:
+        if state.holder == sid and not _held_only_by_brief_claim(state):
             candidates.append(f)
     for f in sorted(candidates):
         try:

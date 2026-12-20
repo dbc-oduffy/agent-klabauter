@@ -408,11 +408,16 @@ def _apply_level(
 ) -> Optional[Dict[str, Any]]:
     """Resolve a hard-deny at the policy point (``apply_guard_level``).
 
+    An envelope a guard already resolved at ``floor`` is returned unchanged: the
+    guard judged the caller, and a second pass would demote a subagent's deny.
+
     Warn delivery is once per session when a gitdir and session id resolve;
     otherwise every occurrence warns.
     """
-    from coordinator_core.machine_profile import apply_guard_level
+    from coordinator_core.machine_profile import LEVEL_RECORD_KEY, apply_guard_level
 
+    if out.get(LEVEL_RECORD_KEY) == "floor":
+        return out
     once = None
     if session_id:
         try:

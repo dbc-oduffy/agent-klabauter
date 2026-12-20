@@ -127,7 +127,7 @@ def _bootstrap_imports() -> None:
 
     cc_invoke.ensure_engine_on_path(__file__)
 
-    from cli_shared import agent_klabauter_root
+    from cli_shared import agent_klabauter_root as agent_klabauter_root
     from coordinator_registry import _DoeUnresolvable, content_root
     from coordinator_core.win_portability import no_console_creationflags
 
@@ -390,7 +390,7 @@ def main(argv: list[str] | None = None) -> int:
     trampoline_env = _build_trampoline_env(mak_root)
 
     probe = subprocess.run(
-        [sys.executable, "-c", f"import {_EMITTER_MODULE}"],
+        [sys.executable, "-P", "-c", f"import {_EMITTER_MODULE}"],
         env=trampoline_env,
         capture_output=True,
         text=True,
@@ -412,7 +412,7 @@ def main(argv: list[str] | None = None) -> int:
     env = dict(trampoline_env)
     env["COCKPIT_SCHEMA_OUT_DIR"] = out_dir
     result = subprocess.run(
-        [sys.executable, "-m", _EMITTER_MODULE],
+        [sys.executable, "-P", "-m", _EMITTER_MODULE],
         env=env,
         **no_console_creationflags(),
         capture_output=True,

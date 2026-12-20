@@ -18,7 +18,8 @@ from coordinator_core.group_em import roll_call, roll_call_document
 
 E = html.escape
 
-DS_RELATIVE = Path("docs") / "design" / "roll-call-output" / "project" / "ds" / "cockpit"
+#: trap: stays inside the package; `docs/design` is not published, so an installed engine has no copy there.
+CSS_DIR = Path(__file__).resolve().parent / "roll_call_css"
 CSS_FILES = (Path("theme.css"), Path("components") / "bundle.css")
 DEFAULT_WRITER = "by a read-only subagent"
 DEFAULT_CLAUSE = "which the engine assembles from each EM's check-in and scout replies"
@@ -393,7 +394,7 @@ def _receipts(record: dict, status: dict) -> dict:
 def _find_ds(ds_dir: Optional[Path]) -> Path:
     if ds_dir is not None:
         return Path(ds_dir)
-    return Path(__file__).resolve().parents[2] / DS_RELATIVE
+    return CSS_DIR
 
 
 def _write_bytes(target: Path, data: bytes) -> None:

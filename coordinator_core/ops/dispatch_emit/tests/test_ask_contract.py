@@ -89,9 +89,33 @@ def test_stop_after_key_and_value_domain() -> None:
 def test_parked_next_action_text() -> None:
     tail = "; the sizing stages and runs it, no baton needed."
     assert c.parked_next_action("docs/plans/x.md") == "Plan landed: docs/plans/x.md" + tail
-    expected = "Plan landed: the run's plan" + tail
+    expected = "No plan landed; nothing was built. The sizing refire continues the run."
     assert c.parked_next_action(None) == expected
     assert c.parked_next_action("") == expected
+    assert "Plan landed" not in expected
+
+
+def test_clear_value_and_sized_xs_names() -> None:
+    assert c.STOP_AFTER_CLEAR == "none"
+    assert c.SIZED_XS_FIELD == "sized_xs"
+    assert c.SIZED_XS_REASON == "sized XS, so there is no plan to stop after; nothing was built"
+
+
+def test_sized_xs_refire_next_action_clears_and_carries_writes() -> None:
+    env = c.sized_xs_refire_next_action(run_id="ask-1", sizing_rel="state/sizings/s.yaml", writes=("a.py", "b.py"))
+    assert env["stop_after"] == "none"
+    assert '"stop_after": "none"' in env["call"] and '"resume_run_id": "ask-1"' in env["call"]
+    assert '"writes": ["a.py", "b.py"]' in env["call"]
+    assert env["resume"]["halted"] == c.HALT_PARKED
+    assert "clears stop_after=plan and continues the same run" in env["detail"]
+    bare = c.sized_xs_refire_next_action(run_id="ask-1", sizing_rel="state/sizings/s.yaml")
+    assert '"writes"' not in bare["call"] and '"stop_after": "none"' in bare["call"]
+
+
+def test_park_discharged_is_false_for_a_sized_xs_halt() -> None:
+    assert c.park_discharged({"halted": c.HALT_PARKED}) is True
+    assert c.park_discharged({"halted": c.HALT_PARKED, c.SIZED_XS_FIELD: True}) is False
+    assert c.park_discharged({"halted": "gate"}) is False
 
 
 def test_parked_next_action_js_matches_python_form() -> None:
@@ -100,6 +124,7 @@ def test_parked_next_action_js_matches_python_form() -> None:
     assert plan_branch == '"Plan landed: " + _planRel + "; the sizing stages and runs it, no baton needed."'
     assert js.startswith("(_planRel ? ")
     assert json.loads(none_branch) == c.parked_next_action(None)
+    assert "Plan landed" not in json.loads(none_branch)
     head, tail = plan_branch.split(" + _planRel + ")
     assert json.loads(head) + "X" + json.loads(tail) == c.parked_next_action("X")
 
@@ -765,3 +790,17 @@ def test_a_research_target_refusal_halt_resumes_from_its_scout_values_without_th
     resumed = run(json.dumps({c.SCOUT_VALUES_ARG: kept}), [m._RETRY_OK])
     assert resumed["calls"] == ["size-retry"]
     assert resumed["halted"] is None
+
+
+def test_xs_stop_after_refusal_pins_both_sides() -> None:
+    from coordinator_core.ops.dispatch_emit import sizing_fire as sf
+
+    xs = {"estimate": {"tshirt": "XS"}, "status": "sized"}
+    m = {"estimate": {"tshirt": "M"}, "status": "sized"}
+    text = sf.xs_stop_after_refusal(xs, "plan")
+    assert text and "recorded XS" in text and "'none'" in text
+    assert sf.xs_stop_after_refusal(m, "plan") is None
+    assert sf.xs_stop_after_refusal(xs, None) is None
+    assert sf.xs_stop_after_refusal(xs, "none") is None
+    assert sf.xs_stop_after_refusal({**xs, "status": "draft"}, "plan") is None
+    assert sf.xs_stop_after_refusal({"estimate": {"tshirt": "??"}}, "plan") is None

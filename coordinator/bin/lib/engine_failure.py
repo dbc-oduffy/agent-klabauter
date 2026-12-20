@@ -138,7 +138,7 @@ def classify(exc) -> str:
 
 
 def _settings_home() -> str:
-    base = os.environ.get("CLAUDE_HOME") or os.path.expanduser("~")
+    base = os.environ.get("CLAUDE_HOME") or os.environ.get("USERPROFILE") or os.path.expanduser("~")
     new = os.path.join(base, ".agent-coordinator-settings")
     legacy = os.path.join(base, ".coordinator-claude-settings")
     home = os.environ.get("COORDINATOR_SETTINGS_HOME")

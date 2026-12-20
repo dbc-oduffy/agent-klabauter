@@ -166,7 +166,7 @@ def _launch_admitted(request, run_id, admission, admission_key, host):
     try:
         with (run_dir / "worker.log").open("wb") as log:
             proc = subprocess.Popen(
-                [sys.executable, "-m", "coordinator_core.session_ceremonies", str(run_dir)],
+                [sys.executable, "-P", "-m", "coordinator_core.session_ceremonies", str(run_dir)],
                 cwd=request["repo_root"], env=env, stdin=subprocess.PIPE, bufsize=0,
                 stdout=log, stderr=log, **_no_console_detach_kwargs(),
             )

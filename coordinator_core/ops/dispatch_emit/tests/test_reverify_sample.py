@@ -117,3 +117,42 @@ def test_ops_are_mapped_to_this_module() -> None:
     from coordinator_core.ops._registry_map import OP_MODULE_MAP
 
     assert OP_MODULE_MAP[rs.SAMPLE_OP] == OP_MODULE_MAP[rs.CHANGED_SINCE_OP] == rs.__name__
+
+
+def _record_print(repo: Path, rel: str) -> None:
+    from coordinator_core.ops.dispatch_emit import run_write_prints
+
+    path = record_dir(repo, RUN) / run_write_prints.PRINTS_FILE
+    prints = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    prints[rel] = "a" * 40
+    path.write_text(json.dumps(prints), encoding="utf-8")
+
+
+def test_written_holds_an_undeclared_path_and_leaves_out_declared_and_widened(repo: Path) -> None:
+    _write_run(repo, {"review_declared_paths": ["pkg/mod.py", "docs/"]}, ["pkg/widened.py"])
+    for rel in ("pkg/mod.py", "docs/a/b.md", "pkg/widened.py", "pkg/stray.py"):
+        _record_print(repo, rel)
+    reply = rs._sample_handler({"run_id": RUN}, repo)
+    assert reply["written"] == {"pkg/stray.py": "a" * 40}
+    assert "sample" in reply
+
+
+def test_written_is_an_empty_map_without_a_print_file(repo: Path) -> None:
+    _write_run(repo, {"own_diff_paths": ["pkg/mod.py"]}, [])
+    assert rs._sample_handler({"run_id": RUN}, repo)["written"] == {}
+
+
+def test_written_is_an_error_when_the_print_file_is_unreadable(repo: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import run_write_prints
+
+    _write_run(repo, {"own_diff_paths": ["pkg/mod.py"]}, [])
+    (record_dir(repo, RUN) / run_write_prints.PRINTS_FILE).write_text("{not json", encoding="utf-8")
+    reply = rs._sample_handler({"run_id": RUN}, repo)
+    assert reply["refused"] == "reverify-sample" and "unreadable" in reply["error"]
+    assert "sample" not in reply
+
+
+def test_written_is_not_returned_when_paths_are_given(repo: Path) -> None:
+    _write_run(repo, {"review_declared_paths": []}, [])
+    _record_print(repo, "pkg/stray.py")
+    assert rs._sample_handler({"run_id": RUN, "paths": ["pkg/mod.py"]}, repo).keys() == {"sample"}

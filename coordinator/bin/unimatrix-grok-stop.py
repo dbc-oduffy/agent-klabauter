@@ -16,8 +16,6 @@ import time
 import types
 from pathlib import Path
 
-_STARTED = time.time()
-
 
 def _boot() -> "types.ModuleType":
     """`_unimatrix.adapters.grok` with this script's directory on sys.path."""
@@ -201,13 +199,14 @@ def decide_tool(payload, home=None, at=None) -> "dict | None":
 
 def main(argv=None) -> int:
     del argv
+    started = time.time()
     raw = sys.stdin.read()
     try:
         payload = json.loads(raw) if raw.strip() else {}
     except ValueError:
         payload = {}
     if isinstance(payload, dict) and _event(payload) == "posttooluse":
-        decision = decide_tool(payload, at=_STARTED)
+        decision = decide_tool(payload, at=started)
     else:
         decision = decide(payload)
     if decision is not None:

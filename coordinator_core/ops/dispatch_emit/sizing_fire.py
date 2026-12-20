@@ -1244,6 +1244,27 @@ def xs_writes_refusal(arm: str, sizing: Mapping, writes: object) -> Optional[str
     return None
 
 
+def xs_stop_after_refusal(sizing: Mapping, stop_after: object) -> Optional[str]:
+    """The refusal text when `stop_after` is the plan stop and `sizing` is recorded XS; None otherwise.
+
+    An intake or draft sizing (its estimate is a placeholder the in-run size stage judges) and an unknown size are None."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import STOP_AFTER_CLEAR, STOP_AFTER_PLAN
+    from coordinator_core.ops.sizing_intake_contract import needs_size_stage
+
+    if stop_after != STOP_AFTER_PLAN or needs_size_stage(sizing):
+        return None
+    try:
+        arm = resolve_arm(sizing)
+    except SizingFireRefused:
+        return None
+    if arm != ARM_XS:
+        return None
+    return (
+        "stop_after=plan on a sizing recorded XS: an XS run writes no plan, so there is no plan to stop after; "
+        f"resubmit without stop_after, or with stop_after {STOP_AFTER_CLEAR!r} to clear it on a halted run"
+    )
+
+
 def collect_fire_refusals(
     sizing: Mapping,
     *,

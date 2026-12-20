@@ -16,7 +16,8 @@ sorted by cpu_total descending (`unavailable` last), nested labels marked `paren
 re-emitted, or `io_counters: missing` when the log has none. Before it, a `round_substeps` section lists one
 `<label> wall= cpu_total= calls=` line per `<round>` label that is not a `phase:` line, by wall descending.
 After `round_substeps`, the round's `gate_reads:` lines are re-emitted in log order (`gate_reads: missing` when
-there are none), then `mirror_seed: warm=<n> network=<n>` counts rounds' mirrors seeded from the warm mirror and
+there are none), then its `check_io: check=<name> opens=<n> bytes=<n> spawns=<n>` lines (one per end-of-run check,
+then `check=total`; `check_io: missing` when there are none), then `mirror_seed: warm=<n> network=<n>` counts rounds' mirrors seeded from the warm mirror and
 those whose seed was skipped (one `mirror_seed: <key> skipped (<first line of why>)` line each). A key with no warm
 mirror registered logs neither message and is not counted.
 """
@@ -54,6 +55,7 @@ _PARENT_TAIL = re.compile(r"\bparent=(?P<v>\w+)")
 _ROW_STAGING_PHASE = "row_staging"
 _IO_COUNTERS = re.compile(r"^\s*io_counters: full_compares=(?P<f>\d+) binary_sniffs=(?P<b>\d+)\s*$")
 _GATE_READS = re.compile(r"^\s*gate_reads: (?P<body>.*)$")
+_CHECK_IO = re.compile(r"^\s*check_io: (?P<body>check=.*)$")
 _SEED_WARM = re.compile(r"Round mirror '[^']*' seeded from the warm mirror")
 _SEED_SKIPPED = re.compile(r"Advisory: warm mirror seed of '(?P<key>[^']*)' skipped \((?P<why>.*)$")
 
@@ -205,6 +207,12 @@ def extract_gate_reads(lines: "Iterable[str]") -> str:
     return "\n".join(f"gate_reads: {body}" for body in found) if found else "gate_reads: missing"
 
 
+def extract_check_io(lines: "Iterable[str]") -> str:
+    """Return the round's `check_io:` lines in log order (stripped), or `check_io: missing` when it printed none."""
+    found = [m["body"].rstrip() for m in map(_CHECK_IO.match, collapse_double_write(list(lines))) if m]
+    return "\n".join(f"check_io: {body}" for body in found) if found else "check_io: missing"
+
+
 def extract_mirror_seed(lines: "Iterable[str]") -> str:
     """Return `mirror_seed: warm=<n> network=<n>` plus one `mirror_seed: <key> skipped (<why>)` line per skipped key.
 
@@ -276,6 +284,7 @@ def main(argv: "Optional[Sequence[str]]" = None) -> int:
     if round_substeps:
         print(round_substeps)
     print(extract_gate_reads(lines))
+    print(extract_check_io(lines))
     print(extract_mirror_seed(lines))
     print(extract_io_counters(lines))
     return rc

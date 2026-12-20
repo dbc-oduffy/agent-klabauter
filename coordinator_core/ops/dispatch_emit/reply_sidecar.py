@@ -50,6 +50,7 @@ STAGE_REPLY_SCHEMA = {
         "error": {"type": "string"},
         "owed_em_ids": {"type": "array", "items": {"type": "string"}},
         "owed_plan": {"type": ["string", "null"]},
+        "em_owed": {"type": "object"},
         # Literals ask_contract.STOP_AFTER_PLAN / ask_stage.STAGE_WAIT_PARKED, pinned equal by test_reply_sidecar.
         # Trap: every member names its `type`; a typeless member is dropped by a strict structured-output slot.
         "parked": {"type": "string", "enum": ["plan", "stage-wait"]},

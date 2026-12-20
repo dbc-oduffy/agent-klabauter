@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -26,7 +27,13 @@ def pr():
 def _row(directory, sid, name) -> Path:
     path = directory / f"{sid}.json"
     path.write_text(json.dumps({"sessionId": sid, "name": name}), encoding="utf-8")
+    _set_age(path, 60)
     return path
+
+
+def _set_age(path, seconds) -> None:
+    stamp = time.time_ns() - int(seconds * 1e9)
+    os.utime(path, ns=(stamp, stamp))
 
 
 def test_an_unchanged_session_file_is_opened_once(pr, tmp_path, monkeypatch) -> None:
@@ -52,12 +59,68 @@ def test_an_unchanged_session_file_is_opened_once(pr, tmp_path, monkeypatch) -> 
     assert {r["name"] for r in router._session_rows()} == {"n0", "n1", "n2", "n3"}
     assert len(opened) == 4
 
-    path = _row(sessions, "s1", "m1")
-    stamp = path.stat().st_mtime_ns + 1_000_000
-    os.utime(path, ns=(stamp, stamp))
+    _set_age(_row(sessions, "s1", "m1"), 30)
     (sessions / "s2.json").unlink()
     assert {r["name"] for r in router._session_rows()} == {"n0", "m1", "n3"}
     assert len(opened) == 5
+
+
+def test_a_same_length_rewrite_that_keeps_the_stamp_is_seen(pr, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(pr.Router, "_minted_rows", lambda self, rows, *, record=False: rows)
+    path = _row(tmp_path, "s0", "n0")
+    _set_age(path, 0)
+    before = path.stat()
+    router = object.__new__(pr.Router)
+    router.sessions_dir = tmp_path
+    assert [r["name"] for r in router._session_rows()] == ["n0"]
+
+    path.write_text(json.dumps({"sessionId": "s0", "name": "m0"}), encoding="utf-8")
+    os.utime(path, ns=(before.st_mtime_ns, before.st_mtime_ns))
+    after = path.stat()
+    assert (after.st_ino, after.st_mtime_ns, after.st_size) == (before.st_ino, before.st_mtime_ns, before.st_size)
+    assert [r["name"] for r in router._session_rows()] == ["m0"]
+
+
+@pytest.fixture(scope="module")
+def roster():
+    spec = importlib.util.spec_from_file_location("roster_rows_reread_t", BIN / "unimatrix-roster.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _leg_names(roster, path):
+    return [rec["name"] for _conv, rec in roster._pending_leg_records(path.parent)]
+
+
+@pytest.mark.parametrize("read", [
+    lambda roster, path: [roster.read_session_json(str(path))["name"]],
+    _leg_names,
+], ids=["session", "leg"])
+def test_the_roster_sees_a_same_length_rewrite_that_keeps_the_mtime(roster, tmp_path, read) -> None:
+    path = tmp_path / "s0.json"
+    row = {"conversation": "c", "mode": "pending", "name": "n0"}
+    roster.write_json_atomic(str(path), row)
+    before = path.stat()
+    assert read(roster, path) == ["n0"]
+    roster.write_json_atomic(str(path), {**row, "name": "m0"})
+    os.utime(path, ns=(before.st_mtime_ns, before.st_mtime_ns))
+    assert path.stat().st_size == before.st_size
+    assert read(roster, path) == ["m0"]
+
+
+def test_an_atomic_replacement_of_a_settled_file_is_seen(pr, roster, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(pr.Router, "_minted_rows", lambda self, rows, *, record=False: rows)
+    path = _row(tmp_path, "s0", "n0")
+    settled = path.stat().st_mtime_ns
+    router = object.__new__(pr.Router)
+    router.sessions_dir = tmp_path
+    path.write_text(json.dumps({"name": "n0"}, separators=(",", ":")), encoding="utf-8")
+    os.utime(path, ns=(settled, settled))
+    assert [r["name"] for r in router._session_rows()] == ["n0"] == [roster.read_session_json(str(path))["name"]]
+    roster.write_json_atomic(str(path), {"name": "m0"})
+    os.utime(path, ns=(settled, settled))
+    assert [r["name"] for r in router._session_rows()] == ["m0"] == [roster.read_session_json(str(path))["name"]]
 
 
 def test_a_strict_read_still_raises_on_an_unparseable_file(pr, tmp_path, monkeypatch) -> None:

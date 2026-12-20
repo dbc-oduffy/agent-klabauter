@@ -245,3 +245,56 @@ def test_non_checkpoint_commit_lands_the_file_whole(repo):
     assert result["committed"] is True, result
     assert "FOREIGN" in _git(["show", "HEAD:shared.txt"], repo)
     assert "checkpoint_withheld_paths" not in result
+
+
+def test_unresolved_run_still_commits_a_new_file_and_the_reply_says_why_no_run(repo, monkeypatch):
+    monkeypatch.setattr(checkpoint_hunks, "checkpoint_run_id", lambda root, message, sid: None)
+    (repo / "fresh.txt").write_bytes(b"fresh\n")
+
+    result = _call(repo, _params_no_ids(repo, ["fresh.txt"]))
+
+    assert result["committed"] is True, result
+    assert _git(["show", "HEAD:fresh.txt"], repo) == "fresh\n"
+    unresolved = result["checkpoint_run_unresolved"]
+    assert unresolved["condition"] == "no live run record in this repo"
+    assert unresolved["candidates"] == []
+    assert unresolved["reason"].startswith("run unresolved: ") and "candidate runs: none" in unresolved["reason"]
+    assert "checkpoint_withheld_paths" not in result
+
+
+def test_unresolved_run_commits_the_new_file_and_withholds_the_tracked_edit_with_the_reason(repo, monkeypatch):
+    monkeypatch.setattr(checkpoint_hunks, "checkpoint_run_id", lambda root, message, sid: None)
+    _edit_shared(repo)
+    (repo / "fresh.txt").write_bytes(b"fresh\n")
+
+    result = _call(repo, _params_no_ids(repo, ["shared.txt", "fresh.txt"]))
+
+    assert result["committed"] is True, result
+    assert set(_git(["show", "--name-only", "--format=", "HEAD"], repo).split()) == {"fresh.txt"}
+    assert result["checkpoint_withheld_paths"] == ["shared.txt"]
+    assert result["checkpoint_withheld_reasons"]["shared.txt"] == result["checkpoint_run_unresolved"]["reason"]
+    assert "FOREIGN" in (repo / "shared.txt").read_text()
+
+
+def test_all_withheld_error_reply_carries_the_unresolved_run(repo, monkeypatch):
+    monkeypatch.setattr(checkpoint_hunks, "checkpoint_run_id", lambda root, message, sid: None)
+    _edit_shared(repo)
+
+    result = _call(repo, _params_no_ids(repo, ["shared.txt"]))
+
+    assert result.get("committed") is not True
+    assert result["checkpoint_run_unresolved"]["condition"] == "no live run record in this repo"
+    assert result["checkpoint_run_unresolved"]["reason"] in result["error"]
+
+
+def test_a_resolved_run_adds_no_unresolved_key(repo, monkeypatch):
+    _edit_shared(repo)
+    monkeypatch.setattr(
+        run_hunk_claims, "own_hunks",
+        lambda r, run, path, hunks, holders: HunkSplit(own=[h for h in hunks if h.old_start == 2]),
+    )
+
+    result = _call(repo, _params_no_ids(repo, ["shared.txt"]))
+
+    assert result["committed"] is True, result
+    assert "checkpoint_run_unresolved" not in result

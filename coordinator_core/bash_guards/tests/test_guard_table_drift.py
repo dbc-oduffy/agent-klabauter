@@ -125,3 +125,14 @@ def test_a_command_that_can_trigger_an_advisory_row_keeps_its_guard_and_a_plain_
     """Both sides: the trigger keeps the guard for its own command; `echo hi` prunes it."""
     assert guard_table.trigger_wanted(name, dispatch._crash_probe_variants(command))
     assert not guard_table.trigger_wanted(name, dispatch._crash_probe_variants("echo hi"))
+
+
+def test_the_ue_automation_nullrhi_row_prunes_to_an_editor_command_and_is_box_degrading():
+    from coordinator_core import deny_registry
+
+    name = "guard-ue-automation-nullrhi"
+    assert guard_table.ROWS[name].triggers == ("unrealeditor",)
+    assert deny_registry.GUARD_DENY_CLASS[name] == deny_registry.BOX_DEGRADING
+    ue = dispatch._crash_probe_variants('UnrealEditor-Cmd P.uproject -ExecCmds="Automation RunTests Foo"')
+    assert guard_table.trigger_wanted(name, ue)
+    assert not guard_table.trigger_wanted(name, dispatch._crash_probe_variants("echo hi"))

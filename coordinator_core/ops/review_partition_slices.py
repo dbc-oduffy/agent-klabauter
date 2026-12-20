@@ -331,10 +331,11 @@ def _partition(
     `lens_fold` rule adds `lens_folds`; without a roster the result is unchanged.
 
     Returns `{verdict, loc, surfaces, product_paths: [..], slices: [{slice_id, paths, diff_path}],
-    error}`; `error` is None on success. A freeze refusal is returned as `error` with the
+    replaced_paths: [..], error}`; `replaced_paths` names each file in a written slice whose
+    non-UTF-8 bytes the frozen diff carries as U+FFFD; `error` is None on success. A freeze refusal is returned as `error` with the
     slices frozen so far, never raised.
     """
-    out: dict = {"verdict": None, "loc": 0, "surfaces": 0, "product_paths": [], "slices": [], "fallback_paths": [], "worktree_paths": [], "error": None}
+    out: dict = {"verdict": None, "loc": 0, "surfaces": 0, "product_paths": [], "slices": [], "fallback_paths": [], "worktree_paths": [], "replaced_paths": [], "error": None}
     if not base or not paths or not slice_prefix:
         out["error"] = "base, paths and slice_prefix are required"
         return out
@@ -354,6 +355,7 @@ def _partition(
                 return whole
             whole_path = Path(whole["diff_path"])
             held["sections"] = _diff_sections(whole_path.read_bytes().decode("utf-8"))
+            held["replaced"] = whole.get("replaced_paths") or []
             try:
                 held["sha"] = whole_path.with_name(whole_path.name[: -len(".diff")] + ".head.sha").read_text(
                     encoding="utf-8").strip()
@@ -425,9 +427,19 @@ def _partition(
         if refused is not None:
             return {"error": refused["error"], "whole_error": True}
         wanted = set(group)
-        text = "".join(s for covered, s in held["sections"] if covered & wanted)
+        cut = [(covered, s) for covered, s in held["sections"] if covered & wanted]
+        text = "".join(s for _, s in cut)
         sha = held["sha"] if ranged else f"{rev} worktree"
-        return _write_slice(repo_root, slice_id, text, sha)
+        written = _write_slice(repo_root, slice_id, text, sha)
+        every_covered = set().union(*(covered for covered, _ in held["sections"]))
+        # A replaced name that matches no section's covered path (a path with an escaped byte, or the
+        # unparsed-section fallback) stays on every slice: dropping it would make the replacement silent.
+        return {**written, "replaced_paths": [
+            p for p in held["replaced"] if p not in every_covered or any(p in covered for covered, _ in cut)
+        ]}
+
+    def note_replaced(frozen: dict) -> None:
+        out["replaced_paths"].extend(p for p in frozen.get("replaced_paths") or [] if p not in out["replaced_paths"])
 
     def refusal(frozen: dict, slice_id: str) -> str:
         return f"freeze of {slice_prefix if frozen.get('whole_error') else slice_id} failed: {frozen['error']}"
@@ -441,6 +453,7 @@ def _partition(
                 out["error"] = refusal(frozen, slice_id)
                 return out
             out["slices"].append(_slice_entry(slice_id, group, frozen["diff_path"], attribution))
+            note_replaced(frozen)
     if verdict != "PARTITION-MANDATORY" or not files:
         return out
     for group in group_paths(sorted(files)):
@@ -461,6 +474,7 @@ def _partition(
                 out["error"] = refusal(frozen, slice_id)
                 return out
             out["slices"].append(_slice_entry(slice_id, sub_group, frozen["diff_path"], attribution))
+            note_replaced(frozen)
     return out
 
 

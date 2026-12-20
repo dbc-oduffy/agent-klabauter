@@ -96,6 +96,8 @@ SELECTOR_ERROR_TEXT = "pytest rejected the test selector (exit 4, zero tests run
 USAGE = ("usage: test_leg_run [--base-sha <sha>] [--head-sha <sha>] [--base-export-out <path>] "
          "[--budget-s N] [--touched <path>]... [--repo-root <path>] --out <path> -- <ids and test files...>")
 _PYTEST = ["-rA", "-p", "no:cacheprovider"]
+#: An empty `-m` after the repo's own `addopts -m`: every target the run handed to the leg runs whatever its marker.
+_ALL_MARKERS = ["-m", ""]
 _PYTEST_ENCODING = "utf-8"
 _PYTEST_STDOUT_LIMIT = 16384
 #: Runs pytest over the ids listed one per line in `sys.argv[1]`, with `sys.argv[2:]` as its flags: argv carries
@@ -312,6 +314,92 @@ def _subproject_declared_targets(cwd: Path, run_id: str) -> list[str]:
         if (child / RECORD_DIR_ROOT / run_id).is_dir() or (child / RUN_DIR_ROOT / run_id).is_dir():
             return [f"{child.name}/{t.replace(chr(92), '/')}" for t in _declared_test_targets(child, run_id)]
     return []
+
+
+ZERO_RUN_EXACT_PIN = "exact-list-pin-unreadable"
+ZERO_RUN_EXACT_EMPTY = "exact-list-ran-zero-tests"
+#: The pinned exact list and the targets it dropped for the `run` in flight; unset outside a pinned run.
+_EXACT_PIN: "contextvars.ContextVar[Optional[tuple[str, ...]]]" = contextvars.ContextVar("test_leg_exact_pin", default=None)
+_EXACT_NOT_RUN: "contextvars.ContextVar[Optional[list]]" = contextvars.ContextVar("test_leg_exact_not_run", default=None)
+
+
+def _exact_pin_for_leg(cwd: Path, run_id: Optional[str]) -> Optional[tuple[str, ...]]:
+    """The run's exact test list, paths relative to `cwd`; None only when the run has no pin. The pin is read
+    from the checkout that holds the run's record, as `_leg_declared_targets` does, so a sub-project `cwd`
+    never reads as an ordinary run. Raises `ExactTestsPinError` on an unreadable pin."""
+    if not run_id:
+        return None
+    from coordinator_core.ops.dispatch_emit import exact_tests
+
+    try:
+        from coordinator_core.ops.dispatch_emit.measured_rev import _run_owning_root
+
+        owning = _run_owning_root(cwd, run_id)
+    except (OSError, ValueError):
+        owning = cwd
+    held = exact_tests.read_pin(owning, run_id)
+    if held is None and owning == cwd:
+        from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT
+
+        try:
+            children = sorted(c for c in cwd.iterdir() if c.is_dir() and not c.name.startswith("."))
+        except OSError:
+            children = []
+        for child in children:
+            if (child / RECORD_DIR_ROOT / run_id).is_dir() or (child / RUN_DIR_ROOT / run_id).is_dir():
+                sub = exact_tests.read_pin(child, run_id)
+                return None if sub is None else tuple(f"{child.name}/{t}" for t in sub)
+        return None
+    if held is None or owning == cwd:
+        return held
+    try:
+        prefix = cwd.resolve().relative_to(owning.resolve()).as_posix() + "/"
+    except ValueError:
+        return held
+    return tuple(t[len(prefix):] if t.startswith(prefix) else t for t in held)
+
+
+def _exact_error(cause: str, message: str, **extra) -> dict:
+    return {"status": "error", "status_after": "error", "tests_run": 0, "tests_failed": 0, "zero_run_cause": cause,
+            "failing_detail": [{"node_id": "test_leg_run", "message": message}], "over_budget": False, **extra}
+
+
+def _exact_gate(cwd: Path, run_id: Optional[str], handed: Sequence[str]) -> tuple[Optional[tuple[str, ...]], Optional[dict]]:
+    """(pin, refusal verdict). A pinned run handed a target its list does not cover is `exact-list-drift`; an
+    unreadable pin is an error. No pytest runs for either. (None, None) for a run with no pin."""
+    from coordinator_core.ops.dispatch_emit import exact_tests
+
+    try:
+        pin = _exact_pin_for_leg(cwd, run_id)
+    except exact_tests.ExactTestsPinError as exc:
+        return None, _exact_error(ZERO_RUN_EXACT_PIN, str(exc))
+    if pin is None:
+        return None, None
+    bad = exact_tests.drift(pin, [t for t in handed if t != SYNTHETIC_LEG_ID and not t.startswith("-")])
+    if bad:
+        return pin, _exact_error(exact_tests.DRIFT, "a target outside the run's exact test list was handed to the leg: "
+                                 + ", ".join(bad), drift=bad)
+    return pin, None
+
+
+def _exact_narrow(targets: Sequence[str]) -> list[str]:
+    """`targets` the in-flight pinned run's list covers; the rest join its not_run. Unpinned: `targets` as is."""
+    pin = _EXACT_PIN.get()
+    if pin is None:
+        return list(targets)
+    from coordinator_core.ops.dispatch_emit import exact_tests
+
+    kept = [t for t in targets if t.startswith("-") or exact_tests.covers(pin, t)]
+    dropped = _EXACT_NOT_RUN.get()
+    if dropped is not None:
+        dropped.extend(t for t in targets if t not in kept)
+    return kept
+
+
+def _exact_skip_entries(skipped: Sequence[str]) -> list[dict]:
+    from coordinator_core.ops.dispatch_emit import exact_tests
+
+    return [{"test": t, "reason": exact_tests.SKIP_REASON} for t in skipped]
 
 
 def _no_test_target(root: Path, run_id: Optional[str]) -> Optional[dict]:
@@ -611,7 +699,7 @@ def _pytest(targets: list[str], cwd: str, remaining: float,
     try:
         with tempfile.TemporaryDirectory(prefix="test-leg-ids-") as holder:
             id_file = _write_ids(Path(holder), targets)
-            proc = subprocess.run([py, "-c", _IDS_RUNNER, str(id_file), *_PYTEST, *_timeout_flags(py),
+            proc = subprocess.run([py, "-c", _IDS_RUNNER, str(id_file), *_PYTEST, *_ALL_MARKERS, *_timeout_flags(py),
                                    f"--basetemp={basetemp}"], cwd=cwd,
                                   capture_output=True, encoding=_PYTEST_ENCODING, errors="replace", timeout=remaining,
                                   env=env,
@@ -1177,10 +1265,12 @@ def ids_unrecoverable(returncode: object, ids: Sequence[str], not_a_test: Sequen
     return returncode == 1 and not ids and not not_a_test
 
 
-def _argv(root: Path, dest: Path, basetemp: Path, targets: Sequence[str]) -> list:
+def _argv(root: Path, dest: Path, basetemp: Path, targets: Sequence[str], named: bool = False) -> list:
     """The clone leg's pytest argv with `targets` moved to `basetemp.parent/ids.txt` (the per-run holder, removed
-    with the run): `_IDS_RUNNER` takes the flags `cov._pytest_argv` built and reads the ids from that file."""
-    argv = cov._pytest_argv(root, dest, basetemp, targets)
+    with the run): `_IDS_RUNNER` takes the flags `cov._pytest_argv` built and reads the ids from that file.
+    `named`: the targets are ones the run handed to the leg, so an empty `-m` overrides the tier and the repo's
+    own marker expression; the importer tripwires the leg adds itself keep both."""
+    argv = cov._pytest_argv(root, dest, basetemp, targets, "" if named else None)
     _RAN_PY[:] = [argv[0]]
     argv.insert(argv.index("--rootdir"), "--continue-on-collection-errors")
     argv.insert(argv.index("--rootdir"), "-rA")
@@ -1189,7 +1279,7 @@ def _argv(root: Path, dest: Path, basetemp: Path, targets: Sequence[str]) -> lis
     argv.insert(argv.index("--rootdir"), f"--junitxml={_next_junit(basetemp.parent)}")
     flags = argv[3:len(argv) - len(targets)]
     id_file = _write_ids(basetemp.parent, targets)
-    return [argv[0], "-c", _IDS_RUNNER, str(id_file), *_drop_empty_marker(flags)]
+    return [argv[0], "-c", _IDS_RUNNER, str(id_file), *(flags if named else _drop_empty_marker(flags))]
 
 
 def _run_phased(root: Path, dest: Path, basetemp: Path, picked: Sequence[str], importers: Sequence[str],
@@ -1202,10 +1292,11 @@ def _run_phased(root: Path, dest: Path, basetemp: Path, picked: Sequence[str], i
     first = [t for t in picked if t.split("::", 1)[0] not in imp]
     second = [t for t in picked if t.split("::", 1)[0] in imp]
     if not first or not second:
-        return cov._tier_empty_as_green(cov._run_pytest_retrying(_argv(root, dest, basetemp, picked), dest, env)), False
+        argv = _argv(root, dest, basetemp, picked, named=bool(first))
+        return cov._tier_empty_as_green(cov._run_pytest_retrying(argv, dest, env)), False
     reserve = min(TRIPWIRE_BUDGET_S, left() / 4)
     # trap: `cov._run` ignores `timeout` whenever `stall_s` is set, so the bounded first phase runs without the stall watch.
-    one = cov._tier_empty_as_green(cov._run(_argv(root, dest, basetemp, first), dest, max(1, int(left() - reserve)), env=env))
+    one = cov._tier_empty_as_green(cov._run(_argv(root, dest, basetemp, first, named=True), dest, max(1, int(left() - reserve)), env=env))
     if left() <= 0:
         return one, True
     try:
@@ -1286,6 +1377,7 @@ def _clone_leg(targets: list[str], touched: list[str], base_sha: Optional[str], 
             base_rev = None
         picked = cov.narrow_touched_tests(root, dest, base_rev, post, picked, rels)
         picked = [p for p in picked if _file_part(p).replace("\\", "/") not in dropped]
+        picked = _exact_narrow(picked)
         out: dict = {"importer_targets": importers, "note": note, "new_red": [], "targets_run": list(picked),
                      "not_a_test": not_a_test}
         if excluded:
@@ -1350,7 +1442,9 @@ def _split_phases(present: list[str], base_sha: Optional[str], head_sha: Optiona
                   cwd: str) -> tuple[list[str], list[str]]:
     """(first, second): `second` holds the targets whose file is an importer tripwire of the diff, capped or
     cut (`tripwires` or `tripwires_not_selected`), so the owned-first split holds past the cap; one phase
-    (second empty) with no `base_sha`, an unreadable diff, or nothing on either side of the split."""
+    (second empty) with no `base_sha`, an unreadable diff, or nothing on either side of the split.
+    A pinned run drops a target its exact list does not cover, into `not_run`."""
+    present = _exact_narrow(present)
     if not base_sha:
         return list(present), []
     try:
@@ -1925,7 +2019,41 @@ def _scrub_synthetic(result: dict) -> dict:
 def run(targets: list[str], *, base_sha: Optional[str], head_sha: Optional[str],
         base_export_out: Optional[str], budget_s: float, cwd: str, touched: Sequence[str] = (),
         run_id: Optional[str] = None, measured: bool = False, measured_tree: bool = False,
-        declared_run: Optional[str] = None, removed: Sequence[str] = ()) -> dict:
+        declared_run: Optional[str] = None, removed: Sequence[str] = (), exact_run: Optional[str] = None) -> dict:
+    """The leg verdict of `_run_selected`. With `exact_run`, the run's exact test list governs: a handed target
+    it does not cover is `exact-list-drift` (no pytest spawned), importers and tripwires outside it are listed in
+    `not_run` and not run, an empty selection reselects only from the list, and a leg that ran zero tests is an
+    error. An unreadable pin is an error. Without `exact_run` the verdict is `_run_selected`'s, unchanged."""
+    if not exact_run:
+        return _run_selected(targets, base_sha=base_sha, head_sha=head_sha, base_export_out=base_export_out,
+                             budget_s=budget_s, cwd=cwd, touched=touched, run_id=run_id, measured=measured,
+                             measured_tree=measured_tree, declared_run=declared_run, removed=removed)
+    pin, refusal = _exact_gate(Path(cwd), exact_run, targets)
+    if refusal is not None or pin is None:
+        return refusal if refusal is not None else _run_selected(
+            targets, base_sha=base_sha, head_sha=head_sha, base_export_out=base_export_out, budget_s=budget_s,
+            cwd=cwd, touched=touched, run_id=run_id, measured=measured, measured_tree=measured_tree,
+            declared_run=declared_run, removed=removed)
+    dropped: list = []
+    pin_token, drop_token = _EXACT_PIN.set(pin), _EXACT_NOT_RUN.set(dropped)
+    try:
+        result = _run_selected(targets, base_sha=base_sha, head_sha=head_sha, base_export_out=base_export_out,
+                               budget_s=budget_s, cwd=cwd, touched=touched, run_id=run_id, measured=measured,
+                               measured_tree=measured_tree, declared_run=declared_run, removed=removed)
+    finally:
+        _EXACT_PIN.reset(pin_token)
+        _EXACT_NOT_RUN.reset(drop_token)
+    if dropped:
+        result["not_run"] = [*(result.get("not_run") or []), *_exact_skip_entries(list(dict.fromkeys(dropped)))]
+    if not result.get("tests_run") and not result.get("failing") and result.get("status") not in ("fail", "error"):
+        result.update(status="error", status_after="error", zero_run_cause=ZERO_RUN_EXACT_EMPTY)
+    return result
+
+
+def _run_selected(targets: list[str], *, base_sha: Optional[str], head_sha: Optional[str],
+                  base_export_out: Optional[str], budget_s: float, cwd: str, touched: Sequence[str] = (),
+                  run_id: Optional[str] = None, measured: bool = False, measured_tree: bool = False,
+                  declared_run: Optional[str] = None, removed: Sequence[str] = ()) -> dict:
     """The leg verdict: `_run_retrying` over `targets` minus the synthetic leg id. A selection that collected zero
     tests reselects once from the run manifest's declared test files; the reselected verdict stands and carries
     `reselected_from_manifest`. The synthetic id never reaches pytest or a red list."""
@@ -1935,6 +2063,8 @@ def run(targets: list[str], *, base_sha: Optional[str], head_sha: Optional[str],
                   removed=removed)
     handed = [t for t in targets if t != SYNTHETIC_LEG_ID]
     declared = [t for t in _leg_declared_targets(Path(cwd), run_id) if t != SYNTHETIC_LEG_ID]
+    if _EXACT_PIN.get() is not None:
+        declared = list(_EXACT_PIN.get())
     reselect = [t for t in declared if t not in handed]
     if not handed and reselect:
         result = _run_retrying(reselect, budget_s=budget_s, **kwargs)
@@ -2948,6 +3078,25 @@ def _main(argv: list[str]) -> int:
         out.write_text(json.dumps(refused) + "\n", encoding="utf-8")
         print(json.dumps(refused))
         return EXIT_USAGE
+    exact_run = _declared_run(args)
+    exact_pin, exact_refusal = _exact_gate(root, exact_run, targets if not derived else ())
+    exact_skipped: list[str] = []
+    if exact_refusal is None and exact_pin is not None and derived:
+        from coordinator_core.ops.dispatch_emit import exact_tests as _exact
+
+        listed = [t for t in targets if _exact.covers(exact_pin, t)]
+        exact_skipped = [t for t in targets if t not in listed]
+        targets = listed
+        if not targets:
+            exact_refusal = _exact_error(ZERO_RUN_EXACT_EMPTY, "no derived target is in the run's exact test list",
+                                         not_run=_exact_skip_entries(exact_skipped))
+    if exact_refusal is not None:
+        refused = test_leg_freshness.stamp(exact_refusal, measured_at=measured_at, head_sha=head_at_start)
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(refused) + "\n", encoding="utf-8")
+        print(json.dumps(refused))
+        return EXIT_USAGE
     prior = _prior_record(Path(args.out))
     from coordinator_core.ops.dispatch_emit import test_result_reuse
 
@@ -2971,7 +3120,9 @@ def _main(argv: list[str]) -> int:
     result = run(targets, base_sha=args.base_sha, head_sha=args.head_sha,
                  base_export_out=args.base_export_out, budget_s=budget_s, cwd=cwd, touched=args.touched,
                  run_id=_run_id(args), measured=args.measured or args.measured_tree, declared_run=_declared_run(args),
-                 removed=removed)
+                 removed=removed, exact_run=exact_run if exact_pin is not None else None)
+    if exact_skipped:
+        result["not_run"] = [*(result.get("not_run") or []), *_exact_skip_entries(exact_skipped)]
     if derived:
         result["derived_targets"] = targets
     if git_head_refusal is not None:

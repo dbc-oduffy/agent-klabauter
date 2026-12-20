@@ -468,6 +468,13 @@ FIXTURES: dict[str, GuardFixtures] = {
         "deny": [_home_with_claude(_SCAFFOLD, in_claude_home=True)],
         "allow": [_home_with_claude(_SCAFFOLD, in_claude_home=False), _home_with_claude("ls", in_claude_home=True)],
     },
+    _G + "guard_ue_automation_nullrhi": {
+        "deny": [_plain('UnrealEditor-Cmd.exe proj.uproject -ExecCmds="Automation RunTests Foo"')],
+        "allow": [
+            _plain('UnrealEditor-Cmd.exe proj.uproject -ExecCmds="Automation RunTests Foo" -nullrhi'),
+            _plain('UnrealEditor-Cmd.exe proj.uproject -ExecCmds="Automation RunTests Foo" --render-reason screenshots'),
+        ],
+    },
     _G + "guard_uncapped_pytest_plugin": {
         "deny": [_plain("pytest -p evilplug tests/")],
         "allow": [

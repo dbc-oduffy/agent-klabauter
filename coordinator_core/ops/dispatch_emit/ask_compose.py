@@ -30,7 +30,11 @@ from coordinator_core.session.output_tree_layout import plan_sidecar_rel
 from coordinator_core.warp_fire import _ASK_PLACEHOLDER, SUBMIT_WORKFLOW_NAME, fire_command
 from coordinator_core.ops.dispatch_emit import agent_sidecar as _sidecar
 from coordinator_core.ops.dispatch_emit.engine_command import OVERLAY_VERIFY_MODULE as _OVERLAY_VERIFY_MODULE
-from coordinator_core.ops.dispatch_emit.engine_command import engine_module_command, powershell_quote as _powershell_quote
+from coordinator_core.ops.dispatch_emit.engine_command import (
+    POWERSHELL_QUOTE_CHARS,
+    engine_module_command,
+    powershell_quote as _powershell_quote,
+)
 from coordinator_core.ops.dispatch_emit import agent_body_dedupe as _agent_body_dedupe
 from coordinator_core.ops.dispatch_emit import prompt_fragments as _prompt_fragments
 from coordinator_core.ops.dispatch_emit import script_minify as _script_minify
@@ -192,7 +196,10 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     OP_LATE_ROWS,
     PM_EXIT_QUESTION_KEY,
     RUN_DIR_ROOT,
+    SIZED_XS_FIELD,
+    SIZED_XS_REASON,
     SIZING_SCOUT_AGENT_TYPE,
+    STOP_AFTER_CLEAR,
     STOP_AFTER_PLAN,
     settings_bin_cmd,
     ASK_SCOUT_SCHEMA,
@@ -255,6 +262,8 @@ from coordinator_core.ops.dispatch_emit.self_correction import (
     FOREIGN_FIELD,
     HALT_FIX_LABEL,
     HALT_FIX_PHASE,
+    HALT_FIX_LEG_OUT_OF_SCOPE,
+    HALT_FIX_LEG_SCOPE_UNMEASURED,
     HALT_FIX_SCHEMA,
     HALT_REVERIFY_LABEL,
     HALT_REVERIFY_SCHEMA,
@@ -279,6 +288,7 @@ from coordinator_core.ops.dispatch_emit import ue_mandatory_belt as _ue_mandator
 from coordinator_core.ops.dispatch_emit import ue_route_source as _ue_route_source
 from coordinator_core.ops.dispatch_emit import ue_research_route as _ue_research
 from coordinator_core.ops.dispatch_emit import halt_refire as _halt_refire
+from coordinator_core.ops.dispatch_emit import baseline_reds as _baseline_reds
 from coordinator_core.ops.dispatch_emit.rag_use import (
     DEGRADED as RAG_DEGRADED,
     HALT_PROJECT_RAG_CADENCE,
@@ -404,6 +414,26 @@ _WAVE_DIFF_RECONCILE_JS = (
     "return !f.length || f.some((x) => d.has(x)) ? w : z(w, 'not in run diff: ' + f.join(', ')); }); }"
 )
 HALT_TESTS_NOT_RUN = "tests_not_run"
+#: Halt kind of a leg handed a test the run's exact test list does not cover (`zero_run_cause` `exact-list-drift`).
+HALT_EXACT_TESTS_DRIFT = "exact_tests_drift"
+_EXACT_DRIFT_CAUSE = "exact-list-drift"
+_EXACT_SKIP_REASON = "not in the run's exact test list"
+#: invariant: a listed run halts here before any commit; its skipped tests join the receipt's `tests.skipped`.
+_EXACT_TESTS_JS = (
+    "  if (_manifest && Array.isArray(_manifest.exact_tests) && _manifest.exact_tests.length) {\n"
+    "    const _edLegs = [typeof _testResult !== 'undefined' ? _testResult : null, "
+    "typeof _reviewReverify !== 'undefined' ? _reviewReverify : null];\n"
+    "    if (!_halted && _edLegs.some((l) => l && typeof l === 'object' && l.zero_run_cause === "
+    + json.dumps(_EXACT_DRIFT_CAUSE) + ")) { _halted = { halted: " + json.dumps(HALT_EXACT_TESTS_DRIFT) + ", "
+    "reason: 'a leg was handed a test outside the run exact test list; nothing was committed', run_id: _runId, "
+    "plan: (typeof _planRel !== 'undefined' ? _planRel : null) }; }\n"
+    "    if (typeof _testResult !== 'undefined' && _testResult && typeof _testResult === 'object' && !Array.isArray(_testResult)) {\n"
+    "      const _edSkip = [...(_manifest.exact_tests_not_run ?? []), ...(Array.isArray(_testResult.not_run) ? _testResult.not_run : [])]"
+    ".map((x) => (typeof x === 'string' ? { test: x, reason: " + json.dumps(_EXACT_SKIP_REASON) + " } : x));\n"
+    "      _testResult.skipped = [...(Array.isArray(_testResult.skipped) ? _testResult.skipped : []), ..._edSkip];\n"
+    "    }\n"
+    "  }\n"
+)
 #: Halt kind of a re-verify whose JS/TS target met no declared test runner; its reason names the declaration to add.
 HALT_TEST_RUNNER_UNDECLARED = "test_runner_undeclared"
 #: invariant: sits ahead of every halt that consumes a re-verify `status_after: "error"` or an unknown `zero_run_cause`
@@ -588,9 +618,22 @@ SCOUT_DID_NOT_ASSEMBLE_RETRY = (
 #: engine-built command and the closing acts follow it.
 SCOUT_VALUES_ASSEMBLE_RETRY = (
     "\n\nYour previous reply carried a full sizing but no sizing-assemble result. Keep those values "
-    "unless one is wrong, and keep `name` unchanged. Run exactly this command now, changing nothing "
-    "in it:\n\n"
+    "unless one is wrong, and keep `name` unchanged. Run exactly the one command matching your worker shell "
+    "now, changing nothing in it:\n\nBash:\n"
 )
+#: PowerShell reads U+0027 and U+2018..U+201B as quote characters; each inside a single-quoted value is written twice.
+POWERSHELL_QUOTE_RULE = (
+    "PowerShell single-quoted (every ' \u2018 \u2019 \u201a \u201b inside the value written twice: "
+    "U+0027, U+2018, U+2019, U+201A, U+201B)"
+)
+
+
+def _ps_sizing_assemble_word() -> str:
+    """The PowerShell spelling of the settings-home `sizing-assemble` launcher word: Windows PowerShell 5.1 safe, no host path."""
+    return (
+        '& "$(if ($env:COORDINATOR_SETTINGS_HOME) {$env:COORDINATOR_SETTINGS_HOME} '
+        f"else {{$HOME + '/{settings_home_basename()}'}})/bin/sizing-assemble\""
+    )
 _SCOUT_STRING_FIELDS = [k for k in SCOUT_SCHEMA["required"] if SCOUT_SCHEMA["properties"][k]["type"] == "string"]
 _SCOUT_ARRAY_FIELDS = [k for k in SCOUT_SCHEMA["required"] if SCOUT_SCHEMA["properties"][k]["type"] == "array"]
 
@@ -1851,6 +1894,21 @@ _COMMIT_SCHEMA = _obj(
 )
 #: A commit refusal the commit stage answers with a Sonnet fix leg and an in-place retry: failing targeted tests
 #: whose in-run retests are spent, and a `ledger-unmet` refusal naming an acceptance command that exited red.
+#: Splits the refused red's nodes in the commit loop: a node red at the run base is recorded in `_baselineRedNodes` and
+#: never reaches `_redFix`; a node the verdict lists as `caused` is never one, whatever the manifest says. A refusal that
+#: names no node (an acceptance red) keeps `_redAllBase` false, so its fix leg runs. The landing alone decides the clearance.
+_BASELINE_SPLIT_JS = r"""    const _redAll = (_commit.remedy_step?.nodes ?? []).map(String);
+    const _tr = typeof _testResult !== 'undefined' ? _testResult : null;
+    const _causedSet = new Set((Array.isArray(_tr?.baseline?.caused) ? _tr.baseline.caused : []).map(_baselineNorm));
+    const _preSet = new Set([].concat(Array.isArray(_tr?.baseline?.pre_existing) ? _tr.baseline.pre_existing : [],
+      (typeof _reviewReverify !== 'undefined' && Array.isArray(_reviewReverify?.pre_existing)) ? _reviewReverify.pre_existing : []).map(_baselineNorm));
+    const _isBaseNode = (n) => !_causedSet.has(_baselineNorm(n)) && (_isBaselineRed(n, null) || _preSet.has(_baselineNorm(n)));
+    const _redBase = _redAll.filter(_isBaseNode);
+    const _redNodes = _redAll.filter((n) => !_isBaseNode(n));
+    const _redAllBase = _redAll.length > 0 && _redNodes.length === 0;
+    for (const _bn of _redBase) { if (!_baselineRedNodes.includes(_bn)) _baselineRedNodes.push(_bn); }
+    if (_redBase.length && typeof log === 'function') log('commit red loop: baseline-red, no fix leg: ' + _redBase.join(', '));"""
+
 _RED_REFUSAL_JS = (
     "(!_halted && _commit && _commit.committed !== true && _commit.refused && ("
     "(_commit.refused === 'targeted-tests-failed' && _commit.remedy_step && _commit.remedy_step.exhausted === true "
@@ -1860,34 +1918,111 @@ _RED_REFUSAL_JS = (
 )
 
 
-def _red_fix_call(*, head: str, anchor: str, run_id: str) -> str:
+_FIX_SCOPE_RELAY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "written": {"type": ["object", "null"], "additionalProperties": {"type": ["string", "null"]}},
+        "error": {"type": ["string", "null"]},
+    },
+    "required": ["written", "error"],
+}
+
+#: `_redFix` body around the leg: samples the run's undeclared hook-recorded writes before and after, and halts when
+#: the leg's written set (its returned `paths` plus every changed, new or gone sample entry) leaves the declared writes.
+_RED_FIX_FN_JS = r"""async function _redFix(nodes, text) {
+  const _fsNorm = (p) => { let s = String(p ?? '').replace(/\\/g, '/'); while (s.startsWith('./')) s = s.slice(2); return s; };
+  const _fsDecl = [...new Set([...(_manifest?.review_declared_paths ?? []), ...(typeof _infraAdmitted !== 'undefined' ? _infraAdmitted : [])]
+    .map(_fsNorm).map((d) => d.replace(/\/+$/, '')).filter(Boolean))];
+  const _fsOwn = (p) => _fsDecl.some((d) => p === d || p.startsWith(d + '/'));
+  const _fsSkip = (p) => p.startsWith('.coordinator-local/') || p.startsWith('scratch/halt-fix/') || __SKIPPREFIXES__.some((x) => p.startsWith(x));
+  const _fsRoot = typeof REPO_ROOT === 'string' ? _fsNorm(REPO_ROOT).replace(/\/+$/, '') + '/' : null;
+  const _fsRel = (p) => { const s = _fsNorm(p); return _fsRoot && s.toLowerCase().startsWith(_fsRoot.toLowerCase()) ? s.slice(_fsRoot.length) : s; };
+  const _fsSample = async () => {
+    let _why = 'no reply';
+    for (let _n = 0; _n < 2; _n++) {
+      try {
+        const _r = typeof engineOp === 'function' ? await engineOp('review.reverify.sample', { run_id: _runId }) : await __RELAY__;
+        const _w = _r?.written;
+        if (_w && typeof _w === 'object' && !Array.isArray(_w) && !_r.error) return { ok: true, written: _w };
+        _why = String(_r?.error ?? 'reply held no written map');
+      } catch (e) { _why = String((e && e.message) ?? e); }
+    }
+    return { ok: false, error: _why.slice(0, 300) };
+  };
+  if (typeof _reviewReverifyP !== 'undefined' && _reviewReverifyP && typeof _reverifyJoined !== 'undefined' && !_reverifyJoined) {
+    try { await _reviewReverifyP; } catch (e) { }
+  }
+  const _fsBefore = await _fsSample();
+  let _res = null; let _thrown = false; let _err = null;
+  try { _res = await __CALL__; } catch (e) { _thrown = true; _err = e; }
+  const _fsAfter = await _fsSample();
+  if (!_fsBefore.ok || !_fsAfter.ok) {
+    const _m = (_fsBefore.ok ? _fsAfter : _fsBefore).error;
+    if (!_halted) _halted = { halted: __UNMEASURED__, run_id: _runId, detail: 'the fix leg\'s writes could not be measured: ' + _m,
+      reason: __UNMEASURED__ + ': ' + _m,
+      next_action: 'The red-fix leg ran but its writes could not be read back (' + _m + '). Resume to re-measure: ' + __REFIRE__ };
+  } else {
+    const _set = new Set((Array.isArray(_res?.paths) ? _res.paths : []).map(_fsRel));
+    const _b = _fsBefore.written; const _a = _fsAfter.written;
+    for (const _k of new Set([...Object.keys(_b), ...Object.keys(_a)])) {
+      if (!(_k in _b) || !(_k in _a) || _b[_k] !== _a[_k]) _set.add(_fsRel(_k));
+    }
+    const _off = [..._set].filter((p) => p && !_fsOwn(p) && !_fsSkip(p)).sort();
+    if (_off.length && !_halted) _halted = { halted: __OUT__, run_id: _runId,
+      detail: 'the red-fix leg wrote outside the run\'s declared writes: ' + _off.join(', '),
+      reason: __OUT__ + ': ' + _off[0], offending_paths: _off,
+      next_action: 'The red-fix leg wrote ' + _off.join(', ') + ', outside the run\'s declared writes; the tree is left as the leg wrote it. Add the path to the plan row\'s writes or revert it, then resume: ' + __REFIRE__ };
+    if (!_off.length && Array.isArray(_res?.needs_paths) && _res.needs_paths.length && typeof log === 'function') log('fix leg asked for paths outside the declared writes: ' + _res.needs_paths.join(', '));
+  }
+  if (_thrown) throw _err;
+  return _res;
+}"""
+
+
+def _red_fix_call(*, head: str, anchor: str, run_id: str, repo_root: str) -> str:
     """The run's shared red-fix leg as the hoisted `async function _redFix(nodes, text)`: an executor-type
     `HALT_FIX_LABEL` agent that closes the failing test node ids (and the red `text` the caller frames) inside
-    the run's declared writes. The commit stage and the verify leg's one test-red re-ask both call it; it reads
-    only its parameters and `_manifest`."""
+    the run's declared writes, and the halts when it wrote outside them or its writes could not be measured. The
+    commit stage and the verify leg's one test-red re-ask both call it; it reads only its parameters, `_manifest`
+    and the engine's `review.reverify.sample` reply."""
     prompt = _cat(
         f"{head}\n\n{anchor}\n\nHalt-fix leg. ",
         "js:text",
         " Failing test node ids: ",
         "js:JSON.stringify(nodes)",
-        f". {HALT_GAP_RULE} The paths you may edit are the run's declared writes: ",
-        "js:(_manifest?.review_declared_paths ?? []).join(', ')",
-        ", a test file naming a behaviour this run's change deliberately alters, and, for a red this run did "
-        "not cause, the failing test's own file and the code under it (list every path in `paths`). "
-        "Reproduce first with `python -m pytest <failing node id> -q`. A red this run did not cause is yours "
-        "to fix too: when it passes on that retest (a sibling run's half-written change cleared), return DONE "
-        "with empty `paths`; when it is still red, repair the test or the code under it exactly as for a red this "
-        "run caused. Only when another live run is editing that test file (dirty in the tree, not by you) "
+        f". {HALT_GAP_RULE} The paths you may edit are exactly the run's declared writes: ",
+        "js:_fsDecl.join(', ')",
+        " (list every path you write in `paths`; write nothing else). "
+        "Reproduce first with `python -m pytest <failing node id> -q`. ",
+        "js:((_manifest?.exact_tests ?? []).length ? 'The run has an exact test list: run no test outside it: ' + _manifest.exact_tests.join(', ') + '. ' : '')",
+        "When the failing test passes on that retest (a sibling run's half-written change cleared), return DONE "
+        "with empty `paths`. When it is still red and the repair lies inside those writes, make it. When it "
+        "needs a path outside them, return SCOPE with `needs_paths` naming it and write nothing outside the writes. "
+        "Only when another live run is editing a declared path (dirty in the tree, not by you) "
         "return BLOCKED with reason `peer-editing: <path>` so the run pauses and resumes when that run lands. "
-        "Return SCOPE with `needs_paths` only for a direction call. Never delete a "
-        "requirement or an assertion to make a red pass. Commit and stage nothing. "
+        "Never delete a requirement or an assertion to make a red pass. Commit and stage nothing. "
         f"{SKILL_WEIGHT_HEADROOM_CLAUSE}",
     )
     call = _agent(
         prompt, label=HALT_FIX_LABEL, phase=HALT_FIX_PHASE, agent_type=_emit._EXECUTOR_AGENT_TYPE,
         schema=HALT_FIX_SCHEMA, run_id=run_id,
     )
-    return f"async function _redFix(nodes, text) {{ return await {call}; }}"
+    if _XS_MINIMAL.get():
+        # invariant: the XS lane refuses this leg by name, so nothing is written and there is nothing to measure.
+        return f"async function _redFix(nodes, text) {{ return await {call}; }}"
+    relay = _op_relay_call(
+        repo_root=repo_root, run_id=run_id, op="review.reverify.sample",
+        params=json.dumps({"run_id": run_id}, separators=(",", ":")), keys="written and error",
+        schema=_FIX_SCOPE_RELAY_SCHEMA, phase=HALT_FIX_PHASE,
+        label_js="'blitz-stage-read-fix-scope-' + (_redFix._seq = (_redFix._seq ?? 0) + 1)",
+    )
+    skip = [f"{RECORD_DIR_ROOT}/{run_id}/", f"{RUN_DIR_ROOT}/{run_id}/"]
+    unmeasured_kind = _lit(HALT_FIX_LEG_SCOPE_UNMEASURED)
+    out_of_scope_kind = _lit(HALT_FIX_LEG_OUT_OF_SCOPE)
+    text = _RED_FIX_FN_JS.replace("__SKIPPREFIXES__", json.dumps(skip))
+    text = text.replace("__RELAY__", relay).replace("__CALL__", call)
+    text = text.replace("__UNMEASURED__", unmeasured_kind).replace("__OUT__", out_of_scope_kind)
+    return text.replace("__REFIRE__", _refire_js(None))
 
 
 def _futile_close_call(*, head: str, anchor: str, repo_root: str, run_id: str) -> str:
@@ -1912,7 +2047,12 @@ _TARGETED_TESTS_JS = (
     "targeted_tests: (_testResult && typeof _testResult.status === 'string') ? { status: _testResult.status, "
     "tests_run: _testResult.tests_run ?? null, tests_failed: _testResult.tests_failed ?? null, baseline: _testResult.baseline ?? null, "
     "...(Array.isArray(_testResult.tripwires_not_run) && _testResult.tripwires_not_run.length "
-    "? { importer_overrun: _testResult.importer_overrun === true, tripwires_not_run: _testResult.tripwires_not_run } : {}) } : null,"
+    "? { importer_overrun: _testResult.importer_overrun === true, tripwires_not_run: _testResult.tripwires_not_run } : {}), "
+    "baseline_red: (typeof _baselineRedNodes !== 'undefined' ? _baselineRedNodes : []) } "
+    ": ((typeof _baselineRedNodes !== 'undefined' && _baselineRedNodes.length) ? { baseline_red: _baselineRedNodes } : null),"
+)
+_TARGETED_TESTS_GUARDED_JS = _TARGETED_TESTS_JS.replace(
+    "(_testResult &&", "(typeof _testResult !== 'undefined' && _testResult &&", 1
 )
 
 
@@ -2124,8 +2264,34 @@ def revise_next_action_js(stop_after: Optional[str] = None) -> str:
     return (
         "{ kind: 'revise_and_refire', op: 'workflow.revise', params: { run_id: _runId, "
         "note: 'halted: ' + String(_halted?.halted ?? 'unknown')"
-        + (f", stop_after: {_lit(stop_after)}" if stop_after == STOP_AFTER_PLAN else "")
+        + (f", ...(_halted?.{SIZED_XS_FIELD} ? {{}} : {{ stop_after: {_lit(stop_after)} }})" if stop_after == STOP_AFTER_PLAN else "")
         + " } }"
+    )
+
+
+def _sized_xs_halt_js() -> str:
+    """JS object literal of the sized-XS parked halt: its `next_action` is the refire envelope whose call clears the stop (`STOP_AFTER_CLEAR`)
+    and names the sizing, the run's `resume_run_id` and its `_writes`."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import _SIZED_XS_DETAIL, RESUME_RUN_ID_ARG
+
+    j = json.dumps
+    call = (
+        "'Workflow({name: \"coordinator:engine-ask\", args: {\"sizing\": ' + JSON.stringify(_sizingRel) + ', "
+        f"\"{RESUME_RUN_ID_ARG}\": ' + JSON.stringify(_runId) + "
+        "((typeof _writes !== 'undefined' && Array.isArray(_writes) && _writes.length) ? ', \"writes\": ' + JSON.stringify(_writes) : '') + "
+        f"', \"stop_after\": \"{STOP_AFTER_CLEAR}\"}}}})'"
+    )
+    native_call = f"((_c) => typeof _hostNativeCall === 'function' ? _hostNativeCall(_c) : _c)({call})"
+    envelope = (
+        f"{{ kind: {j(_halt_refire.REFIRE_KIND)}, op: {j(_halt_refire.OP_ENGINE_ASK)}, call: {native_call}, "
+        f"resume: {{ run_id: _runId, sizing: _sizingRel, halted: {_lit(HALT_PARKED)}, stage: null }}, input: null, "
+        f"detail: {j(_SIZED_XS_DETAIL)}, "
+        f"{_halt_refire.APPLIED_KEY}: ['re-arm parked halt of run ' + _runId + ' as a full pass'], {_halt_refire.REFUSED_KEY}: [], "
+        f"{_halt_refire.STOP_AFTER_ENVELOPE_KEY}: {_lit(STOP_AFTER_CLEAR)} }}"
+    )
+    return (
+        f"{{ halted: {_lit(HALT_PARKED)}, reason: {j(SIZED_XS_REASON)}, plan: null, sizing: _sizingRel, run_id: _runId, "
+        f"waits_on: {{ stop_after: {_lit(STOP_AFTER_PLAN)} }}, {SIZED_XS_FIELD}: true, next_action: {envelope} }}"
     )
 
 
@@ -2304,6 +2470,8 @@ _MANIFEST_SCHEMA = _obj(
         "test_targets": {"type": "array", "items": _STR},
         "declared_test_targets": {"type": "array", "items": _STR},
         "wave_test_targets": {"type": "object", "additionalProperties": {"type": "array", "items": _STR}},
+        "exact_tests": {"type": "array", "items": _STR},
+        "exact_tests_not_run": {"type": "array", "items": _STR},
         "no_test_target": {"type": ["object", "null"]},
         "em_owed_test_criterion": {"type": ["object", "null"]},
         "doc_writes": {"type": "array", "items": _STR},
@@ -2690,7 +2858,8 @@ _XS_VERDICT_RELAY_SCHEMA = {
 
 
 def _op_relay_call(
-    *, repo_root: str, run_id: str, op: str, params: str, keys: str, schema: dict, phase: str, arm: str
+    *, repo_root: str, run_id: str, op: str, params: str, keys: str, schema: dict, phase: str, arm: str = "",
+    label_js: str = "",
 ) -> str:
     """The `_agent(...)` expression relaying engine op `op` where no `engineOp` is bound; it replies the op's `keys`
     verbatim, or the command's failure text as `error`. `params` is the JSON text, or a `js:` expression for a
@@ -2701,7 +2870,7 @@ def _op_relay_call(
         "When the command is denied or fails, return its error text in error. Run nothing else."
     )
     prompt = _cat(head, params, tail) if params.startswith("js:") else _cat(head + params + tail)
-    return _stage_read_agent(prompt, schema=schema, phase=phase, run_id=run_id, arm=arm)
+    return _stage_read_agent(prompt, schema=schema, phase=phase, run_id=run_id, arm=arm, label_js=label_js)
 
 
 def _restore_evicted_relay_call(*, repo_root: str, run_id: str) -> str:
@@ -2962,17 +3131,21 @@ def _ledger_shadowed(blitz_fn: str, *, em_brief: bool, rag_block: bool = False, 
 
 _ROW_VERIFY_PROMPT_OPEN = "`Run and report on the scoped test target(s) for ${id}: `"
 _VERIFIER_POWERSHELL = sys.platform == "win32"
+#: JS regex literal matching every PowerShell quote character; `$&$&` as the replacement doubles each match.
+_POSIX_QUOTE_ESCAPE = "'\"'\"'"
+_POWERSHELL_QUOTE_CLASS_JS ="/[" + "".join(f"\\u{ord(c):04x}" for c in POWERSHELL_QUOTE_CHARS) + "]/g"
 
 
 def _verifier_arg_js(expression: str) -> str:
     """Quote one runtime operand for the verifier's native shell."""
-    replacement = "''" if _VERIFIER_POWERSHELL else "'\"'\"'"
     quote = _lit("'")
-    return f"({quote} + String({expression}).split({quote}).join({_lit(replacement)}) + {quote})"
+    if _VERIFIER_POWERSHELL:
+        return f"({quote} + String({expression}).replace({_POWERSHELL_QUOTE_CLASS_JS}, '$&$&') + {quote})"
+    return f"({quote} + String({expression}).split({quote}).join({_lit(_POSIX_QUOTE_ESCAPE)}) + {quote})"
 
 
 def _verifier_quote(value: str) -> str:
-    return "'" + value.replace("'", "''") + "'" if _VERIFIER_POWERSHELL else shlex.quote(value)
+    return _powershell_quote(value) if _VERIFIER_POWERSHELL else shlex.quote(value)
 
 
 def measured_rev_native_launcher() -> str:
@@ -4634,25 +4807,30 @@ def _wave_tests_green_js(
         + ("    await _objectiveWaveCheck(n);\n" if objective else "")
         + "    const scope = ((_manifest && _manifest.wave_test_targets) ?? {})[String(n)] ?? [];\n"
         "    if (!scope.length) return true;\n"
+        "    const _exactList = (_manifest && _manifest.exact_tests) ?? [];\n"
         f"    const _testRe = {_WAVE_TEST_FILE_RE_JS};\n"
         "    const _addedTests = [...new Set([..._carried, ...ids].filter((i) => _landed[i]).flatMap((i) => _landed[i].paths))]"
-        ".filter((p) => _testRe.test(p));\n"
+        ".filter((p) => _testRe.test(p) && (!_exactList.length || _exactList.some((e) => String(e).split('::')[0] === p)));\n"
         "    if (_terminalTestsWanted && !_addedTests.length) return true;\n"
         "    let r = null;\n"
         "    if (!r) try {\n"
         "      r = await agent(\n"
         f"        {_js_string_literal(_emit._BRIEF_PRECEDENCE_CLAUSE + chr(10) * 2)} + {brief}'Run and report on the scoped test target(s) for the wave ' + n + ' checkpoint: ' + "
         "scope.join(', ') + '. ' + "
+        f"(_exactList.length ? 'The run has an exact test list. Run exactly `python -m coordinator_core.ops.test_leg_run --repo-root ' + {_js_string_literal(repo_root or '.')} + ' --run-id ' + {_js_string_literal(run_id)} + ' --out <the sidecar path below> -- ' + scope.join(' ') + '`, hand it no other test target, and return the `zero_run_cause` of its JSON. ' : '') + "
         f"{_js_string_literal(_emit._test_runner_clause(repo_root) + _emit._wave_verify_bound_clause())} + "
         f"{_js_string_literal(_WAVE_FAILING_IDS_CLAUSE)} + {sidecar},\n"
         f"        {{ label: 'verify:wave-' + n, phase: {phase}, agentType: {agent_type}, "
-        f"{_emit._model_opt(_emit._TEST_AGENT_TYPE)}, effort: {_js_string_literal(_MECHANICAL_EFFORT)}, schema: _ROW_VERIFY_SCHEMA }}\n"
+        f"{_emit._model_opt(_emit._TEST_AGENT_TYPE)}, effort: {_js_string_literal(_MECHANICAL_EFFORT)}, "
+        "schema: _exactList.length ? { ..._ROW_VERIFY_SCHEMA, properties: { ..._ROW_VERIFY_SCHEMA.properties, zero_run_cause: { type: 'string' } } } : _ROW_VERIFY_SCHEMA }\n"
         "      );\n"
         "    } catch (e) {\n"
         "      if (_errLimitText(e) !== null) { _haltOnUsageLimit(e); return false; }\n"
         "      r = null;\n"
         "    }\n"
         "    const status = (r && r.status) || null;\n"
+        f"    if (_exactList.length && r && r.zero_run_cause === {json.dumps(_EXACT_DRIFT_CAUSE)}) {{ "
+        f"if (!_halted) _halted = {{ halted: {json.dumps(HALT_EXACT_TESTS_DRIFT)}, reason: 'the wave ' + n + ' test leg was handed a test outside the run exact test list; nothing was committed', run_id: _runId, plan: (typeof _planRel !== 'undefined' ? _planRel : null) }}; return false; }}\n"
         "    if ((status === 'pass' || status === 'pass-with-skips') "
         "&& (r.reused === true || (typeof r.sidecar_path === 'string' && r.sidecar_path.trim()))) return true;\n"
         "    const _failing = (r && Array.isArray(r.failing_ids) ? r.failing_ids : []).filter((x) => typeof x === 'string' && x);\n"
@@ -8284,7 +8462,7 @@ def compose_ask_script(
     authoring. A raw ask sizes through the scout agent, whose closing acts run
     `sizing-assemble --write` and `dispatch.ask_gate`; a gate halt carries the assemble decision's `pm_exit_question`.
     `stop_after=STOP_AFTER_PLAN` ends the script at the plan wave with the single exit
-    parked halt (`next_action` names /mise-prep on the plan; XS: `{route: 'dispatch', sizing}`); stage, execute and review
+    parked halt (`next_action` names /mise-prep on the plan; XS: a sized-XS parked halt whose refire clears the stop); stage, execute and review
     are not composed.
     `in_run_commit` composes the docs and commit stages: the run lands its own terminal commit and
     reports the close-job record; without it the EM runs the commit. The run token is read at
@@ -9015,7 +9193,9 @@ def compose_ask_script(
         scout_closing = (
             " Your closing acts, in order, once your fields are settled. (1) Run sizing-assemble once: "
             "replace each <field> in the command below with your own value, POSIX single-quoted (an "
-            "embedded ' written '\\'''), <name> being lowercase kebab-case ([a-z0-9-] only):\n\n"
+            "embedded ' written '\\''). On a PowerShell worker instead, quote each value "
+            + POWERSHELL_QUOTE_RULE + " and begin the command with `" + _ps_sizing_assemble_word()
+            + "` in place of its first word. <name> being lowercase kebab-case ([a-z0-9-] only):\n\n"
             + assemble_template
             + scout_closing_tail
         )
@@ -9029,14 +9209,15 @@ def compose_ask_script(
             "and downstream operations."
         )
         def _assemble_cmd_js(path_js: str) -> str:
-            """JS expression building the sizing-assemble command over `_asmFields`, writing to `path_js`."""
+            """JS expression building the sizing-assemble command over `_asmFields`, writing to `path_js`, with the
+            launcher word `_word` and quote function `_qf` the caller passes (Bash by default, `_qps` for PowerShell)."""
             return (
-                f"{_lit(_sizing_assemble_cmd())}"
-                + scout_assemble_flags_js("_asmFields", "_q", _deliverable_js)
-                + research_assemble_flags_js("_asmFields", "_q")
-                + design_route_assemble_flags_js("_asmFields", "_q")
-                + acceptance_rows_assemble_flags_js("_asmFields", "_q")
-                + f" + ' --write ' + _q({path_js}) + ' --warp-run ' + _q(_runId) + ' --json ' + {_lit(NO_PLAN_HAND_OFF_FLAG)}"
+                "_word"
+                + scout_assemble_flags_js("_asmFields", "_qf", _deliverable_js)
+                + research_assemble_flags_js("_asmFields", "_qf")
+                + design_route_assemble_flags_js("_asmFields", "_qf")
+                + acceptance_rows_assemble_flags_js("_asmFields", "_qf")
+                + f" + ' --write ' + _qf({path_js}) + ' --warp-run ' + _qf(_runId) + ' --json ' + {_lit(NO_PLAN_HAND_OFF_FLAG)}"
                 + (f" + {_lit(' --relayed-ask-file ' + _relayed_ask_file_arg(record_abs))}" if relayed else "")
             )
 
@@ -9086,7 +9267,14 @@ def compose_ask_script(
         scout_prompt = prompt_of(scout_body, scout_ask)
         host_scout_prompt = prompt_of(scout_body.replace(scout_closing_tail, host_closing_tail), scout_ask)
         b.append("  const _q = (v) => \"'\" + String(v ?? '').replace(/'/g, \"'\\\\''\") + \"'\";")
-        b.append("  const _reassembleCmdOf = (_asmFields, _path) => " + _assemble_cmd_js("_path") + ";")
+        b.append(
+            "  const _qps = (v) => \"'\" + String(v ?? '').replace(" + _POWERSHELL_QUOTE_CLASS_JS + ", '$&$&') + \"'\";"
+        )
+        b.append(f"  const _psWord = {_lit(_ps_sizing_assemble_word())};")
+        b.append(
+            f"  const _reassembleCmdOf = (_asmFields, _path, _qf = _q, _word = {_lit(_sizing_assemble_cmd())}) => "
+            + _assemble_cmd_js("_path") + ";"
+        )
         b.append(
             "  const _slugOf = (r) => String(r?.name || 'ask').toLowerCase().replace(/[^a-z0-9]+/g, '-')"
             ".replace(/^-+|-+$/g, '').replace(/^" + DATE_HEAD_PATTERN + "/, '') || 'ask';"
@@ -9131,6 +9319,13 @@ def compose_ask_script(
             "&& /(?:^|\\n)sizing-assemble: --relayed-ask-file needs --write and excludes --no-verbatims\\s*(?:$|\\n)/"
             ".test(String(r.stderr ?? '') + '\\n' + String(r.stdout ?? '')))" if relayed else ""
         )
+        # A criterion split at a smart apostrophe reaches sizing-assemble as an extra argument (exit 2), or PowerShell
+        # refuses the command before it starts; the scout's fields are intact, so the engine op assembles them.
+        split_arg_refusal = (
+            " && !(typeof engineOp === 'function' && !r.sizing_present && ((r.exit_code === 2 "
+            "&& /sizing-assemble: unrecognized argument/.test(String(r.stderr ?? '') + '\\n' + String(r.stdout ?? ''))) "
+            "|| (r.exit_code !== 0 && /string is missing the terminator/.test(String(r.stderr ?? '') + '\\n' + String(r.stdout ?? '')))))"
+        )
         # Trap: a non-zero exit with no stderr, stdout, halt reason or written sizing proves nothing; the host op re-runs it.
         b.append(
             "  const _blankFailure = (r) => !!r && Number.isInteger(r.exit_code) && r.exit_code !== 0 && r.sizing_present !== true "
@@ -9139,7 +9334,7 @@ def compose_ask_script(
         )
         b.append(
             "  const _assembleProven = (r) => !!r && _execRan(r) && Number.isInteger(r.exit_code) && !_blankFailure(r)"
-            + relay_flag_refusal + " && (r.exit_code !== 0 "
+            + relay_flag_refusal + split_arg_refusal + " && (r.exit_code !== 0 "
             f"|| !!_parseDecision(r.stdout) || r.sizing_present === true || (!{_HOST_GATE_OWNER_JS} && (typeof r.arm === 'string' "
             "|| !!(r.halt && typeof r.halt === 'object'))));"
         )
@@ -9196,11 +9391,15 @@ def compose_ask_script(
         values_retry = _cat(
             SCOUT_VALUES_ASSEMBLE_RETRY,
             "js:_reassembleCmdOf({ ..._scoutedFirst }, _sizingPathFor(_scoutedFirst))",
+            "\n\nPowerShell:\n",
+            "js:_reassembleCmdOf({ ..._scoutedFirst }, _sizingPathFor(_scoutedFirst), _qps, _psWord)",
             scout_closing_tail,
         )
         host_values_retry = _cat(
             SCOUT_VALUES_ASSEMBLE_RETRY,
             "js:_reassembleCmdOf({ ..._scoutedFirst }, _sizingPathFor(_scoutedFirst))",
+            "\n\nPowerShell:\n",
+            "js:_reassembleCmdOf({ ..._scoutedFirst }, _sizingPathFor(_scoutedFirst), _qps, _psWord)",
             host_closing_tail,
         )
         # Invariant: the XS minimal script prunes the size-retry leg, so an unproven assemble there reaches the
@@ -9240,10 +9439,12 @@ def compose_ask_script(
         b.append("  const _sizingPath = _boundRelOf(_scouted.sizing_path) ? REPO_ROOT + '/' + _scouted.sizing_path : _sizingPathFor(_scouted);")
         _reword_sizing_js = "_sizingPath.slice(REPO_ROOT.length + 1)"
         reword_closing = (
-            "\n\nThen, in order: (1) run exactly this one command, replacing the quoted placeholder "
+            "\n\nThen, in order: (1) run exactly the one command matching your worker shell, replacing the quoted placeholder "
             "'<your reworded exit_criterion>' with your reworded exit_criterion, POSIX single-quoted (an "
-            "embedded ' written '\\''), and change nothing else:\n\n",
+            "embedded ' written '\\'') in Bash or " + POWERSHELL_QUOTE_RULE + " in PowerShell, and change nothing else:\n\nBash:\n",
             "js:_reassembleCmd",
+            "\n\nPowerShell:\n",
+            "js:_reassembleCmdPs",
             "\n\nReturn its exit code as exit_code, its stdout verbatim as stdout and its stderr as stderr. "
             "Do not edit, retry or repair it. " + SCOUT_EXEC_STATUS_CLAUSE
             + f"(2) Only when exit_code is 0, run `{_invoke()} {OP_ASK_GATE} '",
@@ -9285,11 +9486,12 @@ def compose_ask_script(
         if not launcher_child:
             b.append("  let _rewordStaged = false;")
         host_reword_prompt = prompt_of(
-            "sizing-assemble refused your exit_criterion. Reword it and run exactly this command, "
-            "replacing only '<your reworded exit_criterion>' with your POSIX single-quoted criterion. "
+            "sizing-assemble refused your exit_criterion. Reword it and run exactly the one command matching your "
+            "worker shell, replacing only '<your reworded exit_criterion>' with your criterion, POSIX single-quoted "
+            "in Bash or " + POWERSHELL_QUOTE_RULE + " in PowerShell. "
             + EXIT_CRITERION_RULES_CLAUSE,
             "\n\nRefusal:\n", "js:_asmOut.slice(0, 1500)",
-            "\n\nCommand:\n", "js:_reassembleCmd",
+            "\n\nBash:\n", "js:_reassembleCmd", "\n\nPowerShell:\n", "js:_reassembleCmdPs",
             host_closing_tail,
             " Return the reworded exit_criterion too.",
         )
@@ -9302,6 +9504,7 @@ def compose_ask_script(
         )
         b.append("    const _asmFields = { ..._scouted, exit_criterion: '<your reworded exit_criterion>' };")
         b.append("    const _reassembleCmd = _reassembleCmdOf(_asmFields, _sizingPath);")
+        b.append("    const _reassembleCmdPs = _reassembleCmdOf(_asmFields, _sizingPath, _qps, _psWord);")
         b.append(
             f"    const _reworded = await {_agent(reword_prompt, host_prompt_expr=host_reword_prompt, label='size-reword', phase='size', agent_type=SIZING_SCOUT_AGENT_TYPE, schema=_REWORD_SCHEMA, run_id=run_id, stage_as='reword', stager=prompt_stager)};"
         )
@@ -10662,6 +10865,7 @@ def compose_ask_script(
             f"plan: _planRel, sizing: _sizingRel, run_id: _runId, next_action: {parked_next_action_js('_planRel')} "
             f"+ ' Call ' + {_refire_js(sizing_rel)} }}; }}"
         )
+        b.append(f"  if (!_halted && _gate.arm === {_lit(ARM_XS)} && !_xsTail && !_planRel) {{ _halted = {_sized_xs_halt_js()}; }}")
         b.append(
             f"  if (!_halted && _gate.arm !== {_lit(ARM_XS)} && !_xsTail) {{ _halted = {{ halted: {_lit(HALT_REFUSAL)}, "
             "reason: 'stop_after=plan but no plan landed', sizing: _sizingRel, run_id: _runId }; }"
@@ -10750,7 +10954,7 @@ def compose_ask_script(
         "+ ' (run_token._wake_stage_waiters spools the resume for the owner session hook to launch). Check: dispatch.stage_wait_status {\"run_id\": \"' + _runId + '\"}; while it reads wake spooled, not started, start with dispatch.minted_run start.' "
         "+ ((_parkedWaiting?.blockers ?? []).length ? ' A blocker known dead: ' + (_parkedWaiting.blockers).slice().sort()"
         ".map(function (b) { return 'dispatch.release_run_token {\"run_id\": \"' + b + '\"}'; }).join('; ') + '.' : '') "
-        f"}} : {{ halted: {_lit(HALT_PARKED)}, "
+        f"}} : (_parkSource?.{SIZED_XS_FIELD} === true || (_gate.arm === {_lit(ARM_XS)} && !_planRel)) ? {_sized_xs_halt_js()} : {{ halted: {_lit(HALT_PARKED)}, "
         "reason: 'parked after plan: stop_after=plan marker ' + (_parkSource && _parkSource.run_id "
         "? (_parkSource.inherited ? 'inherited from run ' + _parkSource.run_id : 'on this run (' + _parkSource.run_id + ')') "
         "+ ', from ' + (_parkSource.from || 'no recorded sender') : 'of unreported source'), "
@@ -11138,7 +11342,7 @@ def compose_ask_script(
             "      _manifest = { ..._lateM, rows: [..._manifest.rows.filter((x) => !_lateRows.some((n) => String(n.id) === String(x.id))), ..._lateRows], "
             "review_declared_paths: _u(_manifest.review_declared_paths, _lateM.review_declared_paths), "
             f"{_REVIEW_CODE_KEY}: _u(_manifest.{_REVIEW_CODE_KEY}, _lateM.{_REVIEW_CODE_KEY}), "
-            "test_targets: _u(_manifest.test_targets, _lateM.test_targets), "
+            "test_targets: (_manifest.exact_tests ?? []).length ? _manifest.exact_tests : _u(_manifest.test_targets, _lateM.test_targets), "
             "gated: _u(_manifest.gated, _lateM.gated), owed: _u(_manifest.owed, _lateM.owed) };\n"
             "      for (const w of [...new Set(_lateRows.map((r) => r.wave))].sort((a, b) => a - b)) {\n"
             f"        if ((_lateM.rows ?? []).length > {_emit.LAZY_BRIEFS_ABOVE_ROWS} && typeof _stageRecover === 'function') "
@@ -11351,6 +11555,7 @@ def compose_ask_script(
     b.append("  await _routeCrossRepo();")
     b.append(_WAVE_DIFF_RECONCILE_JS)
     b.append(_test_relay_invalid_halt_js(sizing_rel))
+    b.append(_EXACT_TESTS_JS)
     b.append(_TESTS_NOT_RUN_JS)
     b.append(_out_of_footprint_demand_js(repo_root))
     b.append(
@@ -12186,13 +12391,15 @@ def compose_ask_script(
     if sum(part.count(bad_ids) for part in (na_kind, na_op, na_params)) > 1:
         na_kind, na_op, na_params = (p.replace(bad_ids, "_badIncompleteIds") for p in (na_kind, na_op, na_params))
         b.append(f"  const _badIncompleteIds = {bad_ids};")
+    # The close action and the halt outcome carry the same params; each call builds its own object.
+    b.append(f"  const _terminalParams = () => ({na_params});")
     b.append(
         f"  _nextAction = {'_roadmapFan ? _nextAction : ' if roadmap_fan else ''}_closeable "
-        f"? {{ kind: {na_kind}, op: {na_op}, params: {na_params} }} "
+        f"? {{ kind: {na_kind}, op: {na_op}, params: _terminalParams() }} "
         f": (['repin_register', {_lit(OWNER_ROUTE_KIND)}].includes(_halted?.next_action?.kind) ? _halted.next_action : {stopped_na});"
     )
     b.append(
-        f"  const _haltRunOutcome = (() => {{ try {{ return ({na_params}); }} catch (e) {{ return null; }} }})();"
+        f"  const _haltRunOutcome = (() => {{ try {{ return _terminalParams(); }} catch (e) {{ return null; }} }})();"
     )
     if in_run_commit:
         b.append(
@@ -13296,11 +13503,19 @@ def _share_schema_literals(script: str) -> str:
 
 
 _SHARED_EXPRS = (
-    ("_targetedTests", _TARGETED_TESTS_JS.removeprefix("targeted_tests: ").removesuffix(","), "_targetedTests()"),
-    ("_docPaths", _DOC_PATHS_JS, "_docPaths()"),
+    # The guarded spelling leads, so the shared arrow is safe where no test leg declared `_testResult`.
+    (
+        "_targetedTests",
+        (
+            _TARGETED_TESTS_GUARDED_JS.removeprefix("targeted_tests: ").removesuffix(","),
+            _TARGETED_TESTS_JS.removeprefix("targeted_tests: ").removesuffix(","),
+        ),
+        "_targetedTests()",
+    ),
+    ("_docPaths", (_DOC_PATHS_JS,), "_docPaths()"),
     # `_share_refire` runs first, so the refire inside the expression may already read `_refireCmd()`.
-    ("_owedHandback", _owed_handback_js(None).replace(_refire_js(None), "_refireCmd()"), "_owedHandback()"),
-    ("_owedHandback", _owed_handback_js(None), "_owedHandback()"),
+    ("_owedHandback", (_owed_handback_js(None).replace(_refire_js(None), "_refireCmd()"),), "_owedHandback()"),
+    ("_owedHandback", (_owed_handback_js(None),), "_owedHandback()"),
 )
 
 
@@ -13311,10 +13526,11 @@ def _share_pure_exprs(script: str) -> str:
     same point; the declaration goes ahead of the manifest marker line.
     """
     decls = []
-    for name, expr, call in _SHARED_EXPRS:
-        if script.count(expr) >= 2 and not any(d.startswith(f"const {name} ") for d in decls):
-            script = script.replace(expr, call)
-            decls.append(f"const {name} = () => {expr};\n")
+    for name, spellings, call in _SHARED_EXPRS:
+        if sum(map(script.count, spellings)) >= 2 and not any(d.startswith(f"const {name} ") for d in decls):
+            for expr in spellings:
+                script = script.replace(expr, call)
+            decls.append(f"const {name} = () => {spellings[0]};\n")
     if not decls:
         return script
     at = script.rfind("\n", 0, script.index(ASK_MANIFEST_MARKER)) + 1
@@ -14860,9 +15076,11 @@ def _append_docs_and_commit(
     commit_call = _commit_stage_call(
         head=head, anchor=anchor, repo_root=repo_root, run_id=run_id, script_path=script_path
     )
-    b.append("  " + _red_fix_call(head=head, anchor=anchor, run_id=run_id))
+    b.append("  " + _red_fix_call(head=head, anchor=anchor, run_id=run_id, repo_root=repo_root))
+    b.append("  var _baselineRedNodes = [];")
     b.append(f"  if ({live}) {{")
     b.append("    phase('commit');")
+    b.append(_baseline_reds.manifest_js(Path(repo_root)).rstrip("\n"))
     # Trap: the commit op can return a close block keyed to a sibling run; the emitted script
     # re-keys it to its own script basename so the reply never reports another run's close.
     b.append(
@@ -14949,10 +15167,11 @@ def _append_docs_and_commit(
     )
     b.append("    if (_redSeen.includes(_redKey)) break;")
     b.append("    _redSeen.push(_redKey);")
+    b.append(_BASELINE_SPLIT_JS)
     b.append(
-        "    try { await _redFix(_commit.remedy_step?.nodes ?? [], 'The commit refused ' + String(_commit.refused) "
+        "    if (_redNodes.length || !_redAllBase) { try { await _redFix(_redNodes, 'The commit refused ' + String(_commit.refused) "
         "+ ' on a red the run can close itself. Unmet acceptance rows: ' + (_commitLedgerDetail(_commit) || 'none') "
-        "+ '. The refusal text: ' + String(_commit.error ?? '').slice(0, 1500) + '.'); } catch (e) { _haltOnUsageLimit(e); }"
+        "+ '. The refusal text: ' + String(_commit.error ?? '').slice(0, 1500) + '.'); } catch (e) { _haltOnUsageLimit(e); } }"
     )
     b.append("    if (_halted) break;")
     b.append("    _retestAttempts = 0; _retestWitness = null;")
@@ -15315,7 +15534,7 @@ def _commit_stage_call(
     # (`block_subagent_commit` run-token leg), so it cannot fold into the docs agent's last act.
     host_params = (
         "{ ..._nextAction.params, "
-        + _TARGETED_TESTS_JS.replace("(_testResult &&", "(typeof _testResult !== 'undefined' && _testResult &&", 1)
+        + _TARGETED_TESTS_GUARDED_JS
         + " "
         + f"script_path: _nextAction.params.script_path ?? {_lit(script_path or '')}, "
         + f"{_CONSUMED_RETURNS_PARAM}: (typeof _consumedReturns !== 'undefined' ? _consumedReturns : {{}}), "

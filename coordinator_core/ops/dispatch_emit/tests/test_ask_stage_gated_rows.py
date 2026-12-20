@@ -235,3 +235,61 @@ def test_dependent_of_gated_row_is_gated_transitively(tmp_path: Path) -> None:
         ("G1", "external_gate"),
         ("T1", "transitive_gate_closure"),
     ]
+
+
+def _foreign_plan(gate: str, e1_writes: str = "  writes: []\n", with_c5: bool = True) -> str:
+    c5 = (
+        "- id: C5\n  title: dependent\n  change_kind: code-edit\n  surface: pkg/c.py\n"
+        "  writes:\n    - pkg/c.py\n  depends_on:\n    - chunk: E1\n"
+        "      gate_kind: output-consumption-runtime\n      note: reads E1\n"
+        if with_c5
+        else ""
+    )
+    return (
+        "---\ntitle: fixture\n---\n# Fixture\n\n## Tasks\n\n```yaml plan-tasks\n"
+        "- id: E1\n  title: owner repo lands it\n  change_kind: code-edit\n  surface: other/x.py\n"
+        f"{e1_writes}{gate}\n{c5}```\n"
+    )
+
+
+_FOREIGN_GATE = "  external_gate:\n    - owner_repo: other\n      requires: landed-work\n      cleared: true"
+
+
+def test_cleared_foreign_landed_row_is_closed_and_its_dependent_staged(tmp_path: Path, monkeypatch) -> None:
+    _patch_registry(monkeypatch, {})
+    reply = _stage(tmp_path, _foreign_plan(_FOREIGN_GATE))
+    assert "error" not in reply
+    assert [r["id"] for r in reply["rows"]] == ["C5"]
+    assert reply["gated"] == []
+    assert reply["owed"] == []
+    assert "E1" not in [d if isinstance(d, str) else d.get("id") for d in reply.get("dropped", [])]
+
+
+def test_uncleared_foreign_gate_is_unchanged(tmp_path: Path, monkeypatch) -> None:
+    _patch_registry(monkeypatch, {})
+    gate = _FOREIGN_GATE.replace("      cleared: true", "      cleared: false")
+    reply = _stage(tmp_path, _foreign_plan(gate, with_c5=True))
+    assert "rows" not in reply
+    assert "gated: E1, C5" in reply["error"]
+    assert "already closed" not in reply["error"]
+
+
+def test_cleared_gate_naming_the_run_own_repo_still_stages_the_row(tmp_path: Path, monkeypatch) -> None:
+    _patch_registry(monkeypatch, {"repos.own_repo": str(tmp_path)})
+    gate = _FOREIGN_GATE.replace("owner_repo: other", "owner_repo: own-repo")
+    reply = _stage(tmp_path, _foreign_plan(gate))
+    assert [r["id"] for r in reply["rows"]] == ["E1", "C5"]
+
+
+def test_cleared_foreign_gate_row_with_its_own_writes_still_stages(tmp_path: Path, monkeypatch) -> None:
+    _patch_registry(monkeypatch, {})
+    reply = _stage(tmp_path, _foreign_plan(_FOREIGN_GATE, e1_writes="  writes:\n    - pkg/e.py\n"))
+    assert [r["id"] for r in reply["rows"]] == ["E1", "C5"]
+
+
+def test_plan_whose_only_open_row_is_foreign_landed_reports_it_closed(tmp_path: Path, monkeypatch) -> None:
+    _patch_registry(monkeypatch, {})
+    reply = _stage(tmp_path, _foreign_plan(_FOREIGN_GATE, with_c5=False))
+    assert "error" in reply
+    assert "already closed: E1" in reply["error"]
+    assert "withheld" not in reply["error"].split("already closed")[0].split("E1")[-1]

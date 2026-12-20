@@ -1,4 +1,5 @@
 """register_current resolves the Codex ancestor from `host_pid` and classifies against `env`, not the engine's own."""
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -76,12 +77,12 @@ def _alias_rows(folder, count):
     folder.mkdir(parents=True, exist_ok=True)
     for i in range(count):
         (folder / f"{i:08d}-0000-4000-8000-000000000000.json").write_text(
-            json.dumps({"name": f"repo-codex-box-{i + 1}"}) + "\n", encoding="utf-8")
+            json.dumps({"name": f"repo-grok-box-{i + 1}"}) + "\n", encoding="utf-8")
 
 
 def _allocated_name(folder, monkeypatch):
     monkeypatch.setattr(registry, "_ALIAS_NAME_CACHE", {})
-    return registry._allocate_address(folder, str(folder.parent / "work"))["name"]
+    return registry._allocate_address(folder, str(folder.parent / "work"), provider="grok")["name"]
 
 
 @pytest.mark.parametrize("damage", ["missing", "truncated", "stale", "garbage_rows"])
@@ -105,8 +106,42 @@ def test_a_damaged_alias_index_allocates_the_same_address_as_a_full_scan(tmp_pat
         index.write_bytes(good[: len(good) // 2])
     elif damage == "stale":
         document = json.loads(good)
-        document["rows"] = {n: [0, 0, "repo-codex-box-1"] for n in document["rows"]}
+        document["rows"] = {n: [0, 0, "repo-grok-box-1"] for n in document["rows"]}
         index.write_text(json.dumps(document), encoding="utf-8")
     else:
         index.write_text(json.dumps({"rows": {"x.json": "nope", "y.json": [1]}}), encoding="utf-8")
     assert _allocated_name(indexed, monkeypatch) == expected
+
+
+def test_codex_collision_exhaustion_leaves_no_row_and_can_retry(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(registry.socket, "gethostname", lambda: "box")
+    legacy = tmp_path / f"{PARENT}.json"
+    legacy.write_text(json.dumps({"name": "repo-codex-box-293"}), encoding="utf-8")
+    original = legacy.read_bytes()
+    monkeypatch.setattr(registry, "_draw_codex_suffix", lambda: "293")
+    with pytest.raises(registry.CodexAddressExhausted):
+        _register(tmp_path, monkeypatch, env={})
+    assert not (tmp_path / f"{SID}.json").exists()
+    assert legacy.read_bytes() == original
+    monkeypatch.setattr(registry, "_draw_codex_suffix", lambda: "abc")
+    row, _ = _register(tmp_path, monkeypatch, env={})
+    assert row["name"] == "repo-codex-box-abc"
+    monkeypatch.setattr(registry, "_draw_codex_suffix", lambda: pytest.fail("retained name was redrawn"))
+    assert _register(tmp_path, monkeypatch, env={})[0]["name"] == row["name"]
+
+
+def test_codex_skips_configured_names_targets_and_aliases(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    monkeypatch.setattr(registry.socket, "gethostname", lambda: "box")
+    config = tmp_path / "unimatrix" / "peers.json"
+    config.parent.mkdir()
+    config.write_text(json.dumps({"peers": [{
+        "name": "repo-codex-box-u81", "vendor": "codex", "target": "repo-codex-box-293",
+        "aliases": ["repo-codex-box-8bd"],
+    }]}), encoding="utf-8")
+    draws = iter(("u81", "8bd", "293", "000"))
+    monkeypatch.setattr(registry, "_draw_codex_suffix", lambda: next(draws))
+    destination = registry.registry_dir()
+    destination.mkdir(parents=True)
+    row, _ = _register(destination, monkeypatch, env={})
+    assert row["name"] == "repo-codex-box-000"

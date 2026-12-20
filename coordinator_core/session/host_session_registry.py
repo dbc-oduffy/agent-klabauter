@@ -14,9 +14,11 @@ import copy
 import json
 import math
 import os
+import random
 import re
 import socket
 import stat as _stat
+import string
 from pathlib import Path
 import sys
 import threading
@@ -174,6 +176,9 @@ def _sid(value) -> str:
 
 
 _ADDRESS = re.compile(r"[a-z0-9][a-z0-9-]{0,19}-codex-[a-z0-9][a-z0-9-]{0,11}-([1-9][0-9]{0,18})")
+_CODEX_OWNED_ADDRESS = re.compile(
+    r"[a-z0-9][a-z0-9-]{0,19}-codex-[a-z0-9][a-z0-9-]{0,11}-(?:[a-z0-9]{3}|(?P<legacy>[1-9][0-9]{0,18}))"
+)
 _AGY_ADDRESS = re.compile(r"[a-z0-9][a-z0-9-]{0,19}-agy-[a-z0-9][a-z0-9-]{0,11}-([1-9][0-9]{0,18})")
 _AGY_ROUTER_NAME = re.compile(r"agy-[A-Za-z0-9._-]{1,60}")
 _GROK_ADDRESS = re.compile(r"[a-z0-9][a-z0-9-]{0,19}-grok-[a-z0-9][a-z0-9-]{0,11}-([1-9][0-9]{0,18})")
@@ -190,11 +195,17 @@ def _slug(value: str, cap: int, fallback: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")[:cap].rstrip("-") or fallback
 
 
+def valid_codex_address(name: str) -> bool:
+    """Match the names accepted by Unimatrix's owned-address projection."""
+    match = _CODEX_OWNED_ADDRESS.fullmatch(name)
+    return bool(match and (match["legacy"] is None or int(match["legacy"]) <= (1 << 63) - 1))
+
+
 def _valid_address_name(name: object, provider: str) -> bool:
     if not isinstance(name, str) or len(name) > 64:
         return False
     if provider == "codex":
-        return _ADDRESS.fullmatch(name) is not None
+        return valid_codex_address(name)
     if provider == "agy":
         return _AGY_ADDRESS.fullmatch(name) is not None or _AGY_ROUTER_NAME.fullmatch(name) is not None
     if provider == "grok":
@@ -240,20 +251,24 @@ def _load_alias_index(directory: Path) -> dict[str, tuple[int, int, object]]:
         return {}
 
 
-def _alias_names(directory: Path) -> list:
+def _alias_names(directory: Path, *, strict: bool = False) -> list:
     """The `name` field of every `*.json` row in `directory`.
 
     Rows are re-read only when their (mtime, size) changed since the last call, so the stat of an
     unchanged row replaces its read and JSON parse. A process with no cache for `directory` starts from the
     persisted `.alias-index`, and a pass that re-reads more than `_ALIAS_INDEX_REBUILD_ROWS` rows rewrites it,
     so a restarted engine does not re-read the whole directory. Nothing is trusted past its file stats.
-    invariant: callers hold the directory's alias-sequence lock, which serialises the index write.
+    invariant: callers hold the directory's allocation lock, which serialises the index write.
     """
     key = str(directory)
     names: list = []
     try:
         entries = [e for e in os.scandir(directory) if e.name.endswith(".json")]
+    except FileNotFoundError:
+        return names
     except OSError:
+        if strict:
+            raise
         return names
     with _ALIAS_NAME_CACHE_LOCK:
         previous = _ALIAS_NAME_CACHE.get(key)
@@ -271,7 +286,11 @@ def _alias_names(directory: Path) -> list:
                     continue
                 reread += 1
                 name = json.loads(Path(entry.path).read_text(encoding="utf-8")).get("name")
-            except (OSError, ValueError, AttributeError):
+            except (FileNotFoundError, ValueError, AttributeError):
+                continue
+            except OSError:
+                if strict:
+                    raise
                 continue
             current[entry.name] = (st.st_mtime_ns, st.st_size, name)
             names.append(name)
@@ -285,8 +304,62 @@ def _alias_names(directory: Path) -> list:
     return names
 
 
+class CodexAddressExhausted(ValueError):
+    """All bounded draws collided with an existing Codex address."""
+
+
+def codex_address_lock(directory: Path, provider: str, *, timeout: float = _RMW_TIMEOUT):
+    """Take the Codex namespace lock after the session row lock."""
+    if provider != "codex":
+        return contextlib.nullcontext()
+    return held_lock(directory / ".codex-addresses", timeout=timeout,
+                     holder_label="codex-address-publication")
+
+
+def _draw_codex_suffix() -> str:
+    return "".join(random.choices(string.ascii_lowercase + string.digits, k=3))
+
+
+def _configured_peer_addresses() -> Iterable[str]:
+    try:
+        data = json.loads((settings_home() / "unimatrix" / "peers.json").read_bytes())
+    except FileNotFoundError:
+        return
+    rows = data.get("peers") if isinstance(data, dict) else data
+    if not isinstance(rows, list):
+        return
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        for key in ("name", "target"):
+            address = row.get(key)
+            if isinstance(address, str):
+                yield address
+        aliases = row.get("aliases")
+        if isinstance(aliases, list):
+            yield from (alias for alias in aliases if isinstance(alias, str))
+
+
+def allocate_codex_address(directory: Path, cwd: str) -> dict:
+    """Draw an unused address while the caller holds the lock through publication."""
+    occupied = {name for name in _alias_names(directory, strict=True) if isinstance(name, str)}
+    if directory.resolve() == registry_dir().resolve():
+        # Archived bindings can return with their original address on resume.
+        occupied.update(name for name in _alias_names(archive_dir(), strict=True) if isinstance(name, str))
+        occupied.update(_configured_peer_addresses())
+    box = socket.gethostname()
+    prefix = f"{_slug(Path(cwd).name, 20, 'repo')}-codex-{_slug(box, 12, 'box')}"
+    for _ in range(32):
+        name = f"{prefix}-{_draw_codex_suffix()}"
+        if name not in occupied:
+            return {"address_version": 1, "name": name, "box": box}
+    raise CodexAddressExhausted(f"unable to allocate an unused address for {prefix} after 32 draws")
+
+
 def _allocate_address(directory: Path, cwd: str, *, provider: str = "codex", preferred_name: str | None = None) -> dict:
-    """Caller holds record lock; sequence lock is always acquired second."""
+    """Caller holds the row lock and, for Codex, the namespace lock."""
+    if provider == "codex":
+        return allocate_codex_address(directory, cwd)
     box = socket.gethostname()
     if provider == "muse":
         honored = isinstance(preferred_name, str) and len(preferred_name) <= 64 \
@@ -297,7 +370,7 @@ def _allocate_address(directory: Path, cwd: str, *, provider: str = "codex", pre
         return {"address_version": 1, "name": preferred_name, "box": box}
     pattern = (_AGY_ADDRESS if provider == "agy"
                else _GROK_ADDRESS if provider == "grok"
-               else _MISTRAL_ADDRESS if provider == "mistral" else _ADDRESS)
+               else _MISTRAL_ADDRESS if provider == "mistral" else _MUSE_ADDRESS)
     counter = directory / ".alias-sequence"
     with held_lock(counter, timeout=_RMW_TIMEOUT, holder_label="host-session-registry-alias-sequence"):
         try:
@@ -628,7 +701,8 @@ def register_current(payload: dict, directory: Path | None = None, *,
     destination = registry_dir(directory, provider=provider)
     destination.mkdir(parents=True, exist_ok=True)
     path = destination / f"{sid}.json"
-    with held_lock(path, timeout=_RMW_TIMEOUT, holder_label="host-session-registry-register"):
+    with (held_lock(path, timeout=_RMW_TIMEOUT, holder_label="host-session-registry-register"),
+          codex_address_lock(destination, provider)):
         observed_now = time.time()
         record["observed_at"] = observed_now
         if isinstance(record.get("session_start_model_evidence"), dict):
@@ -1726,7 +1800,8 @@ def _archive_row(folder: Path, name: str, cutoff: float) -> bool:
     sid = _sid(name[:-5])
     path = folder / name
     target = archive_dir() / name
-    with held_lock(path, timeout=_ARCHIVE_LOCK_TIMEOUT, holder_label="host-session-registry-archive"):
+    with (held_lock(path, timeout=_ARCHIVE_LOCK_TIMEOUT, holder_label="host-session-registry-archive"),
+          codex_address_lock(folder, folder.name, timeout=_ARCHIVE_LOCK_TIMEOUT)):
         try:
             text = path.read_text(encoding="utf-8")
             row = json.loads(text)

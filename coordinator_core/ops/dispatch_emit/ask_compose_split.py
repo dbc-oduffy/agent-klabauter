@@ -66,7 +66,16 @@ _PHASE_FAILURE_JS = (
 
 
 class SplitRefused(Exception):
-    """No split of the script fits the runner cap and the child ceiling, or its state cannot cross a child boundary."""
+    """No split of the script fits the runner cap and the child ceiling, or its state cannot cross a child boundary.
+    Its message always starts `SPLIT_REFUSED_PREFIX`."""
+
+    def __init__(self, message: str = "") -> None:
+        if not message.startswith(SPLIT_REFUSED_PREFIX):
+            message = SPLIT_REFUSED_PREFIX + message
+        super().__init__(message)
+
+
+SPLIT_REFUSED_PREFIX = "no supported split exists: "
 
 
 class _TailTooBig(Exception):

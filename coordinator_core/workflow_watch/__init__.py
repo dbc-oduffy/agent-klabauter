@@ -320,10 +320,14 @@ def _write_returned_halt(result_text: str | None, script_path: str | None, root=
         base = Path(root) if root is not None else next(
             (p for p in (Path.cwd(), *Path.cwd().parents) if (p / ask_contract.RUN_DIR_ROOT).is_dir()), None
         )
-        if base is None:
-            return
-        found = _submitted_launch(base, script_path)
-        if found is None:
+        found = None if base is None else _submitted_launch(base, script_path)
+        if found is None and isinstance(result.get("launchers"), list):
+            # A multi-repo script sits in its first repo's scratch/warp; the session's cwd may be a third repo.
+            script_dir = Path(script_path).parent
+            if script_dir.is_absolute() and script_dir.name == "warp" and script_dir.parent.name == "scratch":
+                base = script_dir.parents[1]
+                found = _submitted_launch(base, script_path)
+        if base is None or found is None:
             return
         run_id, _sizing_rel, launched_at = found
         marker = land_returned_halt(ask_contract.record_dir(base, run_id), result, launched_at=launched_at)

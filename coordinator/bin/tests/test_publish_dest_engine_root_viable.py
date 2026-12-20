@@ -313,3 +313,30 @@ def test_registered_engine_declaring_mirror_missing_engine_root_still_refuses(
 
     assert result is False
     assert "coordinator_core" in (captured.out + captured.err)
+
+
+def test_a_dirty_registry_row_does_not_change_the_engine_mirror_keys(tmp_path, monkeypatch):
+    """The keys come from the registry as committed, so a peer's uncommitted row edit neither adds
+    nor drops an engine-carrying mirror."""
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    portable = repo / "setup" / "publish-targets.portable"
+    _write_portable_file(portable, key="committed-key", declares_engine=True)
+    _git("add", "-A", cwd=repo)
+    _git("commit", "-m", "registry", cwd=repo)
+    _write_portable_file(portable, key="dirty-key", declares_engine=True)
+    monkeypatch.delenv("PORTABLE_TARGETS_FILE", raising=False)
+    monkeypatch.setattr(publish, "_ENGINE_DECLARING_MIRROR_KEYS_CACHE", {})
+    monkeypatch.setattr(publish, "_SETUP_REF_SHAS", {})
+    monkeypatch.setattr(publish, "_SETUP_FILE_STATES", {})
+    monkeypatch.setattr(publish, "_source_ref_override", "")
+    monkeypatch.setattr(publish, "_round_ref_arg", "")
+    assert publish._engine_declaring_mirror_keys(repo / "setup") == frozenset({"committed-key"})
+
+
+def test_a_registry_outside_git_is_read_from_disk(tmp_path, monkeypatch):
+    portable = tmp_path / "setup" / "publish-targets.portable"
+    _write_portable_file(portable, key="plain-key", declares_engine=True)
+    monkeypatch.delenv("PORTABLE_TARGETS_FILE", raising=False)
+    monkeypatch.setattr(publish, "_ENGINE_DECLARING_MIRROR_KEYS_CACHE", {})
+    assert publish._engine_declaring_mirror_keys(tmp_path / "setup") == frozenset({"plain-key"})

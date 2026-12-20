@@ -229,7 +229,7 @@ def _spawn_detached(root: str, run_id: str, request: dict) -> None:
     import subprocess
     import sys
 
-    command = [sys.executable, "-m", __name__, "--root", root, "--run-id", run_id, "--request", json.dumps(request)]
+    command = [sys.executable, "-P", "-m", __name__, "--root", root, "--run-id", run_id, "--request", json.dumps(request)]
     env = dict(os.environ, COORDINATOR_WARM="0")
     env["PYTHONPATH"] = str(Path(__file__).resolve().parents[3]) + os.pathsep + env.get("PYTHONPATH", "")
     if os.name == "nt":

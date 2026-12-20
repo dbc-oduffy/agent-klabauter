@@ -204,7 +204,7 @@ def test_clone_leg_runs_only_the_touched_tests_of_a_touched_file_and_skips_slow_
     assert data["new_red"] == [] and data["status_after"] == "pass" and data["tests_run"] == 1
 
 
-def test_clone_leg_over_only_slow_tier_tests_passes_instead_of_failing_on_exit_5(landing, tmp_path):
+def test_clone_leg_over_only_slow_tier_tests_runs_them_and_reports_their_red(landing, tmp_path):
     root, _base = landing
     (root / "pytest.ini").write_text("[pytest]\nmarkers =\n    cadence: slow tier\n", encoding="utf-8")
     (root / "tests" / "test_slow_only.py").write_text(
@@ -214,7 +214,8 @@ def test_clone_leg_over_only_slow_tier_tests_passes_instead_of_failing_on_exit_5
     _code, data = _main(["--head-sha", post, "--touched", "tests/test_slow_only.py", "--", "tests/test_slow_only.py"],
                         tmp_path / "o.json")
 
-    assert data["status_after"] == "pass" and data["new_red"] == [], data
+    assert data["status_after"] == "fail" and data["tests_run"] == 1, data
+    assert data["failing"] == ["tests/test_slow_only.py::test_slow"], data
 
 
 def test_clone_leg_runs_the_targets_when_an_importer_fails_to_collect(landing, tmp_path, monkeypatch):

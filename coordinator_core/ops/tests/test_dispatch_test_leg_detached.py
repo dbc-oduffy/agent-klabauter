@@ -48,7 +48,7 @@ def test_no_verdict_spawns_the_job_and_replies_the_receipt(world):
     assert out["job_id"] == job.job_id(PLAN_ID, SHA)
     assert Path(out["receipt_path"]) == manifest.parent / job.RECEIPT_FILE
     argv, jdir = spawned[0]
-    assert argv[1:3] == ["-m", "coordinator_core.ops.test_leg_job"] and argv[-3:] == [str(root), str(manifest), SHA]
+    assert argv[1:4] == ["-P", "-m", "coordinator_core.ops.test_leg_job"] and argv[-3:] == [str(root), str(manifest), SHA]
     assert jdir == manifest.parent
     receipt = job.read_receipt(manifest, root)
     assert receipt["state"] == "started" and receipt["pid"] == 4242 and receipt["targets"] == [TARGET]

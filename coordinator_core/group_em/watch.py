@@ -678,9 +678,10 @@ def _canonical_keys(prior: Optional[Mapping[str, Any]], local_id: str) -> dict[s
 _TRANSIENT_CODEX_PREFIX = "peer-codex-"
 
 
-#: Engine-worker address `<repo>-<codex|agy|grok|mistral|muse>-<box>-<n>` (the shape `session.host_session_registry` mints).
+#: Engine-worker addresses minted by the host-session registry.
 _ENGINE_WORKER_ADDRESS = re.compile(
-    r"[a-z0-9][a-z0-9-]*-(?:codex|agy|grok|mistral|muse)-[a-z0-9][a-z0-9-]*-[1-9][0-9]*"
+    r"[a-z0-9][a-z0-9-]*-codex-[a-z0-9][a-z0-9-]*-(?:[1-9][0-9]*|[a-z0-9]{3})"
+    r"|[a-z0-9][a-z0-9-]*-(?:agy|grok|mistral|muse)-[a-z0-9][a-z0-9-]*-[1-9][0-9]*"
     r"|[a-z0-9][a-z0-9-]*-muse-[0-9]{2,19}-[a-z0-9][a-z0-9-]*"
 )
 

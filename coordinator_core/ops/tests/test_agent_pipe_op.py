@@ -55,7 +55,7 @@ def test_start_writes_request_and_spawns_detached(home, popen):
         "caller_session_id": "parent-sid",
     }
     argv, kw = popen[0]
-    assert argv[1:] == ["-m", "coordinator_core.agent_pipe", str(run_dir)]
+    assert argv[1:] == ["-P", "-m", "coordinator_core.agent_pipe", str(run_dir)]
     assert kw.get("start_new_session") is True or "creationflags" in kw
     assert kw["stdin"] is subprocess.DEVNULL
 

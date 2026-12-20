@@ -273,6 +273,7 @@ import ast
 import contextvars
 import functools
 import contextvars
+import inspect
 import json
 import logging
 import os
@@ -316,6 +317,7 @@ from coordinator_core.ops.dispatch_emit.seam_repair import (
     SEAM_FIX_SCHEMA as _SEAM_FIX_SCHEMA_DICT,
     seam_fix_prompt as _seam_fix_prompt,
 )
+from coordinator_core.ops.dispatch_emit import exact_tests as _exact_tests
 from coordinator_core.ops.dispatch_emit.test_caller_widen import widen_waves as _widen_waves
 from coordinator_core.git.literal_pathspec import git_pathspec
 from coordinator_core.ops.dispatch_emit.criterion_leg import (
@@ -407,6 +409,7 @@ from coordinator_core.ops.dispatch_emit.executor_economy import (
 )
 from coordinator_core.ops.dispatch_emit.ue_engine_facts import CITATION_MARK, ue_engine_facts_clause
 from coordinator_core.ops.dispatch_emit.row_excerpts import (
+    ACCEPTANCE_LABEL,
     cut_whole,
     excerpt_block,
     full_text_pointer,
@@ -1438,9 +1441,50 @@ def _widen_with_test_candidates(
     return _dedupe_preserve_order([*paths, *candidate_test_additions(paths, repo_root, probe_memo)])
 
 
-def _widen_waves_with_test_referencers(waves: list, repo_root: Path) -> list:
+class _ExactLeg(NamedTuple):
+    """The run's pinned exact test list and the ids its legs address."""
+
+    tests: tuple
+    run_id: str
+    root: str
+
+
+#: The exact list of the compose in flight; None outside a listed compose.
+_EXACT_LEG: "contextvars.ContextVar[Optional[_ExactLeg]]" = contextvars.ContextVar("emit_exact_leg", default=None)
+
+#: The skip reason of a listed test whose file only a later inventory part writes.
+_EXACT_LATER_PART_REASON = "written by a later part of the inventory"
+
+#: `zero_run_cause` of a leg that was handed a test outside the list.
+_EXACT_DRIFT_CAUSE = _exact_tests.DRIFT
+
+
+def _exact_list_pairs(items: Sequence[str], reason: str) -> list[tuple[str, str]]:
+    return [(item, reason) for item in items]
+
+
+def _exact_widen_filter(output: str, exact: Sequence[str], not_run: list) -> str:
+    """``git grep`` output limited to lines of test files the list names; a file it leaves out is
+    appended to ``not_run`` once."""
+    kept_lines: list[str] = []
+    seen: dict[str, bool] = {}
+    for line in output.splitlines():
+        path = line.partition(":")[0]
+        if path not in seen:
+            seen[path] = bool(_exact_tests.narrow(exact, [path])[0])
+            if not seen[path] and path.endswith(".py"):
+                not_run.append((path, _exact_tests.SKIP_REASON))
+        if seen[path]:
+            kept_lines.append(line)
+    return "\n".join(kept_lines)
+
+
+def _widen_waves_with_test_referencers(
+    waves: list, repo_root: Path, exact: Optional[Sequence[str]] = None, not_run: Optional[list] = None
+) -> list:
     """``waves`` with each row's ``writes`` widened to the test files that import a module
-    it writes (``test_caller_widen``). One ``git grep`` per emit; a failed grep widens nothing."""
+    it writes (``test_caller_widen``). One ``git grep`` per emit; a failed grep widens nothing.
+    With ``exact`` no row's writes are widened and only listed tests are named; the rest go to ``not_run``."""
     from coordinator_core.git.run import run_git
 
     def run_grep(pattern: str, pathspecs) -> Optional[str]:
@@ -1449,8 +1493,12 @@ def _widen_waves_with_test_referencers(waves: list, repo_root: Path) -> list:
         )
         if result.timed_out or result.returncode not in (0, 1):
             return None
+        if exact is not None:
+            return _exact_widen_filter(result.stdout, exact, not_run if not_run is not None else [])
         return result.stdout
 
+    if exact is not None:
+        return _widen_waves(waves, run_grep, add_writes=False)
     return _widen_waves(waves, run_grep)
 
 
@@ -3621,7 +3669,9 @@ def _prefix_claim_field(prefixes) -> str:
 
 def _bare_excerpts(row: WaveRow) -> str:
     """The excerpt block for a row composed with no repo to scan: the row body alone."""
-    return excerpt_block(row.body, (), ".", "unrecorded", {})
+    return excerpt_block(
+        row.body, (), ".", "unrecorded", {}, acceptance=getattr(row, "acceptance", "")
+    )
 
 
 def _symbol_context_block(ctx) -> str:
@@ -3746,7 +3796,8 @@ def _row_excerpts_for(
             if isinstance(p, str) and p and p not in paths:
                 paths.append(p)
         block = excerpt_block(
-            row.body, paths, repo_root, (head or "unrecorded")[:12], cache, plan_path, row.id
+            row.body, paths, repo_root, (head or "unrecorded")[:12], cache, plan_path, row.id,
+            acceptance=getattr(row, "acceptance", ""),
         )
         ref = reference(row) if plan_path else None
         if ref is not None:
@@ -3844,10 +3895,16 @@ def _row_prompt(
         and not is_slot_row
         and not _is_verification_row(row)
     )
+    excerpt_text = excerpts if excerpts is not None else _bare_excerpts(row)
+    pinned = (
+        "`body`, `writes`, `depends_on` and `acceptance`"
+        if getattr(row, "acceptance", "").strip() and f"\n{ACCEPTANCE_LABEL}\n" in excerpt_text
+        else "`body`, `writes` and `depends_on`"
+    )
     body = (
         f"{head}\n\n"
         f"The plan is {plan_path}. Your focus is the row with `id: {row.id}` in "
-        "its `## Tasks` plan-spine. Its `body`, `writes` and `depends_on` are "
+        f"its `## Tasks` plan-spine. Its {pinned} are "
         "pinned below and are yours to deliver; the body carries negative specs "
         "and constraints this title does not. For the goal and the fences read "
         "the plan's `## Problem` and `## Anti-scope` sections, and read nothing "
@@ -3857,7 +3914,7 @@ def _row_prompt(
         "Anything you do beyond your row, report under `Beyond brief:` with "
         "your reason. Never take another row (a peer holds it) and never edit "
         "the plan (it is every peer's instructions)."
-        f"\n\n{excerpts if excerpts is not None else _bare_excerpts(row)}"
+        f"\n\n{excerpt_text}"
         f"\n\n{BATCHING_CLAUSE}"
         f"\n\n{_row_return_contract(row, plan_path, shared=shared, gate_owed_reply=(bool(gate_commands) or criterion_routed or plan_context is not None) and not is_slot_row)}"
     )
@@ -4614,7 +4671,9 @@ def _verify_judge_block_js(judge_call: str) -> str:
     )
 
 
-def _verify_scope_by_path(rows: Sequence[WaveRow], repo_root: Optional[Path]) -> dict[str, list[str]]:
+def _verify_scope_by_path(
+    rows: Sequence[WaveRow], repo_root: Optional[Path], exact: Optional[Sequence[str]] = None
+) -> dict[str, list[str]]:
     """Declared written path -> the verify-scope test targets `terminal_test_scope` maps it to.
 
     Which paths review edits is known only at run time and `terminal_test_scope` returns one flat
@@ -4631,6 +4690,8 @@ def _verify_scope_by_path(rows: Sequence[WaveRow], repo_root: Optional[Path]) ->
                 targets = terminal_test_scope([[row._replace(writes=[path], writes_under=())]], repo_root=repo_root)
             except (NoTestTargetError, NoWritesDeclaredError):
                 continue
+            if exact is not None:
+                targets = _exact_tests.narrow(exact, targets)[0]
             if targets and targets != [path]:
                 out[path] = targets
     return out
@@ -4710,9 +4771,11 @@ def _scoped_test_steps(
     slot_rows: Optional[Sequence[str]] = None,
 ) -> str:
     """The scoped-test clauses shared by the test call and the verify test call, ending in a space."""
-    scope = collapse_test_scope(scope, repo_root)
+    exact = _EXACT_LEG.get()
+    scope = scope if exact is not None else collapse_test_scope(scope, repo_root)
     run_clause = (
-        f"Run the scoped test targets: [{', '.join(scope)}]. " + _launcher_run_clause(scope, repo_root)
+        f"Run the scoped test targets: [{', '.join(scope)}]. "
+        + (_exact_run_clause(exact, scope) if exact is not None else _launcher_run_clause(scope, repo_root))
         if scope
         else "No scoped test targets. "
     )
@@ -4720,7 +4783,11 @@ def _scoped_test_steps(
         _box_terms_clause(box_terms)
         + run_clause
         + (f"{typecheck_prompt_clause(typecheck)} " if typecheck is not None else "")
-        + (f"{_review_edits_clause(review_edits_base, surface, review_terminal)} " if review_edits_base else "")
+        + (
+            f"{_review_edits_clause(review_edits_base, surface, review_terminal)} "
+            if review_edits_base and exact is None
+            else ""
+        )
         + f"{_test_runner_clause(repo_root, scoped_changes=bool(review_terminal))} "
         + (f"{_owed_gates_clause(owed_gates, slot_rows)} " if owed_gates else "")
         + (
@@ -4771,7 +4838,7 @@ def _verify_test_call_expr(
     installed. Returns the ``test_result`` shape directly.
     """
     judge = review.judge
-    schema = json.loads(stage_schema_literal("test_result"))
+    schema = json.loads(_exact_stage_schema_literal("test_result"))
     schema["required"] = [k for k in schema["required"] if k != "sidecar_path"]
     prompt = (
         _scoped_test_steps(
@@ -4848,7 +4915,7 @@ def _test_agent_call_expr(
         f"phase: {_js_string_literal(_TEST_PHASE_TITLE)}, "
         f"agentType: {_js_string_literal(_degrade_agent_type(_TEST_AGENT_TYPE, agent_type_host))}, "
         f"{_model_opt(_TEST_AGENT_TYPE)}, "
-        f"schema: {stage_schema_literal('test_result')} "
+        f"schema: {_exact_stage_schema_literal('test_result')} "
         "})"
     )
 
@@ -6051,7 +6118,8 @@ def _run_row_helper_js(
             f"        {_js_string_literal(_BRIEF_PRECEDENCE_CLAUSE + chr(10) * 2)} + "
             "`Run and report on the scoped test target(s) for ${id}: ` + "
             "verifyScope.join(', ') + '. ' + "
-            f"{_js_string_literal(_test_runner_clause(repo_root))} + "
+            + _exact_row_clause_js()
+            + f"{_js_string_literal(_test_runner_clause(repo_root))} + "
             f"{_emit_sidecar_clause_js(None, _VERIFY_LABEL_JS, workflow=sidecar_workflow, run_key=sidecar_run_key)},\n"
             "        { "
             f"label: 'verify:' + id, phase: {_js_string_literal(_EXECUTE_PHASE_TITLE)}, "
@@ -7965,6 +8033,8 @@ def _row_verify_scope(
     repo_root: Optional[Path],
     declared: frozenset,
     mapped_cache: dict,
+    exact: Optional[Sequence[str]] = None,
+    not_run: Optional[list] = None,
 ) -> Optional[list[str]]:
     """§ Design D4 "Per-row verification": the scoped test target(s) one
     row's `verify:<id>` call should run, or ``None`` when this row is
@@ -7995,6 +8065,11 @@ def _row_verify_scope(
         target = mapped_cache[path]
         if target is not None and target not in targets:
             targets.append(target)
+    if exact is not None and targets:
+        kept, skipped = _exact_tests.narrow(exact, targets)
+        if not_run is not None:
+            not_run.extend(_exact_list_pairs(skipped, _exact_tests.SKIP_REASON))
+        targets = kept
     if not targets or not _row_verification_runs(row):
         return None
     return targets
@@ -8065,6 +8140,106 @@ def _belt_run_id(script_path: Optional[str], plan_path: Optional[str]) -> str:
     name = Path(script_path).name if script_path else ""
     stem = name[: -len(_BELT_SCRIPT_SUFFIX)] if name.endswith(_BELT_SCRIPT_SUFFIX) else (Path(plan_path).stem if plan_path else "")
     return re.sub(r"[^A-Za-z0-9._-]", "-", stem).strip(".") or "plan-run"
+
+
+def _exact_leg_for(
+    repo_root: Optional[Path], script_path: Optional[str], plan_path: Optional[str]
+) -> Optional[_ExactLeg]:
+    """The pinned list for the run id this script addresses, or None when the run has no pin.
+    An unreadable or tampered pin raises; it never reads as an ordinary run."""
+    if repo_root is None:
+        return None
+    run_id = _belt_run_id(script_path, plan_path)
+    tests = _exact_tests.read_pin(Path(repo_root), run_id)
+    return None if tests is None else _ExactLeg(tuple(tests), run_id, Path(repo_root).as_posix())
+
+
+def _exact_command_head(leg: _ExactLeg) -> str:
+    return f"python -m coordinator_core.ops.test_leg_run --repo-root {leg.root} --run-id {leg.run_id} --out <sidecar_path> -- "
+
+
+def _exact_clause_parts(leg: _ExactLeg) -> tuple[str, str]:
+    """(head, tail) of the listed run's test command clause: the targets go between them."""
+    head = (
+        "This run has an exact test list. Run tests only as `" + _exact_command_head(leg)
+    )
+    tail = (
+        "` (`<sidecar_path>` is the file you return as sidecar_path); never bare pytest, `scoped-pytest` or a "
+        f"command of your own. A test outside the list is drift: when that command returns zero_run_cause "
+        f"`{_EXACT_DRIFT_CAUSE}`, report status error with zero_run_cause `{_EXACT_DRIFT_CAUSE}` and stop. "
+    )
+    return head, tail
+
+
+def _exact_run_clause(leg: _ExactLeg, targets: Sequence[str]) -> str:
+    head, tail = _exact_clause_parts(leg)
+    return head + " ".join(targets) + tail
+
+
+def _exact_row_clause_js() -> str:
+    """JS source (ending ` + `) naming the listed run's exact command over `verifyScope`; empty with no list."""
+    leg = _EXACT_LEG.get()
+    if leg is None:
+        return ""
+    head, tail = _exact_clause_parts(leg)
+    return f"{_js_string_literal(head)} + verifyScope.join(' ') + {_js_string_literal(tail)} + "
+
+
+def _exact_stage_schema_literal(name: str) -> str:
+    """``stage_schema_literal(name)``; a listed run's verdict also carries ``zero_run_cause``."""
+    literal = stage_schema_literal(name)
+    if _EXACT_LEG.get() is None:
+        return literal
+    schema = json.loads(literal)
+    schema.setdefault("properties", {})["zero_run_cause"] = {"type": ["string", "null"]}
+    return json.dumps(schema, sort_keys=True)
+
+
+def _exact_terminal_scope(
+    leg: _ExactLeg, derived: Sequence[str], repo_root: Optional[Path], declared: frozenset
+) -> tuple[list[str], list[tuple[str, str]]]:
+    """(scope, not_run): the list IS the scope. A derived target with no listed entry is not run, and a
+    listed file absent from disk that no row of this compose writes is left to a later part."""
+    _, skipped = _exact_tests.narrow(leg.tests, derived)
+    scope: list[str] = []
+    later: list[str] = []
+    for entry in leg.tests:
+        file_part = entry.partition("::")[0]
+        if repo_root is not None and file_part not in declared and not (Path(repo_root) / file_part).is_file():
+            later.append(entry)
+        else:
+            scope.append(entry)
+    return scope, [
+        *_exact_list_pairs(skipped, _exact_tests.SKIP_REASON),
+        *_exact_list_pairs(later, _EXACT_LATER_PART_REASON),
+    ]
+
+
+def _exact_drift_halt_js(test_var: Optional[str], review_present: bool) -> str:
+    """JS halting the script, before its terminal commit, when any leg reports the list's drift."""
+    sources = ["...(await Promise.all(_verifications))"]
+    if test_var is not None:
+        sources.append(test_var)
+    if review_present:
+        sources.append("_reviewReverify")
+    return (
+        f"  if (!_halted) {{\n"
+        f"    const _exactDrift = [{', '.join(sources)}].filter((r) => r && r.zero_run_cause === {_js_string_literal(_EXACT_DRIFT_CAUSE)});\n"
+        f"    if (_exactDrift.length) _halted = {_js_string_literal(_EXACT_DRIFT_CAUSE + ': a leg was handed a test outside the run exact test list; the terminal commit did not run')};\n"
+        f"  }}"
+    )
+
+
+def _exact_not_run_js(test_var: str, not_run: Sequence[tuple[str, str]]) -> str:
+    """JS appending the list's skipped tests to the terminal test result's ``skipped`` (the digest's ``tests.skipped``)."""
+    return (
+        f"  if ({test_var} && typeof {test_var} === 'object' && !Array.isArray({test_var})) {{\n"
+        f"    {test_var}.skipped = [...(Array.isArray({test_var}.skipped) ? {test_var}.skipped : []), "
+        + ", ".join(
+            "{ test: " + _js_string_literal(t) + ", reason: " + _js_string_literal(r) + " }" for t, r in not_run
+        )
+        + "];\n  }"
+    )
 
 
 def inventory_belt_run_ids(script_path: Optional[str], plan_path: Optional[str], plans: Sequence[str]) -> dict[str, str]:
@@ -8255,7 +8430,19 @@ def resolve_plan_belts(
     )
 
 
-def compose_script(
+def compose_script(*args, **kwargs) -> str:
+    """``_compose_script_body`` under the run's exact test list: read from the pin of the run id the script
+    addresses (None without a pin), and visible to every prompt the compose builds."""
+    bound = inspect.signature(_compose_script_body).bind_partial(*args, **kwargs).arguments
+    leg = _exact_leg_for(bound.get("repo_root"), bound.get("script_path"), bound.get("plan_path"))
+    token = _EXACT_LEG.set(leg)
+    try:
+        return _compose_script_body(*args, **kwargs)
+    finally:
+        _EXACT_LEG.reset(token)
+
+
+def _compose_script_body(
     waves: list[list[WaveRow]],
     *,
     name: str,
@@ -8425,8 +8612,11 @@ def compose_script(
         for wave in waves
         for row in wave
     }
+    exact_leg = _EXACT_LEG.get()
+    exact_list = exact_leg.tests if exact_leg is not None else None
+    exact_not_run: list[tuple[str, str]] = []
     if repo_root is not None and not review_only:
-        waves = _widen_waves_with_test_referencers(waves, repo_root)
+        waves = _widen_waves_with_test_referencers(waves, repo_root, exact_list, exact_not_run)
 
     # bug 2026-09-23-a-stop-rule-halt-stops-the-whole-lane: a mise-inventory
     # compose carries rows from more than one plan (each row's OWN plan read
@@ -8542,7 +8732,8 @@ def compose_script(
     mapped_cache: dict[str, Optional[str]] = {}
     row_verify_scopes = {
         row.id: _row_verify_scope(
-            row, repo_root=repo_root, declared=declared_write_paths, mapped_cache=mapped_cache
+            row, repo_root=repo_root, declared=declared_write_paths, mapped_cache=mapped_cache,
+            exact=exact_list, not_run=exact_not_run,
         )
         for row in flat_rows
     }
@@ -8556,7 +8747,7 @@ def compose_script(
     )
     body_blocks.append(
         f"  const _ROW_VERIFY_SCHEMA = "
-        f"{stage_schema_literal('row_verification_result')};"
+        f"{_exact_stage_schema_literal('row_verification_result')};"
     )
 
     seam_leg: Optional[SeamLeg] = None
@@ -8596,6 +8787,8 @@ def compose_script(
         owed_scope: dict = {}
         for rid, paths in row_own_writes.items():
             tests = _owed_test_scope([p for p in paths if p not in gitignored], repo_root)
+            if exact_list is not None:
+                tests = _exact_tests.narrow(exact_list, tests)[0]
             if tests:
                 owed_scope[rid] = tests
         for rid, cmds in (carried_gate_owed or {}).items():
@@ -9237,7 +9430,8 @@ def compose_script(
         review_terminal_sha=review_terminal_sha if review_only else None,
         reverify=True,
         review_groups=pipelined_groups,
-        verify_scope_targets=_verify_scope_by_path(flat_rows, repo_root),
+        verify_scope_targets=_verify_scope_by_path(flat_rows, repo_root, exact_list),
+        **({"exact_run_id": exact_leg.run_id} if exact_leg is not None else {}),
     ):
         phase_titles.append(title)
         if title == REVIEW_GROUPS_PHASE:
@@ -9348,12 +9542,28 @@ def compose_script(
                 owed_gates[row.id] = cmds
     try:
         targeted_paths = None
-        scope = terminal_test_scope(waves, repo_root=repo_root)
+        if exact_leg is not None:
+            try:
+                _derived_scope = terminal_test_scope(waves, repo_root=repo_root)
+            except (NoTestTargetError, NoWritesDeclaredError):
+                _derived_scope = []
+            scope, _scope_not_run = _exact_terminal_scope(exact_leg, _derived_scope, repo_root, declared_write_paths)
+            exact_not_run.extend(_scope_not_run)
+        else:
+            scope = terminal_test_scope(waves, repo_root=repo_root)
         if _review_terminal:
+            _scope_files = [e.partition("::")[0] for e in scope] if exact_leg is not None else scope
             _gone = deleted_in_range(
-                [*scope, *_plan_surface], run_base_sha or "", _review_terminal, repo_root
+                [*_scope_files, *_plan_surface], run_base_sha or "", _review_terminal, repo_root
             )
-            if _gone:
+            if _gone and exact_leg is not None:
+                _deleted = [e for e in scope if e.partition("::")[0] in _gone]
+                if _deleted:
+                    raise _exact_tests.ExactTestsRefused(
+                        [f"{e}: deleted by the reviewed range" for e in _deleted]
+                    )
+                _plan_surface = [p for p in _plan_surface if p not in _gone]
+            elif _gone:
                 scope = [p for p in scope if p not in _gone]
                 if not scope:
                     raise NoTestTargetError(
@@ -9492,6 +9702,13 @@ def compose_script(
     body_blocks.append(
         "  if (!_halted) {\n" + "\n\n".join(guarded_blocks) + "\n  }"
     )
+    if exact_leg is not None:
+        if exact_not_run and test_var is not None:
+            body_blocks.append(_exact_not_run_js(test_var, list(dict.fromkeys(exact_not_run))))
+        elif exact_not_run:
+            _names = ", ".join(t for t, _ in dict.fromkeys(exact_not_run))
+            test_absent_note = f"{test_absent_note + '; ' if test_absent_note else ''}exact test list, not run: {_names}"[:280]
+        body_blocks.append(_exact_drift_halt_js(test_var, bool(review_blocks)))
     if not review_only:
         body_blocks.append(_HALT_NAMES_WITHHELD_JS)
 

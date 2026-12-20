@@ -440,7 +440,7 @@ def queue_cached_remedy(
 
 
 def _worker_argv(repo_root: str) -> list[str]:
-    return [sys.executable, "-m", "coordinator_core.ops.rag_freshness", "--fetch", repo_root]
+    return [sys.executable, "-P", "-m", "coordinator_core.ops.rag_freshness", "--fetch", repo_root]
 
 
 def default_verdict_fn(

@@ -703,6 +703,16 @@ def test_recorded_widen_row_and_add_writes_paths_count_as_own_additions(tmp_path
     assert F.verify_own_replan_scope(tmp_path, staged, issued, F.own_replan_additions(tmp_path, 'run-1', [])) is True
 
 
+def test_a_moved_widened_path_counts_as_an_own_addition(tmp_path):
+    from coordinator_core.ops.dispatch_emit import in_run_widen
+    from coordinator_core.session.record_homes import home_dir
+
+    run_dir = Path(home_dir(str(tmp_path), 'warp')) / 'run-1'
+    in_run_widen.record_move(run_dir, 'pkg/m.py', 'W1', 'C2', reason='r', witness='w')
+    own = F.own_replan_additions(tmp_path, 'run-1', [])
+    assert own['paths'] == ['pkg/m.py']
+
+
 def test_halt_contract_has_no_drift_for_own_replan_and_flags_foreign_scope(tmp_path, monkeypatch):
     from coordinator_core.ops.workflow_fire import headless
 

@@ -36,6 +36,8 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     "refusal": (MECHANICAL, "wait-out-transient-refusal"),
     "dependents_unstarted": (MECHANICAL, "halt-record-carries-refire-next-action"),
     "stranded_green_unlanded": (MECHANICAL, "halt-record-carries-refire-next-action"),
+    "fix-leg-out-of-scope": (MECHANICAL, "halt-record-carries-refire-next-action"),
+    "fix-leg-scope-unmeasured": (MECHANICAL, "halt-record-carries-refire-next-action"),
     "split": (DECISION, None),
     "misaligned": (DECISION, None),
     "research": (DECISION, None),
@@ -72,6 +74,7 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     "test-leg-timed-out": (MECHANICAL, "landing-runs-targeted-retest"),
     "test-leg-indeterminate": (MECHANICAL, "landing-runs-targeted-retest"),
     "tests_not_run": (MECHANICAL, "landing-runs-targeted-retest"),
+    "exact_tests_drift": (DECISION, None),
     "test_relay_invalid": (MECHANICAL, "refire-resumes-kept-work"),
     "test_relay_hook_denied": (DECISION, None),
     # Mechanical: the remedy is computed into halted_by.next_action, so the run executes it.
@@ -256,6 +259,7 @@ IRREVERSIBLE_KINDS: dict[str, str] = {
     # Direction-class: the answer rewrites the sizing's or plan's own scope, which no engine step owns.
     "nothing-executable": "the bound plan's spine derives zero dispatchable rows: a refire re-derives the same spine, and dispatching anyway claims rows complete that no one executed",
     "test_runner_undeclared": "no declared test runner covers the JS/TS target: the declaration to add is the user's, and a refire alone re-halts",
+    "exact_tests_drift": "a leg was handed a test outside the run's exact test list: a retest hits the same drift, and the list is the PM's to change",
     "stage_agent_refused": "the harness refused the stage agent: a refire reproduces the refusal, and the permission is the user's",
     "closure_unresolved": "the closure imports names no halted run supplies: landing it ships code whose imports do not resolve",
     "cross_repo_owner_red": "the owner repo's own tests are red or ran none for this footprint: a refire re-derives the same empty home selection, and routing the change would hand the owner EM a red footprint",

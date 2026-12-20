@@ -13,7 +13,7 @@ from coordinator_core.ops.workflow_fire.worker_preamble import bind_engine_comma
 @pytest.fixture
 def stamped(monkeypatch):
     monkeypatch.setattr(worker_preamble, "_engine_command_runtime", lambda: ("/stamped/py", worker_preamble.Path("/eng")))
-    monkeypatch.setattr(worker_preamble, "_quoted", lambda v: v)
+    monkeypatch.setattr(worker_preamble, "_quoted", lambda v, *_: v)
 
 
 @pytest.mark.parametrize("text", [

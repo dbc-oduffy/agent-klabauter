@@ -1772,6 +1772,7 @@ def test_collected_count_reads_pytest_and_xdist_announcements(tmp_path):
 def test_count_ceiling_scales_with_the_run_and_is_floored():
     module = _load_wrapper_module()
     assert module._count_ceiling_secs(1) == module._CEILING_MIN_SECS
+    assert module._count_ceiling_secs(38_860) == module._RECORD_CEILING_CAP_SECS
     big = module._count_ceiling_secs(5000)
     assert big == module._CEILING_BASE_SECS + 5000 * module._CEILING_SECS_PER_TEST
     assert big > module._DEFAULT_MAX_RUNTIME_SECS

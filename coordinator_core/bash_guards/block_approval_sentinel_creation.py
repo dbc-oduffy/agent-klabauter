@@ -111,6 +111,12 @@ contiguous substring in the command text defeats it, including after the
 2026-07-30 variable-taint fix (and its round-three transitive-closure
 extension) above:
 
+  - A script run directly by its shebang (`./bad.py`) or as the payload of
+    `bash -c ./bad.py`: no interpreter is named, so no script is read. This
+    is an accepted limit; reading it would flag every executable invoked by
+    path. `bash -c <path>` is a direct run in the same way, not a script
+    operand, so the existing reader does not cover it and no new machinery
+    was added for it.
   - A Python `chr()`/string-concatenation construction fed to `python -c`
     (e.g. building the basename byte-by-byte before calling
     `open(..., 'w')`).
@@ -209,7 +215,7 @@ _RISK_DIRECT = (
 )
 _RISK_INDIRECTION = (
     "payload behind an interpreter or stdin the guard could not read, so the "
-    "doctrine-edit approval sentinel may be created unseen. Use instead: the plain command, unwrapped."
+    "doctrine-edit approval sentinel may be created unseen. Use instead: one literal command per Bash call, with a literal script path."
 )
 
 CLASS = "hard-deny"
@@ -240,13 +246,18 @@ _VAR_REF_RE = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?")
 #: read-only probes (example-game-repo doctor_probes.py) as unexamined.
 _MAX_SCRIPT_READ_BYTES = 4 * 1024 * 1024
 
-#: Item 33: the narrow subclass of `_C_FLAG_INTERPRETERS` this override
-#: reads a bare `<interp> <path>` invocation's script for, instead of
-#: denying it unconditionally. Deliberately NOT all of
-#: `_SHELL_FILE_INTERPRETERS` (excludes `zsh`) and NOT bare `python` --
-#: exactly the set named in the dispatch brief (§ Design decisions, item
-#: 33), no wider.
-_READABLE_SCRIPT_INTERPRETERS = frozenset({"bash", "sh", "python3"})
+#: Every python interpreter basename (`python`, `python2`, `python2.7`,
+#: `python3.15`); the same shape the shared `-c` rule matches.
+_PYTHON_NAME_RE = re.compile(r"^python[0-9.]*$")
+
+
+def _script_reader(norm_head: str) -> Optional[str]:
+    """The reader this guard applies to `<norm_head> <path>`: `python3` for
+    any python name, `bash`/`sh` as written, `None` (not read; `zsh`
+    included) otherwise."""
+    if _PYTHON_NAME_RE.match(norm_head):
+        return "python3"
+    return norm_head if norm_head in ("bash", "sh") else None
 
 
 def _segments_with_background(tokens: List[str]) -> "list[tuple[list[str], bool, bool]]":
@@ -316,8 +327,7 @@ def _first_operand_token(interpreter_args: List[str]) -> Optional[str]:
 
 
 #: This guard reads a literal script path and allows it when clean; a path
-#: it cannot resolve (`$VAR` unset or assigned in-command) stays denied. The
-#: shared `./script` remedy fails for a script with no shebang/exec bit.
+#: it cannot resolve (`$VAR` unset or assigned in-command) stays denied.
 #: Opens `_advisory_dedupe._CUE_WINDOW_RE`'s cue window (see
 #: `_sentinel_creation_guard.INDIRECTION_REMEDY`).
 _LITERAL_PATH_REMEDY = (
@@ -638,7 +648,8 @@ class _ApprovalSentinelDetector(SentinelCreationDetector):
     `coordinator/templates/bin/machine-local`, a forwarder that names
     `python3`/`exec`/`bash` in its own text and was denied outright by the
     inherited "interpreter-invoked script, content unexamined" branch this
-    override narrows). For a bare `bash|sh|python3 <path>` invocation, ONE
+    override narrows). For a bare `bash|sh|python* <path>` invocation (any
+    python name, `python`, `python2.7` and `python3.15` alike), ONE
     level deep (never inside a `-c`/`env`-unwrapped payload), this override
     reads `<path>` and applies THIS detector's own mention/taint scan to
     its text instead of denying unconditionally -- denying on a mention,
@@ -1203,7 +1214,8 @@ class _ApprovalSentinelDetector(SentinelCreationDetector):
                 REASON_INDIRECTION,
             )
 
-        if norm_head in _C_FLAG_INTERPRETERS:
+        reader = _script_reader(norm_head)
+        if norm_head in _C_FLAG_INTERPRETERS or reader == "python3":
             if norm_head in _SHELL_FILE_INTERPRETERS and _has_noexec_flag_before_script(
                 working[1:]
             ):
@@ -1240,7 +1252,7 @@ class _ApprovalSentinelDetector(SentinelCreationDetector):
             # unexamined, same as before this item), so Item 33 only claims
             # a `python3` invocation here when it names an operand AND that
             # operand is not a `-m` module name.
-            if norm_head == "python3":
+            if reader == "python3":
                 py_args = _drop_python_option_values(working[1:])
                 if _has_script_operand(py_args) and not _has_module_flag(py_args):
                     return self._script_file_verdict(
@@ -1248,7 +1260,7 @@ class _ApprovalSentinelDetector(SentinelCreationDetector):
                     )
             if (
                 stdin_target
-                and norm_head in _READABLE_SCRIPT_INTERPRETERS
+                and reader is not None
                 and not _has_script_operand(working[1:])
                 and not _has_module_flag(working[1:])
             ):
@@ -1290,8 +1302,9 @@ class _ApprovalSentinelDetector(SentinelCreationDetector):
                 REASON_INDIRECTION,
             )
 
-        if depth != 0 or norm_head not in _READABLE_SCRIPT_INTERPRETERS:
-            return deny("only a top-level bash, sh or python3 script is read")
+        reader = _script_reader(norm_head)
+        if depth != 0 or reader is None:
+            return deny("only a top-level bash, sh or python script is read")
         path_token = _first_operand_token(working[1:])
         if stdin_target and (not path_token or path_token == "-"):
             path_token = stdin_target
@@ -1331,7 +1344,7 @@ class _ApprovalSentinelDetector(SentinelCreationDetector):
                     return deny(_WHY_WRITER_NOT_BARE_HEREDOC)
                 if not self._text_mentions_target(written_body):
                     return None
-                if norm_head == "python3" and not _PY_WRITE_HINT_RE.search(written_body):
+                if reader == "python3" and not _PY_WRITE_HINT_RE.search(written_body):
                     return None
                 return (
                     "command shape that would create or overwrite %s" % self.target_basename,
@@ -1353,7 +1366,7 @@ class _ApprovalSentinelDetector(SentinelCreationDetector):
                     "script is not a readable regular file within the read cap "
                     "(missing, symlink, directory or oversize)"
                 )
-        if mentions and norm_head == "python3" and path_token != "-":
+        if mentions and reader == "python3" and path_token != "-":
             if not self._python_script_may_write(read_path, effective_cwd):
                 return None
         if mentions:

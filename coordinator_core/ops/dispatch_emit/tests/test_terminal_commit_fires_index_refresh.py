@@ -101,8 +101,8 @@ def test_child_argv_runs_the_admitted_refresh_through_the_manifest_entry(monkeyp
 
     assert terminal_commit._spawn_index_refresh(str(tmp_path)) is True
     argv = seen["argv"]
-    assert argv[1] == "-c"
-    assert "coordinator_core.workday_start.manifest" in argv[2]
-    assert "structural_index_refresh_admitted" in argv[2]
-    assert argv[3] == str(tmp_path)
+    assert argv[1:3] == ["-P", "-c"]
+    assert "coordinator_core.workday_start.manifest" in argv[3]
+    assert "structural_index_refresh_admitted" in argv[3]
+    assert argv[4] == str(tmp_path)
     assert seen["kw"]["cwd"] == str(tmp_path)

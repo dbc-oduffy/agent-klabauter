@@ -178,6 +178,7 @@ def _writer_constants() -> dict:
         ask_compose.TEST_INDETERMINATE_HALT: "test",
         ask_compose.TEST_LEG_OVER_BUDGET_HALT: "test",
         ask_compose.HALT_TESTS_NOT_RUN: "test",
+        ask_compose.HALT_EXACT_TESTS_DRIFT: "test",
         ask_compose.HALT_TEST_RUNNER_UNDECLARED: "test",
         ask_compose.HALT_TEST_RELAY_INVALID: "test",
         ask_compose.HALT_TEST_RELAY_HOOK_DENIED: "test",

@@ -1,8 +1,10 @@
 """``dispatch.stage_selected_rows``: stage only the named rows of an approved plan under a run's lineage, with a write fence.
 
-Params: ``{run_id, plan_path?, rows}``. One ``ask_stage.stage`` call with ``only_rows=rows`` (``ledger_resume`` when the run
+Params: ``{run_id, plan_path?, rows, exact_tests?}``. One ``ask_stage.stage`` call with ``only_rows=rows`` (``ledger_resume`` when the run
 has recorded revisions), then the sorted union of the staged rows' effective ``writes`` is stamped into the run's
 ``manifest.json`` under ``selected_rows_fence`` and ``run-stage.json`` records that the stage is a selected-rows stage.
+``exact_tests`` is validated, pinned to the run's record under the stage hold (a refusal rolls the pin back) and echoed
+in the reply, launcher and receipt; a restage with no list keeps the pinned one, and a different list refuses.
 Refuses a row id the spine lacks, a dependency outside ``rows`` that is not landed, and a plan whose ``status`` is not
 approved, certified or executing. Reply: ``{ok, run_id, plan_path, rows, selected_rows_fence, manifest_path}`` or
 ``{ok: False, refusal}``.
@@ -100,7 +102,10 @@ def _stamp_run_stage(record: Path) -> None:
     atomic_write_bytes(path, (json.dumps(data, indent=2, sort_keys=True) + "\n").encode("utf-8"))
 
 
-def _write_receipt(root: Path, record: Path, plan_rel: str, launcher: dict, superseded: Optional[dict]) -> None:
+def _write_receipt(
+    root: Path, record: Path, plan_rel: str, launcher: dict, superseded: Optional[dict],
+    target_reasons: Optional[dict] = None,
+) -> None:
     """Write the stage receipt vouching the fenced manifest; it lists exactly the selected rows and carries the launcher
     block (row set and fence) and the plan stop this stage superseded. The stop marker stays on disk."""
     from coordinator_core.ops.dispatch_emit import ask_stage, ask_stage_receipt, reply_sidecar
@@ -110,12 +115,16 @@ def _write_receipt(root: Path, record: Path, plan_rel: str, launcher: dict, supe
     digest = ask_stage_receipt.params_digest(
         {"run_id": launcher["run_id"], "plan_path": plan_rel, "only_rows": launcher["rows"], "op": OP_STAGE_SELECTED_ROWS}
     )
-    ask_stage_receipt.write(record, digest, handle, ask_stage._spine_sha(root, plan_rel))
+    ask_stage_receipt.write(
+        record, digest, handle, ask_stage._spine_sha(root, plan_rel), test_selection=target_reasons
+    )
     receipt_path = record / ask_stage_receipt.RECEIPT_NAME
     data = json.loads(receipt_path.read_text(encoding="ascii"))
     data["rows"] = launcher["rows"]
     data[FENCE_KEY] = launcher[FENCE_KEY]
     data["launcher"] = launcher
+    if launcher.get("exact_tests"):
+        data["exact_tests"] = launcher["exact_tests"]
     if superseded is not None:
         data[PLAN_STOP_KEY] = superseded
     atomic_write_bytes(receipt_path, (json.dumps(data, sort_keys=True, ensure_ascii=True) + "\n").encode("ascii"), preserve_mode=False)
@@ -147,16 +156,59 @@ def stage_selected(root: Path, params: dict) -> dict:
     record = record_dir(root, run_id)
     with stage_ancestry.hold(record):
         snap = stage_ancestry.snapshot(record)
+        pin_made: Optional[Path] = None
         try:
+            if params.get("exact_tests") is not None:
+                pin_made, refusal = _pin_list(root, run_id, plan_text, params["exact_tests"])
+                if refusal:
+                    return _refuse(refusal, run_id)
             reply = _stage_and_stamp(root, record, run_id, plan_rel, rows)
         except BaseException:
             stage_ancestry.restore(record, snap)
+            _drop_pin(pin_made)
             raise
         if reply.get("ok") is not True:
             stage_ancestry.restore(record, snap)
+            _drop_pin(pin_made)
         elif snap.manifest is not None:
             stage_ancestry.retain(record, snap)
     return reply
+
+
+def _plan_test_writes(plan_text: str) -> list[str]:
+    from coordinator_core.ops.dispatch_emit.pathspec import _is_test_file
+    from coordinator_core.ops.dispatch_emit.spine_read import load_rows_memo
+
+    declared = (w for r in load_rows_memo(plan_text).rows if isinstance(r, dict) for w in (r.get("writes") or ()))
+    return [w for w in declared if isinstance(w, str) and _is_test_file(PurePosixPath(w.replace("\\", "/")))]
+
+
+def _pin_list(root: Path, run_id: str, plan_text: str, raw: Any) -> tuple[Optional[Path], Optional[str]]:
+    """(pin path this call created or None, refusal or None): the list validated with the plan's declared test
+    writes as `created`, then pinned. A run that already pins, or whose predecessor pins, a different list refuses."""
+    from coordinator_core.ops.dispatch_emit import ask_stage, exact_tests
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    try:
+        tests = exact_tests.validate(root, raw, created=_plan_test_writes(plan_text))
+        prior = ask_stage._refire_prior(record_dir(root, run_id), None)
+        for holder in (run_id, prior):
+            held = exact_tests.read_pin(root, holder) if holder else None
+            if held is not None and held != tests:
+                return None, f"run {holder} pins a different exact test list; a changed list is a new run"
+        path = exact_tests._pin_path(root, run_id)
+        existed = path.exists()
+        exact_tests.write_pin(root, run_id, tests)
+    except exact_tests.ExactTestsRefused as exc:
+        return None, f"exact_tests refused: {'; '.join(exc.problems)}"
+    except exact_tests.ExactTestsPinError as exc:
+        return None, str(exc)
+    return (None if existed else path), None
+
+
+def _drop_pin(path: Optional[Path]) -> None:
+    if path is not None:
+        path.unlink(missing_ok=True)
 
 
 def _stage_and_stamp(root: Path, record: Path, run_id: str, plan_rel: str, rows: list[str]) -> dict:
@@ -165,10 +217,11 @@ def _stage_and_stamp(root: Path, record: Path, run_id: str, plan_rel: str, rows:
     from coordinator_core.ops.dispatch_emit import ask_stage, reply_sidecar
 
     superseded = stop_after_source(root, run_id)  # read before the stage stamps staged_at over the marker
+    target_reasons: dict = {}
     try:
         manifest_model = ask_stage.stage(
             root, run_id=run_id, plan_rel=plan_rel, only_rows=rows, ledger_resume=_has_revisions(record),
-            exact_rows=True,
+            exact_rows=True, target_reasons=target_reasons,
         )
     except ask_stage.AskStageError as exc:
         return _refuse(str(exc), run_id)
@@ -185,12 +238,16 @@ def _stage_and_stamp(root: Path, record: Path, run_id: str, plan_rel: str, rows:
     manifest[FENCE_KEY] = fence
     reply_sidecar.write_reply(root, manifest_path, manifest)
     launcher = {"run_id": run_id, "plan_path": plan_rel, "rows": sorted(staged), FENCE_KEY: fence}
-    _write_receipt(root, record, plan_rel, launcher, superseded)
+    if manifest_model.exact_tests:
+        launcher["exact_tests"] = list(manifest_model.exact_tests)
+    _write_receipt(root, record, plan_rel, launcher, superseded, target_reasons)
     _stamp_run_stage(record)
     reply: dict[str, Any] = {
         "ok": True, "run_id": run_id, "plan_path": plan_rel, "rows": staged, FENCE_KEY: fence,
         "manifest_path": manifest_path.relative_to(root).as_posix(), "launcher": launcher,
     }
+    if manifest_model.exact_tests:
+        reply["exact_tests"] = list(manifest_model.exact_tests)
     if superseded is not None:
         reply[PLAN_STOP_KEY] = superseded
     return reply

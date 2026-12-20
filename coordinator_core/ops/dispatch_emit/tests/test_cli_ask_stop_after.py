@@ -48,6 +48,12 @@ def test_stop_after_without_ask_is_refused_naming_the_flag(repo, capsys):
     assert "--stop-after" in err
 
 
+def test_stop_after_none_is_accepted_and_composes_the_execute_phase(repo, capsys):
+    rc, out, _ = _emit(repo, capsys, "--ask", "x", "--stop-after", "none")
+    assert rc == 0
+    assert "phase('Execute')" in Path(json.loads(out)["path"]).read_text(encoding="utf-8")
+
+
 def test_stop_after_rejects_other_values(repo, capsys):
     with pytest.raises(SystemExit):
         cli.main(["--ask", "x", "--stop-after", "execute", "--repo-root", str(repo)])

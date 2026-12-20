@@ -1482,6 +1482,15 @@ def _review_only_route(plan_path: Path, run_base: str) -> str:
     )
 
 
+def _superseding_record_route(plan_path: Path, run_base: str) -> str:
+    """The remedy clause that records a finished late-delta review against the plan and re-mints its stamp."""
+    return (
+        f"; once it is reviewed: record-superseding-review --plan {plan_path} --session-id <session-id> "
+        f"--base {run_base} --head <reviewed-sha> --from-share, then "
+        f"review-stamp mint --plan {plan_path} --superseding-record <printed path>"
+    )
+
+
 _ATTRIBUTION_FMT = (
     f"{_HEADER_SENTINEL}%H{_FIELD_SEP}%(trailers:key=Session-Id,valueonly=true,unfold=true,separator={_MULTI_SEP})"
     f"{_FIELD_SEP}%(trailers:key=Inline-Review,valueonly=true,unfold=true,separator={_MULTI_SEP})%n%B"
@@ -1595,6 +1604,7 @@ def check(plan_path: Path, repo_root: Path, *, supersession: bool = False) -> Op
                     f"review-stamp: a later commit touches a declared write of this plan "
                     f"since the stamped terminal commit {terminal}"
                     + _review_only_route(plan_path, terminal)
+                    + _superseding_record_route(plan_path, terminal)
                 )
 
     return None

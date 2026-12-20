@@ -381,6 +381,35 @@ def test_known_boxes_adds_each_member_once_and_folds_the_local_box(tmp_path, mon
     assert "gipsy" in gipsy["aliases"] and gipsy["alias"] == "gipsy-windows"
 
 
+def test_an_unverifiable_membership_keeps_the_box_specs_peers_listed(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch)
+    _roster(monkeypatch)
+    specs = home / "state" / "box-specs.json"
+    specs.parent.mkdir(parents=True, exist_ok=True)
+    specs.write_text('{"peers": ["Machine-b", "machine-a"]}', encoding="utf-8")
+    assert {"Machine-b", "machine-a"} <= {b["box_id"] for b in fl.known_boxes(home) if b.get("roster_only")}
+    _roster(monkeypatch, ("Gipsy", ["Gipsy"]))
+    assert [b["box_id"] for b in fl.known_boxes(home) if b.get("roster_only")] == ["Gipsy"]
+
+
+def test_a_routeless_box_reads_its_fresh_box_specs_sample_and_not_a_stale_one(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch)
+    specs = home / "state" / "box-specs.json"
+    specs.parent.mkdir(parents=True, exist_ok=True)
+    record = {"box_id": "Machine-b", "alias": "machine-b", "roster_only": True, "unverified": True}
+
+    def row(age, record=record):
+        stamp = fl.datetime.fromtimestamp(fl.time.time() - age, fl.timezone.utc).isoformat()
+        specs.write_text(fl.json.dumps({"boxes": {"Machine-b": {"ram_gb": 64, "cpu_cores": 16, "sampled_at": stamp}}}),
+                         encoding="utf-8")
+        return fl._far_row(record, 1.0, None)
+
+    assert row(5)["_row"]["maxima_source"] == "box_specs"
+    assert row(fl.BOX_SPECS_FRESH_S + 60)["reason"].startswith("no_member_route")
+    verified = {k: v for k, v in record.items() if k != "unverified"}
+    assert row(5, verified)["reason"].startswith("no_member_route")
+
+
 def test_a_roster_box_nobody_can_route_is_an_error_row_with_no_power_on_line(tmp_path, monkeypatch):
     home = _home(tmp_path, monkeypatch)
     local = box_registry.local_box_id(home)

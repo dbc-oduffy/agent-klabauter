@@ -8,6 +8,7 @@ listed path with the same attribution `land_run` uses (`run_hunk_claims.own_hunk
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import re
 from pathlib import Path
@@ -89,37 +90,92 @@ def _message_plan(message: str) -> str:
     return m.group("v") if m else ""
 
 
-def checkpoint_run_id(root: Path, message: str, session_id: Optional[str]) -> Optional[str]:
-    """The run id of the one live run of `session_id` whose sizing's plan is the message's
-    `Checkpoint-Plan:`; None when the message names no plan, the session is unknown, or zero or
-    several runs match. A run that halted after minting its token is not live. A token record that does
-    not name its sizing (the pre-answer marker, or a bind that did not rewrite it) falls back to the
-    sizing its record-dir `run.json` names."""
+UNRESOLVED_PREFIX = "run unresolved: "
+_LISTED_CANDIDATES = 10
+
+
+@dataclasses.dataclass(frozen=True)
+class RunResolution:
+    """`run_id` is the one live run that owns the checkpoint, else None with `condition` naming the first
+    filter that left no record, `candidates` the run ids that remained before it, and `reason` the
+    printable sentence (`UNRESOLVED_PREFIX`, the condition, the candidates; "" when resolved)."""
+
+    run_id: Optional[str]
+    condition: str = ""
+    candidates: tuple[str, ...] = ()
+    reason: str = ""
+
+
+def _unresolved(condition: str, candidates: Sequence[str] = ()) -> RunResolution:
+    ids = tuple(candidates)
+    if not ids:
+        named = "none"
+    else:
+        named = ", ".join(ids[:_LISTED_CANDIDATES])
+        if len(ids) > _LISTED_CANDIDATES:
+            named += f" (and {len(ids) - _LISTED_CANDIDATES} more, {len(ids)} in all)"
+    return RunResolution(None, condition, ids, f"{UNRESOLVED_PREFIX}{condition}; candidate runs: {named}")
+
+
+def resolve_checkpoint_run(root: Path, message: str, session_id: Optional[str]) -> RunResolution:
+    """The one live run of `session_id` whose sizing's plan is the message's `Checkpoint-Plan:`, or the
+    first condition that left none. The filters apply in this order: no session id; message names no
+    plan; malformed or repeated `Checkpoint-Run-Id`; no live run record in this repo; none owned by this
+    session; none with the requested run id; all halted since their token was minted; none works the
+    plan; several match; records unreadable. A token record that does not name its sizing (the
+    pre-answer marker, or a bind that did not rewrite it) falls back to the sizing its record-dir
+    `run.json` names, then to the plan its emission receipt names. Never raises; zero git spawns."""
     try:
         if not session_id:
-            return None
+            return _unresolved("no session id for the committing session")
         plan = _message_plan(message)
         if not plan:
-            return None
+            return _unresolved("the message names no Checkpoint-Plan")
         requested = [value.strip() for value in _RUN_ID_TRAILER.findall(message)]
         if len(requested) > 1 or requested == [""]:
-            return None
+            return _unresolved("the message carries a malformed or repeated Checkpoint-Run-Id")
         from coordinator_core.git.checkpoint_guard import checkpoint_plan_matches
         from coordinator_core.ops.dispatch_emit import run_token
 
         root = Path(root)
-        found = [
-            record["run_id"]
-            for record in run_token.live_records(root)
-            if record.get("session_id") == session_id
-            and (not requested or record["run_id"] == requested[0])
-            and not any(run_token._predates_halt(base, record) for base in _plan_roots(root))
-            and (own := _record_plan(root, record))
-            and checkpoint_plan_matches(plan, own)
-        ]
-        return found[0] if len(found) == 1 else None
-    except Exception:  # noqa: BLE001 -- unresolvable: the caller withholds
-        return None
+        live = list(run_token.live_records(root))
+        if not live:
+            return _unresolved("no live run record in this repo")
+        mine = [r for r in live if r.get("session_id") == session_id]
+        if not mine:
+            return _unresolved("no live run is owned by this session", [r["run_id"] for r in live])
+        if requested:
+            asked = [r for r in mine if r["run_id"] == requested[0]]
+            if not asked:
+                return _unresolved(
+                    f"none of this session's live runs is the requested Checkpoint-Run-Id {requested[0]}",
+                    [r["run_id"] for r in mine],
+                )
+            mine = asked
+        roots = _plan_roots(root)
+        running = [r for r in mine if not any(run_token._predates_halt(base, r) for base in roots)]
+        if not running:
+            return _unresolved("every live run of this session halted after its token was minted",
+                               [r["run_id"] for r in mine])
+        plans = {r["run_id"]: _record_plan(root, r) for r in running}
+        found = [r["run_id"] for r in running if plans[r["run_id"]] and checkpoint_plan_matches(plan, plans[r["run_id"]])]
+        if not found:
+            own = "; ".join(f"{r['run_id']} works {plans[r['run_id']] or 'unknown'}" for r in running[:_LISTED_CANDIDATES])
+            return _unresolved(f"no live run of this session works the Checkpoint-Plan {plan} ({own})",
+                               [r["run_id"] for r in running])
+        if len(found) > 1:
+            return _unresolved("several live runs of this session work the Checkpoint-Plan; none is picked", found)
+        return RunResolution(found[0])
+    except Exception as exc:  # noqa: BLE001 -- unresolvable: the caller withholds
+        return _unresolved(f"the run records could not be read ({type(exc).__name__})")
+
+
+def checkpoint_run_id(root: Path, message: str, session_id: Optional[str]) -> Optional[str]:
+    """The run id of the one live run of `session_id` whose sizing's plan is the message's
+    `Checkpoint-Plan:`; None when the message names no plan, the session is unknown, or zero or
+    several runs match (`resolve_checkpoint_run` says which). A run that halted after minting its
+    token is not live."""
+    return resolve_checkpoint_run(root, message, session_id).run_id
 
 
 def _is_test_path(path: str) -> bool:
@@ -623,11 +679,14 @@ def _green_declared_or_adopted(root: Path, run_id: str, unprinted: Sequence[str]
         return frozenset()
 
 
-def _carried_prior_draft(root: Path, run_id: str, message: str, unprinted: Sequence[str]) -> frozenset[str]:
+def _carried_prior_draft(
+    root: Path, run_id: str, message: str, unprinted: Sequence[str], *, named_declarer_suffices: bool = False,
+) -> frozenset[str]:
     """The `unprinted` paths that are this checkpoint's carried prior draft: every plan row declaring the
     path in `writes` is a row the message names (the `own_leftover` rule of `dirty_write_set`), and no
     other run's record names it (`co_tenant_owner.peer_hunk_runs`). Plan-row ownership, not run lineage.
-    Empty on any unreadable input; never raises."""
+    `named_declarer_suffices` relaxes the first test to: at least one named row declares the path, other
+    rows may too. Empty on any unreadable input; never raises."""
     if not unprinted:
         return frozenset()
     try:
@@ -650,7 +709,8 @@ def _carried_prior_draft(root: Path, run_id: str, message: str, unprinted: Seque
                     owners.setdefault(_norm(w), set()).add(str(row.get("id")))
         return frozenset(
             p for p in unprinted
-            if owners.get(_norm(p)) and owners[_norm(p)] <= ids
+            if owners.get(_norm(p))
+            and (owners[_norm(p)] & ids if named_declarer_suffices else owners[_norm(p)] <= ids)
             and not co_tenant_owner.peer_hunk_runs(root, p, exclude_run_id=run_id)
         )
     except Exception:  # noqa: BLE001 -- unknown ownership: the checkpoint withholds
@@ -659,7 +719,7 @@ def _carried_prior_draft(root: Path, run_id: str, message: str, unprinted: Seque
 
 def checkpoint_own_blobs(
     root: Path, run_id: Optional[str], paths: Sequence[str], message: str = "",
-    reasons: Optional[dict[str, str]] = None, *, later_own_edits: bool = False,
+    reasons: Optional[dict[str, str]] = None, *, later_own_edits: bool = False, unresolved: str = "",
 ) -> tuple[dict[str, str], list[str]]:
     """`(supplied_blobs, withheld)`: `{path: blob sha}` for each tracked path whose worktree carries
     foreign hunks beside the run's own (the blob is HEAD plus the own hunks only), and the paths
@@ -686,7 +746,8 @@ def checkpoint_own_blobs(
         from coordinator_core.git.git_dir import resolve_git_common_dir
         from coordinator_core.git.git_state import head_blobs
         from coordinator_core.ops.dispatch_emit import (
-            family_credit, own_hunk_stage, peer_hunk_gate, run_credit, run_hunk_claims, run_write_prints,
+            family_credit, halted_hunk_attribution, kept_work, own_hunk_stage, peer_hunk_gate, run_credit,
+            run_hunk_claims, run_write_prints,
         )
 
         diffs, unreadable = own_hunk_stage.read_diff_each(root, wanted)
@@ -701,7 +762,7 @@ def checkpoint_own_blobs(
         if not pending and not (absent and run_id):
             return {}, sorted(set(withheld))
         if not run_id:
-            why.update({p: "run unresolved: no live run of this session works the Checkpoint-Plan" for p in pending})
+            why.update({p: unresolved or f"{UNRESOLVED_PREFIX}no live run of this session works the Checkpoint-Plan" for p in pending})
             return {}, sorted(set(pending) | set(withheld))
         prints = run_write_prints.read(root, run_id) or {}
         for path in absent:
@@ -748,10 +809,16 @@ def checkpoint_own_blobs(
         lineage = run_hunk_claims.lineage_holders(root, run_id)  # an earlier attempt's delta is the run's own
         whole: list[str] = []
         adopted_whole: frozenset[str] = frozenset()
-        if unprinted:
+        printed_draft: frozenset[str] = frozenset()
+        if any(p in prints for p in pending) and halted_hunk_attribution._baseline(root, run_id) is None:
+            # A run with no manifest baseline calls every hunk unattributed: a printed path whose worktree
+            # still equals its print lands by the same plan-row rule as an unprinted one.
+            current = [p for p in dict.fromkeys(pending) if p in prints and prints[p] and kept_work.fingerprint(root, p) == prints[p]]
+            printed_draft = _carried_prior_draft(root, run_id, message, current, named_declarer_suffices=True)
+        if unprinted or printed_draft:
             from coordinator_core.ops.dispatch_emit import adopted_draft
 
-            adopted_whole = (frozenset(_norm(p) for p in adopted_draft.adopted_paths(root, run_id)) & credited) | prior_draft
+            adopted_whole = (frozenset(_norm(p) for p in adopted_draft.adopted_paths(root, run_id)) & credited) | prior_draft | printed_draft
         for path in dict.fromkeys(pending):
             diff = diffs[path]
             hunks = list(diff.hunks)

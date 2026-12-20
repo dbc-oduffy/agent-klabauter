@@ -141,6 +141,20 @@ def test_exited_driver_records_started_child_workflow(tmp_path: Path) -> None:
     assert json.loads(path.read_text(encoding='utf-8'))['child_workflows'] == [str(child)]
 
 
+def test_a_running_child_workflow_is_on_disk_while_its_agent_runs(tmp_path: Path) -> None:
+    child = tmp_path / 'staged-run.workflow.mjs'
+    child.write_text("export const meta={}; await agent('look',{}); return {ok:true};", encoding='utf-8')
+    path = record(tmp_path, 'return await workflow(' + json.dumps({'scriptPath': str(child)}) + ');')
+    seen = []
+
+    def worker(*args, **kwargs):
+        seen.append(json.loads(path.read_text(encoding='utf-8')).get('child_workflows'))
+        return 'done'
+
+    assert headless.execute(path, agent_runner=worker)['exit_code'] == 0
+    assert seen == [[str(child)]]
+
+
 def test_agent_error_fails_workflow_without_landing(tmp_path: Path) -> None:
     path = record(tmp_path, "await agent('fail',{}); return {ok:true};")
     def worker(*args, **kwargs):

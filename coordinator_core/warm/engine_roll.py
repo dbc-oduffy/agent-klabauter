@@ -7,6 +7,11 @@ publish marker, then `handover.start_successor_pair_in_hold`, which stops the ol
 successor answers. Run as its own process (`python engine_roll.py --clone PATH`): the server it replaces
 cannot wait out its own stop. It lives under `warm` because the published engine ships no `percolate.round`.
 
+Over SSH on a Mac the new server cannot be started, so `--clone` hands the roll to a process in the desktop
+session through `roll_request`: it writes a request, the box's Unimatrix login agent starts
+`--serve-requests`, which claims the request, rolls and writes the result, and the caller prints that
+result and exits by its `ok` (`roll_needs_desktop_session` when nothing took it).
+
 INVARIANT: a dirty, diverged or unfetchable clone is reported and never touched; a lapsed drain moves
 nothing and the next pass tries again. A live headless fire, or a run a session drives in-session, runs its code from the checkout, so a roll waits
 while the box has one, and while a hold is set (`--hold REASON`, cleared by `--release-hold`); `--now` skips
@@ -49,6 +54,7 @@ def _preload() -> None:
         handover,
         live_runs,
         pair_stop,
+        roll_request,
         skew,
         supervisor,
         swap_window_report,
@@ -235,7 +241,8 @@ def _roll(clone: Path, *, fast_forward: Optional[Callable] = None, now: bool = F
                 "outcome": "roll_needs_desktop_session",
                 "ok": False,
                 "reason": "macOS will not start the new server from an SSH session; nothing was moved. "
-                "Run this from a session on the Mac's desktop, or leave it to that box's own converge",
+                "`--clone` hands the roll to the desktop session's login agent; a direct call can run this from "
+                "a session on the Mac's desktop, or leave it to that box's own converge",
             }
         ff = fast_forward or engine_converge._default_fast_forward
         first = ff(clone)
@@ -316,16 +323,35 @@ def ensure_serving(clone: Path) -> str:
         return f"error: {type(exc).__name__}: {exc}"
 
 
+def _run_roll(clone: Path, now: bool) -> dict:
+    """Roll `clone`, stamp the check time and the source head, and record the payload in engine-converge.json."""
+    from coordinator_core.warm import engine_converge, skew
+
+    payload = {"checked_at": time.time(), **roll(clone, now=now)}
+    head = skew.read_engine_source_head_bytes(clone) or b""
+    payload["source_head"] = head.decode("utf-8", "replace").strip()
+    try:
+        engine_converge._record(engine_converge.record_path(), payload)
+    except OSError as exc:
+        payload["record_error"] = str(exc)
+    return payload
+
+
 def main(argv: Optional[list] = None) -> int:
     import argparse
 
-    from coordinator_core.warm import engine_converge, skew
+    from coordinator_core.warm import engine_converge
 
     parser = argparse.ArgumentParser(description="Roll the running engine checkout to its upstream.")
     what = parser.add_mutually_exclusive_group(required=True)
     what.add_argument("--clone")
     what.add_argument("--hold", metavar="REASON", help="stop this box updating its engine until --release-hold")
     what.add_argument("--release-hold", action="store_true")
+    what.add_argument(
+        "--serve-requests",
+        action="store_true",
+        help="roll for the SSH callers whose requests wait in this box's desktop session, then exit",
+    )
     parser.add_argument("--now", action="store_true", help="do not wait for live fires; a hold still stops it")
     args = parser.parse_args(argv)
     if args.hold is not None:
@@ -336,14 +362,22 @@ def main(argv: Optional[list] = None) -> int:
         hold_path().unlink(missing_ok=True)
         print(json.dumps({"outcome": "hold_released", "ok": True, "path": str(hold_path())}))
         return 0
+    if args.serve_requests:
+        from coordinator_core.warm import roll_request
+
+        served = roll_request.serve(lambda clone, now: _run_roll(Path(clone), now))
+        print(json.dumps(served))
+        return 0
     clone = Path(args.clone)
-    payload = {"checked_at": time.time(), **roll(clone, now=args.now)}
-    head = skew.read_engine_source_head_bytes(clone) or b""
-    payload["source_head"] = head.decode("utf-8", "replace").strip()
-    try:
-        engine_converge._record(engine_converge.record_path(), payload)
-    except OSError as exc:
-        payload["record_error"] = str(exc)
+    payload = _run_roll(clone, args.now)
+    if payload.get("outcome") == "roll_needs_desktop_session":
+        from coordinator_core.warm import roll_request
+
+        handed = roll_request.hand_over(clone, args.now)
+        if handed.get("performed_by") == roll_request.PERFORMED_BY:
+            payload = handed  # the desktop side already recorded it in engine-converge.json
+        else:
+            payload = {**payload, **handed}
     print(json.dumps(payload))
     return 0 if payload.get("ok") else 1
 

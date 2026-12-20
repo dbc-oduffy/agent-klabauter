@@ -806,6 +806,115 @@ class TestLedgerFirstClaimStateMigration(unittest.TestCase):
             self.assertFalse(rejected)
 
 
+class TestBriefStageClaimIsNotConsumed(unittest.TestCase):
+    """A claim still at the brief stage is a reservation, not a consume. Each case
+    drives a real claim dir through the real resolver (liveness patched live)."""
+
+    SID = "sid-me"
+
+    def _repo_with_claim(self, tmp, *, area, frontmatter_holder="", stage="brief", with_stage_file=True):
+        from coordinator_core import claim_state as claim_state_mod
+
+        repo = Path(tmp)
+        init_repo_from_template(repo)
+        directory = repo / "state" / "handoffs" if area == "live" else repo / "archive" / "handoffs"
+        directory.mkdir(parents=True)
+        handoff = directory / "2026-12-19_baton.md"
+        holder_line = f"claimed_by: {frontmatter_holder}\n" if frontmatter_holder else ""
+        handoff.write_text(f"---\nstatus: open\n{holder_line}predecessor: some-sha\n---\nbody\n")
+        claim_dir = hub_for_common(repo / ".git") / "handoff-claims" / handoff.name
+        claim_dir.mkdir(parents=True, exist_ok=True)
+        (claim_dir / "session_id").write_text(self.SID, encoding="utf-8")
+        (claim_dir / "claimed_at").write_text("2026-12-19T10:00:00Z", encoding="utf-8")
+        if with_stage_file:
+            (claim_dir / "stage").write_text(f"{stage}\n", encoding="utf-8")
+        return repo, claim_state_mod
+
+    def _live(self, frontmatter_holder="", stage="brief", with_stage_file=True):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, mod = self._repo_with_claim(
+                tmp, area="live", frontmatter_holder=frontmatter_holder,
+                stage=stage, with_stage_file=with_stage_file,
+            )
+            with unittest.mock.patch.object(mod, "cs_claim_holder_live", return_value=True):
+                return wsc.primary_consumed_handoff_scan(repo, self.SID)
+
+    def _archived(self, frontmatter_holder="", stage="brief", with_stage_file=True):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, mod = self._repo_with_claim(
+                tmp, area="archive", frontmatter_holder=frontmatter_holder,
+                stage=stage, with_stage_file=with_stage_file,
+            )
+            with unittest.mock.patch.object(mod, "cs_claim_holder_live", return_value=True):
+                return wsc.detector_a(repo, self.SID)
+
+    def test_brief_stage_claim_with_empty_frontmatter_is_not_adopted(self):
+        result = self._live()
+        self.assertEqual(result.adopted, [])
+        self.assertEqual(result.mirror_conflicts, [])
+
+    def test_brief_stage_claim_stamped_by_this_session_is_adopted(self):
+        result = self._live(frontmatter_holder=self.SID)
+        self.assertEqual(result.adopted, ["state/handoffs/2026-12-19_baton.md"])
+
+    def test_brief_stage_claim_with_a_peer_stamp_is_a_mirror_conflict(self):
+        result = self._live(frontmatter_holder="sid-peer")
+        self.assertEqual(result.adopted, [])
+        self.assertEqual(result.mirror_conflicts, ["state/handoffs/2026-12-19_baton.md"])
+
+    def test_apply_stage_claim_with_empty_frontmatter_is_adopted(self):
+        result = self._live(stage="apply")
+        self.assertEqual(result.adopted, ["state/handoffs/2026-12-19_baton.md"])
+
+    def test_claim_with_no_stage_file_is_adopted(self):
+        result = self._live(with_stage_file=False)
+        self.assertEqual(result.adopted, ["state/handoffs/2026-12-19_baton.md"])
+
+    def test_claim_with_unrecognised_stage_is_adopted(self):
+        result = self._live(stage="mystery")
+        self.assertEqual(result.adopted, ["state/handoffs/2026-12-19_baton.md"])
+
+    def test_detector_a_skips_a_brief_stage_claim(self):
+        self.assertIsNone(self._archived())
+
+    def test_detector_a_keeps_brief_stage_claim_stamped_by_this_session(self):
+        self.assertEqual(
+            self._archived(frontmatter_holder=self.SID),
+            "archive/handoffs/2026-12-19_baton.md",
+        )
+
+    def test_detector_a_keeps_apply_stage_and_stageless_claims(self):
+        self.assertEqual(self._archived(stage="apply"), "archive/handoffs/2026-12-19_baton.md")
+        self.assertEqual(self._archived(with_stage_file=False), "archive/handoffs/2026-12-19_baton.md")
+
+    def test_engine_copy_without_the_stage_field_keeps_todays_behaviour(self):
+        import tempfile
+
+        legacy = ClaimState(
+            holder=self.SID, claimed_at=None, source="ledger", disagreement=True,
+            ledger_holder=self.SID, mirror_holder=None,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            handoffs = repo / "state" / "handoffs"
+            handoffs.mkdir(parents=True)
+            (handoffs / "a.md").write_text(f"---\nclaimed_by: {self.SID}\n---\nbody\n")
+
+            class _NoStage:
+                def __getattr__(self, name):
+                    if name == "ledger_stage":
+                        raise AttributeError(name)
+                    return getattr(legacy, name)
+
+            with unittest.mock.patch.object(wsc, "resolve_claim_state", lambda p, **k: _NoStage()):
+                result = wsc.primary_consumed_handoff_scan(repo, self.SID)
+        self.assertEqual(result.adopted, ["state/handoffs/a.md"])
+
+
 class TestResolveDispositionIntegration(unittest.TestCase):
 
     def test_single_session_when_nothing_matches(self):

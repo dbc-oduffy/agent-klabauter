@@ -384,6 +384,23 @@ def test_superseding_refusal_routes_review_only_from_the_terminal_commit(tmp_pat
     assert seen == [terminal_sha]
 
 
+def test_superseding_refusal_names_the_commands_that_record_the_late_review(tmp_path: Path) -> None:
+    repo = _setup_repo(tmp_path)
+    terminal_sha, build_test = _mint_success_fixture(repo)
+    plan_path = repo / "docs" / "plans" / "example.md"
+    m.mint(plan_path, repo, build_test_path=str(build_test))
+    foo = repo / "coordinator_core" / "foo.py"
+    foo.parent.mkdir(exist_ok=True)
+    foo.write_text("changed later\n", encoding="utf-8")
+    _commit(repo, "later touch")
+
+    reason = m.check(plan_path, repo, supersession=True)
+
+    assert reason is not None and "\n" not in reason
+    assert f"record-superseding-review --plan {plan_path} --session-id <session-id> --base {terminal_sha}" in reason
+    assert f"review-stamp mint --plan {plan_path} --superseding-record" in reason
+
+
 def test_review_only_route_names_the_coded_rows(tmp_path: Path) -> None:
     plan = tmp_path / "p.md"
     plan.write_text(

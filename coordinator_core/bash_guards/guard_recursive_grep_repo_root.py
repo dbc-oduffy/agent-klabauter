@@ -442,7 +442,7 @@ def _deny_reason(label: str, command: str) -> str:
         f"[guard] {TRIPWIRE}: {label} is denied. Grep storms (many `grep -r` reading whole repo "
         f"trees, .git packs included) fill the file cache and wedge the box; this is a standing "
         f"box-poison class, not a style note. Command: {snippet}\n"
-        "Use instead: example-retrieval-repo (`project_symbol`, `project_semantic_search`, `project_referencers`); "
+        "Use instead: the project index (`project_symbol`, `project_semantic_search`, `project_referencers`); "
         "or `git grep <pattern> -- <pathspec>` (tracked files only; works in every session "
         "and every dispatched subagent); or `rg <pattern> <subpath>` (honours .gitignore). Sessions "
         "that hold the Grep tool (not all dispatched subagents do) may use it too. A recursive grep "

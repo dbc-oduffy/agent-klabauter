@@ -25,7 +25,7 @@ _RED = {"status": "fail", "tests_run": 3, "failing": [_NODE_ID]}
 _GREEN = {"status": "pass", "tests_run": 3}
 
 _HARNESS = """
-let _halted = null; let _verify = null; const _logs = [];
+let _halted = null; let _verify = null; const _logs = []; const _runId = 'run-1';
 const log = (m) => _logs.push(m);
 const _manifest = { review_declared_paths: ['pkg/runner.py'], test_targets: ['tests/test_producer_runner.py'] };
 const _replies = %(replies)s;
@@ -33,8 +33,8 @@ const _agentCalls = []; const _testCalls = [];
 const _haltOnUsageLimit = (e) => { throw e; };
 const _errLimitText = () => null; const _USAGE_LIMIT_RE = /nomatch/;
 const _agentHead = () => '';
-const agent = async (prompt, opts) => { _agentCalls.push({ label: opts.label, prompt: String(prompt) }); return { status: 'DONE', paths: ['tests/test_producer_runner.py'] }; };
-const engineOp = async (op, params) => { _testCalls.push(op); return _replies.shift(); };
+const agent = async (prompt, opts) => { _agentCalls.push({ label: opts.label, prompt: String(prompt) }); return { status: 'DONE', paths: ['pkg/runner.py'] }; };
+const engineOp = async (op, params) => { if (op === 'review.reverify.sample') return { sample: {}, written: {} }; _testCalls.push(op); return _replies.shift(); };
 engineOp.directRun = true;
 const _lateIds = []; let _verifyLateIds = []; const _testReuse = async () => null;
 const _relayRetryOnce = async (_n, f) => f();
@@ -53,6 +53,15 @@ let _firstHaltChanged = []; let _firstHaltLanded = [];
   console.log(JSON.stringify({ agentCalls: _agentCalls, testCalls: _testCalls, halted: _halted, logs: _logs }));
 })().catch((e) => { console.log(JSON.stringify({ error: String((e && e.stack) || e) })); });
 """
+
+
+@pytest.fixture(autouse=True)
+def _literal_script_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The composed script must stay readable text: the harness slices `_redFix`, `_runTests` and `_runVerify` out of it."""
+    from coordinator_core.ops.dispatch_emit import emit
+
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
 
 
 def _script() -> str:
@@ -80,7 +89,7 @@ def _drive(replies: list) -> dict:
         "resolver": ask_compose._VERIFY_EVIDENCE_RESOLVE_FN,
         "result_var": ask_compose._VERIFY_TEST_RESULT_VAR,
         "evidence_var": ask_compose._VERIFY_TEST_EVIDENCE_VAR,
-        "red_fix": _slice(script, "async function _redFix(", "; }\n"),
+        "red_fix": _slice(script, "async function _redFix(", "\n  return _res;\n}"),
         "run_tests": run_tests,
         "run_verify": run_verify,
     }
@@ -98,7 +107,7 @@ def test_a_red_this_run_broke_is_re_asked_once_and_the_re_run_lands_with_no_halt
     fixes = [c for c in got["agentCalls"] if c["label"] == HALT_FIX_LABEL]
     assert len(fixes) == 1, got
     assert _NODE_ID in fixes[0]["prompt"] and _MESSAGE in fixes[0]["prompt"]
-    assert got["testCalls"] == ["verify.host_test_leg", "verify.host_test_leg"]
+    assert got["testCalls"] == ["verify.host_test_leg", "verify.host_test_leg"], got
     assert got["halted"] is None
 
 
@@ -106,7 +115,7 @@ def test_a_red_that_survives_the_re_ask_is_re_run_once_and_never_re_asked() -> N
     got = _drive([{**_RED, "reask": _REASK}, {**_RED, "reask": _REASK}])
 
     assert len([c for c in got["agentCalls"] if c["label"] == HALT_FIX_LABEL]) == 1
-    assert got["testCalls"] == ["verify.host_test_leg", "verify.host_test_leg"]
+    assert got["testCalls"] == ["verify.host_test_leg", "verify.host_test_leg"], got
 
 
 def test_a_red_already_red_at_base_carries_no_reask_and_sends_no_worker() -> None:
@@ -120,4 +129,5 @@ def test_the_commit_stage_and_the_verify_leg_share_one_red_fix_function() -> Non
     script = _script()
 
     assert script.count("async function _redFix(") == 1
+    assert "Date.now" not in script.replace("`Date.now()`", "")
     assert script.count("await _redFix(") == 2

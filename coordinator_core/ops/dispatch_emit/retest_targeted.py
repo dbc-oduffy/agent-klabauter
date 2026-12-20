@@ -1170,12 +1170,53 @@ def _re_resolve(root: Path, missing: Sequence[str]) -> tuple[dict[str, list[str]
     return resolved, unresolved
 
 
+#: The not_run entries of the pinned run this process is retesting; `main` resets it on every entry.
+_exact_not_run: list[dict] = []
+
+
 def _stamp_dropped(record: dict, dropped: Sequence[str], drop_note: str) -> None:
-    """Name ``dropped`` targets on ``record`` under ``dropped``, ``note`` and ``RE_COLLECT_KEY``."""
+    """Name ``dropped`` targets on ``record`` under ``dropped``, ``note`` and ``RE_COLLECT_KEY``; the targets the
+    run's exact test list left out go under ``not_run``."""
     if dropped:
         record["dropped"] = list(dropped)
         record["note"] = drop_note
         record[RE_COLLECT_KEY] = list(dropped)
+    if _exact_not_run:
+        record["not_run"] = list(_exact_not_run)
+
+
+def narrow_to_run_pin(root: Path, run_id: str, targets: Sequence[str]) -> "tuple[list[str], list[dict]]":
+    """`(kept, not_run)` for `targets` under `run_id`'s exact test list: a target the list covers stays as is, one it
+    names only inside stays as the listed entries, the rest is a `not_run` entry with `SKIP_REASON`. A run with no
+    pin keeps every target. Raises `ExactTestsPinError` for an unreadable pin; option tokens pass through."""
+    from coordinator_core.ops.dispatch_emit import exact_tests
+
+    pin = exact_tests.read_pin(Path(root), run_id)
+    if pin is None:
+        return list(targets), []
+    kept: list[str] = [t for t in targets if t.startswith("-")]
+    skipped: list[str] = []
+    for t in dict.fromkeys(x for x in targets if not x.startswith("-")):
+        if exact_tests.covers(pin, t):
+            kept.append(t)
+            continue
+        inside, _ = exact_tests.narrow(pin, [t])
+        if inside:
+            kept.extend(inside)
+        else:
+            skipped.append(t)
+    return list(dict.fromkeys(kept)), [{"test": t, "reason": exact_tests.SKIP_REASON} for t in skipped]
+
+
+def _write_exact_error(path: Path, run_id: str, cause: str, reason: str, not_run: Sequence[dict], head: str) -> int:
+    """Record an error verdict for a pinned retest that cannot run: an unreadable pin, or no target left in the list."""
+    _write_record(path, {
+        "run_id": run_id, "head": head, "tests": [], "tests_run": 0, "status": "error", "reason": reason,
+        landing_targeted_tests.ZERO_RUN_CAUSE_KEY: cause, "not_run": list(not_run),
+        "at": datetime.now(timezone.utc).isoformat(),
+    })
+    print(f"{path} error: {reason}", file=sys.stderr)
+    return 2
 
 
 def _summary_failures(log: Path) -> int:
@@ -2016,6 +2057,22 @@ def main(
         drop_note = "; ".join(filter(None, [drop_note, *ambiguous]))
     if drop_note:
         print(f"retest_targeted: {drop_note}", file=sys.stderr)
+
+    from coordinator_core.ops import test_leg_run
+    from coordinator_core.ops.dispatch_emit import exact_tests
+
+    _exact_not_run.clear()
+    try:
+        pinned = exact_tests.read_pin(root, run_id) is not None
+        tests, exact_skipped = narrow_to_run_pin(root, run_id, tests)
+    except exact_tests.ExactTestsPinError as exc:
+        return _write_exact_error(path, run_id, test_leg_run.ZERO_RUN_EXACT_PIN, str(exc), [], head_sha(root))
+    _exact_not_run.extend(exact_skipped)
+    if pinned and not tests:
+        return _write_exact_error(
+            path, run_id, test_leg_run.ZERO_RUN_EXACT_EMPTY, "no retest target is in the run's exact test list",
+            exact_skipped, head_sha(root),
+        )
 
     log_path = path.with_suffix(".log")
     if not tests:

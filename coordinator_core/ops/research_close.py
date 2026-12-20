@@ -20,7 +20,9 @@ Params: ``scratch_dir`` (absolute), ``tier`` (scouts|corpus|unblock; legacy ``de
 record; it must exist on disk, else the close is refused before any copy or commit, and it
 lands in the same commit as the trail record; the close removes its ``research`` block first
 (``_research_sizing.drop_research_block``) so the sizing reads as a build sizing, and the reply
-carries ``research_block_dropped``; a refused commit restores the pre-drop bytes; ``met_by`` (optional ``{row id: sha}``, needs ``sizing``) closes those register rows against a landed commit that delivers them, such as a hand-promoted corpus page, before the open-row check: each sha must be HEAD or an ancestor (else refused, nothing written), the row is stamped met, wired and ``<run_id>@<sha>``), ``outputs`` (optional list of
+carries ``research_block_dropped``; the drop also happens while register rows are open (the reply
+is then ``criterion_not_met`` and its ``next_action.fire`` starts the build, never the closed research;
+no held sibling build is released, the fire is its one start); an inconclusive spike keeps the block; a refused commit restores the pre-drop bytes; ``met_by`` (optional ``{row id: sha}``, needs ``sizing``) closes those register rows against a landed commit that delivers them, such as a hand-promoted corpus page, before the open-row check: each sha must be HEAD or an ancestor (else refused, nothing written), the row is stamped met, wired and ``<run_id>@<sha>``), ``outputs`` (optional list of
 scratch-relative file paths; default is every regular file directly in scratch_dir and
 directly in each ``segment_dirs`` subdirectory), ``segment_dirs`` (optional safe single
 path segments: a multi-pipeline run writes every segment after the first under
@@ -1166,7 +1168,7 @@ def _close_archived(
             open_rows = open_register_rows(worktree, meta["sizing_rel"])
         except SizingFireRefused as exc:
             return _err(f"sizing register not read: {exc}")
-        if not open_rows and meta.get("spike_verdict") != INCONCLUSIVE:
+        if meta.get("spike_verdict") != INCONCLUSIVE:
             try:
                 pre_drop = drop_research_block(worktree, meta["sizing_rel"])
             except ResearchSizingRefused as exc:
@@ -1240,7 +1242,7 @@ def _close_archived(
     note = {"research_block": block_note} if block_note is not None else {}
     spike_verdict = meta.get("spike_verdict")
     if split is None and spike_verdict not in ("not-viable", INCONCLUSIVE) and (
-        dropped or (meta.get("sizing_rel") and not group_runs and not open_rows)
+        not open_rows and (dropped or (meta.get("sizing_rel") and not group_runs))
     ):
         released_runs = _release_build_sibling(worktree, run_id, trail_rel, meta.get("sizing_rel"))
         if released_runs is not None:
@@ -1288,7 +1290,7 @@ def _close_archived(
             deliverable=False,
             halted=HALT_CRITERION_NOT_MET,
             fact=_open_rows_fact(open_rows),
-            next="re-run research.close with met_by naming the landed commit per open row, or refire the sizing",
+            next="the fire starts the build, not research; or re-run research.close with met_by naming the landed commit per open row",
             open_rows=open_rows,
             next_action={"op": "engine-ask refire", "fire": fire_command(meta["sizing_rel"])},
             close_with={"op": "research.close", "params": {"met_by": {r["id"]: "<landed commit sha>" for r in open_rows}}},

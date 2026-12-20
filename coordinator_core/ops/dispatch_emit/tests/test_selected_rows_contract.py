@@ -13,4 +13,7 @@ def test_constants() -> None:
 
 
 def test_params() -> None:
-    assert c.PARAMS == (("run_id", "str", True), ("plan_path", "str", False), ("rows", "str_list", True))
+    assert c.PARAMS == (
+        ("run_id", "str", True), ("plan_path", "str", False), ("rows", "str_list", True),
+        ("exact_tests", "str_list", False),
+    )

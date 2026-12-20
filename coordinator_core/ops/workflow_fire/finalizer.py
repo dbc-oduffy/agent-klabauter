@@ -155,14 +155,15 @@ def own_replan_additions(repo, run_id, added_rows) -> dict:
     Rows come from the run's replan replies (`added_rows`); paths from the run record dir's
     `widen_row.jsonl` and `add_writes.jsonl`. Reads only; a missing file contributes nothing.
     """
-    from coordinator_core.ops.dispatch_emit import run_add_writes
+    from coordinator_core.ops.dispatch_emit import in_run_widen, run_add_writes
     from coordinator_core.session.record_homes import home_dir
     rows = [r for r in (added_rows or ()) if isinstance(r, str) and r]
     paths = []
     if isinstance(run_id, str) and run_id and Path(run_id).name == run_id:
         run_dir = Path(home_dir(str(repo), 'warp')) / run_id
         paths = [p.replace('\\', '/') for p in
-                 run_add_writes.read([run_dir]) + run_add_writes.read_widen_row([run_dir])]
+                 run_add_writes.read([run_dir]) + run_add_writes.read_widen_row([run_dir])
+                 + in_run_widen.moved_paths(run_dir)]
     return {'rows': list(dict.fromkeys(rows)), 'paths': list(dict.fromkeys(paths))}
 
 

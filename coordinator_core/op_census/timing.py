@@ -164,6 +164,7 @@ import os
 import statistics
 import subprocess
 import sys
+from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
 from coordinator_core.telemetry.op_latency import EXECUTION_ROUTES
@@ -423,10 +424,12 @@ def measure_invocation_tax_ms(*, iterations: int = 5, timeout_secs: float = 30.0
     """
     samples: List[float] = []
     child_env = dict(os.environ)
+    child_env["PYTHONPATH"] = os.pathsep.join(
+        filter(None, [str(Path(__file__).resolve().parents[2]), child_env.get("PYTHONPATH")]))
     for _ in range(iterations):
         try:
             proc = subprocess.run(
-                [sys.executable, "-c", _TAX_PROBE_SCRIPT],
+                [sys.executable, "-P", "-c", _TAX_PROBE_SCRIPT],
                 capture_output=True,
                 text=True,
                 timeout=timeout_secs,

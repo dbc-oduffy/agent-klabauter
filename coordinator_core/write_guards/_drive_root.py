@@ -172,7 +172,7 @@ def _new_top_level_entry(
 
 
 def _cwd_is_exempt_session(cwd: Optional[str]) -> bool:
-    """True when `cwd` is at or under the general-work root or the Group EM root; unset or unreadable exempts nothing."""
+    """True when `cwd` is at or under the general-work root, the Group EM home or the live Group EM holder's root; unset or unreadable exempts nothing."""
     if not cwd:
         return False
     try:
@@ -182,7 +182,7 @@ def _cwd_is_exempt_session(cwd: Optional[str]) -> bool:
         if general_work_scope.in_general_work_session(cwd):
             return True
         root = gem_home.gem_root()
-        return bool(root) and gem_home.contains(root, cwd)
+        return (bool(root) and gem_home.contains(root, cwd)) or gem_home.is_home(cwd)
     except Exception:
         return False
 

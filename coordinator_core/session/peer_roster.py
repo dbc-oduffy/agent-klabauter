@@ -255,11 +255,12 @@ def _repo_of(cwd: Optional[str]) -> Optional[str]:
 
 
 def _sendable(name: Optional[str], box: Optional[str], endpoint: Optional[str]) -> tuple:
-    """`(unimatrix_address, ready)` for a router name on `box`: box-suffixed when `box` is foreign."""
+    """`(unimatrix_address, ready)` for a router name on `box`: box-suffixed once when `box` is foreign."""
     if not name:
         return None, False
     local = _local_box()
-    address = name if box is None or box == local else f"{name}.{box}"
+    suffixed = box is None or box == local or name.lower().endswith(f".{box}".lower())
+    address = name if suffixed else f"{name}.{box}"
     return address, _endpoint_exists(endpoint)
 
 

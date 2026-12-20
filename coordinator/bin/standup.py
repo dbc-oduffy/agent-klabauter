@@ -44,7 +44,7 @@ def _resolve_state_root(*args: str) -> str:
     existing_pp = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{agent_klabauter_root}{os.pathsep}{existing_pp}" if existing_pp else agent_klabauter_root
     result = subprocess.run(
-        [sys.executable, "-m", "coordinator_core.state_root", *args],
+        [sys.executable, "-P", "-m", "coordinator_core.state_root", *args],
         capture_output=True,
         text=True,
         env=env,

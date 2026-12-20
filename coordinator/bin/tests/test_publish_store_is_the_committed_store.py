@@ -99,3 +99,61 @@ def test_archive_scope_loads_the_committed_registry(setup_dir, monkeypatch, tmp_
     with pytest.raises(publish.GitMaterializeError):
         publish._required_pathspec_for_toplevel(root, _git(root, "rev-parse", "HEAD"))
     assert seen["portable_targets_file"] == committed
+
+
+def _reset_setup_caches(monkeypatch, arg="", override=""):
+    monkeypatch.setattr(publish, "_SETUP_REF_SHAS", {})
+    monkeypatch.setattr(publish, "_SETUP_FILE_STATES", {})
+    monkeypatch.setattr(publish, "_round_ref_arg", arg)
+    monkeypatch.setattr(publish, "_source_ref_override", override)
+
+
+def test_a_repo_lacking_the_ref_is_read_at_its_own_head(setup_dir, monkeypatch):
+    """The engine's commit names nothing in this repo: its HEAD is used, never the dirty copy."""
+    store = setup_dir / "percolate-hooks" / "percolate-store.yaml"
+    store.write_text("rules: [dirty]\n", encoding="utf-8")
+    _reset_setup_caches(monkeypatch, arg="0" * 40, override="1" * 40)
+    located = publish.locate_percolate_store(setup_dir)
+    assert located.read_text(encoding="utf-8") == "rules: [old, new]\n"
+
+
+def test_a_repo_holding_the_ref_is_read_at_that_commit(setup_dir, monkeypatch):
+    root = setup_dir.parent
+    first = _git(root, "rev-parse", "HEAD~1")
+    store = setup_dir / "percolate-hooks" / "percolate-store.yaml"
+    store.write_text("rules: [dirty]\n", encoding="utf-8")
+    _reset_setup_caches(monkeypatch, arg=first)
+    located = publish.locate_percolate_store(setup_dir)
+    assert located.read_text(encoding="utf-8") == "rules: [old]\n"
+
+
+def test_a_missing_working_copy_is_written_from_the_commit(setup_dir, monkeypatch):
+    store = setup_dir / "percolate-hooks" / "percolate-store.yaml"
+    store.unlink()
+    _reset_setup_caches(monkeypatch, arg=_git(setup_dir.parent, "rev-parse", "HEAD"))
+    assert publish.locate_percolate_store(setup_dir).read_text(encoding="utf-8") == "rules: [old, new]\n"
+
+
+def test_an_explicit_commit_without_the_store_refuses_and_names_it(setup_dir, monkeypatch):
+    root = setup_dir.parent
+    (setup_dir / "other.txt").write_text("x\n", encoding="utf-8")
+    _git(root, "rm", "-q", "--cached", "setup/percolate-hooks/percolate-store.yaml")
+    _git(root, "commit", "-q", "-m", "drop store")
+    head = _git(root, "rev-parse", "HEAD")
+    _reset_setup_caches(monkeypatch, arg=head)
+    refusal = publish._setup_files_refusal(setup_dir)
+    assert refusal is not None
+    assert refusal.startswith("publish: refused --")
+    assert "percolate-store.yaml" in refusal and head[:12] in refusal
+    with pytest.raises(publish.SetupFileAbsentAtCommit):
+        publish.locate_percolate_store(setup_dir)
+
+
+def test_a_default_round_with_an_untracked_store_still_reads_the_working_copy(setup_dir, monkeypatch):
+    root = setup_dir.parent
+    _git(root, "rm", "-q", "--cached", "setup/percolate-hooks/percolate-store.yaml")
+    _git(root, "commit", "-q", "-m", "drop store")
+    _reset_setup_caches(monkeypatch)
+    assert publish._setup_files_refusal(setup_dir) is None
+    store = setup_dir / "percolate-hooks" / "percolate-store.yaml"
+    assert publish.locate_percolate_store(setup_dir) == store

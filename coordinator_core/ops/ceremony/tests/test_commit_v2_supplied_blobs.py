@@ -59,6 +59,58 @@ def test_supplied_blob_lands_and_worktree_keeps_peer_hunk(tmp_path, monkeypatch)
     assert (repo / "shared.py").read_bytes() == peer_text
 
 
+_FN = "def f():\n    x = 1\n    return x\n"
+
+
+def _seed_fn_file(repo: Path, base: str) -> None:
+    (repo / "shared.py").write_bytes(base.encode())
+    _git(repo, "add", "--", "shared.py")
+    _git(repo, "commit", "-q", "-m", "seed fn")
+
+
+def test_a_hunk_already_in_the_worktree_beside_a_peer_edit_is_left_one_copy(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    repo = _repo(tmp_path)
+    eol, fn = "\n", _FN
+    _seed_fn_file(repo, f"a{eol}{eol}b{eol}")
+    mine = _blob(repo, f"a{eol}{eol}{fn}{eol}b{eol}")
+    peer_text = f"a2{eol}{eol}{fn}{eol}b{eol}".encode()
+    (repo / "shared.py").write_bytes(peer_text)
+    reply = _call(repo, paths=["shared.py"], supplied_blobs={"shared.py": mine})
+    assert reply["committed"] is True, reply
+    assert "worktree_sync_refused" not in reply
+    assert _git(repo, "rev-parse", "HEAD:shared.py").strip() == mine
+    assert (repo / "shared.py").read_bytes() == peer_text
+    assert (repo / "shared.py").read_bytes().count(b"def f():") == 1
+
+
+def test_two_separate_identical_insertions_both_survive_the_worktree_sync(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    repo = _repo(tmp_path)
+    _seed_fn_file(repo, "a\n\nb\n\nc\n")
+    mine = _blob(repo, f"a\n\n{_FN}\nb\n\nc\n")
+    peer_text = f"a\n\nb\n\n{_FN}\nc\n".encode()
+    (repo / "shared.py").write_bytes(peer_text)
+    reply = _call(repo, paths=["shared.py"], supplied_blobs={"shared.py": mine})
+    assert reply["committed"] is True, reply
+    assert "worktree_sync_refused" not in reply
+    assert (repo / "shared.py").read_bytes() == f"a\n\n{_FN}\nb\n\n{_FN}\nc\n".encode()
+
+
+def test_a_file_the_merge_cannot_decide_commits_and_keeps_the_worktree_bytes(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    repo = _repo(tmp_path)
+    _seed_fn_file(repo, "a\n\nb\n")
+    mine = _blob(repo, "a\n\n" + _FN)
+    peer_text = b"a\n\ndef f():\n    x = 2\n"
+    (repo / "shared.py").write_bytes(peer_text)
+    reply = _call(repo, paths=["shared.py"], supplied_blobs={"shared.py": mine})
+    assert reply["committed"] is True, reply
+    assert _git(repo, "rev-parse", "HEAD:shared.py").strip() == mine
+    assert reply["worktree_sync_refused"] == ["shared.py"]
+    assert (repo / "shared.py").read_bytes() == peer_text
+
+
 def _index_entry(repo: Path, path: str) -> str:
     return _git(repo, "ls-files", "-s", "--", path)
 

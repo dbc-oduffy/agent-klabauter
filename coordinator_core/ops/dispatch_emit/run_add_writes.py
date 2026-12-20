@@ -47,7 +47,7 @@ def validate(entries: object, verb: str = "add_writes") -> list[dict]:
         if not chunk:
             raise ValueError(f"{verb}[{i}].chunk is empty")
         raw_path = entry.get("path")
-        external = verb == "widen_row" and _is_absolute(raw_path)
+        external = verb == "widen_row" and is_absolute(raw_path)
         if external:
             path = _external_path(raw_path, verb, i)
         else:
@@ -70,7 +70,7 @@ def validate(entries: object, verb: str = "add_writes") -> list[dict]:
     return out
 
 
-def _is_absolute(raw_path: object) -> bool:
+def is_absolute(raw_path: object) -> bool:
     if not isinstance(raw_path, str):
         return False
     text = raw_path.strip().replace("\\", "/")

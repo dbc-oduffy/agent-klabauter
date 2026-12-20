@@ -17,6 +17,7 @@ import os
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -93,8 +94,25 @@ def host_alive(host_pid: int, host_start: str) -> bool:
         return False
 
 
+def _daemon_listener(sock: str) -> str | None:
+    """The socket Codex itself listens on for ``--listen unix://<sock>``, when this user owns it, else None.
+
+    external-constraint: Codex binds ``/tmp/codex-daemon-<uid>/<sha256 of the requested path>`` and only links the
+    requested path to it, so a deleted session folder leaves the server reachable here."""
+    if os.name == "nt":
+        return None
+    path = f"/tmp/codex-daemon-{os.getuid()}/{hashlib.sha256(os.fsencode(sock)).hexdigest()}"
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    return path if stat.S_ISSOCK(info.st_mode) and info.st_uid == os.getuid() else None
+
+
 def read_record(sid: object) -> dict | None:
-    """The live record for a session id, or None for a non-uuid, malformed, dead-host or missing-socket record."""
+    """The live record for a session id, or None for a non-uuid, malformed, dead-host or missing-socket record.
+
+    A recorded path that is gone while Codex's own listener stands yields that listener as ``sock`` plus ``relocated``."""
     path = _record_path(sid)
     if path is None:
         return None
@@ -104,9 +122,12 @@ def read_record(sid: object) -> dict | None:
     except (OSError, ValueError, KeyError, TypeError):
         return None
     if (not isinstance(sock, str) or not isinstance(pid, int) or isinstance(pid, bool)
-            or not isinstance(start, str) or not os.path.exists(sock) or not host_alive(pid, start)):
+            or not isinstance(start, str) or not host_alive(pid, start)):
         return None
-    return {"sock": sock, "host_pid": pid, "host_start": start}
+    if os.path.exists(sock):
+        return {"sock": sock, "host_pid": pid, "host_start": start}
+    listener = _daemon_listener(sock)
+    return {"sock": listener, "host_pid": pid, "host_start": start, "relocated": True} if listener else None
 
 
 def drop_records(sock: str) -> None:
@@ -170,7 +191,7 @@ def start(codex: str, host_pid: int, env: dict, ready_seconds: float, concurrenc
         child_env["PYTHONPATH"] = os.pathsep.join(
             p for p in (str(_ENGINE_ROOT), child_env.get("PYTHONPATH")) if p)
         child = subprocess.Popen(
-            [sys.executable, "-m", "coordinator_core.codex_status.session_server",
+            [sys.executable, "-P", "-m", "coordinator_core.codex_status.session_server",
              "--codex", codex, "--sock", sock, "--host-pid", str(host_pid), "--host-start", host_start,
              "--concurrency", concurrency or CONCURRENCY_DEFAULT],
             env=child_env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

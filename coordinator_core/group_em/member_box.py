@@ -180,6 +180,16 @@ def member_roster(home=None, run=None) -> list[dict]:
     return list(groups.values())
 
 
+def roster_problem(home=None, run=None) -> Optional[str]:
+    """Why ``member_roster`` is empty: ``membership_unverified:<why>``, else None when the membership verifies."""
+    home_path = Path(home) if home is not None else box_registry.settings_home()
+    try:
+        members = _membership().verified_members(home_path, run=run or subprocess.run)
+    except Exception as exc:  # noqa: BLE001 - the cause is the return value
+        return f"membership_unverified:{type(exc).__name__}:{str(exc)[:120]}"
+    return None if members else "membership_unverified:no_snapshot"
+
+
 def _usable_key(key: object) -> bool:
     """True for a relay key path that is not option-like and not an ``unimatrix_control_*`` (full-shell) key."""
     if not isinstance(key, str) or not key or key.startswith("-"):

@@ -2,11 +2,11 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core.group_em import roll_call, roll_call_document, roll_call_run
+from coordinator_core.group_em import roll_call, roll_call_document, roll_call_package, roll_call_run
 
 ID = "rc-run-1"
 T0 = 1_800_000_000.0
-DS = Path(__file__).resolve().parents[3] / "docs" / "design" / "roll-call-output" / "project" / "ds" / "cockpit"
+DS = roll_call_package.CSS_DIR
 
 
 def _goal():

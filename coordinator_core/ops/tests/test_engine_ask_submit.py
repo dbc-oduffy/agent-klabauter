@@ -1406,3 +1406,44 @@ def test_child_session_id_without_caller_and_invalid_headless_grant_still_refuse
     )
     assert result["routing_status"] == "routing-unresolved"
     assert seen == []
+
+
+def _write_sizing(root: Path, rel: str, tshirt: str) -> None:
+    """A recorded sizing of the given estimate under `root`."""
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"estimate:\n  tshirt: {tshirt}\nstatus: sized\n", encoding="utf-8")
+
+
+def test_stop_after_plan_on_an_xs_sizing_is_refused_at_submit_before_the_gates(params, seen, tmp_path: Path) -> None:
+    del params["ask"], params["ask_source"]
+    _write_sizing(tmp_path, "state/sizings/xs.yaml", "XS")
+    params.update(sizing="state/sizings/xs.yaml", stop_after="plan", writes=["a.py"], fire=False)
+    result = _dispatch(params)
+    assert result["refused"] == "gate-refused" and "recorded XS" in result["reason"]
+    assert seen == []
+    assert not (tmp_path / "state" / "warp").exists()
+
+
+def test_stop_after_plan_on_an_m_sizing_and_the_clear_on_an_xs_sizing_pass_the_early_leg(tmp_path: Path) -> None:
+    _write_sizing(tmp_path, "state/sizings/m.yaml", "M")
+    _write_sizing(tmp_path, "state/sizings/xs.yaml", "XS")
+    base = {"repo": str(tmp_path)}
+    assert op._xs_stop_after_early_refusal({**base, "sizing": "state/sizings/m.yaml", "stop_after": "plan"}, tmp_path) is None
+    assert op._xs_stop_after_early_refusal({**base, "sizing": "state/sizings/xs.yaml", "stop_after": "none"}, tmp_path) is None
+    assert op._xs_stop_after_early_refusal({**base, "sizing": "state/sizings/xs.yaml"}, tmp_path) is None
+    assert op._xs_stop_after_early_refusal({**base, "sizing": "state/sizings/xs.yaml", "stop_after": "plan"}, tmp_path)
+    missing = {**base, "sizing": "state/sizings/none.yaml", "stop_after": "plan"}
+    assert op._xs_stop_after_early_refusal(missing, tmp_path) is None
+
+
+def test_stop_after_plan_on_a_resume_run_id_bound_to_an_xs_sizing_is_refused(tmp_path: Path) -> None:
+    from coordinator_core.hooks.tests.test_submit_engine_ask_resume_record import HALTED_ID, SIZING_REL, _repo as halted_repo
+
+    root = halted_repo(tmp_path)
+    _write_sizing(root, SIZING_REL, "XS")
+    params = {"resume_run_id": HALTED_ID, "repo": str(root), "stop_after": "plan"}
+    assert "recorded XS" in (op._xs_stop_after_early_refusal(params, root) or "")
+    assert op._xs_stop_after_early_refusal({**params, "stop_after": "none"}, root) is None
+    _write_sizing(root, SIZING_REL, "M")
+    assert op._xs_stop_after_early_refusal(params, root) is None

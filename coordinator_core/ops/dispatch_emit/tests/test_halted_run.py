@@ -1382,3 +1382,146 @@ def test_a_relay_gap_halt_without_a_sizing_stays_non_raising(tmp_path: Path) -> 
         hr.write_halt_marker(d, halted="refused", sizing_rel=None, reason=f"{hr.STAGE_RELAY_GAP_PREFIX}: x").read_text()
     )
     assert hr.HALT_NEXT_ACTION_FIELD not in written
+
+
+def _xs_sizing(root: Path, tshirt: str = "XS", **over) -> None:
+    import yaml
+
+    doc = {
+        "schema": "sizing-object", "name": "foo", "intent": "x", "estimate": {"tshirt": tshirt, "provisional": True},
+        "route": {"XS": "dispatch", "M": "plan"}[tshirt], "detents": [], "fork": None, "xl_exit": None, "status": "sized",
+        "premise": {"provenance": "not-applicable", "evidence": "fixture"}, "interaction_mode": "pm",
+        "em_analysis": {"ask_writes": "a.py\nb.py"},
+    }
+    doc.update(over)
+    (root / SIZING).parent.mkdir(parents=True, exist_ok=True)
+    (root / SIZING).write_text(yaml.safe_dump(doc), encoding="utf-8", newline="\n")
+
+
+def test_a_parked_stop_after_halt_of_an_xs_sizing_lands_sized_xs_with_the_clear_call(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_contract import SIZED_XS_FIELD, SIZED_XS_REASON
+
+    _xs_sizing(tmp_path)
+    d = _dir(tmp_path, "20261219T010000-aaaaaa")
+    hr.write_halt_marker(d, halted="parked", sizing_rel=SIZING, reason="parked after plan: stop_after=plan")
+    marker = hr.read_strict(d)
+    assert marker[SIZED_XS_FIELD] is True and marker["reason"] == SIZED_XS_REASON
+    assert marker["waits_on"] == {"stop_after": "plan"}
+    action = marker["next_action"]
+    assert action["kind"] == "refire" and action["stop_after"] == "none"
+    assert '"stop_after"' not in action["call"] or '"none"' in action["call"]
+    assert f'"resume_run_id": "{d.name}"' in action["call"] and '"writes": ["a.py", "b.py"]' in action["call"]
+    assert "Plan landed" not in json.dumps(marker)
+
+
+def test_a_given_clear_refire_envelope_is_kept_and_another_is_replaced(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_contract import sized_xs_refire_next_action
+
+    _xs_sizing(tmp_path)
+    d = _dir(tmp_path, "20261219T010100-bbbbbb")
+    mine = sized_xs_refire_next_action(run_id=d.name, sizing_rel=SIZING, writes=["z.py"])
+    hr.write_halt_marker(d, halted="parked", sizing_rel=SIZING, next_action=mine)
+    assert hr.read_strict(d)["next_action"]["call"] == mine["call"]
+    e = _dir(tmp_path, "20261219T010200-cccccc")
+    hr.write_halt_marker(e, halted="parked", sizing_rel=SIZING, next_action=mine)
+    other = hr.refire_next_action_for("parked", run_id=e.name, sizing_rel=SIZING, detail="x")
+    hr.write_halt_marker(e, halted="parked", sizing_rel=SIZING, next_action=other)
+    assert hr.read_strict(e)["next_action"]["stop_after"] == "none"
+
+
+def test_an_m_park_with_no_plan_and_a_park_with_a_plan_are_not_sized_xs(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_contract import SIZED_XS_FIELD
+
+    _xs_sizing(tmp_path, "M")
+    d = _dir(tmp_path, "20261219T010300-dddddd")
+    hr.write_halt_marker(d, halted="parked", sizing_rel=SIZING)
+    assert SIZED_XS_FIELD not in hr.read_strict(d)
+    _xs_sizing(tmp_path)
+    e = _dir(tmp_path, "20261219T010400-eeeeee")
+    hr.write_halt_marker(e, halted="parked", sizing_rel=SIZING, plan_rel="docs/plans/p.md")
+    marker = hr.read_strict(e)
+    assert SIZED_XS_FIELD not in marker and "Plan landed" in json.dumps(marker["next_action"])
+
+
+def test_an_intake_sizing_park_is_not_sized_xs(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_contract import SIZED_XS_FIELD
+
+    _xs_sizing(tmp_path, status="draft")
+    d = _dir(tmp_path, "20261219T010500-ffffff")
+    hr.write_halt_marker(d, halted="parked", sizing_rel=SIZING)
+    assert SIZED_XS_FIELD not in hr.read_strict(d)
+
+
+def test_named_effective_stop_after_reads_none_as_the_clear(tmp_path: Path) -> None:
+    d = _dir(tmp_path, "20261219T010600-aaaaab")
+    d.mkdir(parents=True)
+    assert hr.named_effective_stop_after(d, "none") is None
+    assert hr.named_effective_stop_after(d, "plan") == "plan"
+
+
+PLAN = "docs/plans/2026-10/2026-10-16-foo-abc123.md"
+BLOCKING = ("R1", "R2")
+
+
+def _ledger_halt(d: Path) -> None:
+    hr.write_halt_marker(d, halted="ledger-check", sizing_rel=SIZING, plan_rel=PLAN, blocking=BLOCKING, blocking_items=[{"id": "R1", "remaining": "x"}])
+
+
+def test_a_later_halt_after_a_halted_prior_carries_plan_blocking_and_history(tmp_path: Path) -> None:
+    d = _dir(tmp_path, "20261016T060000-aaaaaa")
+    _ledger_halt(d)
+    hr.write_halt_marker(d, halted="dependents_unstarted", sizing_rel=SIZING)
+    marker = hr.read_strict(d)
+    assert marker["halted"] == "dependents_unstarted"
+    assert marker[hr.HALT_PLAN_FIELD] == PLAN and marker[hr.HALT_BLOCKING_FIELD] == list(BLOCKING)
+    assert marker[hr.HALT_BLOCKING_ITEMS_FIELD] == [{"id": "R1", "remaining": "x"}]
+    assert [h["halted"] for h in marker[hr.HALT_HISTORY_FIELD]] == ["ledger-check"]
+
+
+def test_a_later_halt_after_a_resumed_prior_keeps_it_in_history_and_carries_fields(tmp_path: Path) -> None:
+    d = _dir(tmp_path, "20261016T060100-bbbbbb")
+    _ledger_halt(d)
+    assert hr.mark_resumed(d)
+    hr.write_halt_marker(d, halted="dependents_unstarted", sizing_rel=SIZING)
+    marker = hr.read_strict(d)
+    assert marker["status"] == hr.STATUS_HALTED
+    assert [(h["halted"], h["status"]) for h in marker[hr.HALT_HISTORY_FIELD]] == [("ledger-check", hr.STATUS_RESUMED)]
+    assert marker[hr.HALT_PLAN_FIELD] == PLAN and marker[hr.HALT_BLOCKING_FIELD] == list(BLOCKING)
+
+
+def test_an_explicit_empty_blocking_replaces_the_prior_one(tmp_path: Path) -> None:
+    d = _dir(tmp_path, "20261016T060200-cccccc")
+    _ledger_halt(d)
+    hr.write_halt_marker(d, halted="dependents_unstarted", sizing_rel=SIZING, blocking=(), blocking_items=[])
+    marker = hr.read_strict(d)
+    assert marker[hr.HALT_BLOCKING_FIELD] == [] and marker[hr.HALT_BLOCKING_ITEMS_FIELD] == []
+    assert marker[hr.HALT_PLAN_FIELD] == PLAN
+
+
+def test_a_terminal_or_other_sizing_prior_carries_nothing(tmp_path: Path) -> None:
+    d = _dir(tmp_path, "20261016T060300-dddddd")
+    _ledger_halt(d)
+    hr.write_halt_marker(d, halted="dependents_unstarted", sizing_rel="state/sizings/2026-10-16-other.yaml")
+    other = hr.read_strict(d)
+    assert hr.HALT_PLAN_FIELD not in other and hr.HALT_BLOCKING_FIELD not in other
+
+    landed = _dir(tmp_path, "20261016T060400-eeeeee")
+    _ledger_halt(landed)
+    marker = hr.read_strict(landed)
+    hr._write(landed, {**marker, "status": hr.STATUS_LANDED})
+    hr.write_halt_marker(landed, halted="dependents_unstarted", sizing_rel=SIZING)
+    again = hr.read_strict(landed)
+    assert hr.HALT_PLAN_FIELD not in again and hr.HALT_BLOCKING_FIELD not in again
+
+
+def test_an_accepted_abandon_resumed_prior_is_not_appended_to_history(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import abandoned_runs
+    from coordinator_core.ops.dispatch_emit.minted_run import ABANDON_REASON
+
+    d = _dir(tmp_path, "20261016T060500-ffffff")
+    hr.write_halt_marker(d, halted=abandoned_runs.HALTED_KIND, sizing_rel=SIZING, reason=ABANDON_REASON)
+    assert hr.mark_resumed(d)
+    hr.write_halt_marker(d, halted="dependents_unstarted", sizing_rel=SIZING)
+    marker = hr.read_strict(d)
+    assert not hr.payload_is_terminal(marker)
+    assert not any(h.get("halted") == abandoned_runs.HALTED_KIND for h in marker.get(hr.HALT_HISTORY_FIELD, []))

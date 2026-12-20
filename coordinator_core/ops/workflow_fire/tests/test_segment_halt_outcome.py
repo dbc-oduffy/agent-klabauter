@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from coordinator_core.ops.workflow_fire import fire
 
 HALT = {"segment": "pipeline-research", "leg": "pipeline-research", "halted": "repo.tool-gate"}
@@ -119,17 +121,18 @@ def test_halted_is_settled_and_a_version_bump_reclassifies_a_prior_clean(tmp_pat
     assert fire._refresh_record_state(stale)["outcome"] == "halted"
 
 
-def test_headless_execute_records_halted_outcome_for_a_returned_segment_halt(tmp_path):
+@pytest.mark.parametrize("prior", [None, {"status": "halted", "halted": "plan_gate", "reason": "own halt"}])
+def test_headless_execute_records_halted_outcome_for_a_returned_segment_halt(tmp_path, prior):
     import hashlib
     import shutil
-
-    import pytest
 
     from coordinator_core.ops.workflow_fire import headless
 
     if shutil.which("node") is None:
         pytest.skip("Node is required for Workflow execution")
     _stage(tmp_path, "staged")
+    if prior:
+        (tmp_path / "state" / "warp" / "run-h" / "halted.json").write_text(json.dumps(prior), encoding="utf-8")
     source = tmp_path / "run.mjs"
     source.write_text(
         "export const meta = {};\nreturn { closed: null, segment_halts: " + json.dumps([HALT]) + " };",
@@ -149,3 +152,8 @@ def test_headless_execute_records_halted_outcome_for_a_returned_segment_halt(tmp
     assert outcome["outcome"] == "halted" and outcome["exit_code"] == 1 and outcome["driver_exit_code"] == 0
     assert outcome["segment_halts"] == [HALT]
     assert "repo.tool-gate" in outcome["outcome_basis"]
+    marker = json.loads((tmp_path / "state" / "warp" / "run-h" / "halted.json").read_text(encoding="utf-8"))
+    if prior:
+        assert marker == prior
+    else:
+        assert marker["status"] == "halted" and "repo.tool-gate" in marker["reason"]

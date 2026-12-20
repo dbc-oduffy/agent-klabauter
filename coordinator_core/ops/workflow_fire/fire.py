@@ -670,6 +670,10 @@ def _write_record(path: Path, record: dict) -> dict:
 
     data = json.dumps(record, indent=2, sort_keys=True).encode("utf-8")
     write_record(path, record, lambda: _publish_receipt_bytes(path, data))
+    if record.get("plan_run_id"):
+        from coordinator_core.ops.workflow_fire import plan_fire_run
+
+        plan_fire_run.release(record)
     return record
 
 
@@ -2216,7 +2220,15 @@ def fire_workflow(
 
     snapshot = None
     snapshot_receipt = None
+    plan_bind: dict = {}
     try:
+        if not run_id:
+            from coordinator_core.ops.workflow_fire import plan_fire_run
+
+            bind_session = session_id or str(uuid.uuid4())
+            plan_bind = plan_fire_run.bind(Path(resolved_cwd), script, bind_session)
+            if plan_bind.get("plan_run_id") and session_id is None:
+                session_id = bind_session
         launch_script = script
         if expected is not None:
             fd, name = tempfile.mkstemp(prefix=".checked-fire-", suffix=".workflow.mjs", dir=script.parent)
@@ -2254,6 +2266,10 @@ def fire_workflow(
                 raise ChildSpawnFailedError(f"workflow.fire: failed to spawn {claude_bin!r}: {exc}") from exc
     except Exception:
         _discard_reservation(record_path)
+        if plan_bind.get("plan_run_id"):
+            from coordinator_core.ops.workflow_fire import plan_fire_run
+
+            plan_fire_run.release({**plan_bind, "state": "exited", "repo_root": resolved_cwd})
         for path in (snapshot, snapshot_receipt):
             if path is not None:
                 try:
@@ -2312,6 +2328,7 @@ def fire_workflow(
     if run_id:
         record["run_id"] = run_id
         record["halt_on_exit"] = True
+    record.update(plan_bind)
     if exit_code is not None:
         record["startup_exit"] = True
         record["startup_log_tail"] = _startup_log_tail(log_path)

@@ -298,7 +298,7 @@ def _commit_halted_record(worktree_root: Path, repo_root: Path, params: dict) ->
     if halted.get("widened"):
         from coordinator_core.ops.dispatch_emit import in_run_widen
 
-        in_run_widen.record_widens(worktree_root / record_dir_rel, halted["widened"])
+        in_run_widen.record_widens(worktree_root / record_dir_rel, halted["widened"], replay=True)
     from coordinator_core.ops.dispatch_emit.ledger_recovery import RECOVERY_RECORD_PARAM, persist_engine_record
 
     land_deadline.mark("halted_record_commit.engine_record")
@@ -399,8 +399,11 @@ def _reconcile_landing(
         same_halt = bool(landed) and landed.get("halted") == kind
         if same_halt and isinstance(sha, str) and landed_on_head(worktree_root, sha):
             answer = {k: v for k, v in reply.items() if k != "nothing_to_commit"}
-            return {**answer, "committed": True, "sha": sha, ALREADY_LANDED_KEY: True,
-                    "paths": list(landed.get("paths") or [])}
+            recorded = list(landed.get("paths") or [])
+            from coordinator_core.ops.dispatch_emit import halt_commit_contents as hcc
+
+            return {**answer, "committed": True, "sha": sha, ALREADY_LANDED_KEY: True, "paths": recorded,
+                    "holds": hcc.HOLDS_CODE if any(not is_halt_record_path(p) for p in recorded) else hcc.HOLDS_RECORDS}
     return reply
 
 
@@ -442,6 +445,29 @@ def _unowned_staged(
         elif p in pre and kept_work.fingerprint(worktree_root, p) == pre[p]:
             out[p] = PRE_EXISTING_DIRT
     return out
+
+
+def _halt_contents(
+    withheld: dict, eviction: Any, landed: Iterable[str], code_writes: Iterable[str], request_chunks: Iterable[Any],
+    finished: Iterable[Any],
+) -> dict:
+    """`{holds, left_out, rows_left}` of a halt commit landing `landed`. Declared code is `code_writes` plus the
+    code paths of every request chunk; reasons are read through `eviction.kept_view` (eviction overwrites a parked
+    path's reason with `evicted-parked`). `rows_left` is each request chunk with a withheld code path (that path's
+    reason) or that did not finish (`did not finish`)."""
+    from coordinator_core.ops.dispatch_emit import halt_commit_contents as hcc
+    from coordinator_core.ops.dispatch_emit.credit_gate import KEPT_REVIEW_CHUNK_ID
+
+    view = eviction.kept_view(withheld) if eviction else withheld
+    chunks = [c for c in request_chunks if c.id != KEPT_REVIEW_CHUNK_ID]
+    done = {c.id for c in finished}
+    declared = {*code_writes, *(p for c in chunks for p in c.paths if not is_halt_record_path(p))}
+    rows_left: dict = {}
+    for c in chunks:
+        why = next((view[p] for p in sorted(c.paths) if p in view and not is_halt_record_path(p)), None)
+        if why is not None or c.id not in done:
+            rows_left[c.id] = why or "did not finish"
+    return hcc.contents(landed, view, declared, rows_left)
 
 
 def _swap_reason_line(message: str, before: str, after: str) -> str:
@@ -1980,6 +2006,7 @@ def _land(
             **({"withheld_causes": {p: c for p, c in withheld_causes.items() if p in withheld}}
                if any(p in withheld for p in withheld_causes) else {}),
             **peer_held_by, **code_writes,
+            **_halt_contents(withheld, eviction, [], code_writes[CODE_WRITES_KEY], request_chunks, finished),
             **({"run_artifacts": {"landed": [], "withheld": withheld, "ignored_excluded": sorted(set(ignored_excluded))}}
                if ignored_excluded else {}),
             **({"targeted_tests": targeted} if targeted is not None else {}), **review_reply,
@@ -2019,22 +2046,23 @@ def _land(
     paths[:] = [p for p in paths if not p.startswith(nested_prefix) or is_cross_box_record(p)]
     if outcome_path and outcome_path not in paths:
         paths.append(outcome_path)
-    message = halted_record_message(run_id, halted, withheld)
-    reason_line_before = halt_reason_line(halted, withheld)
+    tail = ""
     if sizing_missing:
-        message += f"\nWarning: run sizing {sizing_missing} is absent on disk and not landed; re-size the ask"
+        tail += f"\nWarning: run sizing {sizing_missing} is absent on disk and not landed; re-size the ask"
     from coordinator_core.ops.dispatch_emit.checkpoint_stamp import run_halted_trailer_lines
 
     for line in run_halted_trailer_lines(landing_integrity.closing_bases(worktree_root, run_id, params)):
-        message += "\n" + line
+        tail += "\n" + line
     for path in unlanded:
-        message += "\nReview-Edit-Unlanded: " + path
+        tail += "\nReview-Edit-Unlanded: " + path
     for path in (kept_reply.get("kept") or {}).get(kept_work.POST_CHECKPOINT_KEY, ()):
-        message += "\nKept-Post-Checkpoint: " + path
-    head_message = message
+        tail += "\nKept-Post-Checkpoint: " + path
+
+    def contents_now(landed: Iterable[str]) -> dict:
+        return _halt_contents(withheld, eviction, landed, code_writes[CODE_WRITES_KEY], request_chunks, finished)
 
     def compose_message(removed: list) -> str:
-        out = head_message
+        out = halted_record_message(run_id, halted, withheld, contents_now([*paths, *removed])) + tail
         if landed_classes:
             out += "\nLands-Artifacts: " + ", ".join(f"{c}={n}" for c, n in sorted(landed_classes.items()))
         if removed:
@@ -2066,7 +2094,6 @@ def _land(
         art_paths = [p for p in art_paths if p not in late_product]
         for p in late_product:
             own_blobs.pop(p, None)
-        head_message = _swap_reason_line(head_message, reason_line_before, halt_reason_line(halted, withheld))
         message = compose_message(deleted)
     commit_params: dict = {
         "paths": paths, "message": message, "carry_stopped_runs": False, "drop_ignored": True,
@@ -2210,6 +2237,7 @@ def _land(
         extra["targeted_tests"] = targeted
     if tfind:
         extra["advisory"] = landing_targeted_tests.advisory_entries(tfind)
+    extra.update(contents_now(paths + deleted))
     return {**reply, "paths": paths + deleted, **extra, **code_writes, **base}  # paths: everything the commit names
 
 

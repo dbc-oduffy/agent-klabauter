@@ -416,8 +416,9 @@ def resolve_plan_edge(
 ) -> PlanEdgeResolution:
     """One ``depends_on_plan`` edge: raises ``MalformedDependencyEdgeError`` or
     ``DanglingPlanDependencyError`` for a bad edge, else reports hold state. A chunk
-    edge is satisfied by the named row ``coded``, or landed by a same-plan checkpoint
-    at HEAD (gate-owed and stop-rule rows excluded)."""
+    edge is satisfied by the named row ``coded``, landed by a same-plan checkpoint
+    at HEAD (gate-owed and stop-rule rows excluded), or foreign-landed
+    (``foreign_landed_owners``: another repo's cleared landed-work row)."""
     if (
         not isinstance(edge, dict)
         or not edge.get("plan")
@@ -454,10 +455,11 @@ def resolve_plan_edge(
         return PlanEdgeResolution(None, _status_edge_hold(owner, label, str(edge["status"]), actual))
     if target not in plan_cache:
         try:
-            loaded = load_rows_memo(read_input_text(target))
+            target_text = read_input_text(target)
         except OSError:
             plan_cache[target] = None
         else:
+            loaded = load_rows_memo(target_text)
             plan_cache[target] = (
                 {
                     r["id"]: with_canonical_disposition(r)
@@ -466,6 +468,9 @@ def resolve_plan_edge(
                 }
                 if loaded.status is LocateStatus.LOCATED
                 else None
+            )
+            plan_cache[(target, _FOREIGN_LANDED_KEY)] = frozenset(
+                _foreign_landed_in_plan(target_text, list((plan_cache[target] or {}).values()), repo_root)
             )
     rows_by_id = plan_cache[target]
     if archived:
@@ -496,6 +501,8 @@ def resolve_plan_edge(
         " (satisfied by `disposition: coded` on the row, or its writes matching HEAD)"
     )
     if hold is not None and (plan_cache.get(_LANDED_PLAN_CHUNKS_KEY) or {}).get((rel, chunk)) is not None:
+        hold = None
+    if hold is not None and chunk in plan_cache.get((target, _FOREIGN_LANDED_KEY), ()):
         hold = None
     if hold is not None and chunk in _checkpoint_landed(repo_root, rel, target, rows_by_id, plan_cache):
         hold = None
@@ -796,26 +803,28 @@ def em_discharge_eligible(
 
 
 def drop_em_discharged(plan, plan_text: str, rows, open_ids: list) -> list:
-    """`open_ids` less every row an `em-discharge` entry satisfies: the one predicate shared by
-    `read_spine`'s rule, `sizing_fire` and `close_out_and_stamp`. The evidence sidecar is read once,
-    and only when an open row exists."""
+    """`open_ids` less every row an `em-discharge` entry satisfies, and every foreign-landed row
+    (`foreign_landed_owners`: another repo's cleared landed-work row, which this repo never
+    dispatches): the one predicate shared by `read_spine`'s rule, `sizing_fire`,
+    `close_out_and_stamp` and `plan.set_code_done`. The evidence sidecar is read once, and only
+    when an open row exists."""
     open_set = set(open_ids)
     open_rows = [r for r in rows if isinstance(r, dict) and r.get("id") in open_set]
     if not open_rows:
         return open_ids
     from coordinator_core.ops.plan_tasks_mutate import read_em_discharges
 
-    discharged = read_em_discharges(Path(plan))
-    if not discharged:
-        return open_ids
-    gates = _frontmatter_external_gates(plan_text, open_set)
     root = _repo_root_of(plan)
-    closed = {
-        r["id"]
-        for r in open_rows
-        if r["id"] in discharged
-        and em_discharge_eligible(r, tuple(gates.get(r["id"], ())), discharged[r["id"]], root)
-    }
+    closed = set(_foreign_landed_in_plan(plan_text, open_rows, root))
+    discharged = read_em_discharges(Path(plan))
+    if discharged:
+        gates = _frontmatter_external_gates(plan_text, open_set)
+        closed |= {
+            r["id"]
+            for r in open_rows
+            if r["id"] in discharged
+            and em_discharge_eligible(r, tuple(gates.get(r["id"], ())), discharged[r["id"]], root)
+        }
     return [i for i in open_ids if i not in closed]
 
 
@@ -974,6 +983,86 @@ def _receipt_clears(entry: object, root: Optional[Path]) -> bool:
     from coordinator_core.ops.dispatch_emit.closure_recovery import gate_cleared_by_receipt
 
     return gate_cleared_by_receipt(entry, root)
+
+
+#: Exclusion reason of an open row that stands for another repo's work, already landed there.
+FOREIGN_LANDED_REASON = "foreign-landed"
+
+_FOREIGN_LANDED_KEY = "foreign-landed"
+_OWN_FILE_KEYS = ("writes", "writes_under", "artifact_outputs", "scratch_outputs", "runtime_writes")
+
+
+def foreign_landed_owners(raw: dict, extra_gates: tuple = (), root: Optional[Path] = None) -> tuple:
+    """The sorted ``owner_repo`` names when `raw` is a foreign-landed row, else ``()``.
+
+    Foreign-landed: an open, undeferred row with no write declaration of its own (``writes``,
+    ``writes_under``, ``artifact_outputs``, ``scratch_outputs``, ``runtime_writes`` all empty or
+    absent) and at least one execution gate (row-level plus `extra_gates`; ``blocks: ac-closure``
+    entries are ignored), every one of which is ``requires: landed-work``, owned by a repo other
+    than the one rooted at `root` (an unregistered owner counts as another repo), and cleared by
+    ``cleared: true`` or a receipt on disk. Such a row stands for work the owner repo landed: it is
+    never dispatched here and counts as landed for its dependents. Without `root` the run's own
+    repo is unknown, so no row qualifies. No process is spawned."""
+    if (
+        root is None
+        or raw.get("disposition") in NON_DISPATCHABLE_DISPOSITIONS
+        or raw.get("deferred") is True
+        or raw.get("deferred_until")
+        or any(raw.get(k) for k in _OWN_FILE_KEYS)
+    ):
+        return ()
+    own_gate = raw.get("external_gate")
+    if own_gate is None:
+        entries: list = []
+    elif isinstance(own_gate, list):
+        entries = list(own_gate)
+    else:
+        return ()
+    entries.extend(extra_gates)
+    execution = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            return ()
+        if entry.get("blocks") == _GATE_BLOCKS_AC_CLOSURE:
+            continue
+        owner = entry.get("owner_repo")
+        if entry.get("requires") != "landed-work" or not isinstance(owner, str) or not owner:
+            return ()
+        if entry.get(_GATE_CLEARED_KEY) is not True and not _receipt_clears(entry, root):
+            return ()
+        execution.append(entry)
+    if not execution:
+        return ()
+    from coordinator_core.ops.dispatch_emit.cross_repo_write_refusal import own_gate_owners
+
+    owners = {e["owner_repo"] for e in execution}
+    if owners & own_gate_owners([{"external_gate": execution}], root):
+        return ()
+    return tuple(sorted(owners))
+
+
+def _foreign_landed_map(rows, gates: dict, root: Optional[Path]) -> dict:
+    """``{row id: owners}`` over `rows` (raw dicts) for each foreign-landed row, `gates` being the
+    plan's frontmatter gates by row id."""
+    out: dict = {}
+    for raw in rows:
+        if isinstance(raw, dict) and isinstance(raw.get("id"), str):
+            owners = foreign_landed_owners(raw, tuple(gates.get(raw["id"], ())), root)
+            if owners:
+                out[raw["id"]] = owners
+    return out
+
+
+def _foreign_landed_in_plan(plan_text: str, rows, root: Optional[Path]) -> dict:
+    """``_foreign_landed_map`` reading the frontmatter gates from `plan_text`; ``{}`` when they are
+    ambiguous (no row is then called landed)."""
+    if root is None:
+        return {}
+    try:
+        gates = _frontmatter_external_gates(plan_text, {r["id"] for r in rows if isinstance(r, dict) and r.get("id")})
+    except AmbiguousExternalGateError:
+        return {}
+    return _foreign_landed_map(rows, gates, root)
 
 
 class SpineReadError(ValueError):
@@ -1266,6 +1355,7 @@ class EmitterRow(NamedTuple):
     disjoint_parallel: bool = False
     blocked_on: bool = False
     stage_role: Optional[str] = None
+    acceptance: str = ""
 
 
 _YAML_LOADER = SAFE_LOADER
@@ -1427,10 +1517,11 @@ def open_row_ids(plan_text: str) -> list:
     ]
 
 
-def coded_or_withheld(plan_text: str) -> bool:
+def coded_or_withheld(plan_text: str, root: Optional[Path] = None) -> bool:
     """True when the plan has at least one coded row and every other row is closed or open but
-    withheld (an uncleared execution ``external_gate``, or ``needs_slot: true``): the plan counts
-    as coded for its dependents. False for an absent/unparseable spine or an ambiguous gate."""
+    withheld (an uncleared execution ``external_gate``, or ``needs_slot: true``) or foreign-landed
+    (`foreign_landed_owners`; recognised only when `root`, the run's own repo, is given): the plan
+    counts as coded for its dependents. False for an absent/unparseable spine or an ambiguous gate."""
     result = load_rows_memo(plan_text)
     if result.status is not LocateStatus.LOCATED:
         return False
@@ -1449,6 +1540,8 @@ def coded_or_withheld(plan_text: str) -> bool:
         elif disposition in NON_DISPATCHABLE_DISPOSITIONS:
             continue
         elif r.get("needs_slot") is True:
+            continue
+        elif foreign_landed_owners(r, tuple(gates.get(r["id"], ())), root):
             continue
         elif not _has_uncleared_execution_gate(r, tuple(gates.get(r["id"], ()))):
             return False
@@ -1569,6 +1662,11 @@ def read_spine(
     that landed it. An ``open`` row of this plan keyed there is excluded as
     ``checkpoint-landed`` and counts as satisfied, so its in-plan dependents are not held;
     a ``depends_on_plan`` chunk edge onto a keyed pair resolves unheld. ``None`` is empty.
+
+    A foreign-landed row (``foreign_landed_owners``: no writes of its own, every execution gate a
+    cleared ``landed-work`` gate owned by another repo) is excluded as ``foreign-landed`` and counts
+    as satisfied, so its dependents run. It is judged on the gates as declared, before
+    ``cleared_gate_owners`` drops any.
 
     ``in_run_plan_chunks`` names ``(repo-relative plan path, chunk id)`` pairs minted in
     the same run: a row-level ``depends_on_plan`` chunk edge onto one of them orders
@@ -1717,6 +1815,7 @@ def read_spine(
     row_ids = seen_ids
 
     frontmatter_gates = _frontmatter_external_gates(source, row_ids)
+    foreign_landed = _foreign_landed_map(raw_rows, frontmatter_gates, _repo_root_of(plan_path))
 
     if cleared_gate_owners:
 
@@ -1881,6 +1980,7 @@ def read_spine(
                 disjoint_parallel=raw.get("disjoint_parallel") is True,
                 blocked_on=bool(raw.get("blocked_on")),
                 stage_role=_row_stage_role(raw, row_id),
+                acceptance=raw["acceptance"] if isinstance(raw.get("acceptance"), str) else "",
             )
         )
 
@@ -2065,6 +2165,12 @@ def read_spine(
                 _reason = ("disposition", "disposition: %s" % disposition)
             elif own_landed_sha is not None:
                 _reason = ("checkpoint-landed", "landed by checkpoint %s" % str(own_landed_sha)[:10])
+            elif raw.get("id") in foreign_landed:
+                _reason = (
+                    FOREIGN_LANDED_REASON,
+                    "landed in %s: its landed-work gates are cleared; nothing to dispatch here"
+                    % ", ".join(foreign_landed[raw["id"]]),
+                )
             elif _has_uncleared_execution_gate(
                 raw, tuple(frontmatter_gates.get(raw.get("id"), ())), _repo_root_of(plan_path)
             ):
@@ -2207,6 +2313,7 @@ def read_spine(
         if (
             disposition in NON_DISPATCHABLE_DISPOSITIONS
             or own_landed_sha is not None
+            or raw.get("id") in foreign_landed
             or memo_delivered
             or em_discharged is not None
             or em_leg_met is not None

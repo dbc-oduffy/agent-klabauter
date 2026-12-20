@@ -940,3 +940,11 @@ class TestCutReads:
         self._snap(monkeypatch)
         peer_roster.build_roster("/repo/agent-klabauter", roles=False)
         assert calls.count("/repo/agent-klabauter") == 1
+
+
+def test_a_foreign_address_carries_its_box_suffix_once(monkeypatch):
+    monkeypatch.setattr(peer_roster, "_local_box", lambda: "mac-mini")
+    monkeypatch.setattr(peer_roster, "_endpoint_exists", lambda endpoint: True)
+    assert peer_roster._sendable("em-1", "machine-a", "/s") == ("em-1.machine-a", True)
+    assert peer_roster._sendable("em-1.Machine-a", "machine-a", "/s") == ("em-1.Machine-a", True)
+    assert peer_roster._sendable("em-1", "mac-mini", "/s") == ("em-1", True)

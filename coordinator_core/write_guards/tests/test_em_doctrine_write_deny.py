@@ -261,3 +261,25 @@ def test_subagent_rules_file_edit_is_denied_at_every_level_and_with_the_sentinel
         _touch_sentinel(repo)
     out = guard.check(_edit(_targets(repo, home)["rules"], repo, **_SUBAGENT))
     assert (out or {}).get("hookSpecificOutput", {}).get("permissionDecision") == "deny"
+
+
+@pytest.mark.parametrize("level", ["off", "warn", "strict"])
+@pytest.mark.parametrize("aggregate", [False, True])
+def test_subagent_rules_file_edit_is_denied_through_the_whole_chain(box, monkeypatch, level, aggregate) -> None:
+    from coordinator_core.write_guards import engine
+
+    repo, home = box
+    monkeypatch.setattr(machine_profile, "doctrine_guard_level", lambda name: level)
+    for target in _targets(repo, home).values():
+        out = engine.evaluate(_edit(target, repo, **_SUBAGENT), aggregate=aggregate)
+        assert isinstance(out, dict), (target, out)
+        assert out["hookSpecificOutput"]["permissionDecision"] == "deny", target
+
+
+def test_em_rules_file_edit_stays_advisory_through_the_whole_chain(box, monkeypatch) -> None:
+    from coordinator_core.write_guards import engine
+
+    repo, home = box
+    monkeypatch.setattr(machine_profile, "doctrine_guard_level", lambda name: "warn")
+    out = engine.evaluate(_edit(_targets(repo, home)["rules"], repo))
+    assert (out or {}).get("hookSpecificOutput", {}).get("permissionDecision") != "deny"

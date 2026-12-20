@@ -3370,6 +3370,9 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # groupem.slot_check -- MUTATING: reads one grant record and appends END to
     # <settings-home>/state/group-em/box/admission.jsonl for a dead prior run of the repo.
     "groupem.slot_check": OpClass.MUTATING,
+    # verify.ue_headless_test_leg -- COMPUTE_ONLY: resolves the settings-home entry key and returns the argv it
+    # would run; it spawns nothing and writes nothing (the editor run is host-side, in verify.host_test_leg).
+    "verify.ue_headless_test_leg": OpClass.COMPUTE_ONLY,
     # runs.withheld_overlap -- COMPUTE_ONLY: reads run records and one pathspec-limited git status.
     "runs.withheld_overlap": OpClass.COMPUTE_ONLY,
     # groupem.box_register / box_place / box_send -- MUTATING: write a registry row, a placement
@@ -3393,6 +3396,9 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     "groupem.job_ledger": OpClass.COMPUTE_ONLY,
     "groupem.job_ledger_local": OpClass.COMPUTE_ONLY,
     "groupem.job_progress": OpClass.MUTATING,
+    # groupem.capacity_release -- MUTATING: removes one box and GO id's grant row from the target box's grant ledger(s);
+    # not remote_safe, so a far box refuses it.
+    "groupem.capacity_release": OpClass.MUTATING,
     # groupem.capacity_local -- COMPUTE_ONLY: samples this box in-process, writes nothing; remote_safe.
     "groupem.capacity_local": OpClass.COMPUTE_ONLY,
     # groupem.file_cache_report -- COMPUTE_ONLY: reads memory counters, trims nothing; remote_safe.

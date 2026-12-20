@@ -6,7 +6,7 @@ The authenticated EM session supplies the session and provider. An explicit `ses
 match the authenticated session. `caller` defaults to `<family>-em`, and absolute `cwd` defaults
 to the op's repo root. Unresolved identity returns `bad-request` with `routing_status: routing-unresolved`. Optional
 `repo`, `agent_id`, `notify_to`, the hook's optional args (`em_context`, `context`, `brief`, `brief_file`, `route_preference`,
-`em_rationale`, `em_size`, `stop_after`, `chatty`, `cross_repo_approved`, `supersedes`, `writes`), and
+`em_rationale`, `em_size`, `stop_after` ("plan" parks the run after planning and is refused on a sizing recorded XS; "none" clears the stop on a resumed run), `chatty`, `cross_repo_approved`, `supersedes`, `writes`), and
 `fire` (bool, default true: hand the run to `workflow.fire` with `expected=<sha256>`; false mints without starting),
 `executor` (omitted: a Claude Code EM is handed the native `Workflow(...)` call in the reply (`native: true`, `native_call`) and nothing fires; any other host fires headless and the reply names `no_native_path: <host>`; an explicit `headless` from a Claude EM still fires and the reply carries `headless_by_choice`; `claude` fires the claude executor), and `backend` (omitted: use the authenticated EM's provider; an explicit backend must match it).
 Completion defaults to the submitting session UUID; notify_to explicitly overrides it.
@@ -572,6 +572,40 @@ def _xs_writes_early_refusal(params: dict, repo_root: Optional[Path]) -> Optiona
     return xs_writes_refusal(arm, sizing, params.get("writes"))
 
 
+def _xs_stop_after_early_refusal(params: dict, repo_root: Optional[Path]) -> Optional[str]:
+    """Refuse `stop_after: plan` on a sizing recorded XS at SUBMIT, before any run is minted.
+
+    The sizing is `params.sizing`, else the one the halt marker of `resume_run_id` records. Best-effort:
+    an unreadable sizing or marker leaves the later gates to refuse."""
+    if params.get("stop_after") != "plan":
+        return None
+    root = None
+    for key in ("repo", "cwd"):
+        if isinstance(params.get(key), str) and params[key].strip():
+            root = Path(params[key])
+            break
+    if root is None:
+        root = repo_root
+    if root is None:
+        return None
+    sizing_rel = params.get("sizing")
+    try:
+        if not _present(sizing_rel):
+            named = params.get("resume_run_id")
+            if not _present(named):
+                return None
+            from coordinator_core.ops.dispatch_emit.halted_run import named_halt_sizing
+
+            sizing_rel, why = named_halt_sizing(Path(root), named.strip())
+            if why or not _present(sizing_rel):
+                return None
+        from coordinator_core.ops.dispatch_emit.sizing_fire import load_sizing, xs_stop_after_refusal
+
+        return xs_stop_after_refusal(load_sizing(Path(root), sizing_rel), params["stop_after"])
+    except Exception:  # noqa: BLE001 -- early leg only; the hook's own gate is the backstop
+        return None
+
+
 def _fire_state(reply: dict) -> str:
     fired = reply.get("fire")
     if "refused" in reply:
@@ -863,6 +897,9 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
         return {"refused": "bad-request", "reason": "notify_to must be a non-empty peer name."}
     if not isinstance(params.get("fire", True), bool):
         return {"refused": "bad-request", "reason": "fire must be a boolean (default true; false mints without starting)."}
+    xs_stop_refusal = _xs_stop_after_early_refusal(params, repo_root)
+    if xs_stop_refusal is not None:
+        return {"refused": "gate-refused", "reason": xs_stop_refusal}
     xs_refusal = _xs_writes_early_refusal(params, repo_root)
     if xs_refusal is not None:
         return {"refused": "gate-refused", "reason": xs_refusal}

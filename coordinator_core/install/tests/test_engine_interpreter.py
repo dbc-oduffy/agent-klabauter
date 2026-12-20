@@ -33,6 +33,67 @@ def test_package_import_uses_only_compatible_engine_site(tmp_path, stamp):
     assert result.stdout.strip() == str(stamp == "matching")
 
 
+def _stand_in(root: Path, name: str, version: str) -> None:
+    (root / name).mkdir(parents=True)
+    (root / name / "__init__.py").write_text(f"VERSION = {version!r}\n", encoding="utf-8")
+    dist = root / f"{name}-{version}.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text(
+        f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n", encoding="utf-8"
+    )
+
+
+_IDENTITY_PROBE = (
+    "import importlib.metadata as m, importlib.util as u, json, sys\n"
+    "if sys.argv[1] == 'addsitedir':\n"
+    "    import site; site.addsitedir(sys.argv[2])\n"
+    "def seen():\n"
+    "    return [u.find_spec('shadowpkg').origin, m.version('shadowpkg')]\n"
+    "before = seen()\n"
+    "import coordinator_core\n"
+    "import coordinator_core.install.engine_interpreter\n"
+    "import onlysite\n"
+    "print(json.dumps([before, seen(), onlysite.VERSION]))\n"
+)
+
+
+@pytest.mark.parametrize("how", ["pythonpath", "addsitedir"])
+def test_a_package_the_path_already_has_keeps_its_copy_and_version_after_import(tmp_path: Path, how: str) -> None:
+    import json
+
+    project = tmp_path / "project"
+    _stand_in(project, "shadowpkg", "1.0")
+    engine = ei.engine_site_dir(tmp_path)
+    _stand_in(engine, "shadowpkg", "2.0")
+    _stand_in(engine, "onlysite", "3.0")
+    (engine / ei._STAMP_NAME).write_text("%d.%d\n" % sys.version_info[:2], encoding="utf-8")
+    env = {**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path)}
+    env.pop("PYTHONPATH", None)
+    if how == "pythonpath":
+        env["PYTHONPATH"] = str(project)
+    result = subprocess.run(
+        [sys.executable, "-S", "-c", _IDENTITY_PROBE, how, str(project)],
+        cwd=Path(__file__).resolve().parents[3],
+        env=env, capture_output=True, text=True, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    before, after, only_site = json.loads(result.stdout.strip().splitlines()[-1])
+    assert before == after
+    assert after[1] == "1.0" and str(project) in after[0]
+    assert only_site == "3.0"
+
+
+def test_append_site_adds_once_and_last(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    site = ei.engine_site_dir(tmp_path)
+    site.mkdir()
+    (site / ei._STAMP_NAME).write_text("%d.%d\n" % sys.version_info[:2], encoding="utf-8")
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    ei.append_site(tmp_path)
+    ei.append_site(tmp_path)
+    assert sys.path[-1] == str(site)
+    assert sys.path.count(str(site)) == 1
+
+
 def _fake_pip(calls, *, rc: int = 0, populate: bool = True):
     def run(argv, **kwargs) -> CompletedProcess[str]:
         calls.append(argv)

@@ -134,6 +134,18 @@ _FAILED_FAMILY = {"family": "codex", "stage": "impl", "exit_code": 1, "output_pa
 _ROW = {"id": "C1", "family": "codex", "stage_role": "impl", "fallback_brief_path": "b.md", "agent_type": "a", "fallback_agent_type": "b", "model": "m"}
 
 
+def _hoisted_consts(script: str, body: str) -> str:
+    """The script's `const _PF...` fragment lines that `body` reads, directly or through another fragment, in script order."""
+    decls = {m.group(1): m.group(0) for m in re.finditer(r"^\s*const (_PFC?\d+) ?= ?.*$", script, re.M)}
+    need, todo = set(), re.findall(r"\b_PFC?\d+\b", body)
+    while todo:
+        name = todo.pop()
+        if name in decls and name not in need:
+            need.add(name)
+            todo += re.findall(r"\b_PFC?\d+\b", decls[name].split("=", 1)[1])
+    return "\n".join(line for name, line in decls.items() if name in need)
+
+
 def _run_family(monkeypatch, tmp_path, fallback_reply: dict, *, row: dict = _ROW, family_reply: dict = _FAILED_FAMILY) -> tuple[str, dict]:
     """Execute the emitted `_familyRun` in node: the family attempt answers `family_reply`, the fallback `fallback_reply`.
     The returned record also carries `calls`, the number of `agent()` dispatches the leg made."""
@@ -143,7 +155,7 @@ def _run_family(monkeypatch, tmp_path, fallback_reply: dict, *, row: dict = _ROW
         "const _rowPrompt = () => 'P'; const log = () => {}; const _famOk = {}; let _halted = null; const _runId = 'r';\n"
         f"const _replies = [{json.dumps({'v': family_reply})}, {json.dumps(fallback_reply)}]; let _n = 0;\n"
         "async function agent() { const x = _replies[_n++]; if (x.throw) throw new Error(x.throw); return x.v; }\n"
-        f"{body}\n_familyRun({json.dumps(row)}).then((r) => console.log(r + ' ' + JSON.stringify({{ calls: _n }})));\n"
+        f"{_hoisted_consts(script, body)}\n{body}\n_familyRun({json.dumps(row)}).then((r) => console.log(r + ' ' + JSON.stringify({{ calls: _n }})));\n"
     )
     path = tmp_path / "family.js"
     path.write_text(prog, encoding="utf-8")
@@ -213,8 +225,15 @@ _AUTHORED_OK = {"family": "codex", "stage": "write", "exit_code": 0, "output_pat
 _WRITE_ROW = {**_ROW, "stage_role": "write", "writes": ["pkg/a.py"]}
 
 
+@pytest.mark.skipif(_NODE is None, reason="node not installed")
 def test_result_schema_requires_family_authored_boolean(monkeypatch):
-    schema = json.loads(re.search(r"_FAMILY_RESULT_SCHEMA = (\{.*\});", _script(monkeypatch, _OPTED)).group(1))
+    script = _script(monkeypatch, _OPTED)
+    decl = re.search(r"const _FAMILY_RESULT_SCHEMA = \{.*\};", script).group(0)
+    out = subprocess.run(
+        [_NODE, "-e", f"{_hoisted_consts(script, decl)}\n{decl}\nconsole.log(JSON.stringify(_FAMILY_RESULT_SCHEMA));"],
+        capture_output=True, text=True, timeout=30, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    ).stdout
+    schema = json.loads(out)
     assert schema["required"] == [*stage_family._RESULT_KEYS, stage_family.FAMILY_AUTHORED_KEY]
     assert schema["properties"][stage_family.FAMILY_AUTHORED_KEY] == {"type": "boolean"}
 

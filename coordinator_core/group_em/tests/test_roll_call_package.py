@@ -10,7 +10,8 @@ ID = "rc-pkg-1"
 T0 = 1_800_000_000.0
 REPO = Path(__file__).resolve().parents[3]
 DESIGN = REPO / "docs" / "design" / "roll-call-output"
-DS = DESIGN / "project" / "ds" / "cockpit"
+DS = pkg.CSS_DIR
+needs_design = pytest.mark.skipif(not DESIGN.is_dir(), reason="the design folder is not published")
 ORDER = ["Asks for the PM", "Achievements", "Good news", "Bad news", "Blockers", "Progress", "What is next"]
 
 
@@ -76,6 +77,18 @@ def test_masthead_counts_and_missing_em_named_per_phase(home):
     assert "Missing: " in head
     assert "beta</span> on boxB, no scout reply by" in head
     assert "beta</span> on boxB, no check-in reply" not in head
+
+
+def test_the_stylesheets_ship_inside_the_engine_package():
+    package = Path(pkg.__file__).resolve().parents[1]
+    assert pkg.CSS_DIR.is_relative_to(package)
+    assert all((pkg.CSS_DIR / rel).is_file() for rel in pkg.CSS_FILES)
+
+
+@needs_design
+def test_the_shipped_stylesheets_match_the_design_copies():
+    for rel in pkg.CSS_FILES:
+        assert (pkg.CSS_DIR / rel).read_bytes() == (DESIGN / "project" / "ds" / "cockpit" / rel).read_bytes()
 
 
 def test_css_copied_byte_identical_and_source_retained(home):
@@ -151,6 +164,7 @@ def _gen_brief():
     return module
 
 
+@needs_design
 def test_gen_brief_renders_the_committed_artboards_through_render_brief(tmp_path):
     gen = _gen_brief()
     gen.OUT = tmp_path
@@ -161,6 +175,7 @@ def test_gen_brief_renders_the_committed_artboards_through_render_brief(tmp_path
     assert (tmp_path / "Mobile.dc.html").read_bytes() == (DESIGN / "project" / "Mobile.dc.html").read_bytes()
 
 
+@needs_design
 def test_render_brief_plain_mode_differs_from_canvas_only_in_wrapper():
     model = _gen_brief().SAMPLE
     plain = pkg.render_brief(model)

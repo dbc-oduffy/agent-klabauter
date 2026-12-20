@@ -97,7 +97,7 @@ def test_run_phased_holds_back_a_quarter_of_a_short_budget_and_the_second_phase_
         return subprocess.CompletedProcess(argv, 0, "1 passed in 0.01s\n", "")
 
     monkeypatch.setattr(cov, "_run", fake_run)
-    monkeypatch.setattr(tlr, "_argv", lambda root, dest, basetemp, targets: ["py", "-c", "x", *targets])
+    monkeypatch.setattr(tlr, "_argv", lambda root, dest, basetemp, targets, named=False: ["py", "-c", "x", *targets])
 
     ran, overrun = tlr._run_phased(Path("."), Path("."), Path("."), ["a/test_a.py", "a/test_imp.py"], ["a/test_imp.py"], {}, lambda: 40.0)
 
@@ -111,7 +111,7 @@ def test_a_first_phase_that_times_out_propagates_to_the_leg_timeout_arm(monkeypa
         raise subprocess.TimeoutExpired(argv, timeout)
 
     monkeypatch.setattr(cov, "_run", fake_run)
-    monkeypatch.setattr(tlr, "_argv", lambda root, dest, basetemp, targets: ["py", "-c", "x", *targets])
+    monkeypatch.setattr(tlr, "_argv", lambda root, dest, basetemp, targets, named=False: ["py", "-c", "x", *targets])
 
     with pytest.raises(subprocess.TimeoutExpired):
         tlr._run_phased(Path("."), Path("."), Path("."), ["a/test_a.py", "a/test_imp.py"], ["a/test_imp.py"], {}, lambda: 40.0)
@@ -120,7 +120,7 @@ def test_a_first_phase_that_times_out_propagates_to_the_leg_timeout_arm(monkeypa
 def test_a_single_phase_leg_keeps_the_stall_watched_run(monkeypatch) -> None:
     calls: list = []
     monkeypatch.setattr(cov, "_run_pytest_retrying", lambda argv, dest, env: calls.append(argv) or subprocess.CompletedProcess(argv, 0, "1 passed in 0s\n", ""))
-    monkeypatch.setattr(tlr, "_argv", lambda root, dest, basetemp, targets: ["py", "-c", "x", *targets])
+    monkeypatch.setattr(tlr, "_argv", lambda root, dest, basetemp, targets, named=False: ["py", "-c", "x", *targets])
 
     tlr._run_phased(Path("."), Path("."), Path("."), ["a/test_a.py"], [], {}, lambda: 40.0)
 

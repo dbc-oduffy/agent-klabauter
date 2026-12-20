@@ -10,10 +10,12 @@ write after a pause; in the same burst the TUI reads it as a paste and does not 
 from __future__ import annotations
 
 import ctypes
+import os
 import subprocess
 import sys
 import time
 from ctypes import wintypes
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 from coordinator_core.idle_compact.contract import InjectResult
@@ -128,6 +130,14 @@ def main(argv: Optional[list] = None) -> int:
     return run_sequence(pid)
 
 
+def _child_env() -> dict:
+    """The environment of the injector child: this engine's root first on `PYTHONPATH`, since the child runs with `-P`."""
+    env = dict(os.environ)
+    root = str(Path(__file__).resolve().parents[2])
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [root, env.get("PYTHONPATH")]))
+    return env
+
+
 class WindowsInjector:
     """``Injector`` for Windows: spawns the detached child and maps its exit code."""
 
@@ -140,7 +150,8 @@ class WindowsInjector:
             return InjectResult(False, "not windows")
         try:
             child = self._popen(
-                [sys.executable, "-m", "coordinator_core.idle_compact.inject_windows", str(int(pid))],
+                [sys.executable, "-P", "-m", "coordinator_core.idle_compact.inject_windows", str(int(pid))],
+                env=_child_env(),
                 creationflags=_CHILD_CREATIONFLAGS,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,

@@ -26,6 +26,19 @@ def _record(fp):
     )
 
 
+def test_inherited_stop_after_keeps_a_sized_xs_park_but_not_a_plain_one(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import STOP_AFTER_PLAN, record_dir, write_stop_after_marker
+
+    rd = record_dir(tmp_path, "warp-2026-12-19-x-20261219T010000-aaaaaa")
+    rd.mkdir(parents=True)
+    write_stop_after_marker(rd, "plan", "test")
+    halted_run._write(rd, {"halted": "parked"})
+    assert hrr.inherited_stop_after(tmp_path, rd) is None
+    halted_run._write(rd, {"halted": "parked", "sized_xs": True})
+    assert hrr.inherited_stop_after(tmp_path, rd) == STOP_AFTER_PLAN
+
+
 def test_round_trip(tmp_path: Path) -> None:
     fp = _setup(tmp_path)
     rd = tmp_path / "run"

@@ -21,6 +21,7 @@ def repo(_sizing_repo: Path) -> Path:
 
 
 def _revise_staged(repo: Path) -> dict:
+    (repo / REL).write_text((repo / REL).read_text(encoding="utf-8").replace("tshirt: XS", "tshirt: M"), encoding="utf-8")
     _bound(repo, "run-one", ask="first ask")
     (rl.run_dir(repo, "run-one") / "manifest.json").write_text("{}", encoding="utf-8")
     reply = rl._handler({"run_id": "run-one", "stop_after": "plan", "from": "em-1"}, repo_root=repo)

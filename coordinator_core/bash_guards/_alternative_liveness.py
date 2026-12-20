@@ -150,6 +150,7 @@ from coordinator_core.bash_guards import block_subagent_destructive_action
 from coordinator_core.bash_guards import block_worktree_creation
 from coordinator_core.bash_guards import block_stash_destruction
 from coordinator_core.bash_guards import block_topic_branch
+from coordinator_core.bash_guards import guard_ue_automation_nullrhi
 from coordinator_core.bash_guards import guard_uncapped_pytest_plugin
 from coordinator_core.bash_guards import rewrite_repo_root_search
 from coordinator_core.bash_guards import block_editor_kill_by_name
@@ -925,6 +926,9 @@ LIVE_TRIGGERS: Dict[str, Callable[[], Optional[Dict[str, Any]]]] = {
     "guard_post_executor_verification": _trigger_guard_post_executor_verification,
     "guard_uncapped_pytest_plugin": lambda: guard_uncapped_pytest_plugin.check(
         _payload("pytest -p altlive_probe_plugin tests/", agent_id=None)
+    ),
+    "guard_ue_automation_nullrhi": lambda: guard_ue_automation_nullrhi.check(
+        _payload('UnrealEditor-Cmd.exe proj.uproject -ExecCmds="Automation RunTests Foo"', agent_id=None)
     ),
     "rewrite_repo_root_search": _trigger_rewrite_repo_root_search,
 }

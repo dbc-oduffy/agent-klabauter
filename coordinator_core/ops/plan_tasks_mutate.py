@@ -1046,6 +1046,114 @@ def _remove_tasks(plan_path: str, ids: list, worktree: Path, repo_root: Path, *,
     return _ok(True, f"remove-tasks: removed {sorted(removed)}")
 
 
+def _move_write(
+    plan_path: str,
+    path: str,
+    from_id: str,
+    to_id: str,
+    worktree: Path,
+    repo_root: Path,
+    *,
+    drop_emptied: bool,
+    refuse,
+) -> dict:
+    """Move one write from row from_id to row to_id in one locked plan write.
+
+    invariant: all-or-nothing; any abort leaves the plan byte-identical, and a path the
+    source no longer holds that the target already lists is a no-op success. refuse(from_row,
+    to_row) runs under the lock and returns a reason or None.
+    """
+    try:
+        plan_file = _resolve_path(plan_path, worktree)
+    except _PathNotContained as exc:
+        return _err(f"move-write: {exc}")
+    norm = _norm_write_path(path)
+    if norm is None:
+        return _err("move-write: 'path' must be a non-empty string")
+    if not isinstance(from_id, str) or not from_id or not isinstance(to_id, str) or not to_id:
+        return _err("move-write: 'from' and 'to' must be row ids")
+    if from_id == to_id:
+        return _err(f"move-write: 'from' and 'to' are the same row {from_id!r}")
+    outcome = {"removed_row": False}
+
+    def mutate(old_text: str) -> str:
+        result = locate_fenced_block(old_text)
+        if result.status is not LocateStatus.LOCATED:
+            raise MutateAbort("move-write: plan has no readable task spine")
+        plan_fm = parse_frontmatter(old_text).get("frontmatter")
+        plan_created = plan_fm.get("created") if isinstance(plan_fm, dict) else None
+        governed = is_governed_plan(plan_fm) if isinstance(plan_fm, dict) else False
+        rows = _parse_rows_or_abort(result.body, "move-write")
+        original_rows = copy.deepcopy(rows)
+        found = {}
+        for task_id in (from_id, to_id):
+            matches = [r for r in rows if isinstance(r, dict) and r.get("id") == task_id]
+            if len(matches) != 1:
+                raise MutateAbort(
+                    f"move-write: task id {task_id!r} "
+                    + ("not found" if not matches else f"appears {len(matches)} times")
+                )
+            found[task_id] = matches[0]
+        src, dst = found[from_id], found[to_id]
+        src_writes = src.get("writes") if isinstance(src.get("writes"), list) else []
+        dst_writes = dst.get("writes")
+        if not isinstance(dst_writes, list):
+            raise MutateAbort(f"move-write: row {to_id!r} has no 'writes' list")
+        in_src = [w for w in src_writes if _norm_write_path(w) == norm]
+        in_dst = any(_norm_write_path(w) == norm for w in dst_writes)
+        if not in_src and in_dst:
+            outcome["noop"] = True
+            return old_text
+        reason = refuse(src, dst)
+        if reason:
+            raise MutateAbort(f"move-write: refused: {reason}")
+        remaining = [w for w in src_writes if _norm_write_path(w) != norm]
+        if "writes" in src:
+            src["writes"] = remaining
+        if not in_dst:
+            dst["writes"] = dst_writes + [norm]
+        if _norm_write_path(src.get("surface")) == norm and remaining:
+            src["surface"] = remaining[0]
+        survivors = rows
+        if not remaining and drop_emptied:
+            for r in rows:
+                if not isinstance(r, dict) or r is src:
+                    continue
+                for edge in r.get("depends_on") or []:
+                    if _edge_target(edge) == from_id:
+                        raise MutateAbort(
+                            f"move-write: row {r.get('id')!r} depends_on emptied row {from_id!r}"
+                        )
+            survivors = [r for r in rows if r is not src]
+            outcome["removed_row"] = True
+        touched = {r.get("id") for r in survivors if isinstance(r, dict) and r.get("id") in (from_id, to_id)}
+        _validate_all(survivors, governed=governed, touched_ids=touched, plan_created=plan_created)
+        return _splice_body(old_text, result.span, _patch_body(result.body, original_rows, survivors))
+
+    crlf = _uses_crlf(plan_file)
+
+    def rewrite(old: str) -> str:
+        new = mutate(old)
+        return new.replace("\n", "\r\n") if crlf and new != old else new
+
+    try:
+        locked_rmw(plan_file, rewrite, repo_root=repo_root)
+    except FileNotFoundError:
+        return _err(f"move-write: plan not found: {plan_path}")
+    except LockTimeout as exc:
+        return _err(f"move-write: timed out waiting for file lock on {plan_path}: {exc}")
+    except MutateAbort as exc:
+        msg = exc.args[0] if exc.args else "move-write: mutation aborted"
+        return _err(msg if msg.startswith("move-write: ") else f"move-write: {msg}")
+    if outcome.get("noop"):
+        reply = _ok(False, f"move-write: {norm!r} is already on {to_id!r}")
+        reply["removed_row"] = False
+        return reply
+    reply = _ok(True, f"move-write: moved {norm!r} from {from_id!r} to {to_id!r}")
+    reply["removed_row"] = outcome["removed_row"]
+    return reply
+
+
 _STAMP_RESERVED_DISPOSITION_FIELDS = frozenset(
     {"disposition", "disposition_ref", "disposition_detail", "delivered_via"}
 )

@@ -177,3 +177,68 @@ def test_a_staged_halted_run_inherits_no_park_so_its_resume_executes(repo) -> No
     (rd / "manifest.json").write_text("{}", encoding="utf-8")
     assert hrr.inherited_stop_after(repo, rd) is None
     assert _inherited_stop_after(repo, "warp-2026-11-04-slice-20261104T171000-eeeeee", None, staged) is None
+
+
+XS_REL = "state/sizings/2026-12-19-xs-slice.yaml"
+
+
+def _put_xs(repo) -> None:
+    doc = {
+        "schema": "sizing-object", "name": "xs fixture", "intent": "exercise stop_after on XS",
+        "estimate": {"tshirt": "XS", "provisional": True}, "route": "dispatch", "detents": [], "fork": None,
+        "xl_exit": None, "status": "sized", "premise": {"provenance": "not-applicable", "evidence": "fixture"},
+        "interaction_mode": "pm",
+        "exit_criterion": {"statement": "done", "accepted": {"pm_quote": "y", "on": "2026-12-19", "mode": "pm"}},
+    }
+    (repo / XS_REL).write_text(yaml.safe_dump(doc), encoding="utf-8", newline="\n")
+
+
+def test_explicit_plan_stop_on_a_recorded_xs_sizing_is_refused_before_any_run_dir(repo) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+    from coordinator_core.ops.dispatch_emit.op import _dispatch_emit
+
+    _put_xs(repo)
+    with pytest.raises(ValueError, match="recorded XS"):
+        _dispatch_emit({"ask": True, "sizing_path": XS_REL, "target_root": str(repo), "writes": ["a.py"], "stop_after": "plan"})
+    written = {p.name for p in (repo / RECORD_DIR_ROOT).glob("*/*")} if (repo / RECORD_DIR_ROOT).exists() else set()
+    assert not written & {"stop-after.json", "run.json", "manifest.json", "ask.md"}
+
+
+def test_plan_stop_on_a_non_xs_sizing_is_not_refused_by_the_xs_check(repo) -> None:
+    from coordinator_core.ops.dispatch_emit.op import _dispatch_emit
+
+    _put(repo)
+    reply = _dispatch_emit({"ask": True, "sizing_path": REL, "target_root": str(repo), "stop_after": "plan"})
+    assert "error" not in reply
+    assert STAGE_TEXT not in _latest_script(repo)
+
+
+def test_clear_beats_the_sizing_stop_and_a_chain_parent_marker_and_is_recorded(repo) -> None:
+    import json
+
+    from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_PARK_CUT_FILE, STOP_AFTER_FILE, record_dir
+    from coordinator_core.ops.dispatch_emit.op import _dispatch_emit
+
+    _put(repo, stop="plan")
+    parent = _marked_parent(repo)
+    reply = _dispatch_emit(
+        {"ask": True, "sizing_path": REL, "target_root": str(repo), "chain_parent": parent, "stop_after": "none"}
+    )
+    assert "error" not in reply
+    assert STAGE_TEXT in _latest_script(repo)
+    run_dir = record_dir(repo, reply["run_id"])
+    assert not (run_dir / STOP_AFTER_FILE).exists()
+    assert json.loads((run_dir / RESUME_PARK_CUT_FILE).read_text(encoding="utf-8")) == {"cut": "clear"}
+
+
+def test_a_sized_xs_halt_keeps_its_marker_through_a_plain_refire_but_a_plain_park_discharges_it(repo) -> None:
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import HALT_PARKED, STOP_AFTER_PLAN, SIZED_XS_FIELD, record_dir
+    from coordinator_core.ops.dispatch_emit.op import _inherited_stop_after
+
+    own = "warp-2026-11-04-slice-20261104T170159-9a73a4"
+    _marked_parent(repo, own)
+    halted_run._write(record_dir(repo, own), {"halted": HALT_PARKED})
+    assert _inherited_stop_after(repo, own, None) is None
+    halted_run._write(record_dir(repo, own), {"halted": HALT_PARKED, SIZED_XS_FIELD: True})
+    assert _inherited_stop_after(repo, own, None) == STOP_AFTER_PLAN

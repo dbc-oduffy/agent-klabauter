@@ -261,3 +261,61 @@ def test_zero_git_spawns(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(subprocess.Popen, "__init__", counting)
     out = sync_landed_paths(repo, plan)
     assert out.rebased == ("a.txt",) and spawned == []
+
+
+def _supplied_blob_sync(repo: Path, base: bytes, landed: bytes, worktree: bytes):
+    (repo / "a.txt").write_bytes(worktree)
+    return sync_landed_paths(repo, {"a.txt": (_entry(repo, base), _entry(repo, landed))})
+
+
+def test_a_landed_hunk_already_in_the_worktree_is_not_written_twice(repo: Path) -> None:
+    base = _lines("y", "y", "z", "y", "}", "x", "", "", "}")
+    landed = _lines("y", "y", "z", "y", "}", "x", "", "x", "", "}")
+    worktree = _lines("y", "y", "z", "y", "}", "x", "PEER", "x", "", "}")
+    out = _supplied_blob_sync(repo, base, landed, worktree)
+    assert out.refused == ()
+    assert (repo / "a.txt").read_bytes() == worktree
+
+
+def test_a_landed_deletion_already_in_the_worktree_is_not_applied_twice(repo: Path) -> None:
+    base = _lines("x", "y", "y", "}", "x")
+    landed = _lines("x", "y", "}", "x")
+    worktree = _lines("PEER", "y", "}", "x")
+    out = _supplied_blob_sync(repo, base, landed, worktree)
+    assert out.refused == ()
+    assert (repo / "a.txt").read_bytes() == worktree
+
+
+def test_a_present_hunk_beside_an_absorbing_peer_edit_syncs_once(repo: Path) -> None:
+    base, landed, worktree = _lines("a", "b"), _lines("a", "R", "b"), _lines("a", "P", "R", "b")
+    out = _supplied_blob_sync(repo, base, landed, worktree)
+    assert out.refused == ()
+    assert (repo / "a.txt").read_bytes() == worktree
+
+
+def test_a_present_hunk_in_a_crlf_checkout_syncs_once(repo: Path) -> None:
+    _git(repo, "config", "core.autocrlf", "true")
+    worktree = _lines("a", "B", "R", "c").replace(b"\n", b"\r\n")
+    out = _supplied_blob_sync(repo, _lines("a", "b", "c"), _lines("a", "b", "R", "c"), worktree)
+    assert out.refused == ()
+    assert (repo / "a.txt").read_bytes() == worktree
+
+
+def test_an_undecidable_present_hunk_leaves_the_worktree_byte_identical(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("coordinator_core.git.own_delta_merge.MAX_PRESENCE_LINES", 0)
+    base, landed = _lines("a", "b", "c", "d"), _lines("a", "X", "b", "c", "X", "d")
+    worktree = _lines("a", "b", "c", "X", "D")
+    out = _supplied_blob_sync(repo, base, landed, worktree)
+    assert out.refused == ("a.txt",)
+    assert (repo / "a.txt").read_bytes() == worktree
+    assert out.conflicts["a.txt"][0]["run"] == ["X"]
+
+
+def test_two_separate_identical_landed_insertions_both_reach_the_worktree(repo: Path) -> None:
+    base, landed = _lines("a", "b", "c"), _lines("a", "X", "b", "X", "c")
+    worktree = _lines("a", "b", "C")
+    out = _supplied_blob_sync(repo, base, landed, worktree)
+    assert out.rebased == ("a.txt",)
+    assert (repo / "a.txt").read_bytes() == _lines("a", "X", "b", "X", "C")

@@ -70,7 +70,7 @@ def repo(tmp_path):
     return root
 
 
-def _run(repo: Path, criterion: dict, tests: dict) -> dict:
+def _run(repo: Path, criterion: dict, tests: dict, incomplete: tuple = ()) -> dict:
     (repo / "a.py").write_text("a\n", encoding="utf-8")
     run_dir = repo / RUN_DIR_ROOT / "run1"
     run_dir.mkdir(parents=True)
@@ -90,7 +90,7 @@ def _run(repo: Path, criterion: dict, tests: dict) -> dict:
         "tests": tests, "criterion": criterion,
     }
     return terminal_commit._handler(
-        {"script_path": "run.mjs", "incomplete_chunks": [], "inline_review": inline_review,
+        {"script_path": "run.mjs", "incomplete_chunks": list(incomplete), "inline_review": inline_review,
          "session_id": "11111111-2222-3333-4444-555555555555"},
         repo_root=repo / ".git",
     )
@@ -117,4 +117,63 @@ def test_judge_backed_met_reports_no_gate_and_writes_no_marker(repo):
 
     assert out["committed"] is True, out
     assert "completion_gate" not in out
+    assert halted_run.read_strict(record_dir(repo, "run1")) is None
+
+
+_PASS = {"status": "pass", "run": 1, "failed": 0, "sidecar": "t.md"}
+
+
+def _mark(repo: Path, kind: str) -> Path:
+    rd = record_dir(repo, "run1")
+    halted_run.write_halt_marker(rd, halted="criterion_not_met", sizing_rel=None, plan_rel="docs/plan.md", marker_only=True)
+    if kind == "resumed":
+        assert halted_run.mark_resumed(rd)
+    return rd
+
+
+def test_a_resumed_marker_with_a_blocker_of_its_own_is_rewritten_halted(repo):
+    rd = _mark(repo, "resumed")
+
+    out = _run(repo, {"status": "met", "observation": "a.py exists", "sidecar": "j.md"}, _PASS)
+
+    assert out["committed"] is True, out
+    marker = halted_run.read_strict(rd)
+    assert marker["status"] == halted_run.STATUS_HALTED and marker["halted"] == "completion-gate"
+    assert "verdict not judge-authored" in marker["reason"]
+
+
+def test_a_resumed_marker_whose_only_blocker_is_its_own_standing_is_not_rewritten(repo):
+    rd = _mark(repo, "resumed")
+
+    out = _run(repo, dict(_JUDGED), _PASS)
+
+    assert out["committed"] is True, out
+    assert [b.startswith("halt standing:") for b in out["completion_gate"]["blockers"]] == [True]
+    assert halted_run.read_strict(rd)["status"] == halted_run.STATUS_RESUMED
+
+
+def test_a_resumed_marker_with_an_owed_row_is_rewritten_halted_though_the_gate_never_ran(repo):
+    rd = _mark(repo, "resumed")
+
+    out = _run(repo, dict(_JUDGED), _PASS, incomplete=("C4",))
+
+    assert out["committed"] is True, out
+    marker = halted_run.read_strict(rd)
+    assert marker["status"] == halted_run.STATUS_HALTED and marker["halted"] == "completion-gate"
+    assert "incomplete chunks remain" in marker["reason"]
+
+
+def test_a_halted_marker_stays_as_it_is(repo):
+    rd = _mark(repo, "halted")
+    before = (rd / halted_run.HALTED_FILE).read_bytes()
+
+    _run(repo, {"status": "met", "observation": "a.py exists", "sidecar": "j.md"}, _PASS)
+
+    assert (rd / halted_run.HALTED_FILE).read_bytes() == before
+
+
+def test_an_owed_row_with_no_marker_writes_none(repo):
+    out = _run(repo, dict(_JUDGED), _PASS, incomplete=("C4",))
+
+    assert out["committed"] is True, out
     assert halted_run.read_strict(record_dir(repo, "run1")) is None

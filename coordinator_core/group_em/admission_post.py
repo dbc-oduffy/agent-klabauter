@@ -117,6 +117,34 @@ def _holder_denial(directory: Optional[Path]) -> Optional[str]:
     return None
 
 
+#: Lock wait per ledger for an END's release; a busy ledger keeps the grant to its TTL instead of delaying the END.
+_END_LOCK_TIMEOUT_S = 0.1
+
+
+def _release_on_end(line: dict, holder: dict, directory: Optional[Path]) -> dict:
+    """Release the run's capacity grant for an END line before it is appended; never raises.
+
+    Call before the END is written: ``capacity_release`` reads the run's START itself, and an
+    END already on the channel would close it. The reply is ``capacity_release.release``'s.
+    """
+    try:
+        from coordinator_core.group_em import capacity_release
+
+        return capacity_release.release(
+            line["run"],
+            line["box_id"],
+            event="end",
+            caller_sid=line["session_id"],
+            pids=[*line["pids"], *line["dead_pids"]],
+            holder=holder,
+            home=Path(directory).parent.parent if directory is not None else None,
+            now=line["ts"],
+            lock_timeout=_END_LOCK_TIMEOUT_S,
+        )
+    except Exception as exc:  # noqa: BLE001 -- a release failure never changes posted/delivered
+        return {"ok": False, "released": False, "reason": f"release_error:{type(exc).__name__}:{exc}"}
+
+
 def post(
     phase: str,
     session_id: str,
@@ -158,6 +186,9 @@ def post(
     append, and ``spool_error`` when it failed. REQUEST keeps the plain ``no_box_holder`` reply.
     With ``require_holder=False`` a holderless box is still written (``holder_session`` null,
     ``holder_live`` False) so a governor reading the file sees the line.
+    An END with a non-empty ``run`` also releases that run's capacity grant on this box, on the delivered
+    and the spooled path alike, and the reply carries ``capacity_release`` (``capacity_release.release``'s
+    reply); START and REQUEST replies gain no key.
     """
     phase = str(phase).upper()
     if phase not in PHASES:
@@ -207,6 +238,8 @@ def post(
         line["headless"] = headless
     if isinstance(render_reason, str) and render_reason.strip():
         line["render_reason"] = render_reason.strip()[:MAX_TEXT]
+    release = _release_on_end(line, holder, directory) if phase == "END" and line["run"] else None
+    extra = {"capacity_release": release} if release is not None else {}
     if spool:
         from coordinator_core.group_em import admission_spool
 
@@ -225,6 +258,7 @@ def post(
             "pids": live,
             "dead_pids": dead,
             "holder_live": False,
+            **extra,
         }
     path = admission_path(directory)
     try:
@@ -245,4 +279,5 @@ def post(
         "pids": live,
         "dead_pids": dead,
         "holder_live": bool(holder.get("live")),
+        **extra,
     }

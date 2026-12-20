@@ -6,8 +6,14 @@ from typing import Optional
 OVERLAY_VERIFY_MODULE = "coordinator_core.ops.dispatch_emit.clean_overlay_verify"
 
 
+#: Every character PowerShell reads as a single-quote delimiter: U+0027 and the typographic U+2018..U+201B family.
+POWERSHELL_QUOTE_CHARS = "'\u2018\u2019\u201a\u201b"
+_POWERSHELL_DOUBLING = {ord(c): c + c for c in POWERSHELL_QUOTE_CHARS}
+
+
 def powershell_quote(value: str) -> str:
-    return "'" + value.replace("'", "''") + "'"
+    """`value` as one PowerShell single-quoted literal: each quote character doubled, nothing else changed."""
+    return "'" + value.translate(_POWERSHELL_DOUBLING) + "'"
 
 
 def engine_module_command(module: str, repo_root: str, args: str = "", *, portable: bool = False,

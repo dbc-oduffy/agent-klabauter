@@ -921,7 +921,12 @@ def test_the_direct_start_and_multi_root_scripts_have_receipts(tmp_path):
     from coordinator_core.hooks import submit_engine_ask as hook
 
     _assert_receipted(hook.write_direct_start_script(tmp_path, "ask-20261111T070706-7fffa2", "scratch/warp/r.mjs", None))
-    _assert_receipted(hook._write_multi_root_script(tmp_path, [tmp_path / "a.mjs"]))
+    from coordinator_core.ops.dispatch_emit.fan_launcher import LaunchChild, write_launcher
+
+    run_id = "r0x0"
+    emitted = [{"path": (tmp_path / "scratch" / "warp" / f"{run_id}.workflow.mjs").as_posix(), "run_id": run_id, "fire_args": {}}]
+    launcher = write_launcher(tmp_path, "ask-parent-0", [LaunchChild(run_id, "state/sizings/r0x0.yaml", {"ask": "x"})], None, emitted)
+    _assert_receipted(hook._write_multi_root_script(tmp_path, [launcher]))
 
 
 

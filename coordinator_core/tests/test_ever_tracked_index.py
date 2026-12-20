@@ -254,6 +254,8 @@ def test_op_two_calls_start_one_child(repo: Path, monkeypatch: pytest.MonkeyPatc
     assert second == {"started": False, "pid": os.getpid(), "index_path": first["index_path"]}
     assert len(started) == 1
     assert started[0][0][-4:] == ["coordinator_core.ever_tracked_index", "rebuild", "--repo", str(repo)]
+    assert started[0][0][1:3] == ["-P", "-m"]
+    assert started[0][1]["env"]["PYTHONPATH"].split(os.pathsep)[0] == str(_REPO_ROOT)
     assert not Path(first["index_path"]).exists()
 
 

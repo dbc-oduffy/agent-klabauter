@@ -87,7 +87,7 @@ def _spawn(op: str, p: dict, request: dict) -> dict:
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [_PACKAGE_ROOT, env.get("PYTHONPATH")]))
     with open(run_dir / _LOG, "wb") as log:
         proc = subprocess.Popen(
-            [sys.executable, "-m", "coordinator_core.agent_pipe", str(run_dir)],
+            [sys.executable, "-P", "-m", "coordinator_core.agent_pipe", str(run_dir)],
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=log,

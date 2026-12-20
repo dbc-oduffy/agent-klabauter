@@ -271,7 +271,7 @@ _MAX_RUNTIME_EXIT_CODE = 124
 
 #: With no ``--max-runtime`` (and no repo declaration), a pytest run's ceiling
 #: is ``_CEILING_BASE_SECS + count * _CEILING_SECS_PER_TEST`` floored at
-#: ``_CEILING_MIN_SECS``, where ``count`` is the "collected N items" /
+#: ``_CEILING_MIN_SECS`` and capped at ``_RECORD_CEILING_CAP_SECS``, where ``count`` is the "collected N items" /
 #: "[N items]" figure pytest itself prints into the live log. Until that line
 #: appears (or for a non-pytest child) the fixed default above stays in force.
 #: A ``-q`` run omits that header, so it keeps the fixed default.
@@ -333,7 +333,10 @@ def _collected_count(log_path: Optional[str]) -> Optional[int]:
 
 def _count_ceiling_secs(count: int) -> float:
     """How long a run of ``count`` tests may take before it counts as wedged."""
-    return max(_CEILING_MIN_SECS, _CEILING_BASE_SECS + count * _CEILING_SECS_PER_TEST)
+    return min(
+        _RECORD_CEILING_CAP_SECS,
+        max(_CEILING_MIN_SECS, _CEILING_BASE_SECS + count * _CEILING_SECS_PER_TEST),
+    )
 
 
 _TEST_DEF_RE = re.compile(r"^\s*(?:async\s+)?def test_")

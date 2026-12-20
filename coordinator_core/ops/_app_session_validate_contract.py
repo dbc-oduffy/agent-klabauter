@@ -318,7 +318,7 @@ def report_dict(
 
 
 def runner_argv(run_dir: Path) -> List[str]:
-    return [sys.executable, "-m", RUN_MODULE, "--run-dir", str(run_dir)]
+    return [sys.executable, "-P", "-m", RUN_MODULE, "--run-dir", str(run_dir)]
 
 
 def config_spec_dict(config: ValidateConfig) -> Dict[str, Any]:

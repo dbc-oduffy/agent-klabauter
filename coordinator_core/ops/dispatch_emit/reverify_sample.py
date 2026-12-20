@@ -1,6 +1,7 @@
 """Content-hash a run's own paths and name which changed since: `review.reverify.sample` and `review.reverify.changed_since`.
 
 Hashing is in-process (hashlib over file bytes): no mtime, no git spawn, identical on every OS.
+`review.reverify.sample` at default paths also returns the run's hook-recorded writes outside its declared scope.
 """
 from __future__ import annotations
 
@@ -72,10 +73,46 @@ def _worktree(repo_root: Optional[Path]) -> Path:
     return Path(main_worktree_root(repo_root))
 
 
+def _may_write(declared: Sequence[str], path: str) -> bool:
+    """True when `path` is a declared path or sits under a declared directory (an entry may end in a slash)."""
+    for entry in declared:
+        base = entry.replace("\\", "/").rstrip("/")
+        if base and (path == base or path.startswith(base + "/")):
+            return True
+    return False
+
+
+def written_outside_scope(repo_root, run_id: str) -> Dict[str, Optional[str]]:
+    """`{path: blob sha | None}` the hook recorded for `run_id`, less every path the run may write: the manifest's
+    `review_declared_paths` (a directory covers its contents) and the widened paths.
+
+    An absent `write_prints.json` is an empty map. Raises ValueError when the file is present but unreadable.
+    """
+    from coordinator_core.ops.dispatch_emit import run_write_prints
+
+    root = Path(repo_root)
+    if not run_write_prints._prints_path(root, run_id).exists():
+        return {}
+    prints = run_write_prints.read(root, run_id)
+    if prints is None:
+        raise ValueError(f"write_prints.json of run {run_id} is unreadable")
+    run_dir = ask_contract.record_dir(root, run_id)
+    try:
+        manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        manifest = None
+    declared = manifest.get("review_declared_paths") if isinstance(manifest, dict) else None
+    allowed = [p for p in [*(declared if isinstance(declared, list) else ()), *widened_paths(run_dir)] if isinstance(p, str)]
+    return {p: sha for p, sha in prints.items() if not _may_write(allowed, p)}
+
+
 @register_op(SAMPLE_OP)
 def _sample_handler(params: dict, repo_root: Path | None = None) -> Dict[str, Any]:
     """JSON-RPC "review.reverify.sample": params `run_id` (str) and optional `paths` (list[str], default the run's
-    own paths); replies `{sample: {path: sha256 | null}}`, or `{error, refused: "reverify-sample"}`."""
+    own paths); replies `{sample: {path: sha256 | null}, written: {path: blob sha | null}}`, or
+    `{error, refused: "reverify-sample"}`. `written` is the run's hook-recorded writes outside its
+    `review_declared_paths` and widened paths, empty when none were recorded; it is returned only when `paths` is
+    omitted. A present but unreadable `write_prints.json` replies the error."""
     run_id, paths = params.get("run_id"), params.get("paths")
     if not isinstance(run_id, str) or not run_id:
         return {"error": "params.run_id (str) is required", "refused": "reverify-sample"}
@@ -83,7 +120,9 @@ def _sample_handler(params: dict, repo_root: Path | None = None) -> Dict[str, An
         return {"error": "params.paths must be a list of str", "refused": "reverify-sample"}
     try:
         root = _worktree(repo_root)
-        return {"sample": sample(root, own_paths(root, run_id) if paths is None else paths)}
+        if paths is not None:
+            return {"sample": sample(root, paths)}
+        return {"sample": sample(root, own_paths(root, run_id)), "written": written_outside_scope(root, run_id)}
     except (OSError, ValueError) as exc:
         return {"error": str(exc), "refused": "reverify-sample"}
 

@@ -1072,7 +1072,7 @@ def test_engine_site_prepended_only_when_stamp_matches_interpreter(monkeypatch, 
         engine_interpreter, "stamp", lambda home=None: tuple(sys.version_info[:2])
     )
     ipc._prepend_engine_site()
-    assert sys.path[0] == str(site)
+    assert sys.path[-1] == str(site)
     ipc._prepend_engine_site()
     assert sys.path.count(str(site)) == 1
 
@@ -1251,7 +1251,7 @@ def test_ipc_import_stamps_the_engine_site_without_loading_the_provisioning_half
     probe = (
         "import json, sys; import coordinator_core.ipc as ipc; "
         "from coordinator_core.install import engine_interpreter as ei; "
-        "print(json.dumps({'site_first': sys.path[0], 'loaded': sorted(m for m in ("
+        "print(json.dumps({'site_last': sys.path[-1], 'loaded': sorted(m for m in ("
         "'coordinator_core.install.write_surface', 'coordinator_core.install.timeouts') if m in sys.modules), "
         "'surface': ei.WRITE_SURFACE.writer_id}))"
     )
@@ -1260,7 +1260,7 @@ def test_ipc_import_stamps_the_engine_site_without_loading_the_provisioning_half
     env = {**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path)}
     out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, env=env, timeout=120, check=True)
     seen = json.loads(out.stdout.strip().splitlines()[-1])
-    assert seen["site_first"] == str(site)
+    assert seen["site_last"] == str(site)
     assert seen["loaded"] == []
     assert seen["surface"] == "engine-site-provider"
 

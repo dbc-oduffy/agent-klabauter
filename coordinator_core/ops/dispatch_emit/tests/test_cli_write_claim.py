@@ -335,3 +335,48 @@ def test_a_caller_whose_thread_is_not_the_workers_stdout_thread_is_refused(repo)
     out = _claim(repo, agent_id=THREAD)
     assert out["ok"] is False and "no recorded owning session" in out["error"]
     assert _thread_events(repo) == []
+
+
+def _external(root: Path, tmp_path: Path, chunk: str = ROW) -> Path:
+    """A received external directory holding ``controls.json``."""
+    out = tmp_path / "scratch-root" / "c1"
+    out.mkdir(parents=True)
+    (out / "controls.json").write_bytes(b'{"a": 1}\r\n')
+    entry = {"chunk": chunk, "path": out.as_posix(), "reason": "r", "scope": "external", "receipt": "ext-0123456789abcdef"}
+    (root / "scratch" / "warp" / RUN / "widen_row.jsonl").write_text(json.dumps(entry) + "\n", encoding="utf-8", newline="")
+    return out
+
+
+def test_a_file_under_the_rows_external_receipt_is_claimed_without_a_commit_event(repo, tmp_path):
+    target = _external(repo, tmp_path) / "controls.json"
+    out = _claim(repo, path=str(target))
+    want = hashlib.sha256(target.read_bytes()).hexdigest()
+    assert out["ok"] is True and (out["sha256"], out["receipt"]) == (want, "ext-0123456789abcdef"), out
+    assert _sink_events(repo) == []
+    held = json.loads((repo / "scratch" / "warp" / RUN / "cli_writes.json").read_text(encoding="utf-8"))
+    assert held == [{"row": ROW, "path": target.as_posix(), "cli": "make-out", "sha256": want,
+                     "scope": "external", "receipt": "ext-0123456789abcdef", "size": 10}]
+
+
+def test_an_external_path_no_receipt_of_this_row_covers_is_refused(repo, tmp_path):
+    target = _external(repo, tmp_path, chunk="C9") / "controls.json"
+    assert _claim(repo, path=str(target))["ok"] is False
+    sibling = _set_receipt_to_row(repo)
+    (sibling.parent / "c1-other").mkdir()
+    (sibling.parent / "c1-other" / "x.json").write_text("{}", encoding="utf-8")
+    assert _claim(repo, path=str(sibling.parent / "c1-other" / "x.json"))["ok"] is False
+    assert _claim(repo, path=f"{sibling.as_posix()}/../c1-other/x.json")["ok"] is False
+    assert not (repo / "scratch" / "warp" / RUN / "cli_writes.json").exists()
+
+
+def _set_receipt_to_row(root: Path) -> Path:
+    record = root / "scratch" / "warp" / RUN / "widen_row.jsonl"
+    entry = {**json.loads(record.read_text(encoding="utf-8")), "chunk": ROW}
+    record.write_text(json.dumps(entry) + "\n", encoding="utf-8", newline="")
+    return Path(entry["path"])
+
+
+def test_an_external_claim_still_needs_an_owned_agent_and_a_file_on_disk(repo, tmp_path):
+    out_dir = _external(repo, tmp_path)
+    assert "owning session" in _claim(repo, path=str(out_dir / "controls.json"), agent_id="a0000000000000ff")["error"]
+    assert "absent" in _claim(repo, path=str(out_dir / "missing.json"))["error"]

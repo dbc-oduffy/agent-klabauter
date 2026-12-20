@@ -82,13 +82,15 @@ def owned_codex_address(row, target, expected_box=None):
     if not isinstance(row, dict) or "address_version" not in row:
         return None
     name, box = row.get("name"), row.get("box")
-    match = (re.fullmatch(rf"[a-z0-9][a-z0-9-]{{0,{CODEX_REPO_COMPONENT_CAP - 1}}}-codex-[a-z0-9][a-z0-9-]{{0,11}}-([1-9][0-9]{{0,18}})", name)
+    match = (re.fullmatch(
+        rf"[a-z0-9][a-z0-9-]{{0,{CODEX_REPO_COMPONENT_CAP - 1}}}-codex-[a-z0-9][a-z0-9-]{{0,11}}-"
+        r"(?:[a-z0-9]{3}|(?P<legacy>[1-9][0-9]{0,18}))", name)
              if isinstance(name, str) else None)
     if not (type(row.get("schema_version")) is int and row["schema_version"] == 1
             and row.get("provider") == "codex" and canonical_session_uuid(target) and row.get("session_id") == target
             and type(row.get("address_version")) is int and row["address_version"] == 1
             and isinstance(box, str) and box.strip() and match and len(name) <= 64
-            and int(match[1]) <= (1 << 63) - 1
+            and (match['legacy'] is None or int(match['legacy']) <= (1 << 63) - 1)
             and (expected_box is None or box.casefold() == expected_box.casefold())):
         raise PeerConfigError(f"invalid engine-owned Codex address for {target!r}")
     return {key: row[key] for key in ("schema_version", "provider", "session_id", "address_version", "name", "box")}

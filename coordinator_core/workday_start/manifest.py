@@ -206,11 +206,21 @@ def _local_index_rev(repo_root: Path) -> str | None:
     return rev if isinstance(rev, str) and rev else None
 
 
+def _refresh_running(repo_root: Path) -> bool:
+    """True when `refresh-last.json` is the launched (`pending`) receipt: a refresh is in flight and the local index is not missing."""
+    try:
+        data = json.loads((Path(repo_root) / LOCAL_INDEX_REV_RELPATH).read_text(encoding="utf-8"))
+        return data.get("pending") is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def newer_index_check(repo_root: Path) -> tuple[int, str]:
     """Refresh the newer-index marker once per TTL with one `gh release view` probe; always exit 0.
 
     The release repo comes from `$COORDINATOR_INDEX_RELEASE_REPO` (unset: skipped, marker untouched).
-    A fresh marker spawns nothing. The local rev is `_local_index_rev` (ISO UTC, so string order is
+    A fresh marker spawns nothing; a refresh still running (pending receipt) skips the probe and leaves the
+    marker untouched, since its `finished_at` is not yet known. The local rev is `_local_index_rev` (ISO UTC, so string order is
     time order); a null local rev writes `local_rev: null` and counts as newer. A probe failure
     (no gh, offline, timeout, bad JSON) leaves the old marker.
     """
@@ -221,6 +231,8 @@ def newer_index_check(repo_root: Path) -> tuple[int, str]:
     now = time.time()
     if nim.is_fresh(nim.read_marker(repo_root), now):
         return 0, ""
+    if _refresh_running(repo_root):
+        return 0, "newer-index: check skipped (structural refresh still running)"
     repo = os.environ.get(NEWER_INDEX_RELEASE_REPO_ENV, "").strip()
     if not repo:
         return 0, f"newer-index: check skipped ({NEWER_INDEX_RELEASE_REPO_ENV} unset)"

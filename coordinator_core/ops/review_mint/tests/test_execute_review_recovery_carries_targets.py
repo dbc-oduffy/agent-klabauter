@@ -23,7 +23,7 @@ def test_no_targets_adds_nothing():
 def test_emit_passes_the_verify_scope_targets_off_the_pipelined_groups_path(monkeypatch, variant):
     seen = []
 
-    def _fake(rows, repo_root):
+    def _fake(rows, repo_root, exact=None):
         seen.append(rows)
         return {_PATH: [_TARGET]}
 

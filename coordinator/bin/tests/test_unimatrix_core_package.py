@@ -21,7 +21,21 @@ def _load(name):
     return mod
 
 
-def test_core_package_modules_are_inert_and_stdlib_only(monkeypatch):
+@pytest.fixture
+def unimatrix_modules_restored():
+    """invariant: modules loaded before the test stay the ones later tests import; a second copy of
+    `_unimatrix.proc` would take their patches while loaded adapters keep the first."""
+    def ours():
+        return {n: m for n, m in sys.modules.items() if n.split(".")[0] == "_unimatrix"}
+
+    before = ours()
+    yield
+    for name in ours():
+        del sys.modules[name]
+    sys.modules.update(before)
+
+
+def test_core_package_modules_are_inert_and_stdlib_only(monkeypatch, unimatrix_modules_restored):
     def trip(what):
         def _boom(*a, **k):
             raise AssertionError(f"import side effect: {what}")

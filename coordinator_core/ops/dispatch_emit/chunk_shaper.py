@@ -112,6 +112,14 @@ def _merged_body(a: EmitterRow, b: EmitterRow) -> str:
     return f"{spec}## {a.id}: {a.title}\n{a_body}\n\n## {b.id}: {b.title}\n{b_body}"
 
 
+def _merged_acceptance(a: EmitterRow, b: EmitterRow) -> str:
+    """Each constituent's acceptance under its own `## <id>` heading; one alone is carried unchanged."""
+    a_acc, b_acc = a.acceptance.strip(), b.acceptance.strip()
+    if not (a_acc and b_acc):
+        return a.acceptance if a_acc else b.acceptance
+    return f"## {a.id}\n{a.acceptance}\n\n## {b.id}\n{b.acceptance}"
+
+
 def _merge_pair(a: EmitterRow, b: EmitterRow) -> EmitterRow:
     merged_id = f"{a.id}+{b.id}"
     inner = {a.id, b.id}
@@ -135,6 +143,7 @@ def _merge_pair(a: EmitterRow, b: EmitterRow) -> EmitterRow:
         verification_runs=any(runs) if runs else None,
         change_kind=kinds.pop() if len(kinds) == 1 else None,
         body=_merged_body(a, b),
+        acceptance=_merged_acceptance(a, b),
     )
 
 

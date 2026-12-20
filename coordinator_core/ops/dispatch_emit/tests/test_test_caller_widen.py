@@ -48,11 +48,46 @@ def test_referencer_another_same_wave_row_writes_is_excluded_and_named() -> None
     assert b.writes == ["pkg/tests/test_a.py"] and b.body == ""
 
 
-def test_referencer_written_by_row_in_another_wave_is_added() -> None:
+def test_referencer_written_by_row_in_another_wave_is_not_added() -> None:
     grep = _grep("pkg/tests/test_a.py:from pkg.sub.mod import f\n")
     waves = [[_row("A", [MOD])], [_row("B", ["pkg/tests/test_a.py"])]]
-    [[a], _] = widen_waves(waves, grep)
-    assert "pkg/tests/test_a.py" in a.writes
+    [[a], [b]] = widen_waves(waves, grep)
+    assert a.writes == [MOD]
+    assert "Outside your writes: run, do not edit:\n- `pkg/tests/test_a.py`" in a.body
+    assert b.writes == ["pkg/tests/test_a.py"]
+
+
+def test_add_writes_false_keeps_writes_and_appends_the_section() -> None:
+    grep = _grep("pkg/tests/test_a.py:from pkg.sub.mod import f\n")
+    [[a]] = widen_waves([[_row("A", [MOD])]], grep, add_writes=False)
+    assert a.writes == [MOD]
+    assert "## Tests that exercise the code you change" in a.body
+
+
+def test_dependent_rows_in_two_waves_reaching_one_test_widen_the_later_row_only() -> None:
+    grep = _grep("pkg/tests/test_a.py:from pkg.sub.mod import f\npkg/tests/test_a.py:import pkg.sub.other\n")
+    waves = [[_row("A", [MOD])], [_row("B", ["pkg/sub/other.py"])]]
+    [[a], [b]] = widen_waves(waves, grep)
+    assert a.writes == [MOD]
+    assert "Outside your writes: run, do not edit:\n- `pkg/tests/test_a.py`" in a.body
+    assert b.writes == ["pkg/sub/other.py", "pkg/tests/test_a.py"]
+
+
+def test_two_rows_in_one_wave_reaching_one_test_widen_the_later_row_only() -> None:
+    grep = _grep("pkg/tests/test_a.py:from pkg.sub.mod import f\npkg/tests/test_a.py:import pkg.sub.other\n")
+    [[a, b]] = widen_waves([[_row("A", [MOD]), _row("B", ["pkg/sub/other.py"])]], grep)
+    assert a.writes == [MOD]
+    assert b.writes == ["pkg/sub/other.py", "pkg/tests/test_a.py"]
+
+
+def test_a_golden_two_rows_reach_goes_to_the_later_row_only() -> None:
+    grep = _grep(
+        "pkg/tests/test_a.py:from pkg.sub.mod import f\npkg/tests/test_a.py:import pkg.sub.other\n"
+        'pkg/tests/test_a.py:G = "fixtures" / "x-fixture.golden.mjs"\n'
+    )
+    [[a], [b]] = widen_waves([[_row("A", [MOD])], [_row("B", ["pkg/sub/other.py"])]], grep)
+    assert a.writes == [MOD]
+    assert b.writes == ["pkg/sub/other.py", "pkg/tests/test_a.py", "pkg/tests/fixtures/x-fixture.golden.mjs"]
 
 
 _GOLDEN_LINE = (

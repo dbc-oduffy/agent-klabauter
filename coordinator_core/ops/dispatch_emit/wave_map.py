@@ -174,6 +174,7 @@ class WaveRow(NamedTuple):
     appends: tuple = ()
     memo_send: Optional[Mapping] = None
     stage_role: Optional[str] = None
+    acceptance: str = ""
 
 
 class WaveCycleError(ValueError):
@@ -1045,6 +1046,7 @@ def build_waves(
                 appends=getattr(row, "appends", ()),
                 memo_send=getattr(row, "memo_send", None),
                 stage_role=getattr(row, "stage_role", None),
+                acceptance=getattr(row, "acceptance", ""),
             )
             for row in wave
         ]

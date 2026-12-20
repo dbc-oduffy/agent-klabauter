@@ -878,6 +878,14 @@ def compose(
                     "the reviewer would arrive with nothing to review"
                 )
             diff_paths[pos] = frozen_path
+            # stderr only: stdout stays the one JSON object its callers parse.
+            replaced = result.get("replaced_paths") or []
+            if replaced:
+                print(
+                    f"compose-review-wave: slice {slice_id!r}: bytes replaced with U+FFFD "
+                    f"(not UTF-8) in: {', '.join(replaced)}",
+                    file=sys.stderr,
+                )
 
     # Pass 2: derive every slice's changed paths from its OWN frozen diff
     # (pure file reads -- no spawn), then attribute the UNION of every

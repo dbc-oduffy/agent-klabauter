@@ -110,3 +110,55 @@ def test_a_bare_wrapper_does_not_pass_as_acceptance(tmp_path):
     reasons = _would_refuse(wrapper)
     assert len(reasons) == 4
     assert all("bare" in reason for reason in reasons)
+
+
+def _repo_with_committed_override(tmp_path, monkeypatch):
+    import subprocess
+
+    root = tmp_path / "repo"
+    setup = root / "setup"
+    setup.mkdir(parents=True)
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(root), *args], capture_output=True, check=True)
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "t")
+    (setup / "publish_sync.py").write_text("COMMITTED = True\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "override")
+    monkeypatch.setattr(publish, "_SETUP_REF_SHAS", {})
+    monkeypatch.setattr(publish, "_SETUP_FILE_STATES", {})
+    monkeypatch.setattr(publish, "_source_ref_override", "")
+    monkeypatch.setattr(publish, "_round_ref_arg", "")
+    return setup
+
+
+def test_a_dirty_override_is_not_the_module_a_round_runs(tmp_path, monkeypatch):
+    setup = _repo_with_committed_override(tmp_path, monkeypatch)
+    (setup / "publish_sync.py").write_text("DIRTY = True\n", encoding="utf-8")
+    resolved = publish._resolve_publish_sync_module_path(setup)
+    assert resolved != setup / "publish_sync.py"
+    assert resolved.read_text(encoding="utf-8") == "COMMITTED = True\n"
+
+
+def test_an_override_the_commit_lacks_falls_back_to_the_engine_module(tmp_path, monkeypatch):
+    setup = _repo_with_committed_override(tmp_path, monkeypatch)
+    (setup / "publish_sync.py").unlink()
+    (setup / "other.py").write_text("x = 1\n", encoding="utf-8")
+    import subprocess
+
+    subprocess.run(["git", "-C", str(setup.parent), "rm", "-q", "--cached", "setup/publish_sync.py"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(setup.parent), "commit", "-q", "-m", "drop"], check=True, capture_output=True)
+    (setup / "publish_sync.py").write_text("UNTRACKED = True\n", encoding="utf-8")
+    monkeypatch.setattr(publish, "_SETUP_REF_SHAS", {})
+    monkeypatch.setattr(publish, "_SETUP_FILE_STATES", {})
+    assert publish._resolve_publish_sync_module_path(setup) == publish._ENGINE_PUBLISH_SYNC_PATH
+
+
+def test_an_override_outside_git_is_used_from_disk(tmp_path):
+    setup = tmp_path / "setup"
+    setup.mkdir()
+    (setup / "publish_sync.py").write_text("DISK = True\n", encoding="utf-8")
+    assert publish._resolve_publish_sync_module_path(setup) == setup / "publish_sync.py"

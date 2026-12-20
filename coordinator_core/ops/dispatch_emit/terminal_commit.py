@@ -1340,7 +1340,7 @@ def _spawn_index_refresh(repo_root: str) -> bool:
         else:
             kwargs = {"creationflags": ds._windows_detached_flags()}
         subprocess.Popen(
-            [python_exe, "-c", _INDEX_REFRESH_CODE, repo_root],
+            [python_exe, "-P", "-c", _INDEX_REFRESH_CODE, repo_root],
             cwd=repo_root, env=ds._child_env(repo_root, None),
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             close_fds=True, **kwargs,
@@ -1650,6 +1650,32 @@ def _routes_to_land_run(params: object) -> bool:
         and not params.get("task_output_path")
         and _landing_impl() == run_landing.IMPL_NEW
     )
+
+
+_HALT_STANDING_PREFIX = "halt standing:"
+
+
+def _gate_marker_owed(marker: object, blockers: list) -> bool:
+    """True when the completion-gate halt marker is to be written: no marker, or a marker that is neither `halted`
+    (stays as it is) nor `resumed`; a `resumed` marker only when a blocker other than its own `halt standing:` remains."""
+    status = marker.get("status") if isinstance(marker, dict) else None
+    if status == "halted":
+        return False
+    if status == "resumed":
+        return any(not str(b).startswith(_HALT_STANDING_PREFIX) for b in blockers)
+    return True
+
+
+def _write_gate_marker(reply: dict, halted_run_mod, record_dir: Path, sizing_rel, plan_rel, blockers: list) -> None:
+    """Best-effort `completion-gate` halt marker (the write also stamps the run stage halted); an OSError lands in
+    `reply["completion_gate"]["marker_error"]`."""
+    try:
+        halted_run_mod.write_halt_marker(
+            record_dir, halted="completion-gate", sizing_rel=sizing_rel, plan_rel=plan_rel,
+            reason="completion gate: " + "; ".join(blockers),
+        )
+    except OSError as exc:
+        reply["completion_gate"]["marker_error"] = repr(exc)
 
 
 def _open_landing_observations(
@@ -2463,7 +2489,7 @@ def _terminal_commit_inner(
             staged_rows = tuple(manifest.rows)
             from coordinator_core.ops.dispatch_emit.in_run_widen import record_widens
 
-            record_widens(ask_run_dir, params.get("widened"))
+            record_widens(ask_run_dir, params.get("widened"), replay=True)
             request_abs = contained_path(worktree_root / manifest.marker_path, [run_root])
             if request_abs is None:
                 return _error(
@@ -3982,7 +4008,7 @@ def _terminal_commit_inner(
         pending = [p for p in pending if p not in peer and p not in claimed]
         serving = next((c.id for c in done_chunks + partial_chunks), None)
         if pending and serving:
-            record_widens(ask_run_dir, [{"row": serving, "path": p} for p in pending])
+            record_widens(ask_run_dir, [{"row": serving, "path": p} for p in pending], replay=True)
             declared_writes.update(pending)
             all_paths.extend(p for p in pending if p not in all_paths)
     widened = list(widened_paths(ask_run_dir)) if ask_run_dir is not None else []
@@ -5070,11 +5096,7 @@ def _terminal_commit_inner(
         gate_record_dir = ask_run_dir
         from coordinator_core.ops.dispatch_emit import halted_run as _halted_run
 
-        if unrecorded:
-            flips = False
-        if flips and ask_run_dir is not None:
-            from coordinator_core.ops.dispatch_emit.completion_gate import completion_blockers
-
+        if ask_run_dir is not None:
             try:
                 gate_record_dir = ask_record_dir(worktree_root, _run_id_of(params, ask_run_dir, script_path_raw))
             except ValueError:
@@ -5083,6 +5105,10 @@ def _terminal_commit_inner(
                 gate_marker = _halted_run.read_strict(gate_record_dir)
             except ValueError:
                 gate_marker = {"status": _halted_run.STATUS_HALTED, "halted": "unreadable halt marker"}
+        if unrecorded:
+            flips = False
+        if flips and ask_run_dir is not None:
+            from coordinator_core.ops.dispatch_emit.completion_gate import completion_blockers
             from coordinator_core.ops.dispatch_emit.post_commit_observation import open_observations
 
             gate_blockers = completion_blockers(
@@ -5092,6 +5118,10 @@ def _terminal_commit_inner(
             if gate_blockers:
                 flips = False
         gate_blockers = [*unrecorded, *gate_blockers]
+        owed_blockers = [
+            *([f"incomplete chunks remain: {sorted(incomplete_chunks)}"] if incomplete_chunks else []),
+            *([register_failure] if register_failure else []),
+        ]
         archive_targets = ()
         consumed_baton = None
         if shipped_sizing and re.search(
@@ -5157,16 +5187,11 @@ def _terminal_commit_inner(
             reply["plan_status"] = "not-stamped"
             reply["plan_status_reason"] = "completion gate: " + "; ".join(gate_blockers)
             reply["completion_gate"] = {"blockers": list(gate_blockers)}
-            if gate_record_dir is not None and not (isinstance(gate_marker, dict) and gate_marker.get("status") in (_halted_run.STATUS_HALTED, _halted_run.STATUS_RESUMED)):
-                try:
-                    _halted_run.write_halt_marker(
-                        gate_record_dir, halted="completion-gate",
-                        sizing_rel=cited_sizing or (ledger.sizing_rel if ledger is not None else None),
-                        plan_rel=request.plan_path,
-                        reason="completion gate: " + "; ".join(gate_blockers),
-                    )
-                except OSError as exc:
-                    reply["completion_gate"]["marker_error"] = repr(exc)
+            if gate_record_dir is not None and _gate_marker_owed(gate_marker, [*gate_blockers, *owed_blockers]):
+                _write_gate_marker(
+                    reply, _halted_run, gate_record_dir, cited_sizing or (ledger.sizing_rel if ledger is not None else None),
+                    request.plan_path, [*gate_blockers, *owed_blockers],
+                )
         elif request.plan_path and reply.get("review_stamp") == "minted" and broken_tells is not None:
             reply["plan_status"] = "not-stamped"
             reply["plan_status_reason"] = (
@@ -5197,6 +5222,15 @@ def _terminal_commit_inner(
                 + ", ".join(f"{rid} ({slug})" for rid, slug in sorted(unsent_memos.items()))
                 if unsent_memos
                 else "coded-stamp commit did not land"
+            )
+        if (
+            not gate_blockers and owed_blockers and gate_record_dir is not None
+            and isinstance(gate_marker, dict) and gate_marker.get("status") == _halted_run.STATUS_RESUMED
+        ):
+            reply["completion_gate"] = {"blockers": list(owed_blockers)}
+            _write_gate_marker(
+                reply, _halted_run, gate_record_dir, cited_sizing or (ledger.sizing_rel if ledger is not None else None),
+                request.plan_path, list(owed_blockers),
             )
         criterion = inline_review.get("criterion")
         if isinstance(criterion, dict) and criterion.get("status"):

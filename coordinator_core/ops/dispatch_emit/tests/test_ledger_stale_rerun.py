@@ -542,9 +542,11 @@ def test_spawn_detached_admitted_registers_the_child_pid(tmp_path, monkeypatch):
     class Child:
         pid = 4242
 
-    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: Child())
+    popen_args = []
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: popen_args.append(a) or Child())
     assert ledger_stale_rerun._spawn_detached(tmp_path, tmp_path, RUN, ["pkg/mod.py"]) is True
     assert registered == [("ledger-stale-rerun-pytest", 4242)]
+    assert popen_args[0][0][:3] == ["python", "-P", "-m"]
 
 
 def test_the_pending_reply_key_and_wait_bound_are_the_shared_literals():

@@ -54,6 +54,10 @@ def _save_record(path: Path, record: dict) -> None:
         return fire._publish_receipt_bytes(path, text.encode('utf-8'))
 
     write_record(path, record, publish)
+    if record.get('plan_run_id'):
+        from coordinator_core.ops.workflow_fire import plan_fire_run
+
+        plan_fire_run.release(record)
 
 
 def _driver_checkpoint(path: Path, record: dict) -> Callable[[], None]:
@@ -454,6 +458,10 @@ def start(script_path: str, *, cwd: str | None = None, notify_to: str | None = N
                   script_sha256=digest, artifact_dir=str(artifacts), journal_path=str(artifacts / 'journal.jsonl'))
     if isolation_spec is not None:
         record['mcp_isolation'] = isolation_spec
+    if run_id is None and bound is None:
+        from coordinator_core.ops.workflow_fire import plan_fire_run
+
+        record.update(plan_fire_run.bind(Path(str(repo)), script, caller_session_id))
     record.update({key: value for key, value in (('land_mode', land_mode), ('custodian', custodian)) if value})
     qualified = None
     if bound is not None:
@@ -1515,6 +1523,49 @@ def _still_parked(root: Path, rel: str, row: dict) -> bool:
     return bool(base) and hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() == base
 
 
+def _run_ue_legs(root: Path, run_dir: Path, ue_targets: list[str], timeout: float, params: dict, run_id: str) -> list[dict]:
+    """Run each ``ue:<uproject>::<filter>`` target through the host headless leg, in order, in this process."""
+    from coordinator_core.group_em import read_pass
+    from coordinator_core.ue_automation import headless_contract, headless_leg
+
+    session_id = params.get("session_id") or read_pass.caller_session_id() or run_id
+    deadline = time.monotonic() + max(1.0, timeout)
+    legs = []
+    for index, target in enumerate(ue_targets):
+        parsed = headless_contract.parse_ue_target(target)
+        legs.append(headless_leg.run_headless_leg(
+            run_dir, parsed.uproject, parsed.filter, max(1.0, deadline - time.monotonic()),
+            session_id=session_id, run=run_id, cwd=root,
+            out_name=headless_leg.LEG_OUT_NAME if index == 0 else f"test-leg-ue-{index}.json"))
+    return legs
+
+
+def _merge_ue_legs(record: dict, legs: list[dict]) -> None:
+    """Fold headless leg records into a test-leg record: counts add, ``failing`` extends, an infra failure
+    is ``error`` with a typed ``test_infra_failure`` and never a product red, a red leg is ``fail``."""
+    if not legs:
+        return
+    record["tests_run"] = int(record.get("tests_run") or 0) + sum(leg["tests_run"] for leg in legs)
+    record["tests_failed"] = int(record.get("tests_failed") or 0) + sum(leg["tests_failed"] for leg in legs)
+    failing = [name for leg in legs for name in leg["failing"]]
+    if failing:
+        record["failing"] = [*(record.get("failing") or []), *failing]
+    rhis = {leg["rhi"] for leg in legs}
+    record["rhi"] = rhis.pop() if len(rhis) == 1 else "mixed"
+    record["ue_legs"] = [{k: leg.get(k) for k in ("uproject", "filter", "status", "tests_run", "tests_failed",
+                                                  "rhi", "log_path", "exit_code", "fixable", "summary")}
+                         for leg in legs]
+    infra = [leg for leg in legs if leg["status"] == "test_infra_failure"]
+    if infra:
+        record["test_infra_failure"] = {
+            "kind": "test_infra_failure", "fixable": all(leg.get("fixable", False) for leg in infra),
+            "summary": "; ".join(str(leg.get("summary") or "test_infra_failure") for leg in infra)}
+        record["status"] = "error"
+        record["summary"] = record["test_infra_failure"]["summary"]
+    elif any(leg["status"] == "fail" for leg in legs) and record.get("status") != "error":
+        record["status"] = "fail"
+
+
 def _verify_test_leg(params: dict, repo: str, artifacts: Path, timeout: float, *, run_id: str) -> dict:
     root = Path(repo).resolve()
     if not isinstance(run_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", run_id):
@@ -1528,13 +1579,37 @@ def _verify_test_leg(params: dict, repo: str, artifacts: Path, timeout: float, *
     manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
     if not isinstance(targets, list) or targets != manifest.get("test_targets"):
         raise ValueError("host Verify tests targets differ from the active run manifest")
+    started_at = time.monotonic()
+    ue_targets = [t for t in targets if isinstance(t, str) and t.startswith("ue:")]
+    targets = [t for t in targets if t not in ue_targets]
     for target in targets:
         if not isinstance(target, str) or not target or target.startswith(("-", "@")) or any(c in target for c in "\r\n"):
             raise ValueError("host Verify tests requires repository-relative pytest selectors")
         path = target.split("::", 1)[0]
         if Path(path).is_absolute() or not (root / path).resolve().is_relative_to(root):
             raise ValueError(f"host Verify tests target is outside the repository: {path!r}")
+    from coordinator_core.ue_automation import headless_contract
+
+    for target in ue_targets:
+        uproject = headless_contract.parse_ue_target(target).uproject
+        if Path(uproject).is_absolute() or not (root / uproject).resolve().is_relative_to(root):
+            raise ValueError(f"host Verify tests ue target is outside the repository: {uproject!r}")
     base = params.get("base", "")
+    if ue_targets and not targets:
+        _check_run_base(root, run_dir, run_id, manifest, base)
+        from coordinator_core.ops.dispatch_emit import test_leg_freshness
+
+        at, head = test_leg_freshness.started_stamp(root, None)
+        measured = test_leg_freshness.stamp({"status": "pass", "tests_run": 0, "tests_failed": 0}, measured_at=at, head_sha=head)
+        legs = _run_ue_legs(root, run_dir, ue_targets, timeout - (time.monotonic() - started_at), params, run_id)
+        _merge_ue_legs(measured, legs)
+        _save(output, measured)
+        result = {**measured, "sidecar_path": output.relative_to(root).as_posix()}
+        code_paths = [p for p in (manifest.get("review_code_paths") or []) if isinstance(p, str)]
+        from coordinator_core.ops.dispatch_emit.xs_review_waiver import xs_diff_changed_lines
+
+        result["xs_diff_lines"] = xs_diff_changed_lines(root, code_paths) if code_paths else None
+        return result
     _check_run_base(root, run_dir, run_id, manifest, base)
     measured_sha, measured_rev_error = _record_measured_rev(manifest, root, run_id, artifacts, timeout)
     # Invariant: an evicted path is parked out of the tree, so naming it makes pytest exit 4 with no tests.
@@ -1551,6 +1626,9 @@ def _verify_test_leg(params: dict, repo: str, artifacts: Path, timeout: float, *
 
         at, head = test_leg_freshness.started_stamp(root, None)
         measured = test_leg_freshness.stamp(measured, measured_at=at, head_sha=head)
+        if ue_targets:
+            _merge_ue_legs(measured, _run_ue_legs(
+                root, run_dir, ue_targets, timeout - (time.monotonic() - started_at), params, run_id))
         _save(output, measured)
         return {**measured, "evicted_targets": dropped, "sidecar_path": output.relative_to(root).as_posix(),
                 **({"measured_rev_error": measured_rev_error} if measured_rev_error else {})}
@@ -1609,6 +1687,12 @@ def _verify_test_leg(params: dict, repo: str, artifacts: Path, timeout: float, *
         result["summary"] = infra["summary"]
     if exit_code:
         result["status"] = "error"
+    if ue_targets:
+        legs = _run_ue_legs(root, run_dir, ue_targets, timeout - (time.monotonic() - started_at), params, run_id)
+        _merge_ue_legs(result, legs)
+        saved = json.loads(output.read_text(encoding="utf-8"))
+        _merge_ue_legs(saved, legs)
+        _save(output, saved)
     from coordinator_core.ops.dispatch_emit.xs_review_waiver import xs_diff_changed_lines
 
     code_paths = [p for p in (manifest.get("review_code_paths") or []) if isinstance(p, str)]
@@ -1704,9 +1788,11 @@ def _reverify_test_leg(params: dict, repo: str, artifacts: Path, timeout: float,
     deadline = time.monotonic() + timeout
     prefixes = params["slice_prefixes"]
     run_key = params["run_key"]
+    exact_run_id = params.get("exact_run_id") or run_key
     reply = _invoke_source("review.reverify", {
         "base": params["base"], "slice_prefixes": prefixes,
         "session_id": params.get("session_id", ""), "run_key": run_key,
+        **({"exact_run_id": params["exact_run_id"]} if params.get("exact_run_id") else {}),
     }, repo, artifacts / "inventories", max(.1, deadline - time.monotonic()))
     inventories = reply.get("inventories")
     if not isinstance(inventories, list):
@@ -1755,22 +1841,45 @@ def _reverify_test_leg(params: dict, repo: str, artifacts: Path, timeout: float,
         return (not Path(target).is_absolute() and not target.startswith("-") and path.is_relative_to(root)
                 and path.is_file() and path.name.startswith("test_") and path.suffix == ".py")
 
-    selected = [target for target in targets if runnable(target)]
-    if edited and not errors and not selected:
+    pin = None
+    pin_error = None
+    if not errors:
+        from coordinator_core.ops.dispatch_emit import exact_tests
+
+        try:
+            pin = exact_tests.read_pin(root, exact_run_id)
+        except exact_tests.ExactTestsPinError as exc:
+            pin_error = f"exact test pin unreadable: {exc}"
+
+    def pinned(derived: list[str]) -> tuple[list[str], list[str]]:
+        """(targets to run, derived targets that ran): the listed entries inside the derived ones when the run
+        has a pin; the derived ones themselves otherwise."""
+        if pin_error:
+            return [], []
+        if pin is None:
+            return derived, derived
+        kept, skipped = exact_tests.narrow(pin, derived)
+        return [entry for entry in kept if runnable(entry.partition("::")[0])], [t for t in derived if t not in skipped]
+
+    selected, ran_derived = pinned([target for target in targets if runnable(target)])
+    if edited and not errors and not selected and not pin_error:
         # The inventory finds no test for a nested project (Example-Game-Repo 37933f: tools/likeness-prototype/tests);
         # the run manifest's own `test_targets` are the run's declared cover.
-        selected = [target for target in _declared_code_paths(repo, run_key, "test_targets") if runnable(target)]
-        targets = list(dict.fromkeys(targets + selected))
+        fallback = [target for target in _declared_code_paths(repo, run_key, "test_targets") if runnable(target)]
+        selected, ran_derived = pinned(fallback)
+        targets = list(dict.fromkeys(targets + fallback))
     receipt = {"edited": edited, "failing": [], "failing_detail": [], "reverted": [],
                "status_before": "indeterminate" if errors or edited else "not_run",
                "reverify_error": "; ".join(errors) if errors else None, "tests_run": 0,
                "not_run": list(dict.fromkeys(
-                   [target for target in targets if target not in selected] + tripwires[TRIPWIRE_BOUND:]
-                   + [target for inventory in inventories for target in inventory.get("tripwires_not_selected", []) if target not in selected]
+                   [target for target in targets if target not in ran_derived] + tripwires[TRIPWIRE_BOUND:]
+                   + [target for inventory in inventories for target in inventory.get("tripwires_not_selected", []) if target not in ran_derived]
                ))}
     if errors or not edited or not selected:
         if edited and not errors:
-            receipt["reverify_error"] = "reverify inventory has edits but no runnable Python test target"
+            receipt["reverify_error"] = pin_error or (
+                "no test in the run's exact test list covers the edited paths" if pin is not None
+                else "reverify inventory has edits but no runnable Python test target")
         return receipt
 
     from coordinator_core.ops.review_mint.execute_review import _base_export_file, _test_leg_file
@@ -2726,6 +2835,10 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                                 child_path = event.get('script_path')
                                 if isinstance(child_path, str) and child_path not in child_workflows:
                                     child_workflows.append(child_path)
+                                    try:
+                                        checkpoint()
+                                    except OSError:
+                                        pass
                             if event['type'] in ('agent', 'invoke'):
                                 pending_agents.append(workers.submit(respond, event))
                             elif event['type'] == 'result':
@@ -2827,6 +2940,8 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                 outcome, basis, halts = halted
                 record.update(outcome=outcome, outcome_basis=basis, segment_halts=halts, driver_exit_code=0,
                               exit_code=0 if outcome == 'parked' else 1)
+                if outcome == 'halted':
+                    _halt_failed_fire(record, result, basis, driven_runs)
     except Exception as exc:
         record.update(exit_code=1, outcome='failed', error=f'{type(exc).__name__}: {exc}', outcome_basis='headless executor error')
         _stamp_backend_halt(record, exc)

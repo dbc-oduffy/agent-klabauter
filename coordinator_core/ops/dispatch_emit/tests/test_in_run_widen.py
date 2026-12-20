@@ -246,3 +246,75 @@ def test_live_manifest_rows_drops_only_tombstoned_ids(tmp_path: Path) -> None:
     w.record_unwiden(tmp_path, "W2")
     rows = [{"id": "C1"}, {"id": "W2"}, {"id": "W3"}]
     assert w.live_manifest_rows(tmp_path, rows) == [{"id": "C1"}, {"id": "W3"}]
+
+
+def _move(run: Path, path: str, src: str, dst: str, **kw) -> None:
+    w.record_move(run, path, src, dst, reason="r", witness="wit", **kw)
+
+
+def test_a_move_changes_the_owner_and_keeps_the_path_set_and_siblings(tmp_path: Path) -> None:
+    w.record_widen(tmp_path, "C1", "a.py")
+    w.record_widen(tmp_path, "C1", "b.py")
+    before = w.widened_paths(tmp_path)
+
+    _move(tmp_path, "a.py", "C1", "C2")
+
+    assert w.widened_by_row(tmp_path) == {"C1": ["b.py"], "C2": ["a.py"]}
+    assert set(w.widened_paths(tmp_path)) == set(before)
+
+
+def test_a_move_with_no_prior_source_entry_adds_the_path_to_the_new_row(tmp_path: Path) -> None:
+    _move(tmp_path, "a.py", "C1", "C2")
+    assert w.widened_by_row(tmp_path) == {"C2": ["a.py"]}
+    assert w.moved_paths(tmp_path) == ["a.py"]
+
+
+def test_a_move_tombstones_the_source_only_when_retired(tmp_path: Path) -> None:
+    w.record_widen(tmp_path, "W1", "a.py")
+    _move(tmp_path, "a.py", "W1", "C2")
+    assert w.unwidened_rows(tmp_path) == frozenset()
+    w.record_widen(tmp_path, "W2", "b.py")
+    _move(tmp_path, "b.py", "W2", "C2", retired=True)
+    assert w.unwidened_rows(tmp_path) == frozenset({"W2"})
+
+
+def test_unwiden_of_the_source_after_a_move_keeps_the_moved_path(tmp_path: Path) -> None:
+    w.record_widen(tmp_path, "W1", "a.py")
+    w.record_widen(tmp_path, "W1", "b.py")
+    _move(tmp_path, "a.py", "W1", "C2")
+    w.record_unwiden(tmp_path, "W1")
+    assert w.widened_by_row(tmp_path) == {"C2": ["a.py"]}
+
+
+def test_a_move_to_a_tombstoned_row_lifts_its_tombstone(tmp_path: Path) -> None:
+    w.record_unwiden(tmp_path, "W3")
+    _move(tmp_path, "a.py", "C1", "W3")
+    assert w.unwidened_rows(tmp_path) == frozenset()
+
+
+def test_a_move_keeps_every_existing_line_byte_for_byte(tmp_path: Path) -> None:
+    w.record_widen(tmp_path, "C1", "a.py")
+    sink = tmp_path / w.WIDEN_RECORD_NAME
+    before = sink.read_bytes()
+
+    _move(tmp_path, "a.py", "C1", "C2")
+
+    after = sink.read_bytes()
+    assert after.startswith(before) and after.count(b"\n") == before.count(b"\n") + 1
+    line = json.loads(after[len(before):])
+    assert set(line) == {"move", "from", "to", "reason", "witness", "at", "retired"} and line["retired"] is False
+
+
+def test_fold_record_reports_an_unknown_shape_and_applies_the_known_ones() -> None:
+    live: list = []
+    dead: set = set()
+    assert w.fold_record(live, dead, {"row": "C1", "path": "a.py"}) is True
+    assert w.fold_record(live, dead, {"move": "a.py", "from": "C1"}) is False
+    assert w.fold_record(live, dead, {"mystery": 1}) is False
+    assert w.fold_record(live, dead, "text") is False
+    assert w.fold_record(live, dead, {"unwiden": "C1"}) is True
+    assert live == [] and dead == {"C1"}
+
+
+def test_moved_paths_is_empty_when_the_record_is_unreadable(tmp_path: Path) -> None:
+    assert w.moved_paths(tmp_path / "nowhere") == []

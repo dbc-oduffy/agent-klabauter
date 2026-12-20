@@ -1397,3 +1397,51 @@ def test_start_handoff_names_a_repo_relative_script_path_absolute(tmp_path: Path
     assert entry_out["script_path"] == "/r/scratch/warp/warp-6ec4d7.workflow.mjs"
     assert '"/r/scratch/warp/warp-6ec4d7.workflow.mjs"' in entry_out["reason"]
     assert entry_out["fire_args"] == {"a": 1}
+
+
+def _two_launchers(tmp_path: Path) -> tuple:
+    a, b = tmp_path / "repo-a", tmp_path / "repo-b"
+    paths = []
+    for root, parent, ids in ((a, "ask-parent-a", ("a-r1",)), (b, "ask-parent-b", ("b-r1", "b-r2"))):
+        root.mkdir()
+        paths.append(fl.write_launcher(root, parent, _children(*ids), "sess-1", _replies(*ids)))
+    return a, b, paths
+
+
+def test_combine_launchers_holds_the_body_once_and_starts_no_launcher_through_workflow(tmp_path: Path) -> None:
+    a, b, paths = _two_launchers(tmp_path)
+    text = fl.combine_launchers(paths)
+    assert text.startswith("export const meta = { name: 'engine-ask-multi-repo'")
+    assert text.count("async function _runChild(") == 1 and text.count("async function _launchRepo(") == 1
+    assert not re.search(r"workflow\(\{ scriptPath: (L|LAUNCHERS)", text)
+    for name in ("REPO_ROOT", "PARENT_ID", "CHILDREN", "EMITTED"):
+        assert not re.search(rf"^const {name} = ", text, re.M)
+    launchers = _literal(text, "LAUNCHERS")
+    assert [(e["repo"], e["parent_id"], e["run_ids"]) for e in launchers] == [
+        (a.as_posix(), "ask-parent-a", ["a-r1"]),
+        (b.as_posix(), "ask-parent-b", ["b-r1", "b-r2"]),
+    ]
+    assert [e["scriptPath"] for e in launchers] == [p.as_posix() for p in paths]
+
+
+def test_combine_launchers_refuses_a_foreign_file_by_name(tmp_path: Path) -> None:
+    _a, _b, paths = _two_launchers(tmp_path)
+    foreign = tmp_path / "foreign.workflow.mjs"
+    foreign.write_text("// launcher\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="foreign.workflow.mjs"):
+        fl.combine_launchers([paths[0], foreign])
+    drifted = tmp_path / "drifted.workflow.mjs"
+    drifted.write_text(paths[1].read_text(encoding="utf-8") + "const extra = 1;\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="drifted.workflow.mjs"):
+        fl.combine_launchers([paths[0], drifted])
+    with pytest.raises(ValueError, match="no launchers"):
+        fl.combine_launchers([])
+
+
+def test_combine_launchers_refuses_a_launcher_whose_children_are_not_a_list(tmp_path: Path) -> None:
+    _a, _b, paths = _two_launchers(tmp_path)
+    broken = tmp_path / "broken.workflow.mjs"
+    text = paths[0].read_text(encoding="utf-8")
+    broken.write_text(re.sub(r"^const CHILDREN = .*$", "const CHILDREN = null;", text, flags=re.M), encoding="utf-8")
+    with pytest.raises(ValueError, match="broken.workflow.mjs.*CHILDREN"):
+        fl.combine_launchers([paths[1], broken])

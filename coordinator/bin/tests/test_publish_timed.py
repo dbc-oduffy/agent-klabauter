@@ -28,7 +28,7 @@ LOG = """\
 EXPECTED = "lease_and_dest_refresh 81.000\nround_planning 117.250\nend_of_run_gates 87.000\nround_total 1328.500"
 
 MISSING = "io_counters: missing"
-NO_GATES = "gate_reads: missing\nmirror_seed: warm=0 network=0"
+NO_GATES = "gate_reads: missing\ncheck_io: missing\nmirror_seed: warm=0 network=0"
 EXPECTED_OUT = EXPECTED + "\n" + NO_GATES + "\n" + MISSING
 
 GATE_LOG = """\
@@ -36,6 +36,8 @@ GATE_LOG = """\
   gate_reads: files=17003 opens=17003 requests=51009 injected_files=3 assembled_files=17003 assembled_opens=17003
   gate_reads: gate=private_name files=17003 judged=17003 reused=0
   gate_reads: gate=live_identifier files=17003 judged=0 reused=17003
+  check_io: check=function_gate opens=12 bytes=3456 spawns=1
+  check_io: check=total opens=12 bytes=3456 spawns=1
   Round mirror 'a' seeded from the warm mirror /w/a
   Round mirror 'b' seeded from the warm mirror /w/b
   Advisory: warm mirror seed of 'c' skipped (git clone failed: fatal: bad object); cloning from https://x/c.git
@@ -49,6 +51,10 @@ GATE_OUT = (
     "gate_reads: files=17003 opens=17003 requests=51009 injected_files=3 assembled_files=17003 assembled_opens=17003\n"
     "gate_reads: gate=private_name files=17003 judged=17003 reused=0\n"
     "gate_reads: gate=live_identifier files=17003 judged=0 reused=17003"
+)
+CHECK_IO_OUT = (
+    "check_io: check=function_gate opens=12 bytes=3456 spawns=1\n"
+    "check_io: check=total opens=12 bytes=3456 spawns=1"
 )
 SEED_OUT = (
     "mirror_seed: warm=2 network=2\n"
@@ -65,8 +71,22 @@ def test_gate_reads_and_mirror_seed_sections_between_round_substeps_and_io_count
     assert mod.main([str(log)]) == 0
     out = capsys.readouterr().out.strip()
     assert out.endswith(
-        ROUND_SUBSTEPS + "\n" + GATE_OUT + "\n" + SEED_OUT + "\nio_counters: full_compares=1 binary_sniffs=2"
+        ROUND_SUBSTEPS
+        + "\n"
+        + GATE_OUT
+        + "\n"
+        + CHECK_IO_OUT
+        + "\n"
+        + SEED_OUT
+        + "\nio_counters: full_compares=1 binary_sniffs=2"
     )
+
+
+def test_check_io_lines_re_emitted_in_log_order_doubled_log_equal_and_missing_noted() -> None:
+    lines = GATE_LOG.splitlines()
+    doubled = "".join(line * 2 for line in GATE_LOG.splitlines(keepends=True)).splitlines()
+    assert mod.extract_check_io(lines) == CHECK_IO_OUT == mod.extract_check_io(doubled)
+    assert mod.extract_check_io(LOG.splitlines()) == "check_io: missing"
 
 
 def test_gate_reads_and_mirror_seed_doubled_log_equals_single() -> None:

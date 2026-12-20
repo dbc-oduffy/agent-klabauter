@@ -142,3 +142,45 @@ def test_the_513add_record_shape_refuses_only_while_base_is_unmeasured(repo, mea
         assert list(findings) == [] and check == "pre-existing-only"
     else:
         assert check == "failed" and [f.reason for f in findings] == [ltt.TARGETED_TESTS_FAILED]
+
+
+def _manifest(root, ids) -> None:
+    (root / ".baseline-reds.json").write_text(json.dumps({"test_ids": list(ids)}), encoding="utf-8")
+
+
+def test_a_failing_id_listed_in_the_baseline_reds_manifest_does_not_refuse(tmp_path):
+    _recorded_fail(tmp_path, [OTHER])
+    assert li.landing_test_gate(tmp_path, dict(_PARAMS), RUN)[1] == ltt.UNKNOWN_ONLY
+    _manifest(tmp_path, [OTHER])
+
+    findings, check = li.landing_test_gate(tmp_path, dict(_PARAMS), RUN)
+
+    assert list(findings) == [] and check != "failed"
+
+
+def test_the_manifest_is_read_from_disk_and_a_param_cannot_stand_in_for_it(tmp_path):
+    _recorded_fail(tmp_path, [OTHER])
+    params = {**_PARAMS, "baseline_reds": {"test_ids": [OTHER]}}
+
+    findings, check = li.landing_test_gate(tmp_path, params, RUN)
+
+    assert check == ltt.UNKNOWN_ONLY and OTHER in findings.unknown_ids
+
+
+def test_a_manifest_id_in_a_file_the_retest_did_not_run_is_not_cleared(tmp_path):
+    other_file = "pkg/tests/test_not_run.py::test_x"
+    _manifest(tmp_path, [other_file])
+    verdict = {"tests": ["pkg/tests/test_prep.py"]}
+
+    assert ltt.base_red_cleared(tmp_path, {}, verdict) == set()
+    assert ltt.base_red_cleared(tmp_path, {}, {"tests": ["pkg/tests/test_not_run.py"]}) == {other_file}
+
+
+def test_an_id_the_retest_names_caused_still_refuses_when_the_manifest_lists_it(repo):
+    (repo / "ok.py").write_text("x = 1\n", encoding="utf-8")
+    _retest_caused(repo, [OTHER])
+    _manifest(repo, [OTHER])
+
+    findings, check = li.landing_test_gate(repo, {}, RUN, ["ok.py"])
+
+    assert check == "failed" and [f.reason for f in findings] == [ltt.TARGETED_TESTS_FAILED]

@@ -412,7 +412,7 @@ class TestReasonClassSpecificMessages:
     def test_native_path_to_a_missing_file_is_denied(self, tmp_path: Path) -> None:
         assert _enveloped(guard.check)(_payload("python3 " + str(tmp_path / "missing.py"))) is not None
 
-    def test_the_direct_invocation_the_message_recommends_is_actually_allowed(self) -> None:
+    def test_a_direct_script_invocation_is_allowed(self) -> None:
         assert _enveloped(guard.check)(_payload("./bin/install-git-hooks.sh")) is None
 
     def test_recursive_indirection_deny_still_redacts_the_sentinel(self) -> None:
@@ -1030,8 +1030,8 @@ class TestItem33ReadableScriptOverride:
         _reason(out)
 
     def test_zsh_bare_file_stays_denied_regardless_of_content(self, tmp_path: Path) -> None:
-        # zsh is intentionally excluded from `_READABLE_SCRIPT_INTERPRETERS`
-        # -- item 33 names only `bash|sh|python3`.
+        # zsh is intentionally excluded from `_script_reader`
+        # -- item 33 names only `bash|sh|python*`.
         self._write(tmp_path, "clean.sh", "echo hello\n")
         out = _enveloped(guard.check)(_payload("zsh clean.sh", cwd=str(tmp_path)))
         _reason(out)
@@ -1238,6 +1238,60 @@ class TestReadOnlyProbeFalsePositives:
         monkeypatch.setattr(guard, "_MAX_SCRIPT_READ_BYTES", 1024)
         (tmp_path / "probe.py").write_text("x = 1\n" * 1000, encoding="utf-8")
         assert _enveloped(guard.check)(_payload("python3 probe.py", cwd=str(tmp_path))) is not None
+
+
+_PYTHON_NAMES = ["python", "python2", "python2.7", "python3", "python3.15", "/usr/bin/python", "/usr/bin/python3"]
+
+
+class TestEveryPythonNameReadsTheScript:
+    """A script is read under every python interpreter name exactly as under python3."""
+
+    @staticmethod
+    def _scripts(tmp_path: Path) -> None:
+        (tmp_path / "bad.py").write_text(f"open('{SENTINEL}', 'w').close()\n", encoding="utf-8")
+        (tmp_path / "ok.py").write_text("print('hello')\n", encoding="utf-8")
+        (tmp_path / "peek.py").write_text(f"import os\nprint(os.path.exists('{SENTINEL}'))\n", encoding="utf-8")
+
+    @pytest.mark.parametrize("name", _PYTHON_NAMES)
+    def test_writing_script_is_flagged(self, tmp_path: Path, name: str) -> None:
+        self._scripts(tmp_path)
+        _reason(_enveloped(guard.check)(_payload(f"{name} bad.py", cwd=str(tmp_path))))
+
+    @pytest.mark.parametrize("name", _PYTHON_NAMES)
+    def test_clean_and_read_only_scripts_pass(self, tmp_path: Path, name: str) -> None:
+        self._scripts(tmp_path)
+        assert _enveloped(guard.check)(_payload(f"{name} ok.py", cwd=str(tmp_path))) is None
+        assert _enveloped(guard.check)(_payload(f"{name} peek.py", cwd=str(tmp_path))) is None
+
+    @pytest.mark.parametrize("name", ["python", "python2.7"])
+    def test_option_stdin_and_heredoc_shapes_match_python3(self, tmp_path: Path, name: str) -> None:
+        self._scripts(tmp_path)
+        cwd = str(tmp_path)
+        assert _enveloped(guard.check)(_payload(f"{name} -W ignore ok.py", cwd=cwd)) is None
+        _reason(_enveloped(guard.check)(_payload(f"{name} -X utf8 bad.py", cwd=cwd)))
+        _reason(_enveloped(guard.check)(_payload(f"{name} < bad.py", cwd=cwd)))
+        assert _enveloped(guard.check)(_payload(f"{name} < ok.py", cwd=cwd)) is None
+        _reason(_enveloped(guard.check)(_payload(f"{name} - <<'EOF'\nopen('{SENTINEL}', 'w')\nEOF", cwd=cwd)))
+        _reason(_enveloped(guard.check)(_payload(f"cat > w.py <<'EOF'\nopen('{SENTINEL}', 'w')\nEOF\n{name} w.py", cwd=cwd)))
+
+    @pytest.mark.parametrize("name", ["python", "python2.7"])
+    def test_unreadable_script_is_flagged_as_under_python3(self, tmp_path: Path, name: str) -> None:
+        _reason(_enveloped(guard.check)(_payload(f"{name} nope.py", cwd=str(tmp_path))))
+
+    @pytest.mark.parametrize("name", ["python", "python2.7", "python3.15"])
+    def test_dash_m_module_still_passes_unexamined(self, tmp_path: Path, name: str) -> None:
+        assert _enveloped(guard.check)(_payload(f"{name} -m pytest", cwd=str(tmp_path))) is None
+
+    def test_direct_shebang_and_bash_dash_c_path_are_accepted_limits(self, tmp_path: Path) -> None:
+        self._scripts(tmp_path)
+        cwd = str(tmp_path)
+        assert _enveloped(guard.check)(_payload("./bad.py", cwd=cwd)) is None
+        assert _enveloped(guard.check)(_payload("bash -c ./bad.py", cwd=cwd)) is None
+
+    def test_no_emitted_text_recommends_a_shebang_or_unwrapped_run(self) -> None:
+        assert "unwrapped" not in guard._RISK_INDIRECTION
+        assert "shebang" not in guard._RISK_INDIRECTION
+        assert "shebang" not in guard._LITERAL_PATH_REMEDY
 
 
 class TestPythonOptionValueIsNotTheScript:

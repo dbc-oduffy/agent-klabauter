@@ -1906,7 +1906,7 @@ def _evaluate_foreign_repo_candidate(
 
     # The deny is for a foreign tracked repo on author mode only; a G-EM or
     # general-work session, or author mode off, gets the advisory line.
-    denies = blocked and not _cwd_is_exempt_session(cwd)
+    denies = blocked and not (_cwd_is_exempt_session(cwd) or _cwd_is_exempt_session(anchor))
 
     marker_gitdir = resolve_gitdir(marker_probe)
     if not blocked and (marker_gitdir is None or not marker_gitdir_is_writable(marker_gitdir)):

@@ -2447,6 +2447,13 @@ def _build_guard_chain(
             check as _check_subagent_heavy_ue_launch,
             MATCHERS as _matchers_subagent_heavy_ue_launch,
         )
+    if _wants("guard-ue-automation-nullrhi"):
+        from coordinator_core.bash_guards.guard_ue_automation_nullrhi import (
+            check as _check_ue_automation_nullrhi,
+            MATCHERS as _matchers_ue_automation_nullrhi,
+        )
+    else:
+        _check_ue_automation_nullrhi, _matchers_ue_automation_nullrhi = _pruned_check, ()
     from coordinator_core.bash_guards.guard_heavy_command_admission import (
         check as _check_heavy_command_admission,
         MATCHERS as _matchers_heavy_command_admission,
@@ -3210,6 +3217,16 @@ def _build_guard_chain(
             GuardBand.CONFINEMENT_DENY,
             AdvisoryValue.NOT_COST_ARGUED,
             matchers=tuple(_matchers_subagent_heavy_ue_launch),
+        ),
+        # guard-ue-automation-nullrhi -- every session: an Unreal automation-test launch
+        # lacking -nullrhi (and any --render-reason) degrades the shared box with a GPU editor.
+        GuardEntry(
+            "guard-ue-automation-nullrhi",
+            lambda: _check_ue_automation_nullrhi(payload),
+            True,
+            GuardBand.CONFINEMENT_DENY,
+            AdvisoryValue.NOT_COST_ARGUED,
+            matchers=tuple(_matchers_ue_automation_nullrhi),
         ),
         # This one is a hard-deny (fail_closed) and belongs on this side of every
         # rewriting guard for the same reason as the three above. It previously sat

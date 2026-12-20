@@ -40,7 +40,11 @@ dropped only when every hunk is proved foreign; a tied or unprinted hunk stays f
 (sharing a changed line with the run's own print) is left out of the view and named, and an unattributable
 path is frozen whole. The reply and sidecar carry ``shared_hunks`` ``[{path, owner, outcome}]`` (outside
 ``_STORED_KEYS``, never in ``foreign_claims``: a sliced foreign claim refuses the review stamp), and a
-stored reply is served only while the fresh view map and ``shared_hunks`` equal the stored ones.
+stored reply is served only while the fresh view map and ``shared_hunks`` equal the stored ones. Outcomes: ``narrowed``,
+``mixed``, ``ambiguous``, ``unprinted``, ``dropped``, ``refused``, ``unreadable``, ``deleted``, ``own-journal``,
+``stage-split``, ``pre-stage`` and ``inherited``: lines already in the file when the run staged that halted runs of a
+departed session recorded (owner: those runs), left out of the frozen view and the landing bytes, never credited to
+the run. A pre-stage line no run recorded stays ``pre-stage``.
 
 Both modes write a write-once pre-review snapshot beside the sidecar (``review.reverify`` refuses a prefix without one):
 ``<slice_prefix>.pre-review/manifest.json`` (``base``, ``head``, ``recorded_at``, ``paths``, ``files``: product
@@ -169,6 +173,7 @@ def _fail(message: str) -> dict:
         "basis": "",
         "run_base_sha": "",
         "whole_diff_path": None,
+        "replaced_paths": [],
         "product_files": 0,
         "foreign_claims": [],
         "shared_hunks": [],
@@ -411,6 +416,7 @@ def _freeze_whole_by_base(
         # `worktree_paths` carry uncommitted bytes on top of a range delta: frozen base..worktree.
         groups.setdefault((eb, spec in wt_set), []).append(spec)
     texts: List[str] = []
+    replaced: List[str] = []
     head_sha: Optional[str] = None
     if not head and not fallback and len(groups) > 1:
         merged_base = _merged_base(repo_root, specs)
@@ -434,6 +440,7 @@ def _freeze_whole_by_base(
                 groups = {}
                 head_sha = f"{base} worktree"
                 texts.append(Path(frozen["diff_path"]).read_text(encoding="utf-8"))
+                replaced.extend(p for p in frozen.get("replaced_paths") or [] if p not in replaced)
     for n, ((eb, in_wt), group) in enumerate(groups.items(), 1):
         slice_id = f"{slice_prefix}-g{n}-prep"
         while group:
@@ -457,6 +464,7 @@ def _freeze_whole_by_base(
             return frozen
         head_sha = head_sha or frozen["head_sha"]
         texts.append(Path(frozen["diff_path"]).read_text(encoding="utf-8"))
+        replaced.extend(p for p in frozen.get("replaced_paths") or [] if p not in replaced)
     if fallback:
         frozen = _heavy("freeze_diff")(
             repo_root, git_state.head_sha(repo_root), f"{slice_prefix}-gfb-prep", fallback, worktree=True
@@ -465,6 +473,7 @@ def _freeze_whole_by_base(
             return frozen
         head_sha = head_sha or frozen["head_sha"]
         texts.append(Path(frozen["diff_path"]).read_text(encoding="utf-8"))
+        replaced.extend(p for p in frozen.get("replaced_paths") or [] if p not in replaced)
     diffs_dir = repo_root / "state" / "review-trail" / "diffs"
     diff_path, sha_path = diffs_dir / f"{slice_prefix}.diff", diffs_dir / f"{slice_prefix}.head.sha"
     text = "".join(texts)
@@ -476,7 +485,7 @@ def _freeze_whole_by_base(
     declare_write(diff_path)
     sha_path.write_text((head_sha or head or f"{base} worktree") + "\n", encoding="utf-8", newline="\n")
     declare_write(sha_path)
-    return {"diff_path": str(diff_path), "error": None}
+    return {"diff_path": str(diff_path), "error": None, "replaced_paths": replaced}
 
 
 def foreign_claims(
@@ -751,6 +760,7 @@ def _stored_reply(
         if pinned in fm:
             reply[pinned] = fm[pinned]
     reply["peer_held"] = fm.get("peer_held") or []
+    reply["replaced_paths"] = fm.get("replaced_paths") or []
     reply["undeclared_edits"] = fm.get("undeclared_edits") or []
     return reply
 
@@ -932,7 +942,7 @@ def stored_reply_for_run(
             "sidecar_path": _rel(sidecar, repo_root),
             "shared_hunks": fm.get("shared_hunks") or [],
         }
-        for optional in ("reviewed_sha256", "recorded_at", "touched_no_delta"):
+        for optional in ("reviewed_sha256", "recorded_at", "touched_no_delta", "replaced_paths"):
             if optional in fm:
                 entry[optional] = fm[optional]
         kept.append(entry)
@@ -1357,6 +1367,7 @@ def _compute(
         out["next_action"] = _freeze_resume_action(run_id or bind_run_id, slice_prefix, cause)
         return out
     out["whole_diff_path"] = whole["diff_path"]
+    out["replaced_paths"] = list(dict.fromkeys([*(whole.get("replaced_paths") or []), *((part or {}).get("replaced_paths") or [])]))
     product = _heavy("diff_product_files")(Path(whole["diff_path"]))
     out["product_files"] = len(product)
     # Trap: hashed after the freeze, so a write landing between the two is recorded as reviewed
@@ -1495,6 +1506,13 @@ def _refusal_why(run_id: str, res: Mapping, owner: str, repo_root: Optional[Path
                 f"hunks {lines}: the pre-stage blob the run recorded cannot be read back (missing object or a check-in "
                 "form git's filters leave unproved), so what was dirty before the run staged is unknown; evidence "
                 "missing; next: re-stage the file clean, then re-send review.prep"
+            )
+        if res.get("inherited"):
+            left = ", ".join(f"{n}: {c}" for n, c in sorted(res["inherited"].items()))
+            return (
+                f"hunks {lines}: {count} line(s) already dirty before the run staged are not the run's; halted run(s) of "
+                f"a departed session recorded some of them ({left}) but the file cannot be split, or another run "
+                "also records them; next: re-stage the file clean, then re-send review.prep"
             )
         return (
             f"hunks {lines}: {count} line(s) already dirty before the run staged are recorded by no run "
@@ -1902,8 +1920,14 @@ def _own_hunk_views(
             views[path] = _PathView(None, False, True, (("dropped", _owners(excluded)),))
             continue
         named = []
-        if excluded:
-            named.append(("narrowed", _owners(excluded)))
+        inherited = [e for e in excluded if e.get("inherited")]
+        if inherited:
+            named.append(("inherited", _owners(inherited)))
+        if any(e.get("pre_stage") for e in excluded):
+            named.append(("pre-stage", "pre-stage"))
+        plain = [e for e in excluded if not e.get("inherited") and not e.get("pre_stage")]
+        if plain:
+            named.append(("narrowed", _owners(plain)))
         mixed = [e for e in excluded if e.get("mixed")]
         if mixed:
             named.append(("mixed", _owners(mixed)))
@@ -2339,6 +2363,7 @@ def _write_sidecar(
         **({"declared_sha256": result["declared_sha256"]} if "declared_sha256" in result else {}),
         "peer_bases": result.get("peer_bases", {}),
         "peer_held": result.get("peer_held", []),
+        "replaced_paths": result.get("replaced_paths", []),
         "undeclared_edits": result.get("undeclared_edits", []),
         "shared_hunks": result.get("shared_hunks", []),
         **({"touched_no_delta": result["touched_no_delta"]} if "touched_no_delta" in result else {}),

@@ -249,8 +249,10 @@ class AskStageError(ValueError):
         plan_path: Optional[str] = None,
         gated_rows: Optional[list] = None,
         criterion_blocking_drops: Optional[list] = None,
+        em_owed: Optional[dict] = None,
     ) -> None:
         super().__init__(message)
+        self.em_owed = em_owed or None
         self.owed_em_ids = list(owed_em_ids) if owed_em_ids else None
         self.gated_rows = list(gated_rows) if gated_rows else None
         self.criterion_blocking_drops = list(criterion_blocking_drops) if criterion_blocking_drops else None

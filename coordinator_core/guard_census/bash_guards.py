@@ -52,6 +52,7 @@ _REDIRECT = {
     "block-subagent-destructive-action": "the trash-then-prune op",
     "deny-subagent-engine-fire": "report the submission to the EM; the main EM session fires engine runs itself",
     "guard-uncapped-pytest-plugin": "scoped-pytest --allow <target> -- <pytest args>",
+    "guard-ue-automation-nullrhi": "add -nullrhi, or name why the test renders with --render-reason <text>",
     "deploy-dirty-tree": "commit the tree through ceremony.commit_v2, then deploy from the clean commit",
     "validate-commit": "ceremony.commit_v2 with literal paths",
     "stale-write": "Read the file first, then Edit or Write it",

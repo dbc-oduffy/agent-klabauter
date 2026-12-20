@@ -138,3 +138,63 @@ def test_prior_draft_another_row_also_declares_is_not_credited(tmp_path: Path, m
     _no_credit(monkeypatch)
     _blobs, withheld = ch.checkpoint_own_blobs(root, "run1", ["a.py", "b.py"], MSG, {})
     assert withheld == ["b.py"]
+
+
+def _printed(monkeypatch: pytest.MonkeyPatch, root: Path, paths: list[str], peers: tuple = ()) -> dict:
+    """A run with no manifest baseline whose write prints are the worktree bytes of `paths` now; real `own_hunks`."""
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner, kept_work
+
+    prints = {p: kept_work.fingerprint(root, p) for p in paths}
+    monkeypatch.setattr(peer_hunk_gate, "co_declared_peer_holds", lambda *a, **k: [])
+    monkeypatch.setattr(run_credit, "credited_writes", lambda root, run_id: frozenset())
+    monkeypatch.setattr(run_write_prints, "read", lambda root, run_id: prints)
+    monkeypatch.setattr(family_credit, "credit", lambda *a, **k: (frozenset(), {}))
+    monkeypatch.setattr(co_tenant_owner, "peer_hunk_runs", lambda root, path, *, exclude_run_id: peers)
+    monkeypatch.setattr(ch, "_apply_peer_recorded", lambda *a, **k: None)
+    return prints
+
+
+def test_a_printed_path_of_a_run_with_no_baseline_lands_when_it_matches_its_print(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _prior_draft_repo(tmp_path)
+    _plan(root, {"C4": ["a.py", "b.py"]})
+    _printed(monkeypatch, root, ["a.py", "b.py"])
+    why: dict = {}
+    _blobs, withheld = ch.checkpoint_own_blobs(root, "run1", ["a.py", "b.py"], MSG, why)
+    assert withheld == [] and why == {}
+
+
+def test_a_printed_path_edited_after_its_print_is_withheld(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _prior_draft_repo(tmp_path)
+    _plan(root, {"C4": ["a.py", "b.py"]})
+    _printed(monkeypatch, root, ["a.py", "b.py"])
+    (root / "a.py").write_bytes(b"one\ntwo\nthree\n")
+    why: dict = {}
+    _blobs, withheld = ch.checkpoint_own_blobs(root, "run1", ["a.py", "b.py"], MSG, why)
+    assert withheld == ["a.py"] and "a.py" in why
+
+
+def test_a_printed_path_a_peer_run_holds_is_withheld(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _prior_draft_repo(tmp_path)
+    _plan(root, {"C4": ["a.py", "b.py"]})
+    _printed(monkeypatch, root, ["a.py", "b.py"], peers=("peer-run",))
+    _blobs, withheld = ch.checkpoint_own_blobs(root, "run1", ["a.py", "b.py"], MSG, {})
+    assert withheld == ["a.py", "b.py"]
+
+
+def test_a_printed_path_another_row_also_declares_lands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _prior_draft_repo(tmp_path)
+    _plan(root, {"C4": ["a.py", "b.py"], "C9": ["b.py"]})
+    _printed(monkeypatch, root, ["a.py", "b.py"])
+    why: dict = {}
+    _blobs, withheld = ch.checkpoint_own_blobs(root, "run1", ["a.py", "b.py"], MSG, why)
+    assert withheld == [] and why == {}
+
+
+def test_a_printed_path_no_named_row_declares_is_withheld(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _prior_draft_repo(tmp_path)
+    _plan(root, {"C4": ["a.py"], "C9": ["b.py"]})
+    _printed(monkeypatch, root, ["a.py", "b.py"])
+    _blobs, withheld = ch.checkpoint_own_blobs(root, "run1", ["a.py", "b.py"], MSG, {})
+    assert withheld == ["b.py"]

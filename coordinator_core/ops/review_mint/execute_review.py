@@ -1701,14 +1701,37 @@ def _base_measure_clause(
     )
 
 
-def _verify_scope_clause(verify_scope_targets: Optional[Mapping[str, Sequence[str]]]) -> str:
-    """Step-2 prose naming the verify-scope targets per edited path; empty when none are carried."""
+_EXACT_LIST_CLAUSE = (
+    " This run has an exact test list: run only the tests named here, and report every other test as not run."
+)
+
+
+def _verify_scope_clause(
+    verify_scope_targets: Optional[Mapping[str, Sequence[str]]], pinned: bool = False
+) -> str:
+    """Step-2 prose naming the verify-scope targets per edited path; empty when none are carried. A pinned run
+    (an exact test list) adds one sentence: run only the named tests."""
+    tail = _EXACT_LIST_CLAUSE if pinned else ""
     if not verify_scope_targets:
-        return ""
+        return tail
     return (
         ", plus the verify-scope test targets this map names for an edited path "
         f"(path to targets): {json.dumps({k: list(v) for k, v in sorted(verify_scope_targets.items())})}"
+        + tail
     )
+
+
+def _has_exact_pin(repo_root: Optional[str], run_key: str) -> bool:
+    """True when ``run_key`` names a run with an exact test list pinned, or whose pin is unreadable (an unreadable
+    pin is never an ordinary run)."""
+    if not (repo_root and run_key):
+        return False
+    from coordinator_core.ops.dispatch_emit import exact_tests
+
+    try:
+        return exact_tests.read_pin(Path(repo_root), run_key) is not None
+    except exact_tests.ExactTestsPinError:
+        return True
 
 
 def _reverify_phase(
@@ -1729,6 +1752,7 @@ def _reverify_phase(
     integration_bound: bool = False,
     run_key: str = "",
     snapshot_session_id: str = "",
+    exact_run_id: str = "",
 ) -> Tuple[str, str]:
     """The ``Review re-verify`` phase: a test-runner lists what review changed (``review.reverify``
     list mode), runs only the tests covering it, and reverts the implicated files in revert mode
@@ -1739,7 +1763,8 @@ def _reverify_phase(
     revert attributes a failure only to the files of the prefix it is called with, so no call is
     conditional), with the same failing set, and union the lists; empty keeps the single-prefix
     prompt byte-identical. ``verify_scope_targets`` (path -> test targets, flat and group prompts alike) widens
-    the rerun set with the verify-scope targets of every edited path.
+    the rerun set with the verify-scope targets of every edited path. ``exact_run_id`` names the run whose exact
+    test list narrows the re-verify (``run_key`` when empty); it rides in the host leg's params and the list call.
 
     The call runs whatever the review applied: halted-run self-correction reads its owned and
     foreign reds on a wave that applied nothing. ``deferred`` binds the un-awaited promise
@@ -1754,6 +1779,9 @@ def _reverify_phase(
     key_args = f',"run_key":{json.dumps(run_key)}' if run_key else ""
     if snapshot_session_id:
         key_args += f',"session_id":{json.dumps(snapshot_session_id)}'
+    if exact_run_id:
+        key_args += f',"exact_run_id":{json.dumps(exact_run_id)}'
+    pinned = bool(exact_run_id) or _has_exact_pin(repo_root, run_key)
     base_args = f'"base":"{base_ref}","slice_prefix":"{prep_slice_id}"{key_args}'
     run_args = f',"run_id":{json.dumps(run_id)},"plan_path":{json.dumps(plan_path)}' if run_id else ""
     sidecars_js = _REVERIFY_SIDECARS_JS
@@ -1805,7 +1833,7 @@ def _reverify_phase(
             "return edited [], failing [], " + f"{FAILING_DETAIL_FIELD} [], " + 'reverted [], status_before "not_run". '
             f"{_REVERIFY_INDETERMINATE_CLAUSE}\n"
             "2. Run, and only run, the tests covering those files"
-            + _verify_scope_clause(verify_scope_targets)
+            + _verify_scope_clause(verify_scope_targets, pinned)
             + ". Name each test file or node id; never a directory, a tier (the fast tier "
             "included) or the full suite. "
             + owned_first
@@ -1868,7 +1896,7 @@ def _reverify_phase(
         'status_before "not_run". '
         f"{_REVERIFY_INDETERMINATE_CLAUSE}\n"
         "2. Run, and only run, the tests covering those files"
-        + _verify_scope_clause(verify_scope_targets)
+        + _verify_scope_clause(verify_scope_targets, pinned)
         + ". Name each test file or node id; never a "
         "directory, a tier (the fast tier included) or the full suite. "
         + owned_first
@@ -1946,6 +1974,7 @@ def _reverify_phase(
         "base": base_ref, "slice_prefixes": [*group_prefixes, prep_slice_id],
         "session_id": snapshot_session_id, "run_key": run_key or run_id or prep_slice_id,
         "verify_scope_targets": dict(verify_scope_targets or {}),
+        **({"exact_run_id": exact_run_id} if exact_run_id else {}),
     })
     run_js = (
         "(await (async () => {"
@@ -2091,6 +2120,7 @@ def compose_execute_review(
     prep_run_id: Optional[str] = None,
     share_prompt_head: Optional[bool] = None,
     snapshot_session_id: str = "",
+    exact_run_id: str = "",
 ) -> List[Tuple[str, str]]:
     """Compose the roster-v5 ``execute_review`` wave into ``(phase_title,
     block)`` entries: prep, review-wave, and -- ONLY when ``review.integration``
@@ -3121,6 +3151,7 @@ def compose_execute_review(
                 integration_bound=review.integration is not None,
                 run_key=safe_run_id,
                 snapshot_session_id=snapshot_session_id,
+                exact_run_id=exact_run_id,
             )
         )
 

@@ -31,10 +31,13 @@ class Fire:
         return {"fire_id": "f", "state": "running"}
 
 
-def _child(root, parent_status, link="resumed_from"):
+def _child(root, parent_status, link="resumed_from", successor=None):
     parent_dir = root / RECORD_DIR_ROOT / PARENT
     parent_dir.mkdir(parents=True)
-    (parent_dir / "halted.json").write_text(json.dumps({"status": parent_status, "run_id": PARENT}), encoding="utf-8")
+    marker = {"status": parent_status, "run_id": PARENT}
+    if successor:
+        marker["superseded_evidence"] = {"kind": "superseded-by-refire", "successor": successor}
+    (parent_dir / "halted.json").write_text(json.dumps(marker), encoding="utf-8")
     rd = root / RECORD_DIR_ROOT / CHILD
     rd.mkdir(parents=True)
     write_run_stage_at(rd, "minted", session_id="owner-sess")
@@ -71,3 +74,20 @@ def test_the_candidate_predicate_is_read_only(tmp_path):
     stage = json.loads((rd / "run-stage.json").read_text(encoding="utf-8"))
     assert drain._never_launched_candidate(tmp_path, CHILD, stage) is False
     assert not (rd / "halted.json").exists()
+
+
+@pytest.mark.parametrize("link", ["resumed_from", "chain_parent"])
+def test_the_successor_a_superseded_parent_names_is_fired_not_closed(tmp_path, link):
+    rd = _child(tmp_path, "superseded", link, successor=CHILD)
+    fire = Fire()
+    drain.run(str(tmp_path), now=NOW, fire=fire)
+    assert fire.calls == [CHILD]
+    assert not (rd / "halted.json").exists()
+
+
+def test_a_child_whose_parent_was_superseded_into_another_run_is_closed(tmp_path):
+    rd = _child(tmp_path, "superseded", successor="ask-20261218T150000-cccccc")
+    fire = Fire()
+    drain.run(str(tmp_path), now=NOW, fire=fire)
+    assert fire.calls == []
+    assert json.loads((rd / "halted.json").read_text(encoding="utf-8"))["halted"] == drain.MINTED_NEVER_LAUNCHED

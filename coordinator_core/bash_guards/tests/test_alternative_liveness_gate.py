@@ -408,6 +408,7 @@ RUNG_FLOORS: Dict[str, str] = {
     "guard_repo_setup_claude_home_refusal": "BCC",
     "guard_self_clone_into_repo": "BCC",
     "guard_subagent_heavy_ue_launch": "CCC",
+    "guard_ue_automation_nullrhi": "BBB",
     "guard_uncapped_pytest_plugin": "BDD",
     "p4_verb_fence": "DCC",
     "rewrite_repo_root_search": "ADD",

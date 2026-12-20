@@ -32,7 +32,7 @@ def _agent_klabauter_env() -> Optional[dict]:
 
 def _js_bridge_cli(args: list, env: dict) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, "-m", "coordinator_core.session.js_bridge_cli", *args],
+        [sys.executable, "-P", "-m", "coordinator_core.session.js_bridge_cli", *args],
         capture_output=True,
         text=True,
         env=env,

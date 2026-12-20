@@ -133,7 +133,9 @@ CLOSE_LEGS = (
 _CLOSE_JOB_WINDOW_MINUTES = 5
 #: Commits from HEAD searched for the commit that added a run's ``halted.json``.
 _HALT_WALK_COMMITS = 2000
-_HALT_RECORD_SUBJECT = re.compile(r"^warp: record halted (.+?) run artifacts(?: \(process files\))?$")
+_HALT_RECORD_SUBJECT = re.compile(
+    r"^warp: record halted (.+?) run artifacts(?: \(records only(?:; left out: .+)?\))?(?: \(process files\))?$"
+)
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
 
