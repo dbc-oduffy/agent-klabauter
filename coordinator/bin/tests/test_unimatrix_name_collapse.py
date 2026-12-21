@@ -296,3 +296,33 @@ def test_mini_view_stale_addon_row_under_another_far_name_fails_closed(tmp_path,
         assert resolved != "/tmp/cc-socks/stale.sock" and resolved != ADDON_SOCK
     assert r.resolve_sender(name, "") == ""
     assert r.resolve_sender(ADDON, "") == ADDON_SOCK
+
+
+GEM = "group-em-codex-machine-a-305"
+DIRECT_SOCK = f"/tmp/cc-socks/unimatrix-{GEM}.sock"
+
+
+def _relayed_view(tmp_path, direct=True):
+    """The Mini on 2026-12-21: Machine-a pushes its Group EM, and Machine-b and Gipsy each push back a mirror
+    they only hold (Machine-b labelled by tunnel address, Gipsy an older session of the same name)."""
+    if direct:
+        _write_session(tmp_path, "direct.json", f"{GEM}.machine-a", DIRECT_SOCK, unimatrixMirror=True,
+                       unimatrixMirrorName=GEM, unimatrixBox="machine-a", unimatrixClient="192.168.0.192",
+                       sessionId=f"peer-{GEM}-45008")
+    _write_session(tmp_path, "example-fleet.json", f"{GEM}.10-77-0-2", f"/tmp/cc-socks/unimatrix-{GEM}.10-77-0-1.sock",
+                   unimatrixMirror=True, unimatrixMirrorName=f"{GEM}.10-77-0-1", unimatrixClient="10.77.0.2",
+                   sessionId=f"peer-{GEM}-45008")
+    _write_session(tmp_path, "gipsy.json", f"{GEM}.gipsy", f"/tmp/cc-socks/unimatrix-{GEM}.machine-a.sock",
+                   unimatrixMirror=True, unimatrixMirrorName=f"{GEM}.machine-a", unimatrixBox="gipsy",
+                   unimatrixClient="192.168.0.144", sessionId=f"peer-{GEM}-17308")
+    return router.Router([], sessions_dir=tmp_path, state_dir=tmp_path / "state")
+
+
+def test_a_mirror_relayed_by_a_third_box_never_makes_the_direct_route_ambiguous(tmp_path):
+    r = _relayed_view(tmp_path)
+    assert r.resolve_sender(f"{GEM}.machine-a", "") == DIRECT_SOCK, r.last_refusal
+
+
+def test_relayed_mirrors_still_resolve_when_no_direct_route_is_live(tmp_path):
+    r = _relayed_view(tmp_path, direct=False)
+    assert r.resolve_sender(f"{GEM}.10-77-0-2", "") == f"/tmp/cc-socks/unimatrix-{GEM}.10-77-0-1.sock"

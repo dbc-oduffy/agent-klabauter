@@ -1106,6 +1106,18 @@ def _session_ids(entry) -> frozenset:
     return frozenset(ids)
 
 
+def _relayed_mirror(entry) -> bool:
+    """True for a pushed mirror whose registered name already carries another box's label: a far box relaying a
+    session it only mirrors (Machine-b pushing back its tunnel-labelled copy of a Machine-a session)."""
+    registered = entry.get("unimatrixMirrorName")
+    if entry.get("unimatrixMirror") is not True or not isinstance(registered, str) or "." not in registered:
+        return False
+    pusher = str(entry.get("unimatrixBox") or entry.get("unimatrixClient") or "")
+    pusher = pusher[:-len(".local")] if pusher.lower().endswith(".local") else pusher
+    pusher = re.sub(r"[^A-Za-z0-9_-]+", "-", pusher).strip("-").lower()
+    return bool(pusher) and registered.rpartition(".")[2].lower() != pusher
+
+
 def _collapse_owners(carriers) -> list:
     """(endpoint, owner) per carrier row, rows of one session sharing one owner.
 
@@ -7230,12 +7242,18 @@ class Router:
         self.last_refusal, self.last_resolved_far, self.last_resolved_row = "", False, None
         self.last_transport_identity = None
         rows = self._session_rows() if rows is None else self._minted_rows(rows)
-        for e in rows:
-            if (not any(_contract().address_matches(name, a) for a in
+
+        def named(e) -> bool:
+            return (any(_contract().address_matches(name, a) for a in
                         [*_contract().mirror_addresses(e), *_contract().projected_addresses(e),
                          *_box_id_aliases(e), *_projection_alias(e)])
-                    or name in self.peers or name in self.transport_sources):
-                continue
+                    and name not in self.peers and name not in self.transport_sources)
+        candidates = [e for e in rows if named(e)]
+        # A mirror another box relays back never competes with a live route that is not relayed.
+        if any(not _relayed_mirror(e) and isinstance(e.get("pid"), int) and _roster().pid_alive(e["pid"])
+               for e in candidates):
+            candidates = [e for e in candidates if not _relayed_mirror(e)]
+        for e in candidates:
             ep, pid = e.get("messagingSocketPath"), e.get("pid")
             if not ep or ep in exclude or not isinstance(pid, int) or not _roster().pid_alive(pid):
                 continue
