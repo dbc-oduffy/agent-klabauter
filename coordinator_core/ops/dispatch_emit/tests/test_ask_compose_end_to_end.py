@@ -14,12 +14,36 @@ from coordinator_core.contract.grind_vocab import OP_RUNNER_AGENT_TYPE
 from coordinator_core.ops._workflow_contract import Severity, run_checks
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
-from coordinator_core.ops.dispatch_emit.tests.test_ask_compose import _JUDGE_KW, _NO_FOLD, _compose
+from coordinator_core.ops.dispatch_emit.requirements_ledger import POST_COMMIT_ACTS
+from coordinator_core.ops.dispatch_emit.tests.conftest import unshare_agent_head
+from coordinator_core.ops.dispatch_emit.tests.test_ask_compose import _JUDGE_KW, _NO_FOLD
+from coordinator_core.ops.dispatch_emit.tests.test_ask_compose import _compose as _composed
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_stage_handle import stage_root  # noqa: F401  # fold_manifest writes its sidecar under it
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
 
 pytestmark = pytest.mark.complete
+
+_SHARED_CONST = re.compile(r"^const (_BB\d+|_RX\d+) = (`(?:[^`\\]|\\.)*`|/.*/[a-z]*);\n", re.M)
+
+
+def _readable(script: str) -> str:
+    """``script`` with each shared `_BBn` body block, `_RXn` regex and `_agentHead` arrow spelled back into its use sites, so a test reads the prompt text a leg carries."""
+    unescape = {"n": "\n", "t": "\t", "r": "\r"}
+    script = unshare_agent_head(script)
+    for m in sorted(_SHARED_CONST.finditer(script), key=lambda m: -len(m.group(1))):
+        value = m.group(2)
+        if value.startswith("`"):
+            value = ask_compose._body_literal(re.sub(r"\\(.)", lambda g: unescape.get(g.group(1), g.group(1)), value[1:-1], flags=re.S))
+        script = script.replace(m.group(0), "")
+        script = re.sub(rf"\b{m.group(1)}\b", lambda _m, v=value: v, script)
+    return script
+
+
+def _compose(**kw) -> str:
+    """The composed script with its shared consts spelled back into their use sites."""
+    return _readable(_composed(**kw))
+
 
 _RB_TEXT = "export const meta = { name: 'rb', description: 'd', phases: [{ title: 'RB' }] };\nreturn {};\n"
 
@@ -30,10 +54,10 @@ def _agent_opts(script: str, label: str) -> str:
     return m.group(0)
 
 
-def test_s_plan_author_is_opus_pinned_type_at_low_effort() -> None:
+def test_s_plan_author_is_sonnet_pinned_type_at_low_effort() -> None:
     opts = _agent_opts(_compose(), "plan")
     assert "agentType: 'coordinator:plan-author'" in opts
-    assert "model: 'opus'" in opts and "effort: 'low'" in opts
+    assert "model: 'sonnet'" in opts and "effort: 'low'" in opts
 
 
 def _existing_sizing_compose(tmp_path, **over) -> str:
@@ -47,7 +71,7 @@ def _existing_sizing_compose(tmp_path, **over) -> str:
 
 
 def test_gate_runs_haiku_at_low_effort(tmp_path: Path) -> None:
-    opts = _agent_opts(_existing_sizing_compose(tmp_path), "gate")
+    opts = _agent_opts(_existing_sizing_compose(tmp_path), "gate-held-wait")
     assert "model: 'haiku'" in opts and "effort: 'low'" in opts
 
 
@@ -79,7 +103,7 @@ def test_size_stays_on_the_cheap_executor() -> None:
 
 
 @pytest.mark.parametrize("em_brief", [False, True])
-def test_every_composed_agent_call_is_modeled(em_brief) -> None:
+def test_every_composed_agent_call_is_modeled(em_brief, monkeypatch) -> None:
     from coordinator_core.hooks.block_workflow_unmodeled_agent import _count_agent_modeled_with_types
     from coordinator_core.ops.dispatch_emit.ask_brief import EmBrief
 
@@ -87,9 +111,11 @@ def test_every_composed_agent_call_is_modeled(em_brief) -> None:
     if em_brief:
         over = {
             "em_brief": EmBrief(text="brief", source="inline", context=()),
-            "wrap_stage": lambda text, agent_prefix_var=None: ("  async function planBlitz(args) { return {}; }", ["Size"]),
+            "wrap_stage": lambda text, agent_prefix_var=None: ("  async function planBlitz(args) { return { ask: _askAgent }; }", ["Size"]),
         }
-    script = _compose(in_run_commit=True, **over)
+    monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: ask_compose.ARM_M_PLUS)
+    monkeypatch.setattr(ask_compose, "_intake_sizing", lambda *_: None)
+    script = _compose(in_run_commit=True, prompt=None, sizing_rel="state/sizings/s.yaml", **over)
     assert ("const _askAgent = agent;" in script) == em_brief
     agent_n, modeled_n, _ = _count_agent_modeled_with_types(script)
     assert agent_n > 0 and modeled_n == agent_n
@@ -143,7 +169,7 @@ def test_in_run_commit_composes_docs_in_the_verify_agent_then_commit_before_the_
 
 def _tail(script: str) -> tuple[str, str]:
     """(the verify leg's text, the script text after it)."""
-    start = script.rindex("    phase('Verify');")
+    start = script.rindex("\n    phase('Verify');") + 1
     end = script.index("\n  }\n", start) + len("\n  }\n")
     return script[start:end], script[end:]
 
@@ -166,7 +192,10 @@ def test_the_tail_is_one_verify_agent_of_tests_docs_and_the_judged_ledger() -> N
     for gone in ("label: 'docs'", "label: 'ledger-check'", "coordinator:criterion-judge", "label: 'test:terminal'"):
         assert gone not in script, gone
     assert "phase('ledger-check')" not in script and "phase('docs')" not in script
-    assert re.findall(r"label: '([^']+)'", after) == ["ledger-fix:", "ledger-reverify", "remnant-complete", "remnant-reverify", "commit", "retest-await", "retest-invariant"]
+    assert re.findall(r"label: '([^']+)'", after) == [
+        "ledger-fix:", "ledger-reverify", "remnant-complete", "remnant-reverify", "remnant-rejudge", "owed-run", "live-measure",
+        "blitz-stage-read", "halt-fix", "commit", "retest-await", "stale-rerun-wait", "retest-invariant", "already-delivered-close",
+    ]
     assert "_ledgerBlocking" in after and "halted: 'ledger-check'" in after
 
 
@@ -356,9 +385,9 @@ def test_ledger_check_admits_post_commit_items() -> None:
     opts = script[script.index("label: 'verify'"):]
     opts = opts[: opts.index("\n")]
     assert "post_commit' when everything the item asks" in script.replace("\\'", "'")
-    assert "post_commit_acts from (commit, sha_reply, sha_memo, baton_archive, plan_implemented, bug_close)" in script
+    assert "post_commit_acts from (" + ", ".join(POST_COMMIT_ACTS) + ")" in script
     assert '"post_commit"' in opts and '"post_commit_acts"' in opts
-    assert '"enum": ["commit", "sha_reply", "sha_memo", "baton_archive", "plan_implemented", "bug_close"]' in opts
+    assert '"enum": ' + json.dumps(list(POST_COMMIT_ACTS)) in opts
     assert "const _ledgerBlocking = (l) =>" in script
     assert '"remaining"' in opts
     assert "remaining: i.remaining" in script

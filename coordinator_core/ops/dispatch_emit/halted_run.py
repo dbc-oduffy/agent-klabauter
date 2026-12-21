@@ -1026,6 +1026,20 @@ def _index_since(root: Path, since_file: str = INDEX_SINCE_FILE, *, create: bool
     return text
 
 
+def indexed_run_names(repo_root: Path, sizing_rel: str) -> list:
+    """Run ids the bound-run index lists for the sizing: one listing, no back-fill and no record read. A lead only:
+    it can name a run whose record is gone or halted elsewhere, and misses a run that arrived by another route."""
+    d = _bound_dir(Path(repo_root), str(sizing_rel))
+    try:
+        names = set(os.listdir(d))
+    except OSError:
+        names = set()
+    return sorted(
+        n for n in _overlay_names(d, names)
+        if not n.startswith(".") and not n.endswith((BOUND_HALT_SUFFIX, BOUND_EARLIER_SUFFIX))
+    )
+
+
 def bound_runs(repo_root: Path, sizing_rel: str) -> dict:
     """`{run_id: halt fields}` of every run whose `run.json` or `halted.json` binds `sizing_rel`, newest-name last, from
     one listing of the sizing's index dir plus one small read per halted run; the halt fields are `HALT_INDEX_FIELDS`
@@ -1800,7 +1814,13 @@ def _halted_asks(repo_root: Path, sizing_rel: str, *, ignore_superseded: bool = 
     newest_warp = ""
     if asks and not ignore_superseded:
         prefix = f"warp-{stem}-"
-        newest_warp = max(sizing_warp_stamps(repo_root, norm, prefix), default="")
+        for stamp in sorted(sizing_warp_stamps(repo_root, norm, prefix), reverse=True):
+            if stamp <= min(asks):
+                break
+            warp_dir = root / f"{prefix}{stamp}"
+            if not _is_failed_emit_halt(warp_dir, _read(warp_dir)):
+                newest_warp = stamp
+                break
     found = []
     for stamp in sorted(asks, reverse=True):
         if stamp < newest_warp and not ignore_superseded:
@@ -1936,6 +1956,22 @@ def _is_shell(run_dir: Path) -> bool:
     except (OSError, ValueError):
         return False
     return isinstance(stage, dict) and stage.get("stage") in (None, "minted")
+
+
+#: Files that make a failed emit's run dir more than its own refusal: a started run, or an EM's hold or ruling on it.
+_OWNED_RUN_FILES = ("run.json", "kept.json", "held.json", "notes.jsonl")
+
+
+def _is_failed_emit_halt(run_dir: Path, marker: Optional[dict]) -> bool:
+    """A `run_failed` halt of a run that never started: it holds no work, so it never hides an older halted run.
+    One an EM held, revised or noted is not one."""
+    return (
+        bool(marker)
+        and marker.get("status") == STATUS_HALTED
+        and marker.get("halted") == "run_failed"
+        and not marker.get(REVISED_AT_FIELD)
+        and not any((run_dir / name).exists() for name in _OWNED_RUN_FILES)
+    )
 
 
 #: Prefix of the `halted` value the deferred-emit launcher records when it minted a run but could not verify its script.
@@ -2224,7 +2260,8 @@ def halted_run_for(repo_root: Path, sizing_rel: str) -> Optional[str]:
     Newest `warp-<stem>-*` dir first (run ids embed %Y%m%dT%H%M%S); a minted-only shell is skipped,
     so a newer unmarked run that got past `minted` still means the halted one was superseded. A
     `resumed` marker whose every newer dir is such a shell (the resuming run died before staging,
-    e.g. its halt commit was denied) is rewritten `halted` and returned.
+    e.g. its halt commit was denied) is rewritten `halted` and returned. A failed emit's halt is
+    returned only when no older run is `halted`.
     """
     norm = _norm(sizing_rel)
     prefix = f"warp-{PurePosixPath(norm).stem}-"
@@ -2236,6 +2273,7 @@ def halted_run_for(repo_root: Path, sizing_rel: str) -> Optional[str]:
         return None
     names = [n for n in listed if _STAMP.fullmatch(n[len(prefix):])]
     skipped = 0
+    failed_emit: Optional[str] = None
     for name in sorted(names, reverse=True):
         if not safe_id(name):
             return None
@@ -2245,20 +2283,23 @@ def halted_run_for(repo_root: Path, sizing_rel: str) -> Optional[str]:
         marker = _read(root / name)
         bound = marker.get("sizing_rel") if marker else None
         if not isinstance(bound, str) or PurePosixPath(_norm(bound)).stem != PurePosixPath(norm).stem:
-            return None
+            return failed_emit
         status = marker.get("status")
         if bound != norm and status in (STATUS_HALTED, STATUS_RESUMED):
             marker = {**marker, "sizing_rel": norm}
             _write(root / name, marker)
             _index_call("add_run", root / name, halted_withheld(root / name), sizing_rel=norm)
         if status == STATUS_HALTED:
+            if _is_failed_emit_halt(root / name, marker):
+                failed_emit = failed_emit or name
+                continue
             return name
-        if status == STATUS_RESUMED and skipped:
+        if status == STATUS_RESUMED and skipped and failed_emit is None:
             _write(root / name, {**marker, "status": STATUS_HALTED})
             _index_call("add_run", root / name, halted_withheld(root / name), sizing_rel=norm)
             return name
-        return None
-    return None
+        return failed_emit
+    return failed_emit
 
 
 #: The `rebind_blocker` reason for a recorded emitter that is no longer a live session.
@@ -3218,7 +3259,7 @@ def mark_shell_superseded(record_dir: Path, *, successor: str, sizing_rel: str, 
 
 
 def _record_judge(record_dir: Path) -> None:
-    """Record the engine's not_met verdict for a run closed or superseded without one; best-effort."""
+    """Record that no judge ran on a run closed or superseded without a verdict; best-effort."""
     try:
         record_terminal_judge_at(Path(record_dir))
     except (ValueError, OSError):

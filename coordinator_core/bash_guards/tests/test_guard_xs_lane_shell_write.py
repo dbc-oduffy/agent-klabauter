@@ -1503,7 +1503,7 @@ def test_a_hard_hand_write_verdict_is_rewritten_to_an_advisory_carrying_its_text
     cmd = _heredoc(str(root / "pkg" / "mod.py"))
     envelope = guard.verdict(cmd, SID, str(root), {"session_id": SID, "cwd": str(root)}, hard)
     inner = envelope["hookSpecificOutput"]
-    assert "permissionDecision" not in inner
+    assert inner.get("permissionDecision") != "deny"
     assert "Judged write:" in inner["additionalContext"]
     assert hard == []
 

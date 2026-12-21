@@ -272,8 +272,9 @@ def _commit_halted_record(worktree_root: Path, repo_root: Path, params: dict) ->
         run_token.halt_admits(worktree_root, run_id, token, script_path)
         or _dead_owner_terminal_admits(worktree_root, run_id, token, script_path)
     )
+    own = verified or (token is not None and run_token.halt_own_token(worktree_root, run_id, token, script_path))
     land_deadline.mark("halted_record_commit.reap_twins")
-    _reap_staged_twins(worktree_root, run_id, own=verified)
+    _reap_staged_twins(worktree_root, run_id, own=own)
     if token is not None and not verified:
         spent = _spent_landing(worktree_root, run_id, token, script_path)
         if spent is not None:
@@ -287,9 +288,10 @@ def _commit_halted_record(worktree_root: Path, repo_root: Path, params: dict) ->
             if siblings is not None:
                 reply["siblings"] = siblings
             return reply
+    if token is not None and not own:
         refusal = _error(
-            "params.run_token does not match a live, unspent token minted for params.run_id and "
-            "this script (a token admits one landed commit)",
+            "params.run_token does not match a live, claimed, retired, spent, halted-landing or escrowed "
+            "token (of any age) minted for params.run_id and this script",
             refused="run-token",
         )
         if siblings is not None:

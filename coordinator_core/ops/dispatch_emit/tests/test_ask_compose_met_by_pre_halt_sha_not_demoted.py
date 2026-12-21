@@ -26,18 +26,18 @@ _N1 = {
 
 
 def _met(met_by):
-    return {"items": [{"id": "R1", "status": "met", "wired": True, "met_by": met_by}]}
+    return {"items": [{"id": "R1", "status": "met", "wired": True, "met_by": met_by}], "late_rows": []}
 
 
 def test_the_n1_shape_stays_met_and_reaches_the_commit_leg(monkeypatch):
-    out = _run(_script(monkeypatch), verify=_met(["07ec9214b0", "9d08bfbd0b"]), resume=_N1)
+    out = _run(_script(monkeypatch, _N1), verify=_met(["07ec9214b0", "9d08bfbd0b"]), resume=_N1)
     assert out["result"]["halted_by"] is None, out["result"]["halted_by"]
     assert "commit" in _labels(out)
 
 
 @pytest.mark.parametrize("met_by", ["none", "", [], ["none"]])
 def test_a_met_by_naming_no_sha_is_still_demoted(monkeypatch, met_by):
-    out = _run(_script(monkeypatch), verify=_met(met_by), resume=_N1)
+    out = _run(_script(monkeypatch, _N1), verify=_met(met_by), resume=_N1)
     item = out["result"]["halted_by"]["items"][0]
     assert item["status"] == "not_met"
     assert item["remaining"] == ["met_by: the commit sha that carries the credited work"]
@@ -46,7 +46,7 @@ def test_a_met_by_naming_no_sha_is_still_demoted(monkeypatch, met_by):
 
 @pytest.mark.parametrize("met_by", [["abcdef1234"], ["x.md", "abcdef1234"]])
 def test_a_met_by_sha_matching_no_known_sha_is_demoted(monkeypatch, met_by):
-    out = _run(_script(monkeypatch), verify=_met(met_by), resume=_N1)
+    out = _run(_script(monkeypatch, _N1), verify=_met(met_by), resume=_N1)
     item = out["result"]["halted_by"]["items"][0]
     assert item["status"] == "not_met"
     assert "commit" not in _labels(out)

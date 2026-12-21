@@ -96,4 +96,6 @@ def test_another_runs_unstarted_token_for_the_sizing_does_not_count(root, monkey
     (other / "run-stage.json").write_text(json.dumps({"stage": "minted"}), encoding="utf-8")
     assert _revise(root)["run_live"] is False
     (other / "run-stage.json").write_text(json.dumps({"stage": "plan"}), encoding="utf-8")
+    assert _revise(root)["run_live"] is False
+    _stage(root, stage="plan")
     assert _revise(root)["run_live"] is True

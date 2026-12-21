@@ -12,15 +12,24 @@ import time
 from pathlib import Path
 
 from coordinator_core.ops.workflow_fire import fire
+from coordinator_core.warm import idle_watch
 
 _lock = threading.Lock()
 _next_tick = 0.0
+#: Repos whose discovery pass stopped at the read budget and is not finished.
 _scans: dict[Path, object] = {}
-_scan_stamps: dict[Path, tuple[int, float]] = {}
+#: Per-record verdict cache: path -> (repo, stat signature, pending, dynamic dependencies).
+_scan_stamps: dict[Path, tuple] = {}
 _active: dict[Path, None] = {}
+#: Owed peer-delivery records: path -> (repo, next check on the tick clock, seconds until the check after).
+_owed: dict[Path, tuple] = {}
+OWED_FIRST_SECONDS = 60.0
+OWED_CAP_SECONDS = 3600.0
+OWED_MAX_AGE_SECONDS = 7 * 24 * 3600.0
 _repo_cursor = 0
 INTERVAL_SECONDS = 1.0
 DISCOVERY_BATCH = 128
+_RECENT_NS = idle_watch.RECENT_MTIME_NS
 
 
 def refresh_and_notify(path: Path) -> dict | None:
@@ -102,12 +111,136 @@ def _pending(record) -> bool:
     return bool(target) and (state == "pending" or (state == "exited" and not recipient_ended(target)))
 
 
+def _dependencies(record: object) -> tuple:
+    """What `_pending(record)` consulted besides the record itself: `("recipient", target)` when a
+    resumed recipient could make an exited record deliverable, `("pid", pid)` when a run's death could."""
+    if not isinstance(record, dict) or record.get("notified_at"):
+        return ()
+    state, target = record.get("state"), record.get("notify_to")
+    if state == "exited" and target and not _chained_due(record):
+        return (("recipient", target),)
+    pid = record.get("pid")
+    if (state == "running" and type(pid) is int and pid > 0 and not target
+            and record.get("executor") != "headless" and record.get("run_id") and record.get("log_path")):
+        return (("pid", pid),)
+    return ()
+
+
+def _note_recipient_rows(target: object) -> None:
+    """Note every file `recipient_ended(target)` reads: the host-session rows and the routing tables."""
+    from coordinator_core.agent_pipe import contract
+    from coordinator_core.session import host_session_registry as hosts
+
+    idle_watch.note_path(contract.roster_path())
+    idle_watch.note_path(contract.peers_path())
+    try:
+        sid = hosts._sid(target)
+    except (ValueError, TypeError, AttributeError):
+        return  # Not a session id: `is_ended` is False without a read.
+    for folder in hosts._search_dirs(None):
+        idle_watch.note_path(folder / f"{sid}.json")
+    idle_watch.note_path(hosts.archive_dir() / f"{sid}.json")
+
+
+def _owed_fresh(record) -> bool:
+    """True for a record whose peer delivery is owed and whose end is within `OWED_MAX_AGE_SECONDS`."""
+    from coordinator_core.ops.workflow_fire import peer_delivery
+
+    if not peer_delivery.owed(record):
+        return False
+    ended = record.get("ended_at") or record.get("status_checked_at")
+    return not (isinstance(ended, (int, float)) and time.time() - ended > OWED_MAX_AGE_SECONDS)
+
+
+def _settle_owed(current: set, now: float) -> None:
+    """Settle at most one due owed peer delivery, then reschedule it (60 s, doubling to 1 h while pending); never raises.
+
+    A path whose file is gone, whose repo is retired, or that is no longer owed leaves `_owed`. A loss that
+    turns the record `failed` joins `_active`, whose refresh sends its one notice."""
+    from coordinator_core.ops.workflow_fire import peer_delivery
+
+    for path, (repo, due, interval) in list(_owed.items()):
+        if repo not in current:
+            _owed.pop(path, None)
+            continue
+        if due > now:
+            continue
+        try:
+            record = fire._read_record(path)
+            if not _owed_fresh(record):
+                _owed.pop(path, None)
+                continue
+            _owed[path] = (repo, now + interval, min(interval * 2, OWED_CAP_SECONDS))
+            settled = peer_delivery.refresh(path)
+            if isinstance(settled, dict):
+                if not peer_delivery.owed(settled):
+                    _owed.pop(path, None)
+                if _pending(settled):
+                    _active.setdefault(path, None)
+        except Exception:  # noqa: BLE001 -- a failed refresh keeps its next interval and never stops the tick
+            pass
+        return
+
+
+def _discover(repo: Path) -> None:
+    """One repo's discovery pass: every record's pending verdict, re-read only when its stat changed (or
+    when it rests on a recipient or run process). At most `DISCOVERY_BATCH` reads per pass; a pass that
+    stopped at the budget is unfinished and runs again. Everything read is noted for the idle watch."""
+    directory = fire._registry_dir(str(repo))
+    idle_watch.note_path(directory)
+    if not directory.is_dir():
+        _scans.pop(repo, None)
+        for stale in [p for p, v in _scan_stamps.items() if v[0] == repo]:
+            _scan_stamps.pop(stale, None)
+        return
+    reads, unfinished, seen = 0, False, set()
+    with os.scandir(directory) as entries:
+        listing = [Path(entry.path) for entry in entries if entry.name.endswith(".json")]
+    for path in listing:
+        idle_watch.note_path(path)
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        seen.add(path)
+        sig = (st.st_mtime_ns, st.st_size, st.st_ino)
+        cached = _scan_stamps.get(path)
+        settled = time.time_ns() - st.st_mtime_ns >= _RECENT_NS
+        if cached and cached[1] == sig and settled and not cached[3]:
+            pending, dependencies = cached[2], ()
+        elif reads >= DISCOVERY_BATCH:
+            unfinished = True
+            continue
+        else:
+            reads += 1
+            record = fire._read_record(path)
+            pending, dependencies = _pending(record), _dependencies(record)
+            _scan_stamps[path] = (repo, sig, pending, dependencies)
+            if _owed_fresh(record):
+                _owed.setdefault(path, (repo, 0.0, OWED_FIRST_SECONDS))
+        for kind, value in dependencies:
+            if kind == "pid":
+                idle_watch.note_pid(value)
+            else:
+                _note_recipient_rows(value)
+        if pending:
+            _active.setdefault(path, None)
+    for stale in [p for p, v in _scan_stamps.items() if v[0] == repo and p not in seen]:
+        _scan_stamps.pop(stale, None)
+    if unfinished:
+        _scans[repo] = True
+        idle_watch.note_unknown()
+    else:
+        _scans.pop(repo, None)
+
+
 def on_idle_tick(repos, *, clock=time.monotonic) -> bool:
     """Observe pending deliveries and owner-bound Codex status once per second. The tick spawns at most one chained-child fire per parent, through ``fire.start_due_chained_child``.
 
     Returns whether pending work needs the warm engine kept alive. Discovery
     advances one bounded directory batch per tick, rotating repos. One active
-    delivery is refreshed per tick, rotating active records. Completed records drop out of the active
+    delivery is refreshed per tick, rotating active records. At most one due owed peer delivery is settled per tick;
+    owed records do not keep the engine alive (`fire_status` also settles them). Completed records drop out of the active
     set. A terminal record for a known ended recipient stays on disk but does not
     keep the engine alive. Resume or a future warm boot can discover it again.
     Unavailable repos or malformed records cannot stop other deliveries.
@@ -123,40 +256,30 @@ def on_idle_tick(repos, *, clock=time.monotonic) -> bool:
         repos = tuple(dict.fromkeys(Path(repo) for repo in repos))
         current = set(repos)
         for retired in _scans.keys() - current:
-            scan = _scans.pop(retired)
-            close = getattr(scan, "close", None)
-            if close:
-                close()
-        for retired in _scan_stamps.keys() - current:
+            _scans.pop(retired, None)
+        for retired in [p for p, v in _scan_stamps.items() if v[0] not in current]:
             _scan_stamps.pop(retired, None)
-        # One repo discovery batch and one active delivery per tick bound IPC
-        # occupancy independently of fleet size and historical record count.
-        selected = repos[_repo_cursor % len(repos)] if repos else None
+        idle_watch.GATE.retain(lambda key: not (isinstance(key, tuple) and key[:1] == ("completion",))
+                               or key[1] in {str(repo) for repo in current})
+        # One repo discovery pass and one active delivery per tick bound IPC occupancy independently of
+        # fleet size and historical record count. The pass goes to the next repo whose watch changed or
+        # whose last pass is unfinished, so a change waits no more than one tick.
+        wall = time.time()
+        selected = None
+        for offset in range(len(repos)):
+            candidate = repos[(_repo_cursor + offset) % len(repos)]
+            if candidate in _scans or not idle_watch.GATE.would_skip(("completion", str(candidate)), wall):
+                selected = candidate
+                _repo_cursor += offset
+                break
         _repo_cursor += 1
-        for repo in (() if selected is None else (selected,)):
+        if selected is not None:
             try:
-                directory = fire._registry_dir(str(repo))
-                scan = _scans.get(repo)
-                stamp = directory.stat().st_mtime_ns if directory.exists() else 0
-                cached = _scan_stamps.get(repo)
-                # NTFS timestamps may coalesce rapid changes; a periodic rescan
-                # bounds recovery even when an atomic record write shares mtime.
-                if scan is None and cached and cached[0] == stamp and now < cached[1]:
-                    continue
-                if scan is None:
-                    scan = iter(directory.glob("*.json"))
-                    _scans[repo] = scan
-                for _ in range(DISCOVERY_BATCH):
-                    path = next(scan, None)
-                    if path is None:
-                        _scans.pop(repo, None)
-                        _scan_stamps[repo] = (stamp, now + 30.0)
-                        break
-                    record = fire._read_record(path)
-                    if _pending(record):
-                        _active.setdefault(path, None)
+                idle_watch.GATE.run(("completion", str(selected)), lambda: _discover(selected), wall)
             except (OSError, RuntimeError, ValueError):
-                continue
+                pass
+        if _owed:
+            _settle_owed(current, now)
         path = next(iter(_active), None)
         if path is not None:
             _active.pop(path, None)

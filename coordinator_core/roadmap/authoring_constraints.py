@@ -98,6 +98,18 @@ CONSTRAINTS: Tuple[Constraint, ...] = (
         waivable=True,
     ),
     Constraint(
+        id="native-test-criterion-absent",
+        gate="NATIVE_TEST",
+        rule="A plan writing C++ with no test the engine can run needs an EM row declaring the native tests by exact name.",
+        source="_native_test coordinator_core/roadmap/prep_gate.py",
+        satisfy=(
+            "{id, title, change_kind: verification, surface: <C++ file>, writes: [], performer: em, "
+            "disposition: open, test_criterion: {kind: ue-automation, tests: [<exact test name>]}, "
+            "body: <how the EM runs them>}; or a pytest or ue:<uproject>::<filter> target in `## Test surface`"
+        ),
+        waivable=False,
+    ),
+    Constraint(
         id="prime-exit-absent",
         gate="PRIME_EXIT",
         rule="Every plan carries prime_exit_criterion with a statement and a derived_from link.",

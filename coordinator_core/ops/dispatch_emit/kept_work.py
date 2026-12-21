@@ -64,8 +64,10 @@ def checkin_form(root: Path, rel: str, data: bytes) -> Optional[bytes]:
     try:
         return _checkin_bytes(Path(root), rel, data)
     except FilterUnsupported:
-        # No attribute and core.autocrlf off: git stores CR bytes verbatim, so the raw bytes are the form.
-        if checkin_attrs.checkin_disposition(Path(root), rel) == checkin_attrs.UNSET and not _repo_autocrlf_true(Path(root)):
+        # No attribute, no clean filter and core.autocrlf off: git stores CR bytes verbatim, so the raw bytes
+        # are the form. A filtered path (Git LFS) stores a pointer, never its raw bytes.
+        if checkin_attrs.clean_filter_may_apply(Path(root), rel) is None and \
+                checkin_attrs.checkin_disposition(Path(root), rel) == checkin_attrs.UNSET and not _repo_autocrlf_true(Path(root)):
             return data
         return None
 

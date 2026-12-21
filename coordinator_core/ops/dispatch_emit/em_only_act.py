@@ -29,6 +29,10 @@ INVARIANT: `executor_merge_act` reuses the subagent guard's `_real_git_subcomman
 The plan bar is stricter than the guard in one place: it ignores the guard's scratch-context merge
 allowance (`_SCRATCH_CTX`), so it over-flags a scratch merge and never under-flags a denied one.
 
+INVARIANT: a row that declares `writes: []` and whose act is a commit or push (`publication_sole_act`)
+is em-performed: an executor never commits or pushes, so the EM owns it. A hand-over names the engine's own
+command (`publication_command`), never the row's text. A row that writes files and also commits keeps `executor_commit_act`.
+
 TRAP: `executor_commit_act` and `executor_merge_act` flag a backticked commit, deploy or merge quoted
 in negation ("never run `git commit`"); drop the backticks to make it a mention.
 """
@@ -45,17 +49,27 @@ _FENCE = re.compile(r"^\s*(```|~~~)")
 _INLINE = re.compile(r"`([^`\n]+)`")
 
 
-def _code_spans(body: str) -> Iterator[str]:
+def _spans_in_context(body: str) -> Iterator[tuple]:
+    """Each code span of `body` with the prose before and after it on its line. A fenced line's lead is the prose
+    line that introduces the fence when that line ends in a colon, else empty."""
     in_fence = False
+    intro = ""
     for line in body.splitlines():
         if _FENCE.match(line):
             in_fence = not in_fence
             continue
         if in_fence:
-            yield line
+            yield line, intro, ""
         else:
+            if line.strip():
+                intro = line if line.rstrip().endswith(":") else ""
             for match in _INLINE.finditer(line):
-                yield match.group(1)
+                yield match.group(1), line[: match.start()], line[match.end() :]
+
+
+def _code_spans(body: str) -> Iterator[str]:
+    for span, _lead, _tail in _spans_in_context(body):
+        yield span
 
 
 # Capabilities a dispatched executor lacks: the harness grants them to the EM session alone.
@@ -102,22 +116,27 @@ _DEPLOY_ACT = re.compile(
 )
 
 
-def _span_commits_or_deploys(span: str) -> bool:
-    lowered = span.lower()
-    if "commit" in lowered:
-        from coordinator_core.bash_guards.block_subagent_commit import (
-            _has_committing_op_invoke,
-            _has_coordinator_safe_commit,
-            _has_git_commit,
-        )
+def _span_commits(span: str) -> bool:
+    """True when `span` is a commit by the Commit Gate's own matchers."""
+    if "commit" not in span.lower():
+        return False
+    from coordinator_core.bash_guards.block_subagent_commit import (
+        _has_committing_op_invoke,
+        _has_coordinator_safe_commit,
+        _has_git_commit,
+    )
 
-        if (
-            _has_git_commit(span)
-            or _has_committing_op_invoke(span)
-            or _has_coordinator_safe_commit(span)
-        ):
-            return True
-    return "deploy" in lowered and _DEPLOY_ACT.search(span) is not None
+    return (
+        _has_git_commit(span)
+        or _has_committing_op_invoke(span)
+        or _has_coordinator_safe_commit(span)
+    )
+
+
+def _span_commits_or_deploys(span: str) -> bool:
+    if _span_commits(span):
+        return True
+    return "deploy" in span.lower() and _DEPLOY_ACT.search(span) is not None
 
 
 def executor_commit_act(raw: Dict[str, Any]) -> Optional[str]:
@@ -159,10 +178,12 @@ def _strip_command_prefix(segment: list) -> list:
     return segment
 
 
-def _span_merges(span: str) -> bool:
-    """True when a segment of `span` runs `git merge` without `--ff-only` (the guard's deny kind)."""
-    if "merge" not in span.lower():
-        return False
+def _git_segments(span: str) -> Iterator[tuple]:
+    """Each `git` segment of `span` as `(subcommand, ambiguous, remaining, segment_after_git)`.
+
+    `_real_git_subcommand` resolves the subcommand; `ambiguous` is its flag for an unparseable
+    global option. An unlexable span yields nothing.
+    """
     import shlex
 
     from coordinator_core.bash_guards.block_subagent_destructive_action import _real_git_subcommand
@@ -172,7 +193,7 @@ def _span_merges(span: str) -> bool:
     try:
         tokens = list(lexer)
     except ValueError:
-        return False
+        return
     segments: list = [[]]
     for token in tokens:
         if token in _SEGMENT_BREAKS:
@@ -183,12 +204,20 @@ def _span_merges(span: str) -> bool:
         segment = _strip_command_prefix(segment)
         if segment and _GIT_ARGV0.search(segment[0]):
             sub, ambiguous, remaining = _real_git_subcommand(segment[1:])
-            if ambiguous:
-                # The guard resolves an unparseable global option conservatively; so does the plan bar.
-                if "merge" in segment[1:] and "--ff-only" not in segment:
-                    return True
-            elif sub == "merge" and "--ff-only" not in remaining:
+            yield sub, ambiguous, remaining, segment[1:]
+
+
+def _span_merges(span: str) -> bool:
+    """True when a segment of `span` runs `git merge` without `--ff-only` (the guard's deny kind)."""
+    if "merge" not in span.lower():
+        return False
+    for sub, ambiguous, remaining, after_git in _git_segments(span):
+        if ambiguous:
+            # The guard resolves an unparseable global option conservatively; so does the plan bar.
+            if "merge" in after_git and "--ff-only" not in after_git:
                 return True
+        elif sub == "merge" and "--ff-only" not in remaining:
+            return True
     return False
 
 
@@ -208,6 +237,143 @@ def executor_merge_act(raw: Dict[str, Any]) -> Optional[str]:
         if span and _span_merges(span):
             return span
     return None
+
+
+_DRY_RUN_FLAG = re.compile(r"^(?:--dry-run|-[A-Za-z]*n[A-Za-z]*)$")
+
+
+def _span_pushes(span: str) -> bool:
+    """True when a segment of `span` runs `git push` that is not a dry run (`--dry-run`, `-n`).
+
+    An ambiguous global option before the subcommand counts as a push, as the guard resolves it.
+    """
+    if "push" not in span.lower():
+        return False
+    for sub, ambiguous, remaining, after_git in _git_segments(span):
+        tokens = after_git if ambiguous else remaining
+        if (ambiguous and "push" in after_git) or (not ambiguous and sub == "push"):
+            if not any(_DRY_RUN_FLAG.match(t) for t in tokens):
+                return True
+    return False
+
+
+# A span is an instruction only when its clause says to run it: nothing, or one of these, stands right before it.
+_RUN_LEAD = re.compile(
+    r"(?:^|\b(?:run|execute|invoke|then|and|with|using|via)|,|\b(?:run|execute|invoke|commands?|steps?)\b[^:]*:)\s*$", re.IGNORECASE
+)
+_NOT_RUN = re.compile(
+    r"\b(?:never|not|don['\u2019]?t|cannot|can['\u2019]?t|without|if|whether|when|unless|would|how|why|what"
+    r"|tests?|guards?|hooks?|workers?|executors?|(?:sub)?agents?)\b",
+    re.IGNORECASE,
+)
+_MENTION_TAIL = re.compile(
+    r"^\s*(?:is|are|was|were|would|should|may|might|can|cannot|never|must|does|did|has|fails?|succeeds?)\b", re.IGNORECASE
+)
+_CLAUSE_END = re.compile(r"[.;!?]\s+")
+
+_PUBLISH_VERB = r"(?:commit|push|publish|ship)"
+_PUBLISH_PROSE = re.compile(
+    rf"^(?P<verbs>{_PUBLISH_VERB}(?:\s*(?:,|and|then|&|\+)\s*(?:then\s+)?{_PUBLISH_VERB})*)"
+    r"(?P<object>\s+(?:(?:the|this|our|your|all|current|local|working|branch|branch's)\s+)*(?:branch|HEAD|commits?|work|changes))?"
+    r"(?:\s+(?:to|on|onto)\s+(?:the\s+)?(?:origin|remote|upstream|(?:current\s+)?branch))?\s*\.?$",
+    re.IGNORECASE,
+)
+_SHELL_META = re.compile(r"[;&|<>$`()\n\\]")
+_PUSH_OPTIONS = frozenset({"-u", "--set-upstream", "-q", "--quiet"})
+_PUSH_COMMAND = "git push origin HEAD"
+
+
+def _instructed(lead: str, tail: str) -> bool:
+    """True when the prose around a code span tells the reader to run it, not merely names it."""
+    if lead.count('"') % 2 or lead.count("\u201c") > lead.count("\u201d"):
+        return False
+    clause = _CLAUSE_END.split(lead)[-1].strip(" \t-*>0123456789.")
+    return not _NOT_RUN.search(clause) and _RUN_LEAD.search(clause) is not None and not _MENTION_TAIL.match(tail)
+
+
+def _prose_verbs(raw: Dict[str, Any]) -> str:
+    """The verbs of a title or first body line that is, whole, a request to commit, push, publish or ship the branch; else ""."""
+    title, body = raw.get("title"), raw.get("body")
+    first = next((ln for ln in body.splitlines() if ln.strip()), "") if isinstance(body, str) else ""
+    for text in (title, first):
+        match = _PUBLISH_PROSE.match(text.strip()) if isinstance(text, str) else None
+        if match and (match.group("object") or {"commit", "push"} <= set(re.findall(r"\w+", match.group("verbs").lower()))):
+            return match.group("verbs").lower()
+    return ""
+
+
+def _publication_spans(raw: Dict[str, Any]) -> list:
+    """Each body code span the row instructs to run that commits or pushes."""
+    body = raw.get("body")
+    if not isinstance(body, str):
+        return []
+    return [
+        span.strip() for span, lead, tail in _spans_in_context(body)
+        if span.strip() and _instructed(lead, tail) and (_span_commits(span) or _span_pushes(span))
+    ]
+
+
+def _plain_halves(span: str) -> Optional[set]:
+    """{"commit"} / {"push"} halves of `span` when each step is an ordinary commit or a push of HEAD to origin, else None."""
+    import shlex
+
+    halves = set()
+    for step in span.split("&&"):
+        if _SHELL_META.search(step):
+            return None
+        try:
+            tokens = shlex.split(step)
+        except ValueError:
+            return None
+        if tokens[:2] == ["git", "push"]:
+            if [t for t in tokens[2:] if t not in _PUSH_OPTIONS] not in ([], ["origin"], ["origin", "HEAD"]):
+                return None
+            halves.add("push")
+        elif tokens[:1] == ["coordinator-safe-commit"] or (
+            tokens[:2] == ["git", "commit"] and len(tokens) == 4 and tokens[2] in ("-m", "-am", "--message")
+        ):
+            halves.add("commit")
+        elif tokens[:2] != ["git", "add"]:
+            return None
+    return halves
+
+
+def publication_command(raw: Dict[str, Any]) -> Optional[str]:
+    """The engine's own command for the commit or push a row asks for, or None.
+
+    invariant: the row's text only selects which halves to name (commit, push); none of its command text is copied,
+    and a forced, deleting, other-branch, other-repo or compound span yields None, so the EM reads the row instead.
+    """
+    import shlex
+
+    halves: set = set()
+    spans = _publication_spans(raw)
+    for span in spans:
+        plain = _plain_halves(span)
+        if plain is None:
+            return None
+        halves |= plain
+    if not spans:
+        verbs = _prose_verbs(raw)
+        halves = {h for h, words in (("commit", ("commit",)), ("push", ("push", "publish", "ship"))) if any(w in verbs for w in words)}
+    parts = []
+    if "commit" in halves:
+        title = raw.get("title")
+        subject = " ".join(title.split()) if isinstance(title, str) and title.strip() else "Commit the branch's changes"
+        parts.append(f"coordinator-safe-commit {shlex.quote(subject)} -- PATHS_TO_COMMIT")
+    if "push" in halves:
+        parts.append(_PUSH_COMMAND)
+    return " && ".join(parts) or None
+
+
+def publication_sole_act(raw: Dict[str, Any]) -> bool:
+    """True when the row declares `writes: []`, no `writes_under` or `appends`, is not a memo-send row (the send op
+    makes its own commit), and instructs a commit or push."""
+    if raw.get("writes") != [] or raw.get("writes_under") or raw.get("appends"):
+        return False
+    from coordinator_core.ops.dispatch_emit.memo_rows import _is_memo_send_row
+
+    return not _is_memo_send_row(raw) and bool(_publication_spans(raw) or _prose_verbs(raw))
 
 
 #: Agent types naming the EM itself: no agent definition exists, so the row is the EM's to discharge.
@@ -331,7 +497,8 @@ def verification_sole_act(raw: Dict[str, Any]) -> bool:
 def row_is_em_performed(raw: Dict[str, Any]) -> bool:
     """True for a declared `performer: em` or `em_run: true` row, an `agent_type` in
     `EM_OWNED_AGENT_TYPES`, a ruling-ask row, one whose only act is agent-forbidden, a writes-empty
-    verification row (`verification_sole_act`), or one blocked on a capability only the EM session has.
+    verification row (`verification_sole_act`), a writes-empty commit or push row
+    (`publication_sole_act`), or one blocked on a capability only the EM session has.
 
     INVARIANT: the declared-field legs (performer, em_run, agent_type) yield False for a
     `code_deliverable` row (code routes to an executor) and for a row naming a non-claude `family`
@@ -348,5 +515,6 @@ def row_is_em_performed(raw: Dict[str, Any]) -> bool:
         or ruling_ask_act(raw)
         or forbidden_sole_act(raw) is not None
         or verification_sole_act(raw)
+        or publication_sole_act(raw)
         or em_only_capability(raw) is not None
     )

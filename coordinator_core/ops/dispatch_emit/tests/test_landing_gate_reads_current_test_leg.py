@@ -39,8 +39,10 @@ def test_green_current_leg_clears_a_nodeless_carried_fail(repo):
     assert check == "pass-on-retest" and not findings
 
 
-def test_no_leg_record_still_refuses_the_carried_fail(repo):
-    findings, check = li.landing_test_gate(repo, CARRIED, RUN_ID)
+def test_no_leg_record_still_refuses_a_carried_fail_above_the_forced_exit_floor(repo):
+    """A count of 1 with no node is the synthetic floor of a forced exit, never a red; 2 is a real count."""
+    carried = {"targeted_tests": {**CARRIED["targeted_tests"], "tests_failed": 2}}
+    findings, check = li.landing_test_gate(repo, carried, RUN_ID)
     assert check == "failed" and findings
 
 

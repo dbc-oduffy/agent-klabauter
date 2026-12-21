@@ -11,6 +11,7 @@ import pytest
 pytestmark = pytest.mark.complete
 
 from coordinator_core.ops.dispatch_emit import run_token, sibling_claims
+from coordinator_core.ops.dispatch_emit.ask_contract import write_run_stage_at
 from coordinator_core.session import core as session_core
 
 SELF = "5e1f0000-0000-4000-8000-0000000000b1"
@@ -243,6 +244,7 @@ def test_resumed_run_with_landed_successor_claims_nothing_but_unlanded_successor
     first, second = _aged(400, "aaaaaa"), _aged(200, "bbbbbb")
     _declare(repo, first, "p/a.py")
     _bind(repo, first, "resumed")
+    write_run_stage_at(repo / "state" / "warp" / first, "staged", session_id=SELF)  # launched, so it claims
     run_token.mint(repo, first, "a.mjs", session_id=SELF)
     _bind(repo, second, "halted")
     _index_declared(repo, second, "p/b.py")

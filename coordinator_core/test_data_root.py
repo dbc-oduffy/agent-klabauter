@@ -123,6 +123,7 @@ def test_codename_free_ladder_reaches_both_twins_via_real_delegation(tmp_path, m
     # override is cleared so it does not short-circuit ahead of the
     # ladder this test targets.
     monkeypatch.delenv("REPO_CONTENT_ROOT", raising=False)
+    monkeypatch.delenv("MACHINE_LOCAL_REGISTRY_DIR", raising=False)
     monkeypatch.setattr(dr_mod, "_colocated_root", lambda: colocated_core_miss)
 
     if str(_BIN_LIB_DIR) not in sys.path:

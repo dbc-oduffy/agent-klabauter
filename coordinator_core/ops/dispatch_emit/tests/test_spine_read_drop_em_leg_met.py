@@ -68,3 +68,30 @@ def test_dispatchable_row_with_evidence_is_kept(tmp_path):
     plan = _plan(tmp_path, evidence=_EVIDENCE)
     text = plan.read_text(encoding="utf-8")
     assert drop_em_leg_met(plan, text, load_rows(text).rows, ["C17"]) == ["C17"]
+
+
+def test_correcting_a_red_entry_reopens_the_row_and_keeps_the_original(tmp_path):
+    """A red result recorded as plain evidence closed the row; appending a not-met entry reopens it."""
+    from coordinator_core.ops.plan_tasks_mutate import _evidence_append, read_row_evidence
+
+    plan = _plan(tmp_path, evidence=[{"recorded_at": "2026-12-11T10:00:00Z", "text": "Measured red"}])
+    assert _drop(plan) == ["C17"]
+
+    reply = _evidence_append("docs/plans/p.md", "G", "the entry above is a red run", tmp_path, tmp_path / ".git", met=False)
+
+    assert reply["applied"] is True
+    assert _drop(plan) == ["G", "C17"]
+    assert [e["text"] for e in read_row_evidence(plan, "G")] == ["Measured red", "the entry above is a red run"]
+    held: list = []
+    read_spine(plan, exclusions=held)
+    assert {e["id"]: e["reason"] for e in held}["G"] == "em-performed"
+
+
+def test_an_unmarked_entry_on_an_em_leg_tells_the_writer_it_counts_as_met(tmp_path):
+    from coordinator_core.ops.plan_tasks_mutate import _evidence_append
+
+    _plan(tmp_path)
+    args = ("docs/plans/p.md", "G", "ran it", tmp_path, tmp_path / ".git")
+    assert "met: false" in _evidence_append(*args)["message"]
+    assert "met: false" not in _evidence_append(*args, met=True)["message"]
+    assert "error" in _evidence_append(*args, met="no")

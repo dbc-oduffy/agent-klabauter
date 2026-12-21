@@ -179,6 +179,50 @@ _SKEW_WATCHDOG_POLL_SECS = 5.0
 
 _ORPHAN_NO_CLIENT_SECS = 600.0
 
+# The accept loop blocks this long between wakeups; every stop path wakes it with a
+# loopback connection (`_shutdown_accept_loop`), so the value bounds idle wakeups only.
+_ACCEPT_POLL_SECS = 3600.0
+_ACCEPT_WAKE_INTERVAL_SECS = 0.05
+_ACCEPT_WAKE_CAP_SECS = 30.0
+
+
+def _shutdown_accept_loop(httpd: Any, *, cap_secs: float = _ACCEPT_WAKE_CAP_SECS) -> None:
+    """Stop `httpd.serve_forever()` and return once it exits, or after `cap_secs`.
+
+    `shutdown()` sets its flag and then blocks until the loop exits, so it runs on a
+    helper thread while this thread connects to the listener every
+    `_ACCEPT_WAKE_INTERVAL_SECS`: a connection sent before the flag is set is lost, and
+    one sent after the loop exits is never served. Never raises.
+    """
+    import socket
+
+    done = threading.Event()
+
+    def _run() -> None:
+        try:
+            httpd.shutdown()
+        except Exception:  # noqa: BLE001 -- best-effort, mirrors ctx_shutdown's own contract
+            pass
+        finally:
+            done.set()
+
+    threading.Thread(target=_run, daemon=True, name="warm-http-accept-shutdown").start()
+    try:
+        address = httpd.server_address
+        host, port = address[0], address[1]
+    except Exception:  # noqa: BLE001
+        done.wait(cap_secs)
+        return
+    deadline = time.monotonic() + cap_secs
+    while not done.wait(_ACCEPT_WAKE_INTERVAL_SECS):
+        if time.monotonic() >= deadline:
+            return
+        try:
+            with socket.create_connection((host, port), timeout=1.0):
+                pass
+        except OSError:
+            pass
+
 # file itself (mirrors `warm.client.SERVER_ENTRY_SCRIPT` / `warm.server`'s
 ENTRY_SCRIPT = "coordinator_core/warm/supervisor.py"
 
@@ -967,10 +1011,7 @@ class _ServerContext:
         return None
 
     def close_listener(self) -> None:
-        try:
-            self.httpd.shutdown()
-        except Exception:  # noqa: BLE001 -- best-effort, mirrors ctx_shutdown's own contract
-            pass
+        _shutdown_accept_loop(self.httpd)
 
     def ctx_shutdown(self) -> None:
         self._skew_watchdog_stop.set()
@@ -1558,7 +1599,7 @@ def main() -> int:
     try:
         threading.Thread(target=ctx._skew_watchdog_loop, daemon=True, name="warm-http-skew-watchdog").start()
         _start_basetemp_sweeper()
-        httpd.serve_forever()
+        httpd.serve_forever(poll_interval=_ACCEPT_POLL_SECS)
     finally:
         ctx.ctx_shutdown()
 

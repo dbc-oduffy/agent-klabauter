@@ -26,7 +26,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     RECORD_DIR_ROOT,
     RUN_DIR_ROOT,
 )
-from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
+from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW, unshare_regex_literals
 
 pytestmark = pytest.mark.complete
 
@@ -37,7 +37,7 @@ _RUN_ID = "run-1"
 _FAKE_BASE_SHA = "a" * 40
 
 
-def _stub_wrap(text):
+def _stub_wrap(text, **_wrap_kw):
     return _BLITZ_FN, ["Size", "Plan"]
 
 
@@ -1349,9 +1349,9 @@ def test_a_stage_gate_without_halted_by_never_halts(verdict):
 def test_a_composed_script_declares_a_helper_only_when_a_call_site_survives(monkeypatch):
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: ask_compose.ARM_M_PLUS)
     monkeypatch.setattr(ask_compose, "_intake_sizing", lambda *_: None)
-    called = _compose(prompt=None, sizing_rel="state/sizings/s.yaml")
+    called = unshare_regex_literals(_compose(prompt=None, sizing_rel="state/sizings/s.yaml"))
     assert "_adoptReadyError(_ready)" in called and ask_compose._ADOPT_READY_ERROR_JS in called
-    bare = _compose(prompt="do a thing", sizing_rel=None)
+    bare = unshare_regex_literals(_compose(prompt="do a thing", sizing_rel=None))
     for name, decl in (("_adoptReadyError", ask_compose._ADOPT_READY_ERROR_JS), ("_commitLedgerDetail", ask_compose.COMMIT_LEDGER_DETAIL_JS)):
         assert (decl in bare) == (bare.count(name) > 1), name
 
@@ -1435,13 +1435,48 @@ def _entry(name: str, state: str, **extra) -> dict:
     return {"recipient": name, "state": state, **extra}
 
 
-def test_a_held_recipient_ends_the_delivery_incomplete_naming_it():
+def test_a_held_recipient_without_a_message_id_ends_the_delivery_incomplete_naming_it():
     out = _run_delivery_block("message", {"recipients": [_entry("a", "delivered"), _entry("b", "held")]})["out"]
     halted = out["halted_by"]
     assert (halted["halted"], halted["kind"], halted["route"]) == ("incomplete", "incomplete", "message")
     assert halted["reason"] == "not delivered: b(held)"
     assert [r["state"] for r in halted["recipients"]] == ["delivered", "held"]
     assert "delivery_receipt" not in out
+    assert "delivery_pending" not in out
+
+
+def test_a_held_recipient_with_a_message_id_returns_delivery_pending_not_incomplete():
+    reply = {"recipients": [_entry("a", "delivered", receipt="ok"), _entry("b", "held", msg_id="m1")]}
+    out = _run_delivery_block("peer-handoff", reply)["out"]
+    assert out["delivery_pending"] == [{"recipient": "b", "msg_id": "m1"}]
+    assert out["reason"] == "handed over, delivery pending: b (message m1)"
+    assert "halted_by" not in out and "delivery_receipt" not in out
+    assert [r["msg_id"] for r in out["recipients"]] == ["", "m1"]
+
+
+@pytest.mark.parametrize("placeholder", ["none", "None", "NULL", "unknown", "N/A", "m 1", "  "])
+def test_a_held_recipient_with_a_placeholder_message_id_stays_incomplete(placeholder):
+    out = _run_delivery_block("peer-handoff", {"recipients": [_entry("b", "held", msg_id=placeholder)]})["out"]
+    assert out["halted_by"]["kind"] == "incomplete"
+    assert out["halted_by"]["reason"] == "not delivered: b(held)"
+    assert "delivery_pending" not in out
+
+
+@pytest.mark.parametrize("state", ["refused", "unregistered"])
+def test_a_refused_recipient_beside_a_pending_one_halts_incomplete_naming_both(state):
+    reply = {"recipients": [_entry("ghost", state), _entry("b", "held", msg_id="m1")]}
+    out = _run_delivery_block("peer-handoff", reply)["out"]
+    assert out["halted_by"]["kind"] == "incomplete"
+    assert out["halted_by"]["reason"] == f"not delivered: ghost({state}); delivery pending: b (message m1)"
+    assert "delivery_pending" not in out
+
+
+def test_a_held_recipient_on_a_peer_review_route_stays_incomplete_even_with_an_id():
+    reply = {"recipients": [_entry("b", "held", msg_id="m1")]}
+    out = _run_delivery_block("peer-review", reply)["out"]
+    assert out["halted_by"]["kind"] == "incomplete"
+    assert out["halted_by"]["reason"] == "not delivered: b(held)"
+    assert "delivery_pending" not in out
 
 
 @pytest.mark.parametrize("state", ["unregistered", "refused"])

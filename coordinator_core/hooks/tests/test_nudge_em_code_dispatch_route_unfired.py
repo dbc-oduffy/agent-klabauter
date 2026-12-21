@@ -125,7 +125,7 @@ def test_warn_unfired_s_plus_advises_without_deny(env, monkeypatch):
     monkeypatch.setattr(mp, "guard_level", lambda name: "warn")
     result = mod.op(_edit(root))
     assert _is_deny(result)
-    assert mod._ROUTE_UNFIRED_DENY in result["hookSpecificOutput"]["permissionDecisionReason"]
+    assert mod._ROUTE_UNFIRED_DENY in _reason(result)
 
 
 def test_halted_phase_is_not_a_deny(env, monkeypatch):

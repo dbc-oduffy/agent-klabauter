@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 
@@ -105,6 +106,36 @@ def test_build_writes_a_record_whose_script_and_verdict_equal_the_inline_path(re
     assert stored["retry_not_before"] is None
 
 
+@pytest.mark.parametrize("halted", ["cancelled", "criterion"])
+def test_build_after_a_halt_mints_no_token_for_a_run_nobody_refired(repo, monkeypatch: pytest.MonkeyPatch, halted) -> None:
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    token = run_token.mint(repo, RUN, "scratch/warp/first.workflow.mjs", session_id="s1", sizing_rel=REL)
+    assert run_token.escrow(repo, RUN, token)
+    monkeypatch.setattr(halted_run, "_RESUME_SPAWNER", lambda root, run_id: None)
+    halted_run.write_halt_marker(record_dir(repo, RUN), halted=halted, sizing_rel=REL, run_base_sha=BASE)
+    before = run_token.minted_at(repo, RUN)
+
+    assert hrb.build(repo, RUN)["composed_script_rel"]
+
+    assert run_token.minted_at(repo, RUN) == before
+    assert RUN not in {r["run_id"] for r in run_token.held_records(repo)}
+
+
+def test_build_rebinds_the_token_a_refire_already_issued(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    _halt(repo, monkeypatch)
+    future = time.time() + 10
+    monkeypatch.setattr(time, "time", lambda: future)
+    token = run_token.mint(repo, RUN, "scratch/warp/first.workflow.mjs", session_id="s1", sizing_rel=REL)
+    assert run_token.escrow(repo, RUN, token)
+
+    script_rel = hrb.build(repo, RUN)["composed_script_rel"]
+
+    assert run_token.admits(repo, RUN, run_token.escrowed(repo, RUN), script_rel)
+
+
 def test_build_records_a_gate_refusal_without_a_script(repo, monkeypatch: pytest.MonkeyPatch) -> None:
     _halt(repo, monkeypatch)
     doc = yaml.safe_load((repo / REL).read_text(encoding="utf-8"))
@@ -135,6 +166,11 @@ def test_build_ignores_a_run_that_is_not_halted(repo, monkeypatch: pytest.Monkey
 SID = "7f8efcbc-1111-4222-8333-444455556666"
 
 
+def _dispatched_session_ids(text: str) -> set[str]:
+    """Every session id the script hands its agents; the const that also holds it has no fixed name."""
+    return set(re.findall(r"Dispatching Session-Id: ([0-9a-f-]{36})", text))
+
+
 def _stage(repo, session_id) -> None:
     rd = record_dir(repo, RUN)
     rd.mkdir(parents=True, exist_ok=True)
@@ -147,7 +183,7 @@ def test_build_threads_the_run_records_canonical_session_id_into_script_and_rece
     record = hrb.build(repo, RUN)
     script = repo / record["composed_script_rel"]
     text = script.read_text(encoding="utf-8")
-    assert f"const _SESSION_ID = '{SID}';" in text or f'const _SESSION_ID = "{SID}";' in text
+    assert _dispatched_session_ids(text) == {SID}
     receipt = json.loads(script.with_name(script.name + ".emitted.json").read_text(encoding="utf-8"))
     assert receipt["session_id"] == SID
 
@@ -159,8 +195,8 @@ def test_build_omits_an_absent_or_non_canonical_session_id(repo, monkeypatch: py
     record = hrb.build(repo, RUN)
     script = repo / record["composed_script_rel"]
     text = script.read_text(encoding="utf-8")
-    assert "const _SESSION_ID = '';" in text or 'const _SESSION_ID = "";' in text
-    assert "not-a-uuid" not in text
+    assert _dispatched_session_ids(text) == set()
+    assert SID not in text and "not-a-uuid" not in text
     receipt = json.loads(script.with_name(script.name + ".emitted.json").read_text(encoding="utf-8"))
     assert receipt["session_id"] == ""
 
@@ -197,8 +233,10 @@ def test_build_without_a_parked_lineage_composes_with_no_stop_after(repo, monkey
     assert seen == [None] and record["stop_after"] is None
 
 
-def test_a_deliberate_resume_of_a_parked_run_stages(repo, monkeypatch: pytest.MonkeyPatch) -> None:
-    from coordinator_core.ops.dispatch_emit.ask_contract import HALT_PARKED, STOP_AFTER_PLAN, write_stop_after_marker
+def test_a_parked_xs_run_stages_only_once_its_stop_is_cleared(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_contract import (
+        HALT_PARKED, STOP_AFTER_PLAN, write_stop_after_clear, write_stop_after_marker,
+    )
 
     rd = record_dir(repo, RUN)
     rd.mkdir(parents=True)
@@ -207,7 +245,25 @@ def test_a_deliberate_resume_of_a_parked_run_stages(repo, monkeypatch: pytest.Mo
     monkeypatch.setattr(halted_run, "_RESUME_SPAWNER", lambda root, run_id: None)
     halted_run.write_halt_marker(rd, halted=HALT_PARKED, sizing_rel=REL, run_base_sha=BASE)
     record = hrb.build(repo, RUN)
-    assert seen == [None] and record["stop_after"] is None
+    assert seen == [STOP_AFTER_PLAN] and record["stop_after"] == STOP_AFTER_PLAN
+    write_stop_after_clear(repo, rd)
+    record = hrb.build(repo, RUN)
+    assert seen[-1] is None and record["stop_after"] is None
+
+
+def test_a_park_of_a_planned_run_is_used_up_by_its_own_halt(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_contract import HALT_PARKED, STOP_AFTER_PLAN, write_stop_after_marker
+
+    doc = yaml.safe_load((repo / REL).read_text(encoding="utf-8"))
+    doc["estimate"] = {"tshirt": "M", "provisional": False}
+    (repo / REL).write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    rd = record_dir(repo, RUN)
+    rd.mkdir(parents=True)
+    write_stop_after_marker(rd, STOP_AFTER_PLAN)
+    assert hrr.inherited_stop_after(repo, rd) == STOP_AFTER_PLAN
+    monkeypatch.setattr(halted_run, "_RESUME_SPAWNER", lambda root, run_id: None)
+    halted_run.write_halt_marker(rd, halted=HALT_PARKED, sizing_rel=REL, run_base_sha=BASE)
+    assert hrr.inherited_stop_after(repo, rd) is None
 
 
 def test_main_rejects_a_wrong_argument_count() -> None:

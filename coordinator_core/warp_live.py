@@ -664,11 +664,12 @@ def _run_ended(
     repo_root: Optional[Path] = None,
     *,
     records_only: bool = False,
+    submitted_at: Optional[float] = None,
 ) -> Optional[str]:
     """`_run_ended_by_harness`, except a run named by a live headless fire is never over: None."""
     ended = _run_ended_by_harness(
         session_id, script_path, transcript_path, minted_at, dirs, tool_use_id, snapshot, run_id, repo_root,
-        records_only=records_only,
+        records_only=records_only, submitted_at=submitted_at,
     )
     if ended is not None and run_id and repo_root is not None and _fire_hosts_run(Path(repo_root), run_id):
         return None
@@ -687,6 +688,7 @@ def _run_ended_by_harness(
     repo_root: Optional[Path] = None,
     *,
     records_only: bool = False,
+    submitted_at: Optional[float] = None,
 ) -> Optional[str]:
     """Why the run is over, else None while it is live: `_EVIDENCE` once the harness reported the
     run's task terminal (halted returns included) or the submitting call was refused; `_TIMER`
@@ -695,7 +697,9 @@ def _run_ended_by_harness(
     instead; it needs `repo_root` and `run_id` to read the stage.
 
     A run started inside a deferred-emit script has no launch record under its own script and no
-    submission: its terminal notification is found by the `run_id` its result names.
+    submission: its terminal notification is found by the `run_id` its result names. Trap: a halting run mints its
+    next attempt's token before its own finish notice is written, so that notice is newer than `minted_at`; only a
+    notice since `submitted_at`, when the attempt was submitted, ends it.
 
     With `records_only`, no transcript is read: live unless the owner exited (`_EVIDENCE`) or a
     no-launch grace passed (`_TIMER`); a run with launch ids reads live. Trap: a deferred-emit run has no
@@ -725,7 +729,8 @@ def _run_ended_by_harness(
         if not records_only and run_id:
             if tail is None and has_transcript:
                 tail = snapshot.tail(transcript_path) if snapshot is not None else _tail(transcript_path)
-            if _result_names_run(session_id, transcript_path if has_transcript else None, tail or "", run_id, minted_at):
+            since = max(minted_at, submitted_at) if submitted_at is not None else minted_at
+            if _result_names_run(session_id, transcript_path if has_transcript else None, tail or "", run_id, since):
                 return _EVIDENCE
         grace = UNLAUNCHED_GRACE_SECONDS
         if run_id and repo_root is not None and _stage_minted(Path(repo_root), run_id):
@@ -1069,6 +1074,9 @@ def _record_live(
         transcript_path if run_session and run_session == session_id else None
     )
     script = submission.get("script_path") or record.get("script_path")
+    submitted_at = submission.get("submitted_at")
+    if isinstance(submitted_at, bool) or not isinstance(submitted_at, (int, float)):
+        submitted_at = None
     ended = _run_ended(
         run_session,
         script,
@@ -1080,6 +1088,7 @@ def _record_live(
         run_id,
         root,
         records_only=records_only,
+        submitted_at=submitted_at,
     )
     if ended == _EVIDENCE and not records_only:
         _run_token.consume(root, run_id)

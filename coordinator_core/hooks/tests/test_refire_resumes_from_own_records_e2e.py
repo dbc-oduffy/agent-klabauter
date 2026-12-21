@@ -112,6 +112,8 @@ def test_default_refire_resumes_the_run_at_landing_from_its_own_records_with_no_
     root = _repo(tmp_path)
     spawned: list = []
     emitted: list = []
+    monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
+    monkeypatch.setenv("COORDINATOR_AGENT_TYPE_HOST", "coordinator")  # else the launcher child's emit is refused
     monkeypatch.setattr(mod, "_spawn_recompose", lambda r, run_id: spawned.append(run_id) or True)
     rd = root / RECORD_DIR_ROOT / RUN
     assert not (rd / "resume.json").exists()

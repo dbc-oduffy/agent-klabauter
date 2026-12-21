@@ -55,6 +55,10 @@ dependency falls on. The four report classes are a routing aid, not four bars.
                  coordinator:test-runner`` has a timing-measurement
                  ``change_kind`` or a code span / ``verification`` running a full
                  or broad suite. The fix is ``performer: em``.
+  NATIVE_TEST    A plan writing C++ names no runnable test target (pytest, JS/TS spec or
+                 ``ue:`` target) and carries no em-performed ``test_criterion:
+                 {kind: ue-automation, tests: [...]}`` row, so the run would halt
+                 ``tests_not_run`` after its workers ran.
   GITIGNORED_WRITES No schedulable row whose every declared ``writes:`` path lies
                  under a root the gated tree's ``.gitignore`` declares untracked
                  (a coded resolve is commit-proven, so it could never close). The
@@ -187,8 +191,8 @@ ENGINE_ERROR = "ENGINE-ERROR"
 #: not.
 CLASS_ORDER = (
     "SPINE", "CENSUS", "EXTERNAL_DEPS", "PRIME_EXIT", "CI_RETIRED", "EXECUTOR_COMMIT",
-    "EXECUTOR_HEAVY", "TEST_RUNNER_OUT_OF_ROLE", "EXECUTOR_MERGE", "GITIGNORED_WRITES", "CAPABILITIES",
-    "SOURCE_PIN", "ANCHOR", "SCHEMA", "RULINGS", "REGISTER", "DONE_CLAUSE",
+    "EXECUTOR_HEAVY", "TEST_RUNNER_OUT_OF_ROLE", "NATIVE_TEST", "EXECUTOR_MERGE", "GITIGNORED_WRITES",
+    "CAPABILITIES", "SOURCE_PIN", "ANCHOR", "SCHEMA", "RULINGS", "REGISTER", "DONE_CLAUSE",
 )
 
 #: ``classes["CAPABILITIES"]["kind"]`` for an absent ``capabilities`` key; the
@@ -680,7 +684,9 @@ def _spine(
     except SpineReadError as exc:
         return _defect(type(exc).__name__, str(exc).strip().splitlines()[0][:300])
     # Zero rows with nothing owed is a plan whose work is done, held or voided: it certifies.
-    # Zero rows with rows owed by the EM is what `ask.stage` refuses at fire time. Roots held
+    # Zero rows with rows owed by the EM and nothing waiting behind them is what `ask.stage` hands
+    # over at fire time (`owed_handover`), so the gate passes it; a row waiting behind an owed root
+    # still needs the plan split. Roots held
     # only by an unlanded `depends_on_plan`, and EM rows behind them, are dispatchable-later:
     # `em_owned_rows` drops an owed row whose own predecessors are still blocked.
     from coordinator_core.roadmap.post_publish_coupling import KIND as _COUPLING_KIND
@@ -695,6 +701,19 @@ def _spine(
         )
     owed = em_owned_rows(excluded)
     if not rows and owed:
+        from coordinator_core.ops.dispatch_emit.ask_stage import _is_closed_exclusion
+        from coordinator_core.ops.dispatch_emit.em_owed_halt import owed_handover
+
+        try:
+            plan_rel = plan_path.relative_to(repo_root).as_posix() if repo_root is not None else plan_path.as_posix()
+        except ValueError:
+            plan_rel = plan_path.as_posix()
+        raw_by_id = {
+            r.get("id"): r for r in load_rows_memo(text).rows if isinstance(r, dict) and isinstance(r.get("id"), str)
+        }
+        handover = owed_handover(plan_rel, [e for e in excluded if not _is_closed_exclusion(e)], raw_by_id)
+        if handover is not None and not handover["waiting"]:
+            return _pass(f"no row to dispatch; handed to the EM: {', '.join(owed)}")
         return _defect(
             ZERO_DISPATCHABLE_KIND,
             f"the spine derives zero dispatchable rows; owed by the EM: {', '.join(owed)}"
@@ -1985,6 +2004,31 @@ def _test_runner_out_of_role(rows: List[Dict[str, Any]], repo_root: Path) -> Dic
         f"{TEST_RUNNER_OUT_OF_ROLE_FIX} {build_measure_remedy()}",
         withheld=sorted(set(ids)),
     )
+
+
+def _native_test(
+    plan_path: Path, text: str, fm: Mapping[str, Any], repo_root: Path, rows: List[Dict[str, Any]],
+    sizing_cache: Optional[Dict[str, Optional[bytes]]] = None,
+) -> Dict[str, Any]:
+    """Refuse a plan that writes C++ with no runnable test target and no owed native test row."""
+    from coordinator_core.ops.dispatch_emit import native_test_criterion as ntc
+
+    if not any(ntc._is_cpp_path(p) for r in rows if isinstance(r, dict) and isinstance(r.get("writes"), list) for p in r["writes"]):
+        return _pass("no row writes C++")
+    sizing_data: Optional[Mapping] = None
+    sizing = _sizing_of(fm)
+    if sizing:
+        raw = _read_sizing_register(repo_root, sizing, sizing_cache)
+        if raw is not None:
+            try:
+                loaded = yaml.safe_load(raw.decode("utf-8", errors="replace"))
+            except yaml.YAMLError:
+                loaded = None
+            sizing_data = loaded if isinstance(loaded, dict) else None
+    detail = ntc.native_test_gap(plan_path, text, rows, repo_root, sizing_data)
+    if detail is None:
+        return _pass("C++ writes have a runnable test target or an owed native test row")
+    return _defect("native-test-criterion-absent", detail)
 
 
 GITIGNORED_WRITES_FIX = (
@@ -3661,6 +3705,9 @@ def evaluate_plan(
             "TEST_RUNNER_OUT_OF_ROLE": _test_runner_out_of_role(
                 raw_spine_rows(text), Path(edge_root)
             ),
+            "NATIVE_TEST": _native_test(
+                plan_path, text, fm, Path(edge_root), raw_spine_rows(text), sizing_cache
+            ),
             "EXECUTOR_MERGE": _executor_merge(raw_spine_rows(text)),
             "GITIGNORED_WRITES": _gitignored_writes(raw_spine_rows(text), gitignored_roots),
             "CAPABILITIES": _capabilities(fm),
@@ -3957,7 +4004,7 @@ def refusal_message(
         )) and not all(
             k in (
                 "EXECUTOR_COMMIT", "EXECUTOR_MERGE", "EXECUTOR_HEAVY", "TEST_RUNNER_OUT_OF_ROLE",
-                "GITIGNORED_WRITES", "RULINGS",
+                "NATIVE_TEST", "GITIGNORED_WRITES", "RULINGS",
             )
             or v["status"] == "PASS"
             for k, v in classes.items()

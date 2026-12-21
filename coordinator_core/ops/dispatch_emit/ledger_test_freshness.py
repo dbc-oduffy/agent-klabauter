@@ -148,7 +148,10 @@ def _leg_measured_at(repo_root: Path, run_id: Optional[str]) -> Optional[datetim
     run_id = leg_source_run(repo_root, run_id)
     record = landing_integrity.test_leg_record(Path(repo_root), run_id)
     if record and (record.get("failing") or record.get("status_after", record.get("status")) in _RED_STATUSES):
-        return None
+        from coordinator_core.ops.dispatch_emit.landing_targeted_tests import managed_temp_leaks
+
+        if not managed_temp_leaks(record):
+            return None
     stamp = _parse_aware(test_leg_freshness.leg_stamp(record)["measured_at"])
     if stamp is not None or not record:
         return stamp

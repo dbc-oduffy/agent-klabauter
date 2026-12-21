@@ -280,6 +280,17 @@ def _own_prefire_key(root: Path, own_run_id: Optional[str]) -> tuple:
     return landing_halted_view.shared("own_prefire_key", (str(root), own_run_id), compute)
 
 
+def _driver_sessions(root: Path, run_id: str) -> tuple:
+    """The sessions that drove `run_id`, off its stage record; `()` when none is recorded. One read; never raises."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+
+    try:
+        drivers = (read_run_stage(root, run_id) or {}).get("driver_session_ids")
+    except Exception:  # noqa: BLE001 -- an unreadable stage record names no driver, so the hold stands
+        return ()
+    return tuple(d for d in drivers if isinstance(d, str) and d) if isinstance(drivers, list) else ()
+
+
 def _ask_successor_landed(root: Path, ask_id: str, sizing: str) -> bool:
     """Whether a run of `sizing` minted at or after the ask `ask_id` has landed (its spent token receipt
     carries `landed`). A landed run is in neither run index, so this reads the shared name-only `state/warp`
@@ -304,8 +315,8 @@ def released_ask_holder(
 ) -> Optional[str]:
     """Why the pre-fire ask run `run_id` holds nothing against the landing run `own_run_id`, else None.
 
-    `RELEASED_OWN_PREFIRE`: the ask token binds the landing run's sizing and its session, so the ask id and
-    the run id are one owner. `RELEASED_LANDED_ASK`: a run of the ask's sizing minted since has landed.
+    `RELEASED_OWN_PREFIRE`: the ask token binds the landing run's sizing, and its session is the landing run's
+    or the landing run's session drove the ask (its stage record), so the ask id and the run id are one owner. `RELEASED_LANDED_ASK`: a run of the ask's sizing minted since has landed.
     Only `ask-` ids with a token record are weighed; a foreign ask of another session or sizing never
     releases. Token and receipt reads only. A scan over many runs passes `home` (`run_token._record_home`)
     to resolve it once."""
@@ -322,7 +333,9 @@ def released_ask_holder(
     if not sizing:
         return None
     own_sizing, own_sid = _own_prefire_key(root, own_run_id)
-    if own_sid and own_sizing == sizing and record.get("session_id") == own_sid:
+    if own_sid and own_sizing == sizing and (
+        record.get("session_id") == own_sid or own_sid in _driver_sessions(root, run_id)
+    ):
         return RELEASED_OWN_PREFIRE
     return RELEASED_LANDED_ASK if _ask_successor_landed(root, run_id, sizing) else None
 

@@ -63,11 +63,33 @@ def _sibling_halted_without_em_owed(result: dict) -> bool:
     return False
 
 
+def _delivery_pending(result: dict) -> Optional[tuple]:
+    """The handed-over verdict for a result that only awaits peer delivery, else None.
+
+    A fan wrapper (`runs` or `launchers`) qualifies only when every child is itself delivery-pending."""
+    from coordinator_core.ops.workflow_fire import peer_delivery
+
+    entries = peer_delivery.pending_deliveries(result)
+    if not entries:
+        return None
+    for key in ("runs", "launchers"):
+        children = result.get(key)
+        for child in children if isinstance(children, list) else ():
+            holders = [h for h in (child, child.get("result") if isinstance(child, dict) else None) if isinstance(h, dict)]
+            if not any(peer_delivery.pending_deliveries(h) for h in holders) or _child_halted(child) is not None:
+                return None
+    named = "; ".join(f"{e['recipient'] or 'the peer'} (message {e['msg_id']})" for e in entries)
+    checks = ", ".join(f"unimatrix-send.py --status {e['msg_id']}" for e in entries)
+    return OUTCOME_HANDED_OVER, f"handed over, delivery pending: {named}; check with {checks}", "delivery_pending"
+
+
 def classify(result: object) -> Optional[tuple]:
     """`(outcome, plain reason, halt kind)` when the workflow's return value stopped on purpose, else None."""
     if not isinstance(result, dict):
         return None
     halted = result.get("halted_by")
+    if not halted:
+        return _delivery_pending(result)
     if not isinstance(halted, dict):
         return None
     kind = _text(halted.get("halted")) or _text(halted.get("kind"))

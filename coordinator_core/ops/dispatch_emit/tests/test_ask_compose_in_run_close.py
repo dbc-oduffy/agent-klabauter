@@ -11,6 +11,7 @@ import pytest
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.land_run_contract import OP_NAME
+from coordinator_core.ops.dispatch_emit.tests._node_support import literal_script_text, slot_gate
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from coordinator_core.ops.review_test_blocker import TEST_BLOCKER
 from coordinator_core.warp_fire import fire_command
@@ -21,6 +22,8 @@ _LIVE = "if (_closeable && _nextAction && _nextAction.kind === 'terminal_commit'
 
 def _script(monkeypatch, **kw) -> str:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
+    literal_script_text(monkeypatch)
+    slot_gate(monkeypatch)
     args = dict(
         repo_root="REPO",
         prompt=None,

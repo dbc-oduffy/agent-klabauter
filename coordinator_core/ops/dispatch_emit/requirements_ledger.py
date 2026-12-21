@@ -101,6 +101,9 @@ CARRIED_HOP_CAP = 16
 LEDGER_VIEW_FILE = "requirements.md"
 ORIGIN_PM_VERBATIMS, ORIGIN_ASK, ORIGIN_REVISION = "pm_verbatims", "ask", "revision"
 ORIGIN_RELAYED = "relayed"
+#: A sender-attributed requirement a peer or EM sent through `workflow.revise` `requirement`: binding on
+#: the run, never the PM's words, so it stays out of `PM_SOURCED_ORIGINS`.
+ORIGIN_REQUIREMENT = "requirement"
 #: Prefix of the `ruling.ref` a `workflow.revise` out_of_scope stamps: `<REVISE_REF>:<run_id>:<OUT_OF_SCOPE_REF>`.
 #: Rulings written before the ruling stopped minting a row end in a revision row id instead.
 REVISE_REF = "workflow.revise"
@@ -157,6 +160,7 @@ LATE_NOTE_REASON = "arrived after the check: carried open, not judged"
 _PARAMS = (
     Field("run_id", "nonempty_str", required=True),
     Field("verbatim", "str"),
+    Field("requirement", "str"),
     Field("note", "str"),
     Field("all_of_pm_ask", "bool"),
     Field("out_of_scope", "str_list"),
@@ -395,6 +399,8 @@ def _origin(anchor: object) -> tuple[str, str]:
     text = method_step.split_anchor(anchor if isinstance(anchor, str) else "")[0]
     if text.startswith(ORIGIN_REVISION + "@"):
         return ORIGIN_REVISION, text[len(ORIGIN_REVISION) + 1:].partition(SENDER_SEP)[0]
+    if text.startswith(ORIGIN_REQUIREMENT + "@"):
+        return ORIGIN_REQUIREMENT, text[len(ORIGIN_REQUIREMENT) + 1:].partition(SENDER_SEP)[0]
     if text in (ORIGIN_PM_VERBATIMS, ORIGIN_ASK, ORIGIN_RELAYED):
         return text, ""
     if text.startswith(PLAN_ROW_ANCHOR_PREFIX):
@@ -405,7 +411,8 @@ def _origin(anchor: object) -> tuple[str, str]:
 def _sender(anchor: object) -> str:
     """The peer session a revision anchor names, else '' (an EM revision carries none)."""
     text = anchor if isinstance(anchor, str) else ""
-    return text.partition(SENDER_SEP)[2].strip() if text.startswith(ORIGIN_REVISION + "@") else ""
+    named = text.startswith((ORIGIN_REVISION + "@", ORIGIN_REQUIREMENT + "@"))
+    return text.partition(SENDER_SEP)[2].strip() if named else ""
 
 
 def _clean_sender(sender: object) -> str:
@@ -417,12 +424,20 @@ def _revision_anchor(at: str, sender: object) -> str:
     return f"{ORIGIN_REVISION}@{at}" + (SENDER_SEP + who if who else "")
 
 
+def _requirement_anchor(at: str, sender: object) -> str:
+    """`requirement@<at> from <sender>`; the sender is mandatory (it is the row's only attribution)."""
+    who = _clean_sender(sender)
+    if not who:
+        raise LedgerRefused("requirement needs a non-blank `from`: the sender is the row's attribution")
+    return f"{ORIGIN_REQUIREMENT}@{at}{SENDER_SEP}{who}"
+
+
 #: `retract_row` key: the EM drops any row not in `GARBAGE_PROTECTED_ORIGINS` (a revision row, engine- or
 #: EM-written: origin is the only discriminator the engine holds), of any status or claim, with no PM verbatim.
 GARBAGE_KEY = "engine_garbage"
 #: Origins `engine_garbage` never drops: the PM's words, the raw ask and its relay.
 GARBAGE_PROTECTED_ORIGINS = (ORIGIN_PM_VERBATIMS, ORIGIN_ASK, ORIGIN_RELAYED)
-RETRACTABLE_ORIGINS = (ORIGIN_REVISION, ORIGIN_RELAYED)
+RETRACTABLE_ORIGINS = (ORIGIN_REVISION, ORIGIN_RELAYED, ORIGIN_REQUIREMENT)
 _ERROR_CODE_RE = re.compile(r'"code"\s*:\s*(-32\d{3})')
 
 
@@ -453,7 +468,7 @@ def pending_ruling_ids(rows: Sequence[Mapping]) -> tuple[str, ...]:
     """J<n> ids named by still-open (open/partial) revision rows, in row then text order, deduped."""
     seen: dict[str, None] = {}
     for row in rows:
-        if _origin(row.get(rr.ROW_ANCHOR))[0] != ORIGIN_REVISION:
+        if _origin(row.get(rr.ROW_ANCHOR))[0] not in (ORIGIN_REVISION, ORIGIN_REQUIREMENT):
             continue
         if row.get(rr.ROW_STATUS) not in (rr.STATUS_OPEN, rr.STATUS_PARTIAL):
             continue
@@ -2141,10 +2156,19 @@ def _append_rows(
             if _origin(r.get(rr.ROW_ANCHOR))[0] == ORIGIN_REVISION
             and r.get(rr.ROW_STATUS) in (rr.STATUS_OPEN, rr.STATUS_PARTIAL, rr.STATUS_MET)
         }
+        live_requirements = {
+            str(r.get(rr.ROW_TEXT) or "").strip(): str(r.get(rr.ROW_ID))
+            for r in reversed(rows)
+            if _origin(r.get(rr.ROW_ANCHOR))[0] == ORIGIN_REQUIREMENT
+            and r.get(rr.ROW_STATUS) in (rr.STATUS_OPEN, rr.STATUS_PARTIAL, rr.STATUS_MET)
+        }
         for text, anchor in entries:
             t = text.strip()
             if reuse is not None and t in live_revisions and anchor.startswith(ORIGIN_REVISION + "@"):
                 reuse["id"] = live_revisions[t]
+                continue
+            if reuse is not None and t in live_requirements and anchor.startswith(ORIGIN_REQUIREMENT + "@"):
+                reuse["id"] = live_requirements[t]
                 continue
             if reuse is not None and anchor == ORIGIN_PM_VERBATIMS and t in have:
                 # `workflow.revise` origin pm: the PM's words already held become the PM-origin row
@@ -2205,7 +2229,8 @@ def render(ledger: Ledger, run_id: str) -> str:
         "",
         f"Every row of {where} still to deliver: the PM's words, {ask_clause}, and each revision the EM "
         "(or a peer session, named in `from`) sent while the run was in flight, in the order they "
-        "arrived. A revision governs over an earlier row it changes.",
+        "arrived. A revision governs over an earlier row it changes. A `requirement` row is a binding "
+        "requirement a named sender sent: it holds the run, and it is not the PM's words.",
         "",
         "All of the PM's ask is mandatory (all_of_pm_ask): " + ("yes" if ledger.all_of_pm_ask else "no"),
         "",
@@ -2213,6 +2238,8 @@ def render(ledger: Ledger, run_id: str) -> str:
     for item in ledger.items:
         default_origin = "design registry" if _is_design(item.anchor) else "source document"
         tag = ", ".join(p for p in (item.origin or default_origin, item.at, f"from {item.sender}" if item.sender else "") if p)
+        if item.origin == ORIGIN_REQUIREMENT:
+            tag += "; not the PM's words"
         lines.append(f"## {item.id} ({tag})")
         lines.append("")
         lines.extend("> " + ln if ln else ">" for ln in item.text.strip().splitlines())
@@ -2230,7 +2257,8 @@ def _queued_ledger(dir_: Path, all_of: bool) -> Ledger:
     return Ledger(
         tuple(
             Item(
-                f"Q{n + 1}", e["text"].strip(), ORIGIN_REVISION, str(e.get("at") or ""),
+                f"Q{n + 1}", e["text"].strip(),
+                ORIGIN_REQUIREMENT if e.get("kind") == ORIGIN_REQUIREMENT else ORIGIN_REVISION, str(e.get("at") or ""),
                 sender=" ".join(str(e.get("from") or "").split()),
             )
             for n, e in enumerate(_inbox(dir_))
@@ -3215,10 +3243,20 @@ def _inherited_revisions(
             if original:
                 if status == rr.STATUS_MET and row.get(rr.ROW_WIRED) is True:
                     continue
-            elif _origin(anchor)[0] != ORIGIN_REVISION or status not in (rr.STATUS_OPEN, rr.STATUS_PARTIAL):
+            elif _origin(anchor)[0] not in (ORIGIN_REVISION, ORIGIN_REQUIREMENT) or status not in (rr.STATUS_OPEN, rr.STATUS_PARTIAL):
                 continue
             out.setdefault((text, original), anchor)
     return [(text, anchor) for (text, _), anchor in out.items()]
+
+
+def _queued_anchor(entry: Mapping) -> str:
+    """The register anchor `bind` gives one queued inbox entry."""
+    if entry.get("origin") == PM_ORIGIN_PARAM:
+        return ORIGIN_PM_VERBATIMS
+    at = str(entry.get("at") or _now())
+    if entry.get("kind") == ORIGIN_REQUIREMENT:
+        return _requirement_anchor(at, entry.get("from"))
+    return _revision_anchor(at, entry.get("from"))
 
 
 def bind(
@@ -3279,7 +3317,7 @@ def bind(
             entries.extend(_pm_method_clauses(text, origin))
     queued = _inbox(dir_)
     entries.extend(
-        (e["text"], ORIGIN_PM_VERBATIMS if e.get("origin") == PM_ORIGIN_PARAM else _revision_anchor(str(e.get("at") or _now()), e.get("from")))
+        (e["text"], _queued_anchor(e))
         for e in queued
     )
     for e in queued:
@@ -3535,6 +3573,7 @@ def revise(
     origin: Optional[str] = None, turn: Optional[Mapping] = None, unwiden: Sequence = (),
     exit_criterion: Optional[str] = None, add_writes: Sequence = (), park_rows: Sequence = (),
     widen_row: Sequence = (), move_widened: Optional[Mapping] = None, test_targets: Sequence = (),
+    requirement: Optional[str] = None,
 ) -> tuple[Ledger, Path, Optional[str]]:
     """Append the EM's revision (and/or set the flag) on an emitted run: a register row when the
     run's sizing is bound, else a queued revision `bind` folds in. `origin="pm"` with a cited `turn`
@@ -3625,7 +3664,24 @@ def revise(
     an emitted run bound to a sizing with a readable plan, and is never rerouted to an executing run; executor
     briefs and commit sets change at the next stage or resume. `outcome["move_widened"] =
     {path, from, to, reason, witness, retired_row}`.
+    `requirement` (needs a non-blank `sender`) is a binding requirement from a peer or EM that is not the
+    PM's words: it mints the same row, queued revision and live-row legs as `verbatim`, anchored
+    `requirement@<UTC> from <sender>` (`ORIGIN_REQUIREMENT`, outside `PM_SOURCED_ORIGINS`), retractable. It
+    refuses with `verbatim`, `origin` or `out_of_scope`, and with a blank sender, before any write.
     Returns (ledger, run dir, the new row id or None)."""
+    as_requirement = requirement is not None
+    if as_requirement:
+        if not isinstance(requirement, str) or not requirement.strip():
+            raise LedgerRefused("requirement must be a non-blank string")
+        if isinstance(verbatim, str) and verbatim.strip():
+            raise LedgerRefused("requirement and verbatim are two routes: send one of them")
+        if not _clean_sender(sender):
+            raise LedgerRefused("requirement needs a non-blank `from`: the sender is the row's attribution")
+        if origin is not None:
+            raise LedgerRefused(f"requirement is not the PM's words: it cannot take origin {origin!r}")
+        if out_of_scope:
+            raise LedgerRefused("requirement cannot combine with out_of_scope: a ruling out adds no row")
+        verbatim = requirement
     text = verbatim.strip() if isinstance(verbatim, str) else ""
     move_entry: Optional[dict] = None
     if move_widened is not None:
@@ -3816,7 +3872,10 @@ def revise(
         ):
             if outcome is not None:
                 outcome["executing_run"] = warp
-            return revise(root, warp, verbatim=verbatim, note=note, sender=sender, outcome=outcome, origin=origin, turn=turn)
+            return revise(
+                root, warp, verbatim=None if as_requirement else verbatim, requirement=requirement, note=note,
+                sender=sender, outcome=outcome, origin=origin, turn=turn,
+            )
     if (
         run is not None and isinstance(run.get("sizing_rel"), str) and (text or has_note)
         and verbatim_only and str(run_id).startswith("ask-")
@@ -3828,7 +3887,10 @@ def revise(
         if executing is not None:
             if outcome is not None:
                 outcome["executing_run"] = executing
-            return revise(root, executing, verbatim=verbatim, note=note, sender=sender, outcome=outcome, origin=origin, turn=turn)
+            return revise(
+                root, executing, verbatim=None if as_requirement else verbatim, requirement=requirement, note=note,
+                sender=sender, outcome=outcome, origin=origin, turn=turn,
+            )
     if has_note and run is not None:
         _refuse_unhonourable_note(root, run, str(note))
     if unwiden_entries:
@@ -3897,7 +3959,7 @@ def revise(
             if (
                 named or all_of_pm_ask is not None or withheld_entries or credit_entries or red_entries or pre_entries or build_only
                 or stop_after or retraction is not None or claim or accept_entries or base_ref or order_entries is not None
-                or ec_text is not None or park_entries or release_entries
+                or ec_text is not None or park_entries or release_entries or as_requirement
             ):
                 raise LedgerRefused(
                     f"{run_id!r} is a research pipeline run: it takes only a verbatim or note revision, "
@@ -3950,7 +4012,7 @@ def revise(
             if (
                 named or all_of_pm_ask is not None or withheld_entries or credit_entries or red_entries or pre_entries or build_only
                 or stop_after or retraction is not None or claim or accept_entries or base_ref or order_entries is not None
-                or ec_text is not None or park_entries or release_entries
+                or ec_text is not None or park_entries or release_entries or as_requirement
             ):
                 raise LedgerRefused(
                     f"{run_id!r} is a bug-blitz run: it takes only a verbatim or note revision, "
@@ -4022,6 +4084,8 @@ def revise(
         entry = {"text": text, "at": _now()}
         if _clean_sender(sender):
             entry["from"] = _clean_sender(sender)
+        if as_requirement:
+            entry["kind"] = ORIGIN_REQUIREMENT
         append_line(dir_ / INBOX_FILE, (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8"))
         declare_write(dir_ / INBOX_FILE)
         queued = _queued_ledger(dir_, False)
@@ -4203,7 +4267,7 @@ def revise(
         if run.get("sizing_rel"):
             reused: dict = {}
             rows = _append_rows(
-                root, run["sizing_rel"], [(text, ORIGIN_PM_VERBATIMS if origin else _revision_anchor(at, sender))],
+                root, run["sizing_rel"], [(text, _requirement_anchor(at, sender) if as_requirement else ORIGIN_PM_VERBATIMS if origin else _revision_anchor(at, sender))],
                 withhold=withhold, reuse=reused,
             )
             added = reused.get("id") or (str(rows[-1].get(rr.ROW_ID)) if rows else None)
@@ -4219,7 +4283,11 @@ def revise(
             who = _clean_sender(sender)
             queued_at = next((n for n, e in enumerate(_inbox(dir_)) if e["text"].strip() == text), None)
             if queued_at is None:
-                entry = {"text": text, "at": at, **({"from": who} if who else {}), **({"origin": origin, "turn": dict(turn)} if origin else {})}
+                entry = {
+                    "text": text, "at": at, **({"from": who} if who else {}),
+                    **({"kind": ORIGIN_REQUIREMENT} if as_requirement else {}),
+                    **({"origin": origin, "turn": dict(turn)} if origin else {}),
+                }
                 append_line(dir_ / INBOX_FILE, (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8"))
                 declare_write(dir_ / INBOX_FILE)
                 queued_at = len(_inbox(dir_)) - 1
@@ -4575,6 +4643,27 @@ def _roots_read(row: Mapping) -> list[str]:
     return [v for v in value or [] if isinstance(v, str) and v.strip()]
 
 
+#: A `not_met` verdict that names no remaining line states no gap, so it is judged on its evidence.
+NOT_MET_NO_REMAINING_REASON = "not_met names no remaining line"
+
+
+def not_met_without_remaining(row: Mapping) -> bool:
+    """True when `row` is `not_met` and its `remaining` is absent or holds no non-blank line."""
+    if row.get("status") != "not_met":
+        return False
+    remaining = row.get("remaining")
+    if isinstance(remaining, str):
+        remaining = [remaining]
+    if not isinstance(remaining, (list, tuple)):
+        return True
+    return not any(isinstance(r, str) and r.strip() for r in remaining)
+
+
+def _no_remaining_evidence(row: Mapping) -> bool:
+    evidence = row.get(EVIDENCE_KEY)
+    return (isinstance(evidence, str) and bool(evidence.strip())) or bool(_roots_read(row))
+
+
 def _names_root(entry: str, owed: str) -> bool:
     """True when `entry` is the root `owed`, or opens with it and continues only past a
     non-path character (`<root> (read-only)`); `<root>-old` and `<root>/sub` are other paths."""
@@ -4871,6 +4960,13 @@ def judge(
                 failures.append({"id": item.id, "reason": UNJUDGED_REASON})
             continue
         status = row.get("status")
+        no_remaining = (
+            not_met_without_remaining(row)
+            and not row.get("withheld_by")
+            and not _owed_by_open(row, operator)
+        )
+        if no_remaining and _no_remaining_evidence(row):
+            status = "met"
         design = _is_design(item.anchor)
         if design and status == "met":
             why = _design_failure(item, row, repo_root, plan_text, wave_reviews, noted_paths)
@@ -4965,7 +5061,7 @@ def judge(
             target = next((i for i in ledger.items if i.id == later), None)
             if later in note_ids and later not in order:
                 pass
-            elif target is None or target.origin != ORIGIN_REVISION or order[target.id] <= order[item.id]:
+            elif target is None or target.origin not in (ORIGIN_REVISION, ORIGIN_REQUIREMENT) or order[target.id] <= order[item.id]:
                 failures.append({"id": item.id, "reason": f"superseded_by {later!r} names no later revision"})
         elif status == "post_commit":
             acts = row.get("post_commit_acts")
@@ -5012,7 +5108,9 @@ def judge(
             elif design or ledger.all_of_pm_ask or rr.pm_obligation(item.anchor) or row.get("essential", True) is not False:
                 failures.append({
                     "id": item.id,
-                    "reason": "not met" + (" (all_of_pm_ask: every row is mandatory)" if ledger.all_of_pm_ask and not design else ""),
+                    "reason": (
+                        f"{NOT_MET_NO_REMAINING_REASON} and no evidence recorded" if no_remaining else "not met"
+                    ) + (" (all_of_pm_ask: every row is mandatory)" if ledger.all_of_pm_ask and not design else ""),
                 })
             else:
                 open_rows.append({"id": item.id, "reason": "non-essential"})
@@ -5529,7 +5627,9 @@ def _record_pm_revision(root: Path, params: dict) -> None:
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "workflow.revise": params `run_id` (str, required unless `sizing`; `sizing` (str, a sizing path)
     stands for it and names that sizing's halted run, sending both is refused, an unmatched or ambiguous
-    sizing refuses by name), `verbatim` (str, a requirement), `note` (str, free
+    sizing refuses by name), `verbatim` (str, a requirement), `requirement` (str, a binding requirement that is not the PM's words:
+    needs `from`, mints an open register row anchored `requirement@<UTC> from <sender>`, or queues it for `bind`
+    on a run with no emit yet; refused with `verbatim`, `origin` or `out_of_scope`), `note` (str, free
     text that adds no row; `notes` is its alias, a str or a list of str joined by newline, and
     sending both is refused), `from` (str, the peer session sending the revision; stamped on the
     row), `all_of_pm_ask` (bool), `out_of_scope` (list of register row ids, needs
@@ -5656,7 +5756,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     refusal = validate_params("workflow.revise", params, _PARAMS, strict=True)
     if refusal is not None:
         return refusal
-    for field in ("note", "verbatim"):
+    for field in ("note", "verbatim", "requirement"):
         text = params.get(field)
         reason = fallback_refusal(text) if isinstance(text, str) else None
         if reason is not None:
@@ -5680,7 +5780,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     outcome: dict = {}
     try:
         ledger, dir_, added = revise(
-            root, params["run_id"], build_only=bool(params.get("build_only")), outcome=outcome, verbatim=params.get("verbatim"), all_of_pm_ask=params.get("all_of_pm_ask"),
+            root, params["run_id"], build_only=bool(params.get("build_only")), outcome=outcome, verbatim=params.get("verbatim"), requirement=params.get("requirement"), all_of_pm_ask=params.get("all_of_pm_ask"),
             out_of_scope=params.get("out_of_scope") or (), note=params.get("note"),
             sender=params.get("from"), withhold_paths=params.get("withhold_paths") or (),
             release_withhold=params.get("release_withhold") or (),
@@ -6008,7 +6108,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     if unclaimed and live and "next" not in out:
         out["next"] = _add_task_next(unclaimed_plan, unclaimed)
     if params.get("note") and _REQUIREMENT_MODAL.search(params["note"]):
-        out["note_mints_no_row"] = "note stored as context; it mints no register row: send it as verbatim to bind it"
+        out["note_mints_no_row"] = "note stored as context; it mints no register row: send it as requirement (with from) to bind it; verbatim only for the PM's words"
     applied = [f"row {added}"] if added else []
     applied += [k for k in _APPLIED_KEYS if out.get(k)]
     if out.get("order_rows") == []:
@@ -6715,7 +6815,7 @@ def _sizing_shipped(root: Path, sizing_rel: Optional[str]) -> bool:
 def _run_driven(root: Path, run_id: str, sizing_rel: Optional[str], halted: bool, run_token) -> bool:
     """True when any Workflow drives the run: a fresh stage receipt, an unredeemed run token, a started
     run's non-terminal stage record under a live owner with fresh activity (no token needed; not when the
-    records prove no runner), or another run's unredeemed token for the run's sizing (a refire carries its own run id). A halted
+    records prove no runner), or another run's unredeemed token for the run's sizing (a refire carries its own run id; never for a run no fire started). A halted
     run is never driven: its receipt is its last fire's, nothing reads its token, and a sibling's
     briefs are not its own. Token-dir reads only: no spawn."""
     from coordinator_core.warm import live_runs
@@ -6733,6 +6833,8 @@ def _run_driven(root: Path, run_id: str, sizing_rel: Optional[str], halted: bool
             return True
         if not _token_not_a_runner(root, run_id) and live_runs.run_stage_live(root, run_id):
             return True
+    else:
+        return False
     if not sizing_rel:
         return False
     want = run_token.normalize_sizing_rel(root, sizing_rel)
@@ -7096,7 +7198,7 @@ def _unserved_revision_rows(
     live = set(rulable_ids(rows))
     revised = [
         str(r.get(rr.ROW_ID)) for r in rows
-        if _origin(r.get("anchor"))[0] == ORIGIN_REVISION and str(r.get(rr.ROW_ID)) in live
+        if _origin(r.get("anchor"))[0] in (ORIGIN_REVISION, ORIGIN_REQUIREMENT) and str(r.get(rr.ROW_ID)) in live
     ]
     return edge, _unserved_revise_rows(revised, {}, unclaimed, SimpleNamespace(plan_rel=edge), root)
 

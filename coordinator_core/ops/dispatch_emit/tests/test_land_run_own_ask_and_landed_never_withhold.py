@@ -3,6 +3,7 @@ sizing's successor already landed, lands; a path held by a live foreign ask run 
 
 from __future__ import annotations
 
+import json
 import time
 
 import pytest
@@ -83,6 +84,22 @@ def test_a_path_held_only_by_the_landing_runs_own_pre_fire_ask_lands(repo):
     assert _git(repo, "show", f"HEAD:{F}") == BOTH_HUNKS
     assert F not in _dirty(repo)
     assert PREFIRE not in str(out.get("withheld", "")), out
+
+
+@pytest.mark.parametrize("driver, lands", [(SELF, True), ("sess-third", False)])
+def test_an_unmarked_ask_minted_under_another_session_holds_nothing_against_the_session_that_drove_it(repo, driver, lands):
+    """The ask's token names another session and it halted with no marker; its stage record names who drove it."""
+    _hold(repo, PREFIRE, SIZING, SENIOR_SESSION)
+    stamp_run_stage(repo, PREFIRE, "staged", session_id=SENIOR_SESSION)
+    stage = repo / RECORD_DIR_ROOT / PREFIRE / "run-stage.json"
+    stage.write_text(json.dumps({**json.loads(stage.read_text()), "driver_session_ids": [driver]}), encoding="utf-8")
+    token = _landing_run(repo)
+
+    if not lands:
+        return _assert_holds(repo, token)
+    out = _land(repo, LANDING, token)
+    assert out["committed"] is True and out.get("refused") is None, out
+    assert _git(repo, "show", f"HEAD:{F}") == BOTH_HUNKS
 
 
 def test_a_path_held_only_by_an_ask_run_whose_sizings_successor_landed_lands(repo):

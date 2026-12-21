@@ -1,7 +1,7 @@
 
 from __future__ import annotations
 
-from coordinator_core.ops.dispatch_emit import emit
+from coordinator_core.ops.dispatch_emit import emit, fanout_cost
 from .conftest import REVIEW_KW
 from coordinator_core.ops.dispatch_emit.wave_map import WaveRow
 
@@ -49,7 +49,10 @@ def _compose(waves, *, shared: bool) -> str:
         emit.SharedBlocks, emit._WORKFLOW_SCRIPT_BYTE_CAP = original, original_cap
 
 
-def test_every_resolved_prompt_is_byte_identical_with_sharing():
+def test_every_resolved_prompt_is_byte_identical_with_sharing(monkeypatch):
+    # Grouping reads each row expression's size, which sharing shrinks below LARGE_UNIT_BYTES; one agent per row keeps both composes comparable.
+    split = fanout_cost.propose_groups
+    monkeypatch.setattr(fanout_cost, "propose_groups", lambda units, mode="auto", **kw: split(units, "split", **kw))
     waves = _waves(4)
     assert merge_adjacent_literals(expand_shared(_compose(waves, shared=True))) == merge_adjacent_literals(
         _compose(waves, shared=False)

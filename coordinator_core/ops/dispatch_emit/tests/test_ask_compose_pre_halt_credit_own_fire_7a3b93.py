@@ -11,8 +11,10 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_LEDGER_SINCE_HALT_SHAS_FIELD
+from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.tests import test_ask_compose_all_landed_ledger as _base
-from coordinator_core.ops.dispatch_emit.tests._node_support import payload_file
+from coordinator_core.ops.dispatch_emit.tests._node_support import literal_script_text, payload_file
+from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_all_landed_ledger import _labels, _script
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_stage_handle import (  # noqa: F401
     readers_cfg,
@@ -38,7 +40,16 @@ def _met(met_by):
     return {"items": [{
         "id": "R1", "status": "met", "wired": True, "met_by": met_by,
         "evidence": "final edits land with the terminal commit",
-    }]}
+    }], "late_rows": []}
+
+
+def _compose(monkeypatch, gate_reply) -> str:
+    monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
+    return ask_compose.compose_ask_script(
+        repo_root="REPO", prompt=None, sizing_rel=_base._SIZING, run_id="run-1", session_id=None,
+        wrap_stage=lambda _t: (_base._BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub",
+        script_path="scratch/warp/x.mjs", in_run_commit=True, gate_reply=gate_reply, **REVIEW_KW,
+    )
 
 
 def _drive(monkeypatch, verify, resume, *, review_paths=()):
@@ -48,15 +59,15 @@ def _drive(monkeypatch, verify, resume, *, review_paths=()):
     disk = {**_base._DISK, "review_declared_paths": list(review_paths)}
     gate_reply = {
         "arm": "m_plus", "halt": None, "baton": None, "resume_ledger": resume,
-        "tshirt": "M", "route": "spec-dispatch", "stage_reply": stage_reply(disk),
+        "tshirt": "M", "route": "spec-dispatch", "run_id": "run-1", "stage_reply": stage_reply(disk),
     }
     cfg = {
         "token": _base._TOKEN, "verify": verify, "commit": _base._LANDED, **readers_cfg(),
-        "replies": {"gate": gate_reply, "gate-stage": gate_reply},
+        "replies": {"gate": gate_reply, "gate-stage": gate_reply, "late-rows-read": {"late_rows": []}},
     }
     proc = subprocess.run(
         [node, "-"], input=_base._NODE_PROGRAM, capture_output=True, text=True, encoding="utf-8", timeout=60,
-        env={**os.environ, "SRC_FILE": payload_file(_script(monkeypatch)), "CFG": json.dumps(cfg)},
+        env={**os.environ, "SRC_FILE": payload_file(_compose(monkeypatch, gate_reply)), "CFG": json.dumps(cfg)},
         **no_console_creationflags(),
     )
     assert proc.returncode == 0, proc.stderr
@@ -93,12 +104,14 @@ def test_a_sha_free_file_met_by_on_the_xs_tail_path_is_demoted_though_declared(m
 
 
 def test_the_in_run_checkpoint_shas_feed_the_since_halt_list(monkeypatch):
+    literal_script_text(monkeypatch)
     script = _script(monkeypatch)
     assert "..._checkpointShas]" in script
     assert "const _sinceCredit = " in script
 
 
 def test_the_footprint_flag_is_set_only_inside_the_review_block_and_read_by_the_demotion(monkeypatch):
+    literal_script_text(monkeypatch)
     script = _script(monkeypatch)
     assert script.count("_footprintReviewed = true;") == 1
     flag = script.index("_footprintReviewed = true;")

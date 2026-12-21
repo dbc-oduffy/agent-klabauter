@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import time
@@ -28,6 +29,7 @@ def fresh_watchdog(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(completion, '_repo_cursor', 0)
     monkeypatch.setattr(completion, '_scans', {})
     monkeypatch.setattr(completion, '_scan_stamps', {})
+    monkeypatch.setattr(completion, '_owed', {})
 
 
 @pytest.mark.spawns_process
@@ -37,7 +39,7 @@ def test_external_submit_fire_survives_observer_restart_and_delivers(tmp_path: P
     # short-lived Python driver, while shared submission gates supply its script.
     from coordinator_core.hooks import _engine_ask_gates
     from coordinator_core.ops.workflow_fire import authority
-    monkeypatch.setattr(authority, 'caller_principal', lambda cwd: authority.Principal('test-session', 'em', {}))
+    monkeypatch.setattr(authority, 'caller_principal', lambda cwd: authority.Principal('test-session', 'em', {'COORDINATOR_AGENT_VENDOR': 'claude'}))
 
     script = tmp_path / 'workflow.mjs'
     script.write_text('// emitted workflow\n', encoding='utf-8')
@@ -161,12 +163,17 @@ def test_busy_kernel_lock_skips_delivery_without_changing_record(tmp_path: Path,
     assert path.read_bytes() == persisted
 
 
+OWNER = '11111111-1111-4111-8111-111111111111'
+
+
 def _chained_parent(repo, run_id, **overrides):
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
     from coordinator_core.ops.workflow_fire.tests.test_fire import (
         _CLEAN_ENVELOPE, _chained_child, _exited_record, _stage_run,
     )
 
     _stage_run(repo, run_id, 'sizing')
+    ledger.bind_verified_route(repo, run_id, {'version': 1, 'session_id': OWNER, 'provider': 'claude'})
     child = _chained_child(repo, run_id)
     record = _exited_record(repo, log_text=_CLEAN_ENVELOPE, run_id=run_id, repo_root=str(repo), **overrides)
     path = fire._record_path(fire._registry_dir(str(repo)), record['fire_id'])
@@ -176,8 +183,10 @@ def _chained_parent(repo, run_id, **overrides):
 
 @pytest.fixture
 def launches(monkeypatch: pytest.MonkeyPatch) -> list:
+    from coordinator_core.ops.workflow_fire import headless
+
     calls: list = []
-    monkeypatch.setattr(fire, 'fire_workflow', lambda script, **kw: calls.append((script, kw)) or {'fire_id': 'c' * 32})
+    monkeypatch.setattr(headless, 'start', lambda script, **kw: calls.append((script, kw)) or {'fire_id': 'c' * 32})
     monkeypatch.setattr('coordinator_core.warm.live_runs.run_owner_holds', lambda root, name: False)
     return calls
 
@@ -223,13 +232,15 @@ def test_a_live_child_is_already_live_with_no_launch(repo, launches, monkeypatch
 
 
 def test_a_failed_start_is_not_retried_by_the_watchdog(repo, monkeypatch) -> None:
+    from coordinator_core.ops.workflow_fire import headless
+
     calls = []
 
     def boom(*a, **k):
         calls.append(1)
         raise fire.ChildSpawnFailedError('no claude')
 
-    monkeypatch.setattr(fire, 'fire_workflow', boom)
+    monkeypatch.setattr(headless, 'start', boom)
     monkeypatch.setattr('coordinator_core.warm.live_runs.run_owner_holds', lambda root, name: False)
     _, path = _chained_parent(repo, 'run-fail')
     stamp = completion.refresh_and_notify(path)['chained']
@@ -284,7 +295,7 @@ def test_deployed_watchdog_keeps_pending_completion_alive(monkeypatch: pytest.Mo
         close_listener=lambda: None, drain_outstanding=lambda: 0,
         _ctx_shutdown=lambda: None, worker_pool_depth=lambda: 0, engine_root='test',
         _drain_trigger=SimpleNamespace(maintain_fire_owners=lambda repos: None),
-        _land_resume_tick=lambda: False,
+        _land_resume_tick=lambda: False, _quiet_window_tick=lambda: None,
     )
     server._ServerContext._idle_tick(context)
     assert calls == ['completion', 'keep-alive', 'retirement']
@@ -347,6 +358,9 @@ def test_released_kernel_lock_retries_failed_delivery_with_stable_message_id(tmp
 def test_completed_history_is_not_rescanned_until_directory_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(fire, '_registry_dir', lambda cwd=None: tmp_path)
     fire._write_record(tmp_path / 'done.json', {'fire_id':'done', 'state':'exited', 'notify_to':'peer', 'notified_at':'done'})
+    aged = time.time() - 600
+    os.utime(tmp_path / 'done.json', (aged, aged))
+    os.utime(tmp_path, (aged, aged))
     real_read = fire._read_record
     reads = []
     monkeypatch.setattr(fire, '_read_record', lambda path: reads.append(path) or real_read(path))
@@ -363,15 +377,10 @@ def test_completed_history_is_not_rescanned_until_directory_changes(tmp_path: Pa
 
 
 def test_removed_repo_releases_discovery_iterator_and_stamp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    class Scan:
-        closed = False
-        def close(self) -> None:
-            self.closed = True
-    scan = Scan()
-    completion._scans[tmp_path] = scan
-    completion._scan_stamps[tmp_path] = 1
+    completion._scans[tmp_path] = True
+    completion._scan_stamps[tmp_path / 'a.json'] = (tmp_path, (1, 1, 1), False, ())
     assert not completion.on_idle_tick([])
-    assert scan.closed and not completion._scans and not completion._scan_stamps
+    assert not completion._scans and not completion._scan_stamps
 
 
 @pytest.mark.parametrize('record', [
@@ -478,6 +487,131 @@ def test_unregistered_uuid_is_unknown_not_ended(tmp_path: Path, monkeypatch: pyt
     assert not completion.recipient_ended(sid)
     assert completion._pending({"state":"exited", "notify_to":sid})
 
+
+
+def _owed_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *events: str, **extra) -> Path:
+    from coordinator_core.ops.workflow_fire import peer_delivery
+
+    monkeypatch.setattr(fire, '_registry_dir', lambda cwd=None: tmp_path)
+    home = tmp_path.parent / (tmp_path.name + '-home')
+    monkeypatch.setenv('COORDINATOR_SETTINGS_HOME', str(home))
+    _journal(home, *events)
+    record = {'fire_id': 'owed', 'state': 'exited', 'exit_code': 0, 'outcome': 'handed_over', 'outcome_basis': 'x',
+              'ended_at': time.time(), 'notified_at': 'done',
+              'peer_delivery': {'state': 'pending', 'messages': [
+                  {'recipient': 'machine-a', 'msg_id': 'held-m1', 'state': 'pending', 'evidence': None, 'settled_at': None}]},
+              **extra}
+    path = tmp_path / 'owed.json'
+    fire._write_record(path, record)
+    aged = time.time() - 600
+    os.utime(path, (aged, aged))
+    os.utime(tmp_path, (aged, aged))
+    return path
+
+
+def _journal(home: Path, *events: str) -> None:
+    from coordinator_core.ops.workflow_fire import peer_delivery
+
+    path = peer_delivery._message_status().codex_outcomes_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(''.join(json.dumps({'at': i, 'peer': 'machine-a', 'msg_id': 'held-m1', 'event': e}) + '\n'
+                            for i, e in enumerate(events, 1)), encoding='utf-8')
+
+
+def test_a_journal_row_after_discovery_settles_the_owed_record_on_a_later_tick(tmp_path, monkeypatch) -> None:
+    path = _owed_record(tmp_path, monkeypatch, 'held')
+    assert completion.on_idle_tick([tmp_path], clock=lambda: 100) is False
+    assert fire._read_record(path)['peer_delivery']['state'] == 'pending'
+    assert path in completion._owed
+    _journal(tmp_path.parent / (tmp_path.name + '-home'), 'held', 'harvested')
+    completion._next_tick = 0
+    completion.on_idle_tick([tmp_path], clock=lambda: 130)
+    assert fire._read_record(path)['peer_delivery']['state'] == 'pending'
+    completion._next_tick = 0
+    assert completion.on_idle_tick([tmp_path], clock=lambda: 161) is False
+    settled = fire._read_record(path)
+    assert settled['peer_delivery']['state'] == 'delivered' and settled['peer_delivery']['messages'][0]['evidence']
+    assert settled['outcome'] == 'handed_over'
+    assert path not in completion._owed
+
+
+def test_a_lost_message_fails_the_record_and_notifies_once(tmp_path, monkeypatch) -> None:
+    path = _owed_record(tmp_path, monkeypatch, 'held', 'failed', notify_to='em')
+    sent: list = []
+
+    def notify(p):
+        sent.append(p)
+        return fire._write_record(p, {**fire._read_record(p), 'notified_at': 'loss-notice'})
+
+    monkeypatch.setattr(completion, 'refresh_and_notify', notify)
+    completion.on_idle_tick([tmp_path], clock=lambda: 100)
+    record = fire._read_record(path)
+    assert (record['outcome'], record['exit_code'], record['peer_delivery']['state']) == ('failed', 1, 'lost')
+    assert sent == [path] and path not in completion._owed
+    completion._next_tick = 0
+    completion.on_idle_tick([tmp_path], clock=lambda: 10_000)
+    assert sent == [path]
+
+
+def test_the_owed_check_doubles_to_an_hour_and_not_before_it_is_due(tmp_path, monkeypatch) -> None:
+    from coordinator_core.ops.workflow_fire import peer_delivery
+
+    path = _owed_record(tmp_path, monkeypatch, 'held')
+    reads: list = []
+    real = peer_delivery.refresh
+    monkeypatch.setattr(peer_delivery, 'refresh', lambda p: reads.append(p) or real(p))
+    now, intervals = 100.0, []
+    completion.on_idle_tick([tmp_path], clock=lambda: now)
+    for _ in range(8):
+        intervals.append(completion._owed[path][2])
+        due = completion._owed[path][1]
+        completion._next_tick = 0
+        completion.on_idle_tick([tmp_path], clock=lambda: due - 1)
+        assert len(reads) == len(intervals)
+        now = due
+        completion._next_tick = 0
+        completion.on_idle_tick([tmp_path], clock=lambda: now)
+    assert intervals[:3] == [120.0, 240.0, 480.0] and intervals[-1] == completion.OWED_CAP_SECONDS
+
+
+def test_a_stale_gone_or_retired_record_leaves_the_owed_set(tmp_path, monkeypatch) -> None:
+    stale = _owed_record(tmp_path, monkeypatch, 'held', ended_at=time.time() - 8 * 24 * 3600)
+    completion.on_idle_tick([tmp_path], clock=lambda: 100)
+    assert stale not in completion._owed
+    path = _owed_record(tmp_path, monkeypatch, 'held')
+    completion._next_tick = 0
+    completion._scan_stamps.clear()
+    completion.on_idle_tick([tmp_path], clock=lambda: 200)
+    assert path in completion._owed
+    completion._next_tick = 0
+    assert not completion.on_idle_tick([], clock=lambda: 300)
+    assert path not in completion._owed
+    completion._next_tick = 0
+    completion._scan_stamps.clear()
+    completion.on_idle_tick([tmp_path], clock=lambda: 400)
+    assert path in completion._owed
+    path.unlink()
+    completion._next_tick = 0
+    completion.on_idle_tick([tmp_path], clock=lambda: 10_000)
+    assert path not in completion._owed
+
+
+def test_a_raising_refresh_keeps_the_path_and_never_stops_the_active_delivery(tmp_path, monkeypatch) -> None:
+    from coordinator_core.ops.workflow_fire import peer_delivery
+
+    path = _owed_record(tmp_path, monkeypatch, 'held', notified_at=None, notify_to='em')
+    monkeypatch.setattr(peer_delivery, 'refresh', lambda p: (_ for _ in ()).throw(RuntimeError('boom')))
+    seen: list = []
+    monkeypatch.setattr(completion, 'refresh_and_notify', lambda p: seen.append(p) or fire._read_record(p))
+    assert completion.on_idle_tick([tmp_path], clock=lambda: 100) is True
+    assert path in completion._owed and path in completion._active
+    assert seen
+
+
+def test_an_owed_record_is_never_the_keepalive_by_itself(tmp_path, monkeypatch) -> None:
+    _owed_record(tmp_path, monkeypatch, 'held')
+    assert completion.on_idle_tick([tmp_path], clock=lambda: 100) is False
+    assert not completion._active
 
 
 def test_unreadable_override_is_unknown_not_terminal(monkeypatch: pytest.MonkeyPatch) -> None:

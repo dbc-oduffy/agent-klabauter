@@ -48,22 +48,27 @@ def _decision(envelope: dict | None) -> str | None:
     return ((envelope or {}).get("hookSpecificOutput") or {}).get("permissionDecision")
 
 
+def _warned(envelope: dict | None) -> bool:
+    """The would-be deny, let through and logged: an EM hand write is nagged, never denied."""
+    return bool(envelope) and envelope.get("guardLevel") == "log" and _decision(envelope) == "allow"
+
+
 def _context(envelope: dict | None) -> str:
     return ((envelope or {}).get("hookSpecificOutput") or {}).get("additionalContext") or ""
 
 
-def test_a_write_the_live_run_declares_is_denied(live: Path) -> None:
+def test_a_write_the_live_run_declares_is_warned_about(live: Path) -> None:
     _stage(live, RUN, ["src/fold_merge.py", "src/other.py"])
     out = _verdict(live, "src/fold_merge.py")
-    assert _decision(out) == "deny"
-    text = str(out)
+    assert _warned(out)
+    text = _context(out)
     assert "Its engine run is live and declares this path" in text and RUN in text
     assert "Judged write: src/fold_merge.py." in text
 
 
-def test_a_write_under_a_declared_directory_is_denied(live: Path) -> None:
+def test_a_write_under_a_declared_directory_is_warned_about(live: Path) -> None:
     _stage(live, RUN, ["src"])
-    assert _decision(_verdict(live, "src/fold_merge.py")) == "deny"
+    assert _warned(_verdict(live, "src/fold_merge.py"))
 
 
 def test_a_write_the_live_run_does_not_declare_is_an_advisory_not_a_deny(live: Path) -> None:
@@ -86,7 +91,7 @@ def test_a_corrupt_manifest_advises_never_denies(live: Path) -> None:
     assert _decision(_verdict(live, "src/fold_merge.py")) is None
 
 
-def test_with_many_live_runs_only_the_declaring_one_denies(live: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_with_many_live_runs_only_the_declaring_one_warns(live: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     second = "state/sizings/2026-12/2026-12-08-second-bbbbbb.yaml"
     _sizing(live, second)
     _touch(live, second)
@@ -98,7 +103,7 @@ def test_with_many_live_runs_only_the_declaring_one_denies(live: Path, monkeypat
     _stage(live, RUN, ["src/other.py"])
     _stage(live, OTHER_RUN, ["src/fold_merge.py"])
     out = _verdict(live, "src/fold_merge.py")
-    assert _decision(out) == "deny" and OTHER_RUN in str(out) and RUN not in str(out)
+    assert _warned(out) and OTHER_RUN in str(out) and RUN not in str(out)
     assert _decision(_verdict(live, "src/unrelated.py")) is None
 
 
@@ -123,7 +128,8 @@ def test_a_live_run_lookup_that_raises_advises_never_denies_and_a_raising_matche
     assert _verdict(live, "src/fold_merge.py") is None
 
 
-def test_the_unfired_and_no_sizing_branches_still_deny(root: Path) -> None:
+def test_the_unfired_branch_still_warns(root: Path) -> None:
     _sizing(root, OWN)
     _touch(root, OWN)
-    assert _decision(_verdict(root, "src/fold_merge.py")) == "deny"
+    out = _verdict(root, "src/fold_merge.py")
+    assert _warned(out) and "its engine run has not fired" in _context(out)

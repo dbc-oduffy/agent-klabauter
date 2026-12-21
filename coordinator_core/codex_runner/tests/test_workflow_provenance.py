@@ -967,7 +967,7 @@ def test_codex_structured_reply_trailing_non_object_is_a_warning_not_ambiguity(t
 
 
 @pytest.mark.parametrize(("label", "phase", "broken", "diagnostic"), [
-    ("halt-commit", "commit", lambda reply: reply[:-1], "Expecting ',' delimiter"),
+    ("halt-commit", "commit", lambda reply: reply[:-2], "Expecting ',' delimiter"),
 ])
 def test_codex_structured_stage_repairs_reply_without_repeating_operation(
     tmp_path, monkeypatch, label, phase, broken, diagnostic,

@@ -587,8 +587,8 @@ def mint(
     before the record published.
 
     `carry_prior=True` is a re-emit of a run id that may already be running (a resume or refire
-    onto the same id): when the live record it replaces is fresh and names the same script, the
-    replaced digests stay admitted on the new record, so the token a running script already holds
+    onto the same id): when the live record it replaces is fresh, its
+    digests stay admitted on the new record, each for its own script only, so the token a running script already holds
     does not die with the re-mint. Still one record, so still one landed commit. Default False: a
     re-mint retires every earlier token.
 
@@ -608,7 +608,8 @@ def mint(
     and whose recorded `launcher_pid` is a different, live process, raises `RunInFlight` before any
     write: two launchers never hold one run id. The holder's own re-emit carries as before; a record
     with no `launcher_pid` (a marker mint, an older record) names no holder and is not refused. A
-    replaced record that predates a halt marker is not carried: the halted launcher's digest dies.
+    replaced record that predates a `halted` marker is carried, so the halted launcher can still land; one that
+    predates a landed, closed or superseded marker is not.
 
     `launcher_id` (the launcher's run-parent id, `resume-<run>-<hex>`) is recorded on a full record. A
     `carry_prior` mint presenting the same `launcher_id` as the live holder is that launcher's own nested
@@ -1105,6 +1106,12 @@ def admits(repo_root: Path, run_id: object, token: object, script_path: object) 
     return admitted
 
 
+def claim_admits(repo_root: Path, run_id: object, token: object, script_path: object) -> bool:
+    """Read-only: `admits` under the script `redeem_claim` will bind, so a host check ahead of the claim
+    refuses nothing the claim accepts. Still the run's own fresh, unhalted record and its own token."""
+    return admits(repo_root, run_id, token, _bound_script(repo_root, run_id, token, script_path))
+
+
 def _heartbeat(repo_root: Path, run_id: str) -> None:
     try:
         from coordinator_core.ops.dispatch_emit.ask_contract import touch_run_activity_deferred
@@ -1130,7 +1137,7 @@ def halt_admits(repo_root: Path, run_id: object, token: object, script_path: obj
 def halt_own_token(repo_root: Path, run_id: object, token: object, script_path: object) -> bool:
     """Read-only: True when `token` is one this run minted, in any terminal state and at any age.
 
-    The `land_run_halt.land` token gate (`halted_record_commit` still gates on `halt_admits`). A run's
+    The halt-commit token gate (`land_run_halt.land`, `halted_record_commit`). A run's
     own token is admitted from its live, claimed, retired, spent or halted-landing record (each past
     `TTL_SECONDS` too) or its escrow; another
     run's token, a forged one, or a script other than the recorded one never matches. Spends and
@@ -1186,8 +1193,13 @@ def _bound_script(repo_root: Path, run_id: object, token: object, script_path: o
     """The script the run's record was minted for when `script_path` is its newest refire launcher script
     and `token` is the run's own (`refire_own_token`), else `script_path` unchanged. The op's claim,
     release and pending checks bind the recorded script; a refire's commit names the launched one. The
-    run's other engine spelling (scratch script vs resume script) binds the recorded one too."""
+    run's other engine spelling (scratch script vs resume script) binds the recorded one too.
+
+    Trap: a carried token matches under its own script, not the re-mint's; rebinding it would refuse a
+    claim `admits` had passed, so a match as presented is returned unchanged."""
     if not _well_formed(run_id, token, script_path):
+        return script_path
+    if _matches(_read_rec(repo_root, run_id), run_id, token, script_path, repo_root):
         return script_path
     for kind in ({}, {"claimed": True}):
         record = _read_rec(repo_root, run_id, **kind)
@@ -1572,7 +1584,7 @@ class listing_snapshot:
 
 def live_record(repo_root: Path, run_id: str) -> Optional[dict]:
     """Read the exact unclaimed token while fresh, without listing either token directory."""
-    record = _read_rec(repo_root, run_id)
+    record = read_cached(_record_path(repo_root, run_id)) or _read_rec(repo_root, run_id)
     if record is not None and record.get("run_id") == run_id and _fresh(record):
         return record
     return None

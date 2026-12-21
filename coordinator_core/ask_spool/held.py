@@ -296,8 +296,10 @@ def held_entries(root: object) -> list[tuple[str, dict]]:
     """`(spool_id, header)` of each pending entry that is held, name order; an unreadable entry is skipped."""
     repo = str(root)
     out: list = []
+    _watch(record.spool_dir(repo))
     for spool_id in record.list_pending(repo):
         try:
+            _watch(record.entry_path(repo, spool_id))
             header, _ = record.read_entry(record.entry_path(repo, spool_id))
         except (OSError, ValueError):
             continue
@@ -764,13 +766,122 @@ def commit_blockers(root: str, entries: Optional[list] = None) -> list[dict]:
     directory = stage_wait._wait_dir(Path(root))
     if directory is None:
         return out
+    _watch(directory)
     try:
         names = sorted(n for n in os.listdir(directory) if n.endswith(".json"))
     except OSError:
         return out
     for name in names:
+        _watch(directory / name)
         out.extend(_wait_commit_blockers(directory / name))
     return out
+
+
+def _watch(path: object) -> None:
+    """Record `path` in the idle-watch recording of the leg now running; a no-op outside one."""
+    from coordinator_core.warm import idle_watch
+
+    idle_watch.note_path(path)
+
+
+def _unknown() -> None:
+    from coordinator_core.warm import idle_watch
+
+    idle_watch.note_unknown()
+
+
+def _watch_git(root: Path) -> None:
+    """Record every file `git_signature` and `head_sha` read."""
+    dirs = _git_dirs(root)
+    _watch(Path(root) / ".git")
+    if dirs is None:
+        return
+    gitdir, common = dirs
+    for path in (gitdir / "logs" / "HEAD", gitdir / "HEAD", common / "packed-refs"):
+        _watch(path)
+    try:
+        head = (gitdir / "HEAD").read_text(encoding="utf-8").strip()
+    except OSError:
+        return
+    if head.startswith("ref:"):
+        ref = head[len("ref:"):].strip()
+        _watch(gitdir / ref)
+        _watch(common / ref)
+
+
+def watch_commits(root: str, entries: Optional[list] = None) -> bool:
+    """Record what the `commit_landed` verdicts of `root` depend on: the wait records, the cache, and the git refs once every open blocker is judged at the current HEAD.
+
+    Until then (a blocker the cache has not judged, a failed judgement, HEAD moved since the last one, or a blocker naming another `repo`) the leg is marked unknown so the next tick runs: `refresh_commits` ignores a HEAD change within `COMMIT_REFRESH_MIN_S` of its last run."""
+    base = Path(str(root))
+    blockers = commit_blockers(str(root), entries)
+    if not blockers:
+        return False
+    cache_path = blocker_check.commit_cache_path(base)
+    if cache_path is not None:
+        _watch(cache_path)
+    if any(b.get("repo") is not None for b in blockers):
+        _unknown()
+        return True
+    cache = _load_cache(base)
+    cached: dict = cache["entries"]
+    idents = {i for b in blockers if (i := blocker_check.commit_identity(b)) is not None}
+    open_ = [i for i in idents if (cached.get(i) or {}).get("state") != "cleared"]
+    if not open_:
+        return True
+    _watch_git(base)
+    if any(i not in cached or (cached[i] or {}).get("state") == "pending" for i in open_) or cache.get("sig") != git_signature(base):
+        _unknown()
+    return True
+
+
+def watch_blockers(root: str, header: dict) -> None:
+    """Record what `evaluate` of the held entry `header` reads, other than the commit cache.
+
+    A blocker on a run (`run_end`, `run_landed`, or a `spool:` ref whose entry minted a run) reads token, marker, stage, fire and session state with time bounds: it marks the leg unknown. Every other kind reads the files named here."""
+    base = Path(str(root))
+    spool_id = str(header.get("spool_id") or "")
+    if spool_id:
+        flagged = Path(record.entry_path(str(root), spool_id, FLAGGED_SUFFIX))
+        _watch(flagged)
+        if flagged.exists():
+            try:
+                flag = pending_oracle.flag_path(base, spool_id, FLAG_ROW)
+                _watch(flag)
+                _watch(flag.with_name(flag.name[: -len(".json")] + pending_oracle._CLOSED_SUFFIX))
+            except Exception:  # noqa: BLE001 -- an unlocatable flag cannot be watched
+                _unknown()
+    for blocker in stage_wait.typed_blockers(header):
+        kind, ref = blocker.get("kind", "run_end"), blocker.get("ref")
+        if blocker.get("repo") is not None:
+            _unknown()
+        elif kind in ("run_end", "run_landed") and isinstance(ref, str):
+            if not ref.startswith(blocker_check.SPOOL_REF_PREFIX):
+                _unknown()
+                continue
+            sid = ref[len(blocker_check.SPOOL_REF_PREFIX):]
+            if not blocker_check._SPOOL_ID.fullmatch(sid):
+                continue
+            for suffix in (
+                record.MINTED_SUFFIX, record.WITHDRAWN_SUFFIX, record.LEGACY_WITHDRAWN_SUFFIX,
+                record.PENDING_SUFFIX, record.CLAIMED_SUFFIX,
+            ):
+                _watch(record.entry_path(str(root), sid, suffix))
+            if blocker_check.spool_minted_run(base, ref):
+                _unknown()
+        elif kind == "file_state" and isinstance(ref, str) and ref:
+            pure = blocker_check.commit_ref_path(ref)
+            if pure is not None:
+                _watch(base / pure)
+        elif kind == "oracle_check" and isinstance(ref, str) and isinstance(blocker.get("row"), str):
+            try:
+                _watch(pending_oracle.flag_path(base, ref, blocker["row"]))
+            except (OSError, ValueError):
+                _unknown()
+        elif kind == "remote_run" and isinstance(ref, str):
+            path = blocker_check.remote_result_path(base, ref)
+            if path is not None:
+                _watch(path)
 
 
 def refresh_commits(root: object, *, now: Optional[float] = None) -> bool:

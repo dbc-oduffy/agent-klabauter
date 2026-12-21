@@ -482,7 +482,7 @@ def test_main_serve_path_starts_the_basetemp_sweeper_before_serving(
         def __init__(self, *_a, **_kw) -> None:
             pass
 
-        def serve_forever(self) -> None:
+        def serve_forever(self, poll_interval: float = 0.5) -> None:
             events.append("serve")
 
     class _FakeCtx:

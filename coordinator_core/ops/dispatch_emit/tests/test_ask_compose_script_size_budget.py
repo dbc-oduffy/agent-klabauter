@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit import ask_compose, compose_size, emit, fan_launcher, prompt_fragments
+from coordinator_core.ops.dispatch_emit.ask_staged_prompts import deliver_script
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_raw_script_under_cap import (
     _PLUGIN_ROOT,
     _STUB_BLITZ,
@@ -202,7 +203,7 @@ def test_composed_script_fits_the_byte_ceiling(shape, tmp_path, monkeypatch, _pr
     _write_sizing(tmp_path)
     assets = _assets()
     try:
-        size = _measured(_compose(tmp_path, shape, staged_out={}, **assets), tmp_path)
+        size = _measured(deliver_script(_compose(tmp_path, shape, staged_out={}, **assets)), tmp_path)
     except ask_compose.AskComposeRefused:
         raise AssertionError(_breakdown(tmp_path, shape, assets, monkeypatch)) from None
     assert size <= _BUDGET, _breakdown(tmp_path, shape, assets, monkeypatch)

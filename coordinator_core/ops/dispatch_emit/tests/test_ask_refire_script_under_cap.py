@@ -13,6 +13,7 @@ import pytest
 
 from coordinator_core.benchmarks.ask_script_bytes_probe import REFIRE_PRIOR_RUN_IDS, refire_notes
 from coordinator_core.ops.dispatch_emit import ask_compose, emit, prompt_fragments
+from coordinator_core.ops.dispatch_emit.ask_staged_prompts import deliver_script
 from coordinator_core.ops.dispatch_emit.compose_size import ASK_SCRIPT_CEILING_BYTES
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_script_size_budget import _SIZING_REL, _write_sizing
 from coordinator_core.ops.dispatch_emit.tests.test_ask_script_byte_headroom import _PLUGIN_ROOT, _padded_plan_blitz_text
@@ -43,7 +44,7 @@ def _refire_script(root: Path, notes: int) -> tuple[str, dict]:
 def test_refire_with_one_and_with_24_notes_is_under_the_ceiling(tmp_path, _production_inputs):
     for n in (1, 24):
         script, _ = _refire_script(tmp_path / f"n{n}", n)
-        size = len(script.encode("utf-8"))
+        size = len(deliver_script(script).encode("utf-8"))
         assert size <= ASK_SCRIPT_CEILING_BYTES, f"refire with {n} notes is {size} bytes; ceiling {ASK_SCRIPT_CEILING_BYTES}"
 
 
@@ -59,17 +60,22 @@ def test_the_notes_text_reaches_the_staged_prompt_not_the_script(tmp_path, _prod
     last = refire_notes(24)[-1]["note"]
     assert last not in script
     assert last in sink["revise-notes"]
-    assert "revise-notes.md" in script
+    assert "the revise-notes file named above" in script
+    assert any("revise-notes.md" in str(v) for k, v in sink.items() if k != "revise-notes")
 
 
 def test_a_refire_with_few_small_notes_keeps_them_inline(tmp_path, _production_inputs):
     _write_sizing(tmp_path)
     sink: dict = {}
     note = {"id": "N1", "note": "keep the ask", "at": "2026-11-25T21:00:09Z", "run": "r0", "retracted": None}
-    script = ask_compose.compose_ask_script(
-        repo_root=str(tmp_path), prompt=None, sizing_rel=_SIZING_REL, run_id="run-1", session_id=None,
-        script_path="scratch/warp/x.mjs", plan_blitz_text=_padded_plan_blitz_text(), staged_out=sink,
-        launcher_child=True, chain_hop=True, in_run_commit=True, carried_notes=[note],
-    )
+    token = ask_compose._STAGE_FLOOR.set(600)
+    try:
+        script = ask_compose.compose_ask_script(
+            repo_root=str(tmp_path), prompt=None, sizing_rel=_SIZING_REL, run_id="run-1", session_id=None,
+            script_path="scratch/warp/x.mjs", plan_blitz_text=_padded_plan_blitz_text(), staged_out=sink,
+            launcher_child=True, chain_hop=True, in_run_commit=True, carried_notes=[note],
+        )
+    finally:
+        ask_compose._STAGE_FLOOR.reset(token)
     assert "keep the ask" in script
     assert "revise-notes" not in sink

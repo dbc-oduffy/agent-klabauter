@@ -515,18 +515,65 @@ def _recipient_ended(target):
         return False
 
 
-def _ended_terminal_notice(value):
+def _note_ended_terminal_reads(value) -> None:
+    """Note the files `_ended_terminal_notice(value)` reads: the run's result and the recipient's rows."""
+    from coordinator_core.ops.workflow_fire import completion
+    from coordinator_core.warm import idle_watch
+
+    idle_watch.note_path(Path(value["run_dir"]) / "result.json")
+    completion._note_recipient_rows(value.get("target"))
+
+
+def _ended_terminal_notice(value) -> bool:
+    _note_ended_terminal_reads(value)
     return _recipient_ended(value.get("target")) and (Path(value["run_dir"]) / "result.json").is_file()
 
 
-def retry_pending_notifications():
-    """Discover eight and rotate one active delivery per tick, retaining I/O failures."""
+#: Markers examined by the unfinished discovery scan: marker -> (stat signature, value of an ended-terminal marker).
+_pending_seen: dict = {}
+
+
+def _marker_signature(marker: Path) -> "tuple | None":
+    try:
+        st = os.stat(marker)
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size, st.st_ino)
+
+
+def _renote_scanned_markers() -> None:
+    """A finished scan's gate recording holds only its last batch: note every marker the scan examined,
+    and an ended-terminal marker's result and recipient rows. A marker that changed since it was read runs the leg again."""
+    from coordinator_core.warm import idle_watch
+
+    for marker, (signature, ended_value) in _pending_seen.items():
+        idle_watch.note_path(marker)
+        if _marker_signature(marker) != signature:
+            idle_watch.note_unknown()
+        if ended_value is not None:
+            _note_ended_terminal_reads(ended_value)
+    _pending_seen.clear()
+
+
+def retry_pending_notifications() -> bool:
+    """Discover eight and rotate one active delivery per tick, retaining I/O failures. Run through the idle
+    watch: unchanged markers, results and recipient rows with nothing active skip the tick."""
+    from coordinator_core.ops.session_ceremonies import _runs
+    from coordinator_core.warm import idle_watch
+
+    return idle_watch.GATE.run(("ceremony-notices", str(_runs())), _retry_pending_notifications, time.time())
+
+
+def _retry_pending_notifications() -> bool:
     global _pending_scan
     from coordinator_core.ops.session_ceremonies import _runs
+    from coordinator_core.warm import idle_watch
     pending = _runs() / "pending-notifications"
+    idle_watch.note_path(pending)
     if not pending.is_dir():
         return False
     if not _retry_lock.acquire(blocking=False):
+        idle_watch.note_unknown()
         return bool(_pending_active)
     try:
         if _pending_scan is None:
@@ -536,24 +583,35 @@ def retry_pending_notifications():
             if entry is None:
                 _pending_scan.close()
                 _pending_scan = None
+                _renote_scanned_markers()
                 break
             if entry.name.endswith(".json"):
                 marker = Path(entry.path)
+                idle_watch.note_path(marker)
+                signature = _marker_signature(marker)
+                ended_value = None
                 try:
                     value = json.loads(marker.read_text(encoding="utf-8"))
                     if not isinstance(value, dict):
                         raise ValueError("pending marker must be an object")
                     if _ended_terminal_notice(value):
+                        _pending_seen[marker] = (signature, value)
                         continue
                 except (OSError, ValueError):
                     pass
+                _pending_seen[marker] = (signature, ended_value)
                 _pending_active.setdefault(marker, None)
+        if _pending_scan is not None or _pending_active:
+            idle_watch.note_unknown()
+        if _pending_active:
+            idle_watch.note_busy()
         marker = next(iter(_pending_active), None)
         if marker is None:
             return False
         _pending_active.pop(marker, None)
         _pending_active[marker] = None
         try:
+            idle_watch.note_path(marker)
             value = json.loads(marker.read_text(encoding="utf-8"))
             if not isinstance(value, dict):
                 raise ValueError("pending marker must be an object")

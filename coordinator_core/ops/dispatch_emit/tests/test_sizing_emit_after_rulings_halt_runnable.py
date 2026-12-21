@@ -21,6 +21,7 @@ NOTE = {"note": "EM ruling for C2: C2 may edit the file after C1 lands.", "at": 
 
 
 def _halt_with_note(root: Path) -> None:
+    (root / ".git").mkdir(exist_ok=True)  # holds the run token a start needs
     _put(root, tshirt="S", route="spec-dispatch")
     _plan(root, rows=[("C1", "coded"), ("C2", "open")])
     rd = root / RECORD_DIR_ROOT / HALTED

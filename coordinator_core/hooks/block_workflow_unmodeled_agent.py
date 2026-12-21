@@ -669,8 +669,9 @@ def pin_agent_tiers(
         forced_tier = _CLAUDE_ALIAS_TIER.get(forced, DEFAULT_AGENT_TIER)
         script = _TIER_FN_LINE.sub("\n", script) + f"{head}return {{...t,model:'{forced}',tier:{forced_tier}}};}}\n"
     elif f"function {AGENT_TIER_FN}(" not in script:
-        tiers = json.dumps(table, sort_keys=True)
-        fallback = json.dumps({"tier": DEFAULT_AGENT_TIER, "model": DEFAULT_AGENT_MODEL}, sort_keys=True)
+        default = {"tier": DEFAULT_AGENT_TIER, "model": DEFAULT_AGENT_MODEL}
+        tiers = json.dumps({k: v for k, v in table.items() if v != default}, sort_keys=True)
+        fallback = json.dumps(default, sort_keys=True, separators=(",", ":"))
         script += f"{head}const e=({tiers})[t.agentType]??{fallback};return {{...t,model:e.model,tier:e.tier}};}}\n"
     return script, wrapped
 

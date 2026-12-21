@@ -81,8 +81,8 @@ def test_fresh_refire_of_a_cancelled_run_closes_it_and_mints_new(tmp_path, monke
     assert not _denied(envelope), envelope
     assert _marker(root)["status"] == "superseded"
     assert emitted, "the refire reached the emit that mints the new run"
-    assert all("fresh" not in p for p in emitted)
-    assert all(p.get("predecessor_run") == RUN for p in emitted)
+    assert all(p.get("fresh") is True for p in emitted)  # the emit needs it to pass the cancelled run
+    assert envelope["hookSpecificOutput"]["predecessorRunId"] == RUN
     assert run_cancel.cancelled_refusal(root / RECORD_DIR_ROOT / RUN) is None
     assert run_cancel.cancelled_refusal(root / RECORD_DIR_ROOT / NEW_RUN) is None
 

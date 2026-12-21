@@ -30,7 +30,7 @@ from typing import Iterable, Optional
 from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.ops.dispatch_emit import blocker_check, pending_oracle, run_token, stage_wait
 from coordinator_core.ops.dispatch_emit.automatic_recovery_hold import automatic_recovery_held
-from coordinator_core.warm import recovery_roots
+from coordinator_core.warm import idle_watch, recovery_roots
 
 # First-tick preload: loaded at import so the first idle tick pays no lazy-import cost.
 from coordinator_core.ask_spool import drain as _ask_spool_drain, record as _ask_spool_record  # noqa: F401
@@ -53,6 +53,9 @@ HOLD_SUFFIX = ".hold"
 
 ROSTER_FILE = "unlanded-repos.json"
 
+#: First element of the idle-watch key of one repo's wait sweep.
+_GATE_KEY = "stranded-wait"
+
 # invariant: an attention park never expires; `stage_wait.expired` reads this deadline.
 _ATTENTION_DEADLINE_S = 10 * 365 * 24 * 3600.0
 
@@ -66,15 +69,20 @@ _RECORDS: dict = {}
 
 def _cached_records(root: Path, directory: Path) -> list:
     """`(name, record)` for each `.json` wait record in `directory`, sorted by name; unreadable ones skipped."""
+    idle_watch.note_path(directory)
     try:
         entries = sorted((e for e in os.scandir(directory) if e.name.endswith(".json")), key=lambda e: e.name)
+    except FileNotFoundError:
+        return []
     except OSError:
+        idle_watch.note_unknown()
         return []
     out = []
     seen = set()
     for entry in entries:
         key = entry.path
         seen.add(key)
+        idle_watch.note_path(key)
         try:
             st = entry.stat()
         except OSError:
@@ -554,6 +562,9 @@ def sweep(root: Path, now: Optional[float] = None) -> list[dict]:
     for name, record in _cached_records(Path(root), directory):
         if record.get("started"):
             continue
+        # An un-started wait is judged by blockers, holds, run folders and deadlines whose reads are not
+        # watched: a repo holding one is swept every tick.
+        idle_watch.note_unknown()
         path = directory / name
         if record.get("status") == STATUS_ATTENTION:
             _attention_tick(root, path, record, memo, home, moment, actions, resumes)
@@ -576,13 +587,32 @@ def _roster_path() -> Optional[Path]:
         return None
 
 
+#: Roster text parsed once per file stat: path -> (mtime_ns, ctime_ns, size, inode, recorded repos).
+_ROSTER_MEMO: dict = {}
+_ROSTER_SETTLE_NS = 2_000_000_000
+
+
 def _recorded_repos(path: Path) -> set:
+    """The roster's recorded repos; the file is read again only when its stat changed or it was written
+    within the last two seconds (two writes can share a timestamp)."""
+    try:
+        st = path.stat()
+    except OSError:
+        _ROSTER_MEMO.pop(path, None)
+        return set()
+    sig = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+    memo = _ROSTER_MEMO.get(path)
+    if memo is not None and memo[0] == sig and time.time_ns() - st.st_mtime_ns >= _ROSTER_SETTLE_NS:
+        return set(memo[1])
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
+        _ROSTER_MEMO.pop(path, None)
         return set()
     repos = data.get("repos") if isinstance(data, dict) else None
-    return {r for r in repos if isinstance(r, str)} if isinstance(repos, list) else set()
+    recorded = {r for r in repos if isinstance(r, str)} if isinstance(repos, list) else set()
+    _ROSTER_MEMO[path] = (sig, frozenset(recorded))
+    return recorded
 
 
 def _roster(served: list, registered: frozenset[Path]) -> list:
@@ -629,9 +659,15 @@ def on_idle_tick(repos: Iterable[object], now: Optional[float] = None) -> bool:
         if recovery_roots.eligible(root, registered) and not automatic_recovery_held(root)
     ]
     any_acted = False
+    from coordinator_core.ops.dispatch_emit import unlanded_ask
+
+    kept = {str(repo) for repo in served}
+    idle_watch.GATE.retain(lambda key: not (isinstance(key, tuple) and key[:1] == (_GATE_KEY,)) or key[1] in kept)
     for repo in served:
         try:
-            if sweep(Path(str(repo)), now):
+            unlanded_ask.new_landed_window()
+            if idle_watch.GATE.run((_GATE_KEY, str(repo)), lambda repo=repo: bool(sweep(Path(str(repo)), now)),
+                                   time.time() if now is None else now):
                 any_acted = True
         except Exception:  # noqa: BLE001 -- no stranded-wait failure may escape the idle tick
             _log.warning("stranded-wait sweep failed for %s", repo, exc_info=True)

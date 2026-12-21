@@ -24,7 +24,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_stage_handle impo
     stage_reply,
     stage_root,
 )
-from coordinator_core.ops.dispatch_emit.tests._node_support import payload_file
+from coordinator_core.ops.dispatch_emit.tests._node_support import fill_gate, literal_script_text, payload_file, slot_gate
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -69,7 +69,9 @@ run({ runToken: cfg.token }, agent, async (xs) => Promise.all(xs.map((f) => f())
 
 
 def _script(monkeypatch, **over) -> str:
+    literal_script_text(monkeypatch)
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
+    slot_gate(monkeypatch)
     kw = dict(
         repo_root="REPO", prompt=None, sizing_rel=_SIZING, run_id="run-1", session_id=None,
         wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub",
@@ -91,6 +93,7 @@ def _run(script: str, *, verify=_MET, commit=_LANDED, manifest=_DISK, gate=None,
         "token": _TOKEN, "verify": verify, "commit": commit, **readers_cfg(),
         "replies": {"gate": gate_reply, "gate-stage": gate_reply, "late-rows-read": {"late_rows": []}, **(replies or {})},
     }
+    script = fill_gate(script, gate_reply, sizing_path=_SIZING)
     proc = subprocess.run(
         [node, "-"], input=_NODE_PROGRAM, capture_output=True, text=True, encoding="utf-8", timeout=60,
         env={**os.environ, "SRC_FILE": payload_file(script), "CFG": json.dumps(cfg)}, **no_console_creationflags(),
@@ -216,14 +219,14 @@ def test_the_no_folded_manifest_halt_names_the_refire_as_its_resume_route(monkey
     assert halt_refire.is_refire_next_action(nx), nx
     assert "coordinator:engine-ask" in nx["call"] and _SIZING in nx["call"]
     assert nx["resume"]["sizing"] == _SIZING
-    assert "Resume: the stage manifest is rebuilt" in nx["detail"] and "Resume: " in nx["detail"]
+    assert "no plan is bound to stage" in nx["detail"] and "withheld-own-delta" in nx["detail"]
 
 
 def test_a_non_manifest_refusal_does_not_carry_the_no_manifest_resume_phrasing(monkeypatch):
     out = _run(_script(monkeypatch), manifest={"error": "boom"})
     nx = out["result"]["halted_by"]["next_action"]
     assert halt_refire.is_refire_next_action(nx), nx
-    assert "Resume: the stage manifest is rebuilt" not in (nx.get("detail") or "")
+    assert "no plan is bound to stage" not in (nx.get("detail") or "")
 
 
 def test_the_stage_op_runs_against_the_resume_ledger_plan_in_the_script_text(monkeypatch):
@@ -238,7 +241,9 @@ def test_the_no_rows_refusal_is_exempted_only_by_the_resume_ledger_flag(monkeypa
 
 
 def _s_script(monkeypatch) -> str:
+    literal_script_text(monkeypatch)
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "s")
+    slot_gate(monkeypatch)
     return compose_ask_script(
         repo_root="REPO", prompt=None, sizing_rel=_SIZING, run_id="run-1", session_id=None,
         script_path="scratch/warp/x.mjs", in_run_commit=True, **REVIEW_KW,

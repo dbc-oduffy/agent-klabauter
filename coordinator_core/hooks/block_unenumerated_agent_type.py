@@ -756,6 +756,25 @@ def _home_dir() -> Optional[str]:
     )
 
 
+def named_without_plugin_walk(agent_type: str) -> bool:
+    """True when the policy map, the coordinator agents or the harness built-ins name `agent_type`.
+
+    These sources answer from caches; `resolve_roster()` also walks every installed plugin tree
+    (about 13 ms, 180 file operations). False is not a verdict: an unnamed type, an unresolved
+    content root or an unreadable source all mean "ask `resolve_roster()`", which stays the only
+    fail-closed answer. Both peer-repo sources are read even when the first names the type, so
+    either one being unreadable still reaches that answer.
+    """
+    content_root = read_content_root()
+    if not content_root:
+        return False
+    try:
+        named = _load_policy_roster(content_root) | _load_agents_roster(content_root)
+    except _RosterError:
+        return False
+    return agent_type in named or agent_type in _HARNESS_BUILTIN_TYPES
+
+
 def resolve_roster(
     *, content_root: Any = _UNSET, home: Any = _UNSET
 ) -> Tuple[Optional[FrozenSet[str]], Optional[str]]:

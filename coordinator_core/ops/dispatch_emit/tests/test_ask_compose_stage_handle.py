@@ -20,7 +20,7 @@ from coordinator_core.ops.dispatch_emit import ask_compose, reply_sidecar
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.nested_run_contract import STAGED_INLINE_SLOT
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
-from coordinator_core.ops.dispatch_emit.tests._node_support import payload_file
+from coordinator_core.ops.dispatch_emit.tests._node_support import GATE_SLOT, fill_gate, payload_file
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -114,7 +114,7 @@ _SIZING = "state/sizings/x.yaml"
 _TOKEN = "0123456789abcdef0123456789abcdef"
 _RESUME = {"run_id": "ask-prior", "plan": _PLAN, "blocking": ["T6"], "em_discharged": {}}
 _LANDED = {"committed": True, "sha": "abc1234", "error": None, "refused": None}
-_MET = {"items": [{"id": "T6", "status": "met", "wired": True}]}
+_MET = {"items": [{"id": "T6", "status": "met", "wired": True}], "late_rows": []}
 
 
 def big_manifest(rows: int = 40) -> dict:
@@ -151,7 +151,7 @@ run(cfg.args ?? { runToken: cfg.token }, agent, async (xs) => Promise.all(xs.map
 )
 
 
-_GATE_SLOT = "gate_slot_filled_by_run"
+_GATE_SLOT = GATE_SLOT
 
 
 def _script(monkeypatch) -> str:
@@ -177,13 +177,13 @@ def _run(
         "route": "spec-dispatch", "stage_reply": reply, **({"manifest": relay} if relay is not None else {}),
     }
     cfg = {
-        "token": _TOKEN, "verify": {**{"items": _MET["items"]}}, "commit": _LANDED,
+        "token": _TOKEN, "verify": _MET, "commit": _LANDED,
         "replies": {"gate": gate, "gate-stage": gate, "late-rows-read": {"late_rows": []}}, **readers_cfg(),
         **({"args": {"runToken": _TOKEN, **args}} if args is not None else {}),
     }
     if tamper is not None:
         tamper()
-    script = script.replace(json.dumps({_GATE_SLOT: True}), json.dumps({**gate, "run_id": "run-1"}, sort_keys=True))
+    script = fill_gate(script, gate)
     proc = subprocess.run(
         [node, "-"], input=_NODE_PROGRAM, capture_output=True, text=True, encoding="utf-8", timeout=60,
         env={**os.environ, "SRC_FILE": payload_file(script), "CFG": json.dumps(cfg)}, **no_console_creationflags(),
@@ -301,6 +301,7 @@ def _slotted(script: str, handle: dict, text: str) -> str:
 
 def _launcher_script(monkeypatch) -> str:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
+    monkeypatch.setattr(ask_compose, "compose_time_gate_reply", lambda *a, **k: {_GATE_SLOT: True})
     return compose_ask_script(
         repo_root="REPO", prompt=None, sizing_rel=_SIZING, run_id="run-1", session_id=None,
         wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub",

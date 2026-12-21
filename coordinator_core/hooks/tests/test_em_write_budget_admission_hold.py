@@ -81,8 +81,8 @@ def _over_xs_edit(root: Path) -> str:
         },
     })
     out = result["hookSpecificOutput"]
-    assert out["permissionDecision"] == "deny"
-    text = out["permissionDecisionReason"]
+    assert out["permissionDecision"] == "allow" and result["guardLevel"] == "log"
+    text = out["additionalContext"]
     assert "Sized S or larger" in text
     return text
 

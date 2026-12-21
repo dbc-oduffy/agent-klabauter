@@ -16,6 +16,9 @@ INVARIANT: a dirty, diverged or unfetchable clone is reported and never touched;
 nothing and the next pass tries again. A live headless fire, or a run a session drives in-session, runs its code from the checkout, so a roll waits
 while the box has one, and while a hold is set (`--hold REASON`, cleared by `--release-hold`); `--now` skips
 only the live-fire wait.
+
+`--clone PATH --back-to SHA` returns the checkout to an ancestor. It sets the hold before anything moves and
+never clears it, so the updater cannot bring the abandoned build back.
 """
 
 from __future__ import annotations
@@ -84,10 +87,11 @@ def live_fire_pids() -> list[int]:
     return sorted(out)
 
 
-def _standing_wait(now: bool) -> Optional[dict]:
-    """The payload naming why this box may not move yet (a set hold, a live fire, else a live in-session run), or None."""
+def _standing_wait(now: bool, *, own_hold: bool = False) -> Optional[dict]:
+    """The payload naming why this box may not move yet (a set hold, a live fire, else a live in-session run), or None.
+    `own_hold`: the caller is a rollback, which keeps the hold set while it moves."""
     held = hold_path()
-    if held.exists():
+    if held.exists() and not own_hold:
         try:
             reason = str(json.loads(held.read_text(encoding="utf-8")).get("reason") or "")
         except (OSError, ValueError, AttributeError):
@@ -179,7 +183,7 @@ def refresh_installs(clone: Path) -> dict:
     return out
 
 
-def _swap(clone: Path, move: Callable[[], Optional[bytes]], *, now: bool = False) -> dict:
+def _swap(clone: Path, move: Callable[[], Optional[bytes]], *, now: bool = False, own_hold: bool = False) -> dict:
     """Run `move` under the handover and publish holds, then swap the pair. `move` raises `_NotMoved` to
     end without a swap; its return, when not None, is the new source-head record."""
     from coordinator_core.warm import breadcrumb, handover, live_runs, pair_stop, skew
@@ -188,7 +192,7 @@ def _swap(clone: Path, move: Callable[[], Optional[bytes]], *, now: bool = False
         return {"outcome": "roll_busy", "ok": False, "reason": "another publish handover holds this engine"}
     with breadcrumb.hold_handover_pending(clone):
         # trap: a fire can start between `roll`'s check and this hold; from here new ops park.
-        standing = _standing_wait(now)
+        standing = _standing_wait(now, own_hold=own_hold)
         if standing:
             return standing
         waiting, held_s = live_runs.drain_for_handover(clone, bound_s=ROLL_DRAIN_BOUND_SECS)
@@ -279,6 +283,91 @@ def _roll(clone: Path, *, fast_forward: Optional[Callable] = None, now: bool = F
     return payload
 
 
+def _git_out(clone: Path, args: list) -> str:
+    from coordinator_core.git.run import run_git
+
+    done = run_git(["-C", str(clone), *args])
+    if done.returncode != 0:
+        raise RuntimeError(f"git {args[0]} failed: {(done.stderr or done.stdout or '').strip()[:300]}")
+    return (done.stdout or "").strip()
+
+
+def _changed_files(clone: Path) -> list:
+    """Tracked files changed on disk, the engine's own stamp records left out."""
+    from percolate.round_derived import REGENERATED_BASENAMES
+
+    own = {"coordinator_core/" + name for name in REGENERATED_BASENAMES}
+    changed = _git_out(clone, ["diff", "--name-only", "-z", "HEAD"])
+    return [p for p in changed.split("\0") if p and p not in own]
+
+
+def _move_back(clone: Path, target: str) -> None:
+    """Put the checked-out branch and its files at `target`, its stamp records included."""
+    from percolate.round_derived import REGENERATED_BASENAMES
+
+    stamps = [p for name in sorted(REGENERATED_BASENAMES) if (clone / (p := "coordinator_core/" + name)).exists()]
+    tracked = _git_out(clone, ["ls-files", "-z", "--", *stamps]).split("\0") if stamps else []
+    if any(tracked):
+        _git_out(clone, ["checkout", "--", *[p for p in tracked if p]])
+    # `--keep` refuses to overwrite a changed file, where `--hard` would discard it.
+    _git_out(clone, ["reset", "-q", "--keep", target])
+
+
+def roll_back(clone: Path, target: str, *, reason: str = "", now: bool = False, refresh: Optional[Callable] = None) -> dict:
+    """Return `clone` to `target`, an ancestor of its HEAD, and its warm pair and installs with it. Never raises.
+
+    invariant: the hold is set before anything moves and is never cleared here; a refusal leaves it set too."""
+    from coordinator_core.warm import engine_converge
+
+    clone = Path(clone)
+    payload: dict = {"clone": str(clone)}
+    try:
+        _preload()
+        from coordinator_core.ops.ceremony import detached_spawn
+
+        lib = str(Path(__file__).resolve().parents[2] / "coordinator" / "lib")
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        if not hold_path().exists():
+            why = f"held for a rollback to {target}" + (f": {reason}" if reason else "")
+            engine_converge._record(hold_path(), {"reason": why, "set_at": time.time()})
+        payload["hold"] = str(hold_path())
+        if detached_spawn.desktop_session_refused():
+            return {**payload, "outcome": "roll_needs_desktop_session", "ok": False,
+                    "reason": "macOS will not start the new server from an SSH session; nothing was moved"}
+        sha = _git_out(clone, ["rev-parse", "--verify", f"{target}^{{commit}}"])
+        head = _git_out(clone, ["rev-parse", "HEAD"])
+        payload.update({"from": head, "to": sha})
+        if sha not in _git_out(clone, ["rev-list", head]).split():
+            return {**payload, "outcome": "refused", "ok": False, "reason": f"{target} is not an ancestor of HEAD"}
+        changed = _changed_files(clone)
+        if changed:
+            return {**payload, "outcome": "refused_dirty", "ok": False,
+                    "reason": f"changed tracked files: {', '.join(changed[:8])}"}
+
+        def move() -> None:
+            _move_back(clone, sha)
+
+        payload.update(_swap(clone, move, now=now, own_hold=True))
+        if payload["ok"]:
+            payload["outcome"] = "rolled_back"
+            level_stamp(clone)
+            payload["installs"] = (refresh or refresh_installs)(clone)
+        elif payload["outcome"] == "successor_unanswered":
+            from coordinator_core.warm import pair_stop
+
+            # trap: the server left running saw its files change and refuses every call, even with them back;
+            # `ensure_serving` below starts a fresh one.
+            _move_back(clone, head)
+            pair_stop.stop_warm_pair(clone)
+            payload["reason"] = f"the server at {target} did not answer; the checkout is back at {head[:12]}"
+    except Exception as exc:  # noqa: BLE001 -- the outcome is recorded, never raised at a caller
+        payload.update(outcome="error", ok=False, reason=f"{type(exc).__name__}: {exc}")
+    if not payload.get("ok") and payload.get("outcome") not in _NO_RESTART_OUTCOMES:
+        payload["server"] = ensure_serving(clone)
+    return payload
+
+
 def roll(
     clone: Path, *, fast_forward: Optional[Callable] = None, now: bool = False, refresh: Optional[Callable] = None
 ) -> dict:
@@ -352,8 +441,12 @@ def main(argv: Optional[list] = None) -> int:
         action="store_true",
         help="roll for the SSH callers whose requests wait in this box's desktop session, then exit",
     )
+    parser.add_argument("--back-to", metavar="SHA", help="with --clone: return to this ancestor and keep the updates held")
+    parser.add_argument("--reason", default="", help="with --back-to: recorded in the hold")
     parser.add_argument("--now", action="store_true", help="do not wait for live fires; a hold still stops it")
     args = parser.parse_args(argv)
+    if args.back_to and not args.clone:
+        parser.error("--back-to needs --clone")
     if args.hold is not None:
         engine_converge._record(hold_path(), {"reason": args.hold, "set_at": time.time()})
         print(json.dumps({"outcome": "hold_set", "ok": True, "path": str(hold_path())}))
@@ -369,6 +462,14 @@ def main(argv: Optional[list] = None) -> int:
         print(json.dumps(served))
         return 0
     clone = Path(args.clone)
+    if args.back_to:
+        from coordinator_core.warm import skew
+
+        payload = {"checked_at": time.time(), **roll_back(clone, args.back_to, reason=args.reason, now=args.now)}
+        payload["source_head"] = (skew.read_engine_source_head_bytes(clone) or b"").decode("utf-8", "replace").strip()
+        engine_converge._record(engine_converge.record_path(), payload)
+        print(json.dumps(payload))
+        return 0 if payload.get("ok") else 1
     payload = _run_roll(clone, args.now)
     if payload.get("outcome") == "roll_needs_desktop_session":
         from coordinator_core.warm import roll_request

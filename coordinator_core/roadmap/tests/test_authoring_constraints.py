@@ -28,6 +28,13 @@ def test_required_ids_present_and_entries_complete():
         assert isinstance(d["waivable"], bool)
 
 
+def test_prompt_carries_the_native_test_rule_and_row_shape():
+    text = ac.render_prompt()
+    assert "native-test-criterion-absent" in text
+    assert "kind: ue-automation" in text
+    assert ac.get_constraint("native-test-criterion-absent").waivable is False
+
+
 def test_declared_empty_forms():
     assert ac.get_constraint("anchor-premises-undeclared").declared_empty_form == "anchor_premises: []"
     assert ac.get_constraint("census-undeclared").declared_empty_form == "census: []"

@@ -61,7 +61,7 @@ def _sized_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def _pm_directed_hand_work(monkeypatch: pytest.MonkeyPatch) -> None:
     """The routing advisories below run for a session whose PM turn directed hand work; the hard
-    deny of an undirected EM product write is pinned in the `hard_deny` tests."""
+    verdict on an undirected EM product write is pinned in the `_is_judged` tests."""
     monkeypatch.setattr(_em_post_fire, "pm_directed_hand_work", lambda sid, cwd=None: True)
 
 
@@ -371,22 +371,26 @@ def _undirected(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_em_post_fire, "pm_directed_hand_work", lambda sid, cwd=None: False)
 
 
-def _is_hard_deny(result) -> bool:
-    return bool(result) and result["hookSpecificOutput"].get("permissionDecision") == "deny" and result["guardLevel"] == "floor"
+def _is_judged(result) -> bool:
+    """The hard verdict's text, let through and logged: an EM hand write is nagged, never denied."""
+    if not result or result.get("guardLevel") != "log":
+        return False
+    out = result["hookSpecificOutput"]
+    return out.get("permissionDecision") == "allow" and "Judged write:" in out["additionalContext"]
 
 
 @pytest.mark.usefixtures("_git_root")
 @pytest.mark.parametrize("sizing", [(False, False), (True, False), (True, True)], ids=["unsized", "sized", "plan-pending"])
-def test_gradient_nags_then_denies_an_undirected_em_product_write_in_every_sizing_state(monkeypatch: pytest.MonkeyPatch, sizing) -> None:
+def test_an_undirected_em_product_write_is_warned_about_in_every_sizing_state(monkeypatch: pytest.MonkeyPatch, sizing) -> None:
     _undirected(monkeypatch)
     _set_sizing(monkeypatch, sizing)
     _level(monkeypatch, "strict")
     if sizing[0]:
-        # A sized session keeps its route deny; the gradient governs the unsized case.
-        assert _is_hard_deny(op(_payload()))
+        # A sized session keeps its route verdict; the gradient governs the unsized case.
+        assert _is_judged(op(_payload()))
         return
-    results = [op(_payload()) for _ in range(4)]
-    assert _is_advisory(results[0]) and results[1:3] == [{}, {}] and _is_hard_deny(results[3])
+    # `/repo` holds no lane record, so nothing counts the nag; its spacing is pinned in the gradient file.
+    assert all(_is_advisory(op(_payload())) for _ in range(4))
 
 
 @pytest.mark.usefixtures("_git_root")
@@ -406,7 +410,7 @@ def test_gradient_is_not_lifted_by_autonomous_mode_or_the_escape_sentinel(monkey
     with open(_mod.dispatch_nudge_sentinel_path("sess-sizing-1"), "w", encoding="utf-8") as fh:
         fh.write("a reason\n")
     assert _is_advisory(op(_payload()))
-    assert _is_hard_deny([op(_payload()) for _ in range(3)][-1])
+    assert _is_advisory([op(_payload()) for _ in range(3)][-1])
 
 
 @pytest.mark.usefixtures("_git_root")
@@ -418,7 +422,7 @@ def test_terminal_recovery_admits_the_em_write(monkeypatch: pytest.MonkeyPatch) 
     assert op(_payload()) is None
 
 
-def test_tool_write_to_a_coordination_artifact_is_admitted_and_product_is_gradient_denied(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_tool_write_to_a_coordination_artifact_is_admitted_and_product_is_judged(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _undirected(monkeypatch)
     sys_tmp = tmp_path / "sys-tmp"
     sys_tmp.mkdir()
@@ -428,10 +432,10 @@ def test_tool_write_to_a_coordination_artifact_is_admitted_and_product_is_gradie
     for rel in (".coordinator-local/memo-outbox/d.py", ".coordinator-local/x.py", "scratch/s.py"):
         payload = _payload()
         payload["tool_input"]["file_path"] = str(repo / rel)
-        assert not _is_hard_deny(op(payload)), rel
+        assert not _is_judged(op(payload)), rel
     payload = _payload()
     payload["tool_input"]["file_path"] = str(repo / "coordinator_core" / "zz.py")
-    assert _is_hard_deny(op(payload))
+    assert _is_judged(op(payload))
 
 
 @pytest.mark.parametrize("extra", [{"agent_id": "a"}, {"env": {"COORDINATOR_AGENT_WORKER": "1"}}, {"env": {"COORDINATOR_AGENT_ROLE": "workflow-agent"}}])

@@ -163,3 +163,20 @@ def test_another_runs_notice_that_quotes_this_run_does_not_end_it():
 
     assert warp_live._terminal_result_names_run(line({"run_id": "r1", "owed": call}), "r1")
     assert not warp_live._terminal_result_names_run(line({"run_id": "r2", "owed": call}), "r1")
+
+
+@pytest.mark.parametrize("age, live", [(-60, True), (5, False)], ids=["before-the-submit", "after-the-submit"])
+def test_a_finish_notice_after_the_mint_but_before_the_submit_is_the_earlier_attempts(repo, tmp_path, managed, age, live):
+    """example-retrieval-repo 437832: the halting attempt minted the next token 4 s before its own finish notice."""
+    run_token.mint(repo, "r1", SCRIPT, session_id="s1", sizing_rel=SIZING)
+    submitted = time.time() + 120
+    transcript = tmp_path / "t.jsonl"
+    transcript.write_text(_notice("r1", submitted + age), encoding="utf-8")
+    warp_live.record_submission(
+        repo, "r1", session_id="s1", transcript_path=str(transcript), script_path=SCRIPT,
+        sizing_rel=SIZING, tool_use_id=NEW_TU,
+    )
+    path = warp_live._submission_path(repo, "r1")
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "submitted_at": submitted}), encoding="utf-8")
+    assert _live_after(repo, transcript) == (("r1", "r1") if live else (None, None))
+    assert bool(list(run_token.live_records(repo))) is live

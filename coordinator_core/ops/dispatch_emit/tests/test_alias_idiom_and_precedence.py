@@ -1,4 +1,4 @@
-"""The idiom aliaser must not rewrite `Array.isArray(a)?a:[]` where a binary operator binds it to its left operand."""
+"""The idiom aliaser must not rewrite `Array.isArray(a)?a:[]` where a binary operator binds it to its left operand, and runs on an unhoisted script over the overflow size."""
 
 from __future__ import annotations
 
@@ -48,3 +48,21 @@ def test_replan_return_with_null_sc_runs_under_node():
     )
     assert run.returncode == 0, run.stderr
     assert json.loads(run.stdout) == [[], [], ["a"], []]
+
+
+def _over_size(body: str) -> str:
+    pad = "".join(f"const v{i}={i};\n" for i in range(ask_compose._OVERFLOW_TEXT_BYTES // 12))
+    return _script(pad + body)
+
+
+def test_an_unhoisted_script_over_the_overflow_size_is_aliased_and_a_smaller_one_is_not(monkeypatch):
+    monkeypatch.setattr(ask_compose._prompt_fragments, "HOIST_ENABLED", False)
+    body = "const a=Array.isArray(q)?q:[];const s='Array.isArray(q)?q:[]';\n"
+    big = ask_compose._hoist_stage_passes(_over_size(body))
+    assert len(big.encode("utf-8")) > ask_compose._OVERFLOW_TEXT_BYTES
+    assert "_ZL(q)" in big
+    assert "'Array.isArray(q)?q:[]'" in big
+    small = ask_compose._hoist_stage_passes(_script(body))
+    assert "_ZL(" not in small
+    held = ask_compose._hoist_stage_passes(_over_size("async function _objectiveGate(){}\n" + body))
+    assert "_ZL(" not in held

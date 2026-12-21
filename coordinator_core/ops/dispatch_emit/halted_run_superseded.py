@@ -542,8 +542,9 @@ def _close_orphan_terminal_fires(root: Path, record: Path, run_id: str) -> Optio
 
 
 def _close_withholding_nothing(root: Path, record: Path, marker: dict, run_id: str, params: dict) -> dict:
-    """Close a halted run that withholds no path: no git spawn, nothing to classify. ``superseded_by`` (the
-    successor commit sha or run id, required) is recorded on the marker; evidence and dispositions are empty."""
+    """Close a halted run that withholds no path: nothing to classify, so no classification spawn; the closure
+    commit follows like every other ok close. ``superseded_by`` (the successor commit sha or run id, required) is
+    recorded on the marker; evidence and dispositions are empty."""
     from coordinator_core.ops._path_guard import safe_id
     from coordinator_core.ops.dispatch_emit import halted_run, halted_withheld_index
 
@@ -561,10 +562,10 @@ def _close_withholding_nothing(root: Path, record: Path, marker: dict, run_id: s
     halted_run._record_judge(record)
     halted_withheld_index.remove_run(root, run_id)
     _end_parent_ask(root, run_id, marker.get("sizing_rel"))
-    return {
+    return _land_closure(root, record, run_id, {
         "ok": True, "run_id": run_id, "evidence": {}, "dispositions": {}, "superseded_by": by,
         "recorded": (record / halted_run.HALTED_FILE).relative_to(root).as_posix(),
-    }
+    }, OP_NAME, "superseded")
 
 
 @register_op(OP_NAME)

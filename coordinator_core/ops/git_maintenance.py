@@ -701,6 +701,37 @@ def _pack_loose_batch(repo: Path, common: Path) -> Tuple[int, Optional[str]]:
     return len(shas), None
 
 
+#: Commits walked, not stamps matched: a `--grep` window reads the whole history of an unstamped repo (850 ms at 84k commits).
+_MIRROR_STAMP_WINDOW = "200"
+_NO_HISTORY_STDERR = ("not a git repository", "does not have any commits yet")
+
+
+def _is_publish_mirror(repo: Path) -> Optional[bool]:
+    """True when `repo` carries a publish stamp (round-written trailers or a
+    `[source-head <sha>]` subject suffix) in any of its newest
+    `_MIRROR_STAMP_WINDOW` commits, False when those were read and have none
+    (an empty history included), None when git could not read the history (an
+    error or a timeout). One git spawn."""
+    from coordinator_core.git.git_state import parse_source_sha_suffix, published_stamp
+
+    res = run_git(
+        ["log", "-n", _MIRROR_STAMP_WINDOW, "--format=%x1e%B"],
+        cwd=str(repo),
+        bulk=True,
+    )
+    if res.returncode != 0:
+        if any(text in (res.stderr or "") for text in _NO_HISTORY_STDERR):
+            return False
+        return None
+    for record in res.stdout.split("\x1e"):
+        message = record.strip()
+        if not message:
+            continue
+        if published_stamp(message) or parse_source_sha_suffix(message.split("\n", 1)[0]):
+            return True
+    return False
+
+
 def _stamp(repo: Path) -> None:
     """Record that maintenance ran, best-effort.
 
@@ -718,9 +749,8 @@ def _stamp(repo: Path) -> None:
             GIT_MAINTENANCE,
             stamp_liveness,
         )
-        from coordinator_core.percolate.source_preflight import last_mirror_stamp
 
-        if last_mirror_stamp(repo) is not None:
+        if _is_publish_mirror(repo) is not False:
             return
         stamp_liveness(str(repo), GIT_MAINTENANCE)
     except Exception:  # noqa: BLE001 -- a liveness stamp never fails a real run

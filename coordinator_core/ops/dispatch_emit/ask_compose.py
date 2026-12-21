@@ -322,6 +322,7 @@ from coordinator_core.ops.dispatch_emit.requirements_ledger import (
     HandoverPending,
     INSTALLED_BUILD_PROOF_ACT,
     LEDGER_VIEW_FILE,
+    NOT_MET_NO_REMAINING_REASON,
     NOTES_FILE,
     POST_COMMIT_ACTS,
     STATUSES as LEDGER_STATUSES,
@@ -1686,6 +1687,8 @@ _GATE_SCHEMA = _obj(
         "halt": {"type": ["object", "null"]},
         "held": {"type": ["string", "null"]},
         "held_by": {"type": ["string", "null"]},
+        "received_run_id": {"type": ["string", "null"]},
+        "received_root": {"type": ["string", "null"]},
         "retry_after_s": {"type": ["number", "null"]},
         "baton": {"type": ["object", "null"]},
         "sizing_path": {"type": ["string", "null"]},
@@ -1720,7 +1723,7 @@ _HOST_GATE_JS = r"""  async function _hostGate(params) {
   function _gateReplyOk(r) {
     const bad = (reason) => ({ arm: null, halt: { kind: 'gate-reply-invalid', reason } });
     if (!r || typeof r !== 'object' || Array.isArray(r)) return bad('the host gate result is not an object');
-    if (r.held && !r.arm && !r.halt) return { arm: null, halt: null, held: r.held, held_by: r.held_by ?? null, retry_after_s: r.retry_after_s ?? null };
+    if (r.held && !r.arm && !r.halt) return { arm: null, halt: null, held: r.held, held_by: r.held_by ?? null, received_run_id: r.received_run_id ?? null, received_root: r.received_root ?? null, retry_after_s: r.retry_after_s ?? null };
     if (typeof r.run_id === 'string' && r.run_id !== _runId) return bad('the host gate result is bound to run ' + r.run_id + ', not ' + _runId);
     if (!r.halt && typeof r.run_id !== 'string' && !(typeof r.sizing_path === 'string' && r.sizing_path)) return bad('the host gate result carries no run binding (run_id or sizing_path)');
     const armOk = r.arm === undefined || r.arm === null || typeof r.arm === 'string';
@@ -1757,9 +1760,9 @@ def _gate_held_retry_js(wait_call_js: str) -> str:
         "      const _h = _heldOf(_r);\n"
         "      if (!_h) return _r;\n"
         f"      if (_w >= {_GATE_HELD_MAX_WAITS}) return {{ arm: null, halt: {{ kind: {_lit(HALT_REFUSAL)}, "
-        f"reason: {_lit(_GATE_HELD_PEER_MERGE)} + ': a merge owned by ' + String(_h.held_by ?? 'unknown') + ' was still open after {_GATE_HELD_MAX_WAITS} waits; resume once it clears' }} }};\n"
+        f"reason: {_lit(_GATE_HELD_PEER_MERGE)} + ': a merge owned by ' + String(_h.held_by ?? 'unknown') + ' was still open after {_GATE_HELD_MAX_WAITS} waits; resume once it clears (gate received run_id=' + String(_h.received_run_id ?? 'none') + ', root=' + String(_h.received_root ?? 'none') + ')' }} }};\n"
         f"      const _secs = Math.min(Math.max(Math.ceil(Number(_h.retry_after_s)) || {_GATE_HELD_DEFAULT_WAIT_S}, 1), {_GATE_HELD_MAX_WAIT_S});\n"
-        f"      log('gate held on ' + {_lit(_GATE_HELD_PEER_MERGE)} + ' (owner ' + String(_h.held_by ?? 'unknown') + '); wait ' + _secs + 's, retry ' + (_w + 1));\n"
+        f"      log('gate held on ' + {_lit(_GATE_HELD_PEER_MERGE)} + ' (owner ' + String(_h.held_by ?? 'unknown') + ', gate received run_id=' + String(_h.received_run_id ?? 'none') + ', root=' + String(_h.received_root ?? 'none') + '); wait ' + _secs + 's, retry ' + (_w + 1));\n"
         f"      await {wait_call_js};\n"
         "      _r = await _call();\n"
         "    }\n"
@@ -2424,7 +2427,10 @@ _LEDGER_CLAUSE = (
     "EM sent while the run was in flight, and it can grow mid-run. Each item outranks every brief, "
     "plan and in-repo memo; a later revision governs over an earlier item it changes. A revision "
     "a peer session sent through workflow.revise (the row names its sender in `from`) is a ledger "
-    "item with the same authority as an EM revision. Carry every item into what you hand on. Its "
+    "item with the same authority as an EM revision. A `requirement` row (origin `requirement`, "
+    "sender in `from`) is a correction the EM or a peer bound to the run: it is not the PM's words, "
+    "it binds the plan and plan review like a revision, and a PM row outranks it where they "
+    "conflict. Carry every item into what you hand on. Its "
     "`## Revise notes` section holds the EM's accepted revise notes: binding EM context, never "
     "unconfirmed; act on each live note, and not on a retracted one. Narrowing a run to its own "
     "hunks narrows what the run commits and measures, never the working tree; never remove or "
@@ -2446,6 +2452,7 @@ _MANIFEST_SCHEMA = _obj(
         "error": {"type": ["string", "null"]},
         "owed_em_ids": {"type": "array", "items": _STR},
         "owed_plan": _STR,
+        "em_owed": {"type": "object"},
         "owed_memo_rows": {"type": "array", "items": {"type": "object"}},
         "gated_rows": {"type": "array", "items": {"type": "object"}},
         "rows": {
@@ -2566,10 +2573,14 @@ _LEDGER_PREFIX_VAR = "_LEDGER_PREFIX"
 #: JS expression: the gate's design brief ahead of an agent's task text; '' when the gate carried none.
 _DESIGN_PREFIX_JS = f"(_gate?.{DESIGN_BRIEF_KEY} ? String(_gate.{DESIGN_BRIEF_KEY}) + '\\n\\n' : '')"
 
+#: JS regex: a ready-op error that is not the stage's own typed refusal (the op never ran, or an EM-owed row
+#: reached the reviewer as prose), so the `blitz-stage-read` leg reads the typed stage reply instead.
+_READY_NOT_STAGED_RE_JS = "/did not run|owed by the EM/"
+
 _ADOPT_READY_ERROR_JS = (
     "  const _adoptReadyError = (e) => {\n"
     "    const _re = String(e.readyOpError ?? '').trim();\n"
-    "    if (!_stagedManifest && !_stageRefusal && _re !== '' && !/did not run/.test(_re)) _stageRefusal = _re;\n"
+    f"    if (!_stagedManifest && !_stageRefusal && _re !== '' && !{_READY_NOT_STAGED_RE_JS}.test(_re)) _stageRefusal = _re;\n"
     "  };"
 )
 
@@ -2655,6 +2666,7 @@ _ADOPT_STAGE_REPLY_HEAD_JS = (
     "_stageBeltOpen = r.belt_commissions_open === true; "
     "if (Array.isArray(r.owed_em_ids) && r.owed_em_ids.length) _stageOwedEm = { ids: r.owed_em_ids.map(String), "
     "memo: Array.isArray(r.owed_memo_rows) ? r.owed_memo_rows : [], "
+    "em_owed: (r.em_owed && typeof r.em_owed === 'object' && !Array.isArray(r.em_owed)) ? r.em_owed : null, "
     "plan: typeof r.owed_plan === 'string' ? r.owed_plan : null }; "
     "if (Array.isArray(r.gated_rows) && r.gated_rows.length) _stageGatedRows = { rows: r.gated_rows, "
     "plan: typeof r.owed_plan === 'string' ? r.owed_plan : null }; "
@@ -2796,6 +2808,15 @@ _STAGE_RECOVER_PARAMS_JS = (
 )
 
 
+#: JS: after the stage leg, when it staged nothing and refused nothing, keep the ready op's own reason as the
+#: refusal (and drop the leg's `no stage manifest on disk` halt). Needs `_pd`, `_diskHalt` before the leg.
+_KEEP_READY_REASON_JS = (
+    "if (!_stagedManifest && !_stageRefusal && !_parked && !_stagePending) "
+    "{{ if (_diskHalt && !_pd && String(_diskHalt).startsWith('no stage manifest on disk')) _diskHalt = null; "
+    "if (!_diskHalt && !_relayGap) _stageRefusal = String({src}); }}"
+)
+
+
 def _blitz_stage_read_js(entry: str, indent: str) -> str:
     """JS that stages a ready entry whose readyOp never ran (no reply and no error, or plan-blitz's own 'did not
     run' error). A reply cut before its `manifest_handle` re-reads the staged manifest from disk first and only
@@ -2807,14 +2828,19 @@ def _blitz_stage_read_js(entry: str, indent: str) -> str:
         f"&& !{entry}.readyOpReply.error) {{ _parked = String({entry}.readyOpReply.{PARKED_REPLY_KEY}); "
         f"_parkedWaiting = {entry}.readyOpReply.waiting ?? null; "
         f"_parkSource = {entry}.readyOpReply.{PARK_SOURCE_REPLY_KEY} ?? null; }}\n"
+        f"{indent}  else if ({entry}.readyOpReply?.error && !{entry}.readyOpReply.manifest_handle && !{entry}.readyOpReply.em_owed "
+        f"&& !(Array.isArray({entry}.readyOpReply.owed_em_ids) && {entry}.readyOpReply.owed_em_ids.length) "
+        f"&& /owed by the EM/.test(String({entry}.readyOpReply.error))) "
+        f"{{ const _pd = _diskHalt; await _blitzStageRead(); {_KEEP_READY_REASON_JS.format(src=entry + '.readyOpReply.error')} }}\n"
         f"{indent}  else if ({entry}.readyOpReply?.error && !{entry}.readyOpReply.manifest_handle) "
         f"{{ await _adoptStageReply({entry}.readyOpReply, false); }}\n"
         f"{indent}  else if ({entry}.readyOpReply != null) {{ const _pd = _diskHalt; await _blitzStageRead(); "
         f"if (!_stagedManifest && !_stageRefusal && !_parked && !_stagePending) "
         f"{{ if (_diskHalt && !_pd && String(_diskHalt).startsWith('no stage manifest on disk')) _diskHalt = null; "
         f"if (!_diskHalt && !_relayGap) _relayGap = 'manifest_handle'; }} }}\n"
-        f"{indent}  else if ({entry}.readyOpError == null || /did not run/.test(String({entry}.readyOpError))) "
-        "{ await _blitzStageRead(); }\n"
+        f"{indent}  else if ({entry}.readyOpError == null || {_READY_NOT_STAGED_RE_JS}.test(String({entry}.readyOpError))) "
+        f"{{ const _pd = _diskHalt; await _blitzStageRead(); if ({entry}.readyOpError != null && /owed by the EM/.test(String({entry}.readyOpError))) "
+        f"{{ {_KEEP_READY_REASON_JS.format(src=entry + '.readyOpError')} }} }}\n"
         f"{indent}}}"
     )
 
@@ -6297,6 +6323,16 @@ _NO_CHANGE_HALT_JS = (
     "Object.assign(_halted, { halted: 'partial-delivery', "
     "reason: 'partial delivery: declared files are on disk and not committed: ' + _pdFiles.join(', '), files: _pdFiles }); } "
 )
+#: A `not_met` item naming no remaining line, with recorded evidence or root_read under a green `_testResult`, reads
+#: `met`; with no evidence or a red/absent test leg it stays `not_met` and `_ledgerBlocking` holds it.
+NOT_MET_NO_REMAINING_MET_JS = (
+    "for (const i of (_ledger?.items ?? [])) {\n"
+    "      if (!i || i.status !== 'not_met' || (Array.isArray(i.remaining) && i.remaining.some((r) => String(r ?? '').trim()))) continue;\n"
+    "      const _nrEv = [i.evidence, [].concat(i.root_read ?? []).join(', ')].map((x) => String(x ?? '').trim()).filter(Boolean).join('; ');\n"
+    "      if (!_nrEv || typeof _testResult === 'undefined' || !['pass', 'pass-with-skips'].includes(_testResult?.status)) continue;\n"
+    "      i.status = 'met'; delete i.remaining; i.reason = 'met: verdict named no remaining line; evidence ' + _nrEv;\n"
+    "    }"
+)
 # The commit leg's refusal code plus its error text (the overlay verdict and detail ride in `error`).
 _COMMIT_HALT_REASON_JS = (
     "([_commit?.refused, _commit?.error].filter((x) => x !== null && x !== undefined && String(x).trim() !== '')"
@@ -6314,7 +6350,8 @@ UNMET_ROWS_DETAIL_JS = (
     "|| 'none recorded by the verify leg';\n"
     "    const rem = Array.isArray(it.remaining) ? it.remaining.map(String).filter(Boolean) : [];\n"
     "    const why = String(whyOf(id) ?? '').trim();\n"
-    "    const gap = rem.length ? rem.join(' | ') : 'the verdict named no remaining line' + (why ? ' (' + why + ')' : '');\n"
+    "    const gap = rem.length ? rem.join(' | ') : 'the verdict named no remaining line' + (why ? ' (' + why + ')' : '')"
+    " + (it.status !== 'not_met' || it.evidence || it.root_read != null ? '' : ' (' + " + json.dumps(NOT_MET_NO_REMAINING_REASON) + " + ' and no evidence recorded)');\n"
     "    return id + ' \"' + req + '\": evidence checked: ' + ev + '; remaining gap: ' + gap;\n"
     "  }).join('; ');"
 )
@@ -6592,9 +6629,12 @@ def _coordination_delivery_js(
     submit's recorded em_context; without it the prompt is unchanged.
 
     The worker returns one entry per recipient; ``delivery_receipt`` is returned only when every
-    entry is `delivered` (and, on a `REVIEW_ROUTES` route, carries a reply). A non-empty list with any
-    other entry ends ``halted_by.kind == 'incomplete'`` naming each such recipient; an absent, empty or
-    thrown reply stays a `refusal`.
+    entry is `delivered` (and, on a `REVIEW_ROUTES` route, carries a reply). Off a `REVIEW_ROUTES` route,
+    a `held` entry with a usable ``msg_id`` is pending, not unmet: when every other entry is `delivered`
+    the result carries ``delivery_pending: [{recipient, msg_id}]`` and no ``halted_by``. A non-empty list
+    with any other entry (held without a usable id, refused, unregistered, a held one on a review route)
+    ends ``halted_by.kind == 'incomplete'`` naming each such recipient and any pending ones; an absent,
+    empty or thrown reply stays a `refusal`.
     """
     review_js = f"{json.dumps(sorted(_ask_gate.REVIEW_ROUTES))}.includes(delivery_route)"
     call = _agent(
@@ -6609,6 +6649,8 @@ def _coordination_delivery_js(
             "with that stderr as the receipt. Record each recipient's state from the send response: `delivered` only "
             "on an affirmative response (its verbatim text is the receipt), `held` when the router holds the "
             "message, `refused` when the send is refused or fails. Return one recipients entry per recipient, never merged. "
+            "For a `held` recipient also return msg_id: the id after `msg_id` on the sender's `held for` line; never "
+            "invent one, and leave it empty when that line has none. "
             "If no recipient can be resolved or the message is unavailable, return reason. Write no files.",
             f"js:({review_js} ? " + _lit(
                 f" This is a peer review that needs a reply: after sending, wait on unimatrix-inbox for each "
@@ -6622,7 +6664,7 @@ def _coordination_delivery_js(
         schema=_obj([], {
             "recipients": {"type": "array", "items": _obj(["recipient", "state"], {
                 "recipient": _STR, "state": {"type": "string", "enum": list(_ask_gate.RECIPIENT_STATES)},
-                "receipt": _STR, "reply": _STR,
+                "receipt": _STR, "reply": _STR, "msg_id": _STR,
             })},
             "reason": _STR,
         }),
@@ -6636,16 +6678,23 @@ def _coordination_delivery_js(
         "    const _text = (v) => typeof v === 'string' ? v.trim() : '';\n"
         "    const recipients = (Array.isArray(reply?.recipients) ? reply.recipients : [])\n"
         "      .filter((r) => r && typeof r === 'object')\n"
-        "      .map((r) => ({ recipient: String(r.recipient ?? 'unnamed'), state: r.state, receipt: _text(r.receipt), reply: _text(r.reply) }));\n"
+        "      .map((r) => ({ recipient: String(r.recipient ?? 'unnamed'), state: r.state, receipt: _text(r.receipt), reply: _text(r.reply), msg_id: _text(r.msg_id) }));\n"
         "    if (recipients.length) {\n"
         f"      const review = {review_js};\n"
-        "      const unmet = recipients.filter((r) => r.state !== 'delivered' || (review && !r.reply))\n"
+        "      const _usableId = (id) => !!id && !/\\s/.test(id) && !['none', 'null', 'unknown', 'n/a'].includes(id.toLowerCase());\n"
+        "      const _pendingOne = (r) => !review && r.state === 'held' && _usableId(r.msg_id);\n"
+        "      const unmet = recipients.filter((r) => !_pendingOne(r) && (r.state !== 'delivered' || (review && !r.reply)))\n"
         "        .map((r) => r.state !== 'delivered' ? `${r.recipient}(${r.state})` : `${r.recipient}(awaiting reply)`);\n"
-        "      if (!unmet.length) {\n"
+        "      const pending = recipients.filter(_pendingOne).map((r) => ({ recipient: r.recipient, msg_id: r.msg_id }));\n"
+        "      const pendingText = pending.map((p) => `${p.recipient} (message ${p.msg_id})`).join(', ');\n"
+        "      if (!unmet.length && !pending.length) {\n"
         "        return { ...result, recipients, delivery_receipt: recipients.map((r) => `${r.recipient}: ${r.receipt || r.state}`).join('; ') };\n"
         "      }\n"
+        "      if (!unmet.length) {\n"
+        "        return { ...result, recipients, delivery_pending: pending, reason: `handed over, delivery pending: ${pendingText}` };\n"
+        "      }\n"
         "      return { ...result, recipients, halted_by: { halted: 'incomplete', kind: 'incomplete', route: delivery_route, recipients, "
-        "reason: `not delivered: ${unmet.join(', ')}` } };\n"
+        "reason: `not delivered: ${unmet.join(', ')}` + (pending.length ? `; delivery pending: ${pendingText}` : '') } };\n"
         "    }\n"
         "    return { ...result, halted_by: { halted: 'refusal', kind: 'refusal', route: delivery_route, "
         "reason: reply?.reason || 'coordination delivery returned no receipt' } };\n"
@@ -8855,7 +8904,7 @@ def compose_ask_script(
         b.append(XS_NO_LEG_DECL_JS)
     b.append("  let _emFollowups = [];")
     # The ledger reference already supplies the diagnostic fallback for compact scripts and staged twins.
-    req_text = {} if launcher_child or compact_prompt_decl else _req_text_by_row(repo_root, sizing_rel, run_id)
+    req_text = {} if launcher_child else _req_text_by_row(repo_root, sizing_rel, run_id)
     b.append(f"  const _reqText = {json.dumps(req_text)};")
     b.append(f"  const _RUN_FILES = {json.dumps({'requirements': ledger_rel, 'resume': f'{record_dir}/{RESUME_FILE}'})};")
     b.append(f"  {UNMET_ROWS_DETAIL_JS}")
@@ -10979,7 +11028,7 @@ def compose_ask_script(
         "gate, plan or plan-blitz ready path returned none (' + (_noFoldCause ?? 'no fold site was reached') + ')' }; }"
     )
     b.append(
-        "  if (!_stagedManifest && _stageHalt) { _manifest = { error: _stageHalt, owed_em_ids: _stageOwedEm?.ids ?? [], owed_memo_rows: _stageOwedEm?.memo ?? [], "
+        "  if (!_stagedManifest && _stageHalt) { _manifest = { error: _stageHalt, owed_em_ids: _stageOwedEm?.ids ?? [], owed_memo_rows: _stageOwedEm?.memo ?? [], em_owed: _stageOwedEm?.em_owed ?? null, "
         "owed_plan: _stageOwedEm?.plan ?? _stageGatedRows?.plan ?? _stageBlockingDrops?.plan ?? null, "
         "gated_rows: _stageGatedRows?.rows ?? [], criterion_blocking_drops: _stageBlockingDrops?.rows ?? [] }; }"
     )
@@ -11047,6 +11096,7 @@ def compose_ask_script(
         "  else if (!_parked && (_manifest.error || (!(_manifest.rows ?? []).length && !_allLanded && !_resumeLedger))) { _halted = { halted: "
         f"{_lit(HALT_REFUSAL)}, kind: {_lit(HALT_REFUSAL)}, reason: {_blocking_drops_reason_js()} || _manifest.error || 'stage staged no rows', "
         "belt_commissions_open: _stageBeltOpen === true, sizing: _sizingRel, plan: _planRel, run_id: _runId, "
+        "...(_manifest?.em_owed ? { em_owed: _manifest.em_owed } : {}), "
         "...(((_manifest && !_manifest.error ? _manifest.owed : null) ?? []).length "
         f"? {{ next_action: {_owed_handback_js(sizing_rel)} }} : {_all_em_next_action_js(sizing_rel)}) }}; }}"
     )
@@ -11980,6 +12030,7 @@ def compose_ask_script(
         "    const _reconciled = [];\n"
         f"    const _designPrefix = {json.dumps(_DESIGN_ANCHOR_PREFIX)};\n"
         "    const _normaliseLedger = () => {\n"
+        f"    {NOT_MET_NO_REMAINING_MET_JS}\n"
         f"    {STALL_ONLY_COERCE_JS}\n"
         f"    {TEST_INFRA_STRIP_JS}\n"
         + (
@@ -13519,14 +13570,21 @@ _SHARED_EXPRS = (
 )
 
 
-def _share_pure_exprs(script: str) -> str:
-    """Replace each expression of `_SHARED_EXPRS` that two or more places spell identically with one call of a top-level arrow.
+#: Shared before `_share_regex_literals`, which names the regex these spell.
+_EARLY_SHARED_EXPRS = (
+    ("_overlayInseparableDetail", (_OVERLAY_INSEPARABLE_DETAIL_JS,), "_overlayInseparableDetail()"),
+    ("_overlayIncompleteDetail", (_OVERLAY_INCOMPLETE_DETAIL_JS,), "_overlayIncompleteDetail()"),
+)
+
+
+def _share_pure_exprs(script: str, exprs: tuple = _SHARED_EXPRS) -> str:
+    """Replace each expression of `exprs` (default `_SHARED_EXPRS`) that two or more places spell identically with one call of a top-level arrow.
 
     Each arrow reads only top-level bindings, at call time, so a use keeps the value the inline copy had at the
     same point; the declaration goes ahead of the manifest marker line.
     """
     decls = []
-    for name, spellings, call in _SHARED_EXPRS:
+    for name, spellings, call in exprs:
         if sum(map(script.count, spellings)) >= 2 and not any(d.startswith(f"const {name} ") for d in decls):
             for expr in spellings:
                 script = script.replace(expr, call)
@@ -13541,6 +13599,8 @@ _BODY_BLOCK_FN = "_BB"
 #: Smallest decoded block (UTF-8 bytes) one `_BBn` const may name; under the stage floor because the unhoisted
 #: shape has no staging sink to fall back on.
 _BODY_BLOCK_MIN_BYTES = 200
+#: The floor for an unhoisted script over `_OVERFLOW_TEXT_BYTES` with no objective legs, the one shape that is minified and never composer-test-read.
+_BODY_BLOCK_OVERFLOW_MIN_BYTES = 80
 #: A body block ends at a newline or at a sentence end (`. `).
 _BODY_BOUNDARY = re.compile(r"(?<=\n)|(?<=\. )")
 _BODY_WORDS_BEFORE_OPERAND = frozenset({"return", "else", "case", "yield", "in", "of", "do", "throw"})
@@ -13592,10 +13652,27 @@ def _body_operand_wrap(script: str, s: int, e: int, *, single: bool = False) -> 
 
 
 def _share_body_blocks(script: str) -> str:
+    """`_share_body_blocks_at` with `_BODY_BLOCK_MIN_BYTES`; an unhoisted script with no objective legs that is still over `_OVERFLOW_TEXT_BYTES` after it is shared again with `_BODY_BLOCK_OVERFLOW_MIN_BYTES`.
+
+    Trap: the later minify reads the script's size after the clone and overflow-text shares, so a script those
+    shares bring under the overflow size keeps the 200-byte floor; composer tests read the text of such a script.
+    """
+    shared = _share_body_blocks_at(script, _BODY_BLOCK_MIN_BYTES)
+    if (
+        "async function _objectiveGate()" not in script
+        and not _prompt_fragments.HOIST_ENABLED
+        and len(shared.encode("utf-8")) > _OVERFLOW_TEXT_BYTES
+        and len(_share_overflow_text(_share_arrow_clones(shared)).encode("utf-8")) > _OVERFLOW_TEXT_BYTES
+    ):
+        return _share_body_blocks_at(script, _BODY_BLOCK_OVERFLOW_MIN_BYTES)
+    return shared
+
+
+def _share_body_blocks_at(script: str, floor: int) -> str:
     """Declare each run of static body text that two or more single-quoted literal runs share once, as a `_BBn` template const ahead of the manifest marker line, and cut every copy to the name.
 
     A run is cut into blocks at each newline and sentence end; adjacent blocks the script repeats the same number of
-    times are one unit, so a repeated paragraph costs one name. A unit shorter than `_BODY_BLOCK_MIN_BYTES`, one
+    times are one unit, so a repeated paragraph costs one name. A unit shorter than ``floor``, one
     whose saving is negative, and a run with an escape `_decode` does not know stay as written. The resolved string
     of every run is unchanged; the pass reads no staging setting.
 
@@ -13614,7 +13691,7 @@ def _share_body_blocks(script: str) -> str:
         if s < at or any(t is None for t in texts):
             continue
         text = "".join(texts)  # type: ignore[arg-type]
-        if len(text.encode("utf-8")) >= _BODY_BLOCK_MIN_BYTES:
+        if len(text.encode("utf-8")) >= floor:
             runs.append((s, e, [c for c in _BODY_BOUNDARY.split(text) if c]))
     chunk_n = Counter(c for _, _, cs in runs for c in cs)
 
@@ -13629,7 +13706,7 @@ def _share_body_blocks(script: str) -> str:
 
     def worth(text: str, n: int) -> bool:
         size = len(text.encode("utf-8"))
-        return size >= _BODY_BLOCK_MIN_BYTES and n >= 2 and n * (size - 13) - (size + 16) > 0
+        return size >= floor and n >= 2 and n * (size - 13) - (size + 16) > 0
 
     split = [(s, e, units(cs)) for s, e, cs in runs]
     block_n = Counter("".join(u) for _, _, us in split for u in us if chunk_n[u[0]] >= 2)
@@ -14026,7 +14103,7 @@ def _share_brief_precedence(script: str) -> str:
 _SLOT_MARK = "\u2063"
 _SLOT_REF = re.compile(_SLOT_MARK + r"(\d+)" + _SLOT_MARK)
 #: A staged body's file name (`ask_staged_prompts.compact_staging`): a hash of the body, so it differs whenever the body embeds a per-run value.
-_STAGED_NAME_REF = re.compile(r"(?<=')p-[0-9a-f]{16}(?=')")
+_STAGED_NAME_REF = re.compile(r"(?<=')p-[0-9a-f]{8,64}(?=')")
 _STAGE_MEMO: dict[tuple, str] = {}
 _STAGE_MEMO_MAX = 6
 
@@ -14045,7 +14122,7 @@ def _hoist_stage_passes(script: str) -> str:
         minified = _script_minify.minify_code(script, _minify_protected)
         script = _join_code_lines(_alias_code_idioms(minified)) if minified != script else script
     elif "async function _objectiveGate()" not in script and len(script.encode("utf-8")) > _OVERFLOW_TEXT_BYTES:
-        script = _join_code_lines(_script_minify.minify_code(script, _minify_protected))
+        script = _join_code_lines(_alias_code_idioms(_script_minify.minify_code(script, _minify_protected)))
     return script
 
 
@@ -14111,6 +14188,12 @@ _IDIOM_DECLS = (
     ("_ZD", "(_s)=>(Array.isArray(_s?.failing_detail)?_s.failing_detail.map((d)=>d&&d.message):[])"),
     ("_ZS", "(w)=>({slice_id:w.slice_id??null,findings:w.findings,applied:w.applied??0,sidecar_path:w.sidecar_path??null})"),
 )
+#: Every `_IDIOM_DECLS` name starts with it, so a script without it holds none of them.
+_IDIOM_NAME_STEM = "_Z"
+# invariant: the boundary is checked after the literal stem so the search starts on it.
+_IDIOM_DECLARED = re.compile(
+    _IDIOM_NAME_STEM + r"(?<![\w$]" + _IDIOM_NAME_STEM + r")(?:" + "|".join(name[len(_IDIOM_NAME_STEM) :] for name, _ in _IDIOM_DECLS) + r")(?![\w$])"
+)
 _IDIOM_CALLS = {
     "Array.isArray": "_ZA(", "JSON.stringify": "_ZJ(", "String": "_ZT(", "new Set": "_ZW(",
     "Object.keys": "_ZK(", "Object.entries": "_ZY(", "_readStagedPrompt": "_ZR(",
@@ -14123,7 +14206,9 @@ def _alias_code_idioms(script: str) -> str:
     Trap: only code gaps (template `${}` included) are rewritten, so a literal that spells an idiom is untouched; a `typeof` test is aliased only where the gap ends on its operator and a quoted type literal follows, never on a bare identifier but `engineOp` (an argument is evaluated, so `typeof undeclared` would throw), and a rewrite before the declaration line is skipped so no use precedes its const.
     """
     marker = script.find(ASK_MANIFEST_MARKER)
-    if marker < 0 or any(re.search(rf"(?<![\w$]){name}(?![\w$])", script) for name, _ in _IDIOM_DECLS):
+    if marker < 0:
+        return script
+    if _IDIOM_NAME_STEM in script and _IDIOM_DECLARED.search(script):
         return script
     at = script.rfind("\n", 0, marker) + 1
     gaps: list[tuple[int, int, bool]] = []
@@ -14550,6 +14635,7 @@ def _finish_script_pass(
     script = _share_batch_targets(script)
     script = _share_agent_head(script)
     script = _share_locate_plan(script)
+    script = _share_pure_exprs(script, _EARLY_SHARED_EXPRS)
     script = _share_regex_literals(script)
     script = _share_schema_literals(script)
     script = _share_pure_exprs(script)
@@ -14659,8 +14745,9 @@ def _stage_residual_runs(script: str, stager: Stager) -> str:
     # invariant: the staged-prompt reader's own declaration is never staged; a pointer there makes the reader call itself.
     reader = script.find(_STAGED_READER_DECL)
     reader_end = script.find("\n", reader) if reader >= 0 else -1
-    runs = literal_runs(script)
-    data = data_run_starts(script, runs) - text_value_starts(script, runs, TEXT_VALUE_KEYS)
+    scan = _scan_once(script)
+    runs = literal_runs(script, scan[0])
+    data = data_run_starts(script, runs, scan) - text_value_starts(script, runs, TEXT_VALUE_KEYS, scan)
     for run in runs:
         start, end = run[0][0], run[-1][1]
         if start < meta_end or start in data or (reader >= 0 and reader <= start and (reader_end < 0 or start < reader_end)):

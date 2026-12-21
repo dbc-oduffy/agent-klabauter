@@ -53,7 +53,7 @@ def _world(tmp_path: Path) -> tuple[Path, Path, str]:
 def test_halt_over_a_file_carrying_peer_hunks_records_it_and_keeps_the_tree(tmp_path):
     root, rec, _peer = _world(tmp_path)
     index = halt_tree_evict.evict(root, rec, [PATH])
-    assert index[PATH]["head"] == index[PATH]["blob"]
+    assert index[PATH]["head"] == _git(root, "rev-parse", f"HEAD:{PATH}") != index[PATH]["blob"]
     assert (rec / halt_tree_evict.BLOBS_DIR / index[PATH]["blob"]).read_bytes() == PEER_LIVE
     assert (root / PATH).read_bytes() == PEER_LIVE
 

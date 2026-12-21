@@ -15,11 +15,12 @@ _ROW = """- id: C0
     Alone runs, then a load generator.
 """
 
+# Writes a file, so an agent runs it: a writes-empty verification row is the EM's own.
 _VERIFY_ROW = """- id: C1
   title: Verify
   change_kind: verification
   surface: src/a.py
-  writes: []
+  writes: [docs/verify-notes.md]
   agent_type: coordinator:test-runner
   disposition: open
   body: |
@@ -49,12 +50,17 @@ def test_timing_measurement_row_is_refused_naming_performer_em(tmp_path: Path) -
 
 
 def test_broad_suite_row_is_refused(tmp_path: Path) -> None:
-    spine = _ROW.replace("verification timing measurement", "verification").replace(
-        "Alone runs, then a load generator.", "Run `pnpm vitest run`."
-    )
+    spine = _VERIFY_ROW.replace("python -m pytest src/test_a.py", "pnpm vitest run")
     cls = _cls(tmp_path, spine)
     assert cls["status"] == "DEFECT"
-    assert "C0" in cls["withheld"]
+    assert "C1" in cls["withheld"]
+
+
+def test_a_writes_empty_broad_suite_row_is_the_ems_and_passes(tmp_path: Path) -> None:
+    spine = _VERIFY_ROW.replace("python -m pytest src/test_a.py", "pnpm vitest run").replace(
+        "writes: [docs/verify-notes.md]", "writes: []"
+    )
+    assert _cls(tmp_path, spine)["status"] == "PASS"
 
 
 def test_verification_string_full_suite_is_read(tmp_path: Path) -> None:

@@ -40,15 +40,15 @@ def _compose(root, **kw) -> str:
 
 
 def _leg_call(script: str) -> str:
-    return script.split(_LEG, 1)[1].split("_beltBasisClause", 1)[0]
+    return script.split(_LEG, 1)[1].split("_beltBasisClause", 1)[0].replace(" ", "")
 
 
 def test_the_launcher_child_belt_leg_is_carried_once_and_spawns_unless_staged(_belt_inputs):
     script = _compose(_belt_inputs, launcher_child=True)
     assert script.count(_LEG) == 1
     call = _leg_call(script)
-    assert "spawn: !((_STAGED_RESUME) || (_gate.resume_plan && _gate.resume_plan !== " in call
-    assert "spawn: false" not in call and "spawn: true" not in call
+    assert "spawn:!((_STAGED_RESUME)||(_gate.resume_plan&&_gate.resume_plan!==" in call
+    assert "spawn:false" not in call and "spawn:true" not in call
 
 
 _RUNNER_CAP = 524288
@@ -80,15 +80,17 @@ def test_a_refire_with_revise_notes_composes_under_the_runner_cap_and_a_tighter_
     _refire_inputs, monkeypatch, tmp_path
 ):
     monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", _RUNNER_CAP)
+    from coordinator_core.ops.dispatch_emit.ask_staged_prompts import deliver_script
+
     first: dict = {}
-    base = len(_refire_compose(tmp_path / "a", first).encode("utf-8"))
+    base = len(deliver_script(_refire_compose(tmp_path / "a", first)).encode("utf-8"))
     assert base <= _RUNNER_CAP
 
     tight = base - 1
     monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", tight)
     second: dict = {}
     script = _refire_compose(tmp_path / "b", second)
-    assert len(script.encode("utf-8")) <= tight
+    assert len(deliver_script(script).encode("utf-8")) <= tight
     assert len(second) > len(first)
 
     with pytest.raises(ask_compose.AskComposeRefused):
@@ -147,7 +149,7 @@ def test_the_plain_belt_leg_is_carried_once_and_spawns_unless_the_plan_resumes(_
     script = _compose(_belt_inputs)
     assert script.count(_LEG) == 1
     call = _leg_call(script)
-    assert "spawn: !((_gate.resume_plan && _gate.resume_plan !== " in call
+    assert "spawn:!((_gate.resume_plan&&_gate.resume_plan!==" in call
     assert "_STAGED_RESUME" not in call
 
 

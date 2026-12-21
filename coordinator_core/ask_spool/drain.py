@@ -1385,9 +1385,9 @@ def waits_for_quiet_window(header: dict) -> bool:
 
 
 def _owed_waits(root: str, sid: str) -> bool:
-    """`waits_for_quiet_window` for the spool entry `sid`; False when its header cannot be read."""
+    """`waits_for_quiet_window` for the owed (minted) entry `sid`; False when its header cannot be read."""
     try:
-        header, _payload = record.read_entry(record.entry_path(root, sid))
+        header, _payload = record.read_entry(record.entry_path(root, sid, record.MINTED_SUFFIX))
     except (OSError, ValueError):
         return False
     return waits_for_quiet_window(header)
@@ -1395,11 +1395,15 @@ def _owed_waits(root: str, sid: str) -> bool:
 
 def _owed_fires(root: str) -> dict:
     """`{spool_id: next_attempt_at}` for queued launches or follow notices still owed."""
+    from coordinator_core.warm import idle_watch
+
     out: dict = {}
+    idle_watch.note_path(record.spool_dir(root))
     try:
         with os.scandir(record.spool_dir(root)) as it:
             for entry in it:
                 if entry.name.endswith(FIRE_RETRY_SUFFIX):
+                    idle_watch.note_path(entry.path)
                     out[entry.name[: -len(FIRE_RETRY_SUFFIX)]] = float(
                         _read_json_file(Path(entry.path)).get("next_attempt_at") or 0.0
                     )
@@ -2817,7 +2821,8 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
                     if not obstruction:
                         return True
                     if obstruction[0] in _STOP_KINDS:
-                        if protected:
+                        landed = str(obstruction[1]).split(":")[0] == "landed"
+                        if protected and not (landed and not _own_run_live(root, run_id, disposition)):
                             raise _Ambiguous(f"existing launch evidence; {obstruction[1]}")
                         header.pop("recovery_launch_claim", None)
                         header.pop("recovery_wait", None)
@@ -2946,7 +2951,8 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
             attempts = int(header.get("fire_attempts") or 0) + 1
             header["fire_attempts"] = attempts
             header["recovery_wait"] = {"owner": owner, "cause": str(exc)[:200]}
-            header["next_attempt_at"] = now + max(hold_delay, _backoff(attempts))
+            ceiling = FIRE_RETRY_MAX_S if attempts <= PREDECESSOR_HOLD_CAP else PREDECESSOR_BACKOFF_MAX_S
+            header["next_attempt_at"] = now + max(hold_delay, _backoff(attempts, ceiling))
             header = _held_notice(repo, sid, header, payload, header["recovery_wait"]["cause"], now)
             _rewrite(path, header, payload)
             _owe_fire(repo, sid, header["next_attempt_at"])
@@ -3917,28 +3923,50 @@ def held_tick(repos: Iterable[object], kick: Callable[[Path], None], now: Option
     Spawns nothing in-thread and writes only a PM flag for a newly dead blocker set; the `commit_landed` cache is refreshed on a background thread. `kick(repo)` is called once per repo
     holding a newly ready entry or a fire retry that is due, and drains it without a session or request. Never raises."""
     from coordinator_core.ask_spool import held
+    from coordinator_core.warm import idle_watch
+    from coordinator_core.ops.dispatch_emit.automatic_recovery_hold import automatic_recovery_held
 
     moment = time.time() if now is None else now
+
+    def one_repo(root: str) -> bool:
+        busy = False
+        entries = [(sid, hd) for sid, hd in held.held_entries(root) if not _foreign_header(root, hd)]
+        if held.watch_commits(root, entries):
+            _refresh_commits_in_background(root)
+        due = False
+        for sid, header in entries:
+            attempt_at = float(header.get("next_attempt_at") or 0.0)
+            if attempt_at > moment:
+                idle_watch.note_due(attempt_at)
+            if _legacy_held_entry(root, sid, header):
+                due = True
+                continue
+            held.watch_blockers(root, {**header, "spool_id": sid})
+            verdict = held.evaluate(root, {**header, "spool_id": sid})
+            if verdict != held.DEAD:
+                busy = True
+                idle_watch.note_busy()
+            due = due or (verdict == held.READY and attempt_at <= moment)
+        for sid, at in _owed_fires(root).items():
+            busy = True
+            idle_watch.note_busy()
+            if at > moment:
+                idle_watch.note_due(at)
+                continue
+            idle_watch.note_unknown()  # the quiet window is no file this leg can watch
+            due = due or not _owed_waits(root, sid)
+        if due:
+            kick(Path(root))
+            idle_watch.note_unknown()  # the drain may refuse
+        return busy
+
     busy = False
     for repo in repos:
         root = str(repo)
+        if automatic_recovery_held(root):
+            continue  # every drain of a held repo is refused, so its entries are not read either
         try:
-            entries = [(sid, hd) for sid, hd in held.held_entries(root) if not _foreign_header(root, hd)]
-            if held.commit_blockers(root, entries):
-                _refresh_commits_in_background(root)
-            due = False
-            for sid, header in entries:
-                if _legacy_held_entry(root, sid, header):
-                    due = True
-                    continue
-                verdict = held.evaluate(root, {**header, "spool_id": sid})
-                busy = busy or verdict != held.DEAD
-                due = due or (verdict == held.READY and float(header.get("next_attempt_at") or 0.0) <= moment)
-            for sid, at in _owed_fires(root).items():
-                busy = True
-                due = due or (at <= moment and not _owed_waits(root, sid))
-            if due:
-                kick(Path(root))
+            busy = idle_watch.GATE.run(("held_tick", root), lambda root=root: one_repo(root), moment) or busy
         except Exception:  # noqa: BLE001 - no held-ask failure may escape the idle tick
             continue
     return busy

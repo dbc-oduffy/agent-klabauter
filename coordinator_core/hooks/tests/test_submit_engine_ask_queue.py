@@ -204,15 +204,22 @@ def _dispatch(params: dict, root: Path) -> dict:
 
 @pytest.fixture
 def principal(monkeypatch):
+    from coordinator_core.ops import engine_ask_submit
     from coordinator_core.ops.workflow_fire import authority
 
-    state = {"role": "em"}
+    state = {"role": "em", "caller": "codex-em"}
     monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal("sess-1", state["role"], {}))
+    # The authenticated session and provider the submit requires.
+    monkeypatch.setattr(
+        engine_ask_submit, "_with_bound_identity",
+        lambda params, root: {"session_id": "sess-1", "caller": state["caller"], "cwd": str(root)},
+    )
     return state
 
 
 @pytest.mark.parametrize("caller, backend", [("codex-em", "codex"), ("muse-em", "muse")])
 def test_engine_ask_submit_queues_and_stores_the_driver_for_each_backend(tmp_path, principal, caller, backend):
+    principal["caller"] = caller
     root = _repo(tmp_path)
     _known_run(root)
     base = {"sizing": SIZING, "session_id": "sess-1", "caller": caller, "cwd": str(root)}

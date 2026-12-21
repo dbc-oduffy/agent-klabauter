@@ -108,3 +108,35 @@ def test_block_names_met_leg_and_is_none_otherwise(tmp_path):
     assert met_leg_block("N", rows, met) is None
     long = met_leg_block("C17", rows, {"G": {"recorded_at": "t", "text": "x" * 500}})
     assert "x" * 200 in long and "x" * 201 not in long
+
+
+def test_a_latest_entry_marked_not_met_leaves_the_leg_open(tmp_path):
+    red = {**_evidence("Measured red: 3 of 22 fail")[0], "met": False}
+    plan = _setup(tmp_path, {"rows": {"G": [*_evidence("looks done"), red]}})
+    assert met_em_legs(_PLAN, plan) == {}
+
+
+def test_a_later_entry_closes_a_leg_once_marked_not_met(tmp_path):
+    first, second = _evidence("red", "22/22 pass")
+    plan = _setup(tmp_path, {"rows": {"G": [{**first, "met": False}, second]}})
+    assert met_em_legs(_PLAN, plan)["G"]["text"] == "22/22 pass"
+
+
+def test_a_closing_discharge_outranks_a_not_met_entry(tmp_path):
+    plan = _setup(tmp_path, {
+        "rows": {"H": [{**_evidence("red")[0], "met": False}]},
+        EM_DISCHARGE_KEY: {"H": {"recorded_at": "2026-12-11T11:00:00Z", "evidence": "ran it"}},
+    })
+    assert met_em_legs(_PLAN, plan)["H"]["text"] == "ran it"
+
+
+def test_a_failed_live_measure_never_closes_the_leg_and_a_passing_one_does(tmp_path):
+    from coordinator_core.ops.dispatch_emit import live_measure_stage as lms
+
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "docs/plans").mkdir(parents=True)
+    plan = _setup(tmp_path / "docs/plans", None)
+    assert lms._record("docs/plans/plan.md", "G", f"{lms.EVIDENCE_PREFIX} {lms.STATUS_NOT_MET} exit 1: red", tmp_path) is None
+    assert met_em_legs(_PLAN, plan) == {}
+    assert lms._record("docs/plans/plan.md", "G", f"{lms.EVIDENCE_PREFIX} {lms.STATUS_MET} ok", tmp_path) is None
+    assert list(met_em_legs(_PLAN, plan)) == ["G"]

@@ -112,6 +112,8 @@ def test_record_dir_that_escapes_is_refused(run_id, record_dir):
 
 
 @pytest.mark.parametrize("bad", ["../etc/x", "/abs/x", "C:/x", "a/../../b", ""])
-def test_named_path_that_escapes_is_refused(bad):
-    with pytest.raises(RecordPathspecError):
-        run_record_pathspec(RUN, DIR, [bad])
+def test_named_path_that_escapes_is_left_out_and_the_record_still_lands(bad):
+    spec = run_record_pathspec(RUN, DIR, [bad, OUTCOME])
+    assert spec.named == {OUTCOME}
+    assert not bad or spec.allows(bad) is False
+    assert spec.allows(f"{DIR}/halted.json") is True

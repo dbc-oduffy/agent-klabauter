@@ -85,12 +85,15 @@ def _edit(root: Path, rel: str, old: str, new: str) -> dict:
     })
 
 
-def _is_deny(result) -> bool:
-    return bool(result) and result["hookSpecificOutput"].get("permissionDecision") == "deny"
+def _is_warned(result) -> bool:
+    """The would-be deny, let through and logged: an EM hand write is nagged, never denied."""
+    return bool(result) and result.get("guardLevel") == "log" and (
+        result["hookSpecificOutput"].get("permissionDecision") == "allow"
+    )
 
 
 def _reason(result) -> str:
-    return result["hookSpecificOutput"]["permissionDecisionReason"]
+    return result["hookSpecificOutput"]["additionalContext"]
 
 
 @pytest.mark.parametrize("cmd", [R74, R75], ids=["r74", "r75"])
@@ -100,7 +103,7 @@ def test_strict_unmeasurable_write_makes_later_edits_over_budget(env, cmd):
     assert xb.is_advised(xb.read_lane(root, SID))
     for rel, old in (("a.py", "l1\n"), ("b.py", "l2\n"), ("c.py", "l3\n")):
         result = _edit(root, rel, old, "v = 1\n")
-        assert _is_deny(result), rel
+        assert _is_warned(result), rel
         assert "engine-ask" in _reason(result)
 
 
@@ -109,16 +112,16 @@ def test_strict_unmeasurable_advisory_latches_in_budget_writes_until_engine_ask_
     assert _shell(root, R75) is None
     assert xb.is_advised(xb.read_lane(root, SID))
     latched = _edit(root, "a.py", "l1\n", "v = 1\n")
-    assert _is_deny(latched) and "engine-ask" in _reason(latched)
+    assert _is_warned(latched) and "engine-ask" in _reason(latched)
     monkeypatch.setattr(flag_em_poll_in_flight, "session_workflow_run_ids", lambda sid: ["run-1"])
     assert _shell(root, "cat > pkg/mod.py <<'EOF'\nx = 1\nEOF") is None
 
 
-def test_strict_latched_lane_denies_a_measured_in_budget_write_naming_engine_ask(env):
+def test_strict_latched_lane_warns_on_a_measured_in_budget_write_naming_engine_ask(env):
     root, _ = env
     xb.latch_advised(root, SID)
     result = _edit(root, "a.py", "l1\n", "v = 1\n")
-    assert _is_deny(result)
+    assert _is_warned(result)
     assert "closed until engine-ask fires" in _reason(result) and "engine-ask" in _reason(result)
 
 
@@ -128,7 +131,7 @@ def test_warn_level_unmeasurable_write_stays_an_advisory_and_latches_nothing(env
     assert _shell(root, R75) is None
     lane = xb.read_lane(root, SID)
     assert not xb.is_advised(lane) and not lane.get("unmeasured")
-    assert not _is_deny(_edit(root, "a.py", "l1\n", "v = 1\n"))
+    assert not _is_warned(_edit(root, "a.py", "l1\n", "v = 1\n"))
 
 
 def test_strict_within_budget_write_without_advisory_is_admitted(env):

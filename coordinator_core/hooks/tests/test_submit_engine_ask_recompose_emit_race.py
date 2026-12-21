@@ -151,7 +151,7 @@ def test_a_halted_run_the_listings_dropped_after_the_hook_resolved_it_still_star
     _halt_ask_with_reader_script(repo)
     child, recompose_run = _first_refire(repo, monkeypatch)
     assert child.run_id == ASK == child.emit_params["reserved_run_id"]
-    (record_dir(repo, "warp-2026-10-16-refire-c3b-20261120T000000-dddddd")).mkdir(parents=True)
+    monkeypatch.setattr(halted_run, "_halted_asks", lambda *a, **k: [])
     assert ASK not in halted_run._halted_candidates(repo, REL)
 
     _recompose(repo, recompose_run)
@@ -183,7 +183,7 @@ def test_a_stalled_lookup_never_launches_a_hint_naming_a_run_no_longer_halted(re
     env = hook.evaluate(
         payload, emit=lambda p, r: pytest.fail("plain emit"), launch=lambda *a: pytest.fail("launcher for a stale hint"),
     )
-    assert "deferred emit defer-" in env["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "SPOOLED" in env["hookSpecificOutput"]["permissionDecisionReason"]  # kept for a retry, nothing launched
 
 
 def test_a_stalled_lookup_launches_a_hint_naming_a_halted_run(repo, composed, monkeypatch):

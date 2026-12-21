@@ -29,3 +29,32 @@ def payload_file(text: str) -> str:
     with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
         fh.write(text)
     return path
+
+
+GATE_SLOT = "gate_slot_filled_by_run"
+
+
+def slot_gate(monkeypatch) -> None:
+    """Compose with the in-process gate verdict left as a slot `fill_gate` fills before the script runs."""
+    from coordinator_core.ops.dispatch_emit import ask_compose
+
+    monkeypatch.setattr(ask_compose, "compose_time_gate_reply", lambda *a, **k: {GATE_SLOT: True})
+
+
+def fill_gate(script: str, gate: dict, run_id: str = "run-1", sizing_path: str | None = None) -> str:
+    """`script` with the `slot_gate` slot replaced by `gate` (the verdict a compose-time gate would have baked in)."""
+    import json
+
+    full = {**({"sizing_path": sizing_path} if sizing_path else {}), **gate, "run_id": run_id}
+    slot = {GATE_SLOT: True}
+    for seps in ((",", ":"), (", ", ": ")):
+        script = script.replace(json.dumps(slot, separators=seps), json.dumps(full, separators=seps, sort_keys=True))
+    return script
+
+
+def literal_script_text(monkeypatch) -> None:
+    """Lift the overflow-minify and runner byte caps so a composed script keeps its source spelling for text assertions."""
+    from coordinator_core.ops.dispatch_emit import ask_compose, emit
+
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)

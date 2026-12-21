@@ -1,5 +1,5 @@
-"""A resumed run's land_run params are rebound to the newest launcher script when the run's token is
-bound there, and a token never bound to that script stays refused."""
+"""A resumed run's land_run params naming its first script are admitted as written when the run's token is
+bound to the resume script, and a token the run never minted stays refused."""
 
 from __future__ import annotations
 
@@ -93,22 +93,22 @@ def _written(repo: Path) -> dict:
     return json.loads(chan.params_path(repo, _RUN).read_text(encoding="utf-8"))
 
 
-def test_a_prompt_naming_the_old_script_is_rebound_to_the_resume_script_and_admitted(repo) -> None:
+def test_a_prompt_naming_the_old_script_is_admitted_and_claimable(repo) -> None:
     token = _resumed(repo)
     params = {"script_path": _SCRIPT, "run_id": _RUN, "run_token": token}
     assert _check(_land_run_argv(repo), _transcript(repo, params)) is None
     written = _written(repo)
-    assert written["script_path"] == _resume_script(repo)
-    assert run_token.admits(repo, _RUN, token, written["script_path"])
+    assert written["script_path"] == _SCRIPT
+    assert run_token.redeem(repo, _RUN, token, written["script_path"])
 
 
-def test_an_existing_file_naming_the_old_script_is_rebound_and_admitted(repo) -> None:
+def test_an_existing_file_naming_the_old_script_is_admitted_and_claimable(repo) -> None:
     token = _resumed(repo)
     assert chan.materialize(chan.params_path(repo, _RUN), {"script_path": _SCRIPT, "run_id": _RUN, "run_token": token})
     assert _check(_land_run_argv(repo), _no_block_transcript(repo)) is None
     written = _written(repo)
-    assert written["script_path"] == _resume_script(repo)
-    assert run_token.admits(repo, _RUN, token, written["script_path"])
+    assert written["script_path"] == _SCRIPT
+    assert run_token.redeem(repo, _RUN, token, written["script_path"])
 
 
 def test_a_prompt_already_naming_the_resume_script_is_admitted_unchanged(repo) -> None:

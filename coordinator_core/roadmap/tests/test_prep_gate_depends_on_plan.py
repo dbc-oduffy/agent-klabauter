@@ -95,12 +95,25 @@ def test_ac2_an_em_row_behind_unsatisfied_predecessors_is_not_named(tmp_path):
     assert em_owned_rows(excluded) == []
 
 
-def test_ac3_an_owed_em_row_with_satisfied_dependencies_still_trips_the_defect(tmp_path):
+def test_ac3_an_owed_em_row_with_satisfied_dependencies_passes_and_is_named(tmp_path):
     plan = _write_plan(
         tmp_path,
         "docs/plans/2026-10-01-fixture.md",
         "draft",
         _row("C1", "  performer: em\n", "docs/c1.md"),
+        _PLAN_FM,
+    )
+    report = pg._spine(plan, plan.read_text(encoding="utf-8"), tmp_path)
+    assert report["status"] == "PASS" and report.get("kind") is None, report
+    assert "handed to the EM" in report["detail"] and "C1" in report["detail"]
+
+
+def test_ac3_an_owed_em_row_with_a_row_waiting_behind_it_is_still_a_defect(tmp_path):
+    plan = _write_plan(
+        tmp_path,
+        "docs/plans/2026-10-01-fixture.md",
+        "draft",
+        _row("C1", "  performer: em\n", "docs/c1.md") + _row("C2", _after("C1"), "docs/c2.md"),
         _PLAN_FM,
     )
     report = pg._spine(plan, plan.read_text(encoding="utf-8"), tmp_path)

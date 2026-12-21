@@ -72,15 +72,15 @@ def test_refire_onto_a_fresh_run_holds_a_live_token(repo, composed, launcher_chi
 
 
 @pytest.mark.parametrize("launcher_child", [False, True])
-def test_a_refire_of_a_halted_running_id_retires_the_halted_launchers_token(repo, composed, launcher_child) -> None:
+def test_a_refire_of_a_halted_running_id_keeps_the_halted_launchers_token_until_one_commits(repo, composed, launcher_child) -> None:
     _halt(repo, WARP, "a" * 40)
     first, script, token1 = _emit(repo, launcher_child=launcher_child)
     assert first["run_id"] == WARP
     _halt(repo, WARP, "a" * 40)
     second, _script, token2 = _emit(repo, launcher_child=launcher_child)
     assert second["run_id"] == WARP and token1 != token2
-    assert not run_token.redeem(repo, WARP, token1, script)
-    assert run_token.redeem(repo, WARP, token2, script)
+    assert run_token.redeem(repo, WARP, token1, script)
+    assert not run_token.redeem(repo, WARP, token2, script)
 
 
 def test_the_newer_token_also_redeems_after_a_second_emit(repo, composed) -> None:
@@ -148,7 +148,7 @@ def test_a_plain_remint_over_a_live_other_launcher_is_not_refused(tmp_path: Path
     assert run_token.mint(tmp_path, "ask-1", "a.mjs")
 
 
-def test_a_halted_runs_refire_mints_without_the_halted_launchers_digest(tmp_path: Path) -> None:
+def test_a_halted_runs_refire_still_admits_the_halted_launchers_token(tmp_path: Path) -> None:
     from coordinator_core.ops.dispatch_emit import halted_run
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
@@ -162,7 +162,7 @@ def test_a_halted_runs_refire_mints_without_the_halted_launchers_digest(tmp_path
     fresh = run_token.mint(tmp_path, "ask-1", "a.mjs", carry_prior=True)
     halted_run.mark_resumed(rd)
     assert run_token.admits(tmp_path, "ask-1", fresh, "a.mjs")
-    assert not run_token.admits(tmp_path, "ask-1", old, "a.mjs")
+    assert run_token.admits(tmp_path, "ask-1", old, "a.mjs")
 
 
 def test_a_plain_remint_still_retires_the_earlier_token(tmp_path: Path) -> None:
@@ -173,13 +173,14 @@ def test_a_plain_remint_still_retires_the_earlier_token(tmp_path: Path) -> None:
     assert run_token.admits(tmp_path, "ask-1", second, "a.mjs")
 
 
-def test_carry_prior_across_a_different_script_retires_the_earlier_token(tmp_path: Path) -> None:
+def test_carry_prior_across_a_different_script_admits_each_token_for_its_own_script_only(tmp_path: Path) -> None:
     (tmp_path / ".git").mkdir()
     first = run_token.mint(tmp_path, "ask-1", "a.mjs")
     second = run_token.mint(tmp_path, "ask-1", "b.mjs", carry_prior=True)
-    assert not run_token.admits(tmp_path, "ask-1", first, "a.mjs")
+    assert run_token.admits(tmp_path, "ask-1", first, "a.mjs")
     assert not run_token.admits(tmp_path, "ask-1", first, "b.mjs")
     assert run_token.admits(tmp_path, "ask-1", second, "b.mjs")
+    assert not run_token.admits(tmp_path, "ask-1", second, "a.mjs")
 
 
 def test_carried_digests_are_bounded(tmp_path: Path) -> None:

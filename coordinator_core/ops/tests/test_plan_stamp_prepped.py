@@ -195,6 +195,15 @@ def test_a_commit_in_owner_repo_gate_stamps_with_its_row_withheld(tmp_path):
     - owner_repo: coordinator-content-repo
       condition: someone commits there
       requires: {pg.REQUIRES_COMMIT}
+      closure_key: {{kind: deliverable, id: dlv-sibling-work}}
+- id: C2
+  title: Local work
+  body: Do the named work and pin it with a test.
+  change_kind: code-edit
+  surface: coordinator_core/x.py
+  writes: []
+  queue_scope: project
+  disposition: open
 """
     _plan(tmp_path, spine=spine)
     result = _stamp({"plan": REL, "by": BY}, common)
@@ -301,6 +310,7 @@ def test_withheld_rows_land_in_findings_as_ids(tmp_path):
     - owner_repo: coordinator-content-repo
       condition: the gate script lands
       requires: {pg.REQUIRES_LANDED}
+      closure_key: {{kind: deliverable, id: dlv-sibling-work}}
 """
     _plan(tmp_path, spine=spine)
     result = _stamp({"plan": REL, "by": BY}, common)

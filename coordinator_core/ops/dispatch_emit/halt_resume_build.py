@@ -207,11 +207,16 @@ def compose_only(root, run_id: str, out_dir) -> dict:
 def _rebind_escrowed_token(root: Path, run_id: str, script_rel: str, sizing_rel: str, session_id: Optional[str]) -> None:
     """After `build` rewrote the run's resume script: when a token is escrowed for the run and does not admit the
     new script, re-mint it bound to that script (`run_token.bind_resume_token`), so an issued envelope never
-    names a script that no longer exists. No escrow, or one that already admits it, writes nothing. Never raises."""
+    names a script that no longer exists. No escrow, or one that already admits it, writes nothing; nor does a
+    token minted before the halt: no refire has issued an envelope, and a fresh mint would hold the stopped
+    run's paths. The refire binds its own token. Never raises."""
     from coordinator_core.ops.dispatch_emit import run_token
 
     try:
         held = run_token.escrowed(root, run_id)
+        record = run_token._read_rec(root, run_id)
+        if record is not None and run_token._predates_halt(root, record, (run_token._halted_status(),)):
+            return
         if held and not run_token.admits(root, run_id, held, script_rel):
             run_token.bind_resume_token(root, run_id, script_rel, session_id=session_id, sizing_rel=sizing_rel)
     except (OSError, ValueError):

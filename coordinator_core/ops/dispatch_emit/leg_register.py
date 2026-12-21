@@ -139,6 +139,11 @@ REGISTER: tuple[LegDecl, ...] = (
     ),
     _earns("ask", "plan-prep-repair", "edits the refused plan in place against the gate's findings", _TIER_AUTHORS_PLAN),
     _earns("ask", "plan-patch", "applies a pulled plan's mechanical readiness repairs in place when its review did not find it unsaveable; no re-plan, no second blitz", _TIER_AUTHORS_PLAN),
+    _earns(
+        "ask", "coordination-delivery",
+        "sends a message-only ask's peer messages or handoffs and records each recipient's delivery state; replaces the branch-writing run",
+        "writes the message, resolves each live address and judges the send response with its own tools, so it runs on the executor tier",
+    ),
     _earns("ask", "work:", "executes one row"),
     _earns(
         "ask", "lost-reply-reask:",
@@ -456,16 +461,21 @@ def _label(scrubbed_args: str, raw_args: str) -> str:
 
 _REGEX_KEYWORDS = frozenset({"return", "typeof", "case", "in", "of", "void", "delete", "throw", "else", "do"})
 _TRAILING_WORD = re.compile(r"[\w$]+$")
+#: Wider than the longest regex keyword: a word cut by the window is longer than any keyword, so it never matches one.
+_KEYWORD_WINDOW = 8
+_CODE_RUN = re.compile(r"[^/'\"`]+")
 
 
 def _regex_may_start(script: str, i: int) -> bool:
     """True when the `/` at `i` opens a regex literal rather than dividing: the token before it is not a value."""
-    before = script[:i].rstrip()
-    if not before:
+    j = i
+    while j > 0 and script[j - 1].isspace():
+        j -= 1
+    if j == 0:
         return True
-    last = before[-1]
+    last = script[j - 1]
     if last.isalnum() or last in "_$":
-        word = _TRAILING_WORD.search(before)
+        word = _TRAILING_WORD.search(script, max(0, j - _KEYWORD_WINDOW), j)
         return bool(word) and word.group(0) in _REGEX_KEYWORDS
     return last not in ")]}'\"`"
 
@@ -476,12 +486,14 @@ def _mask_regex_literals(script: str) -> str:
     Trap: `scrub` reads a quote inside a regex literal (`/'/g`) as a string delimiter and inverts its
     quote state for the rest of the script, hiding every `agent(` call after it.
     """
-    out = list(script)
+    blanks: list[tuple[int, int]] = []
     n = len(script)
     i = 0
     while i < n:
         ch, nxt = script[i], script[i + 1] if i + 1 < n else ""
-        if ch == "/" and nxt == "/":
+        if ch not in "/'\"`":
+            i = _CODE_RUN.match(script, i).end()
+        elif ch == "/" and nxt == "/":
             j = script.find("\n", i)
             i = n if j < 0 else j
         elif ch == "/" and nxt == "*":
@@ -502,13 +514,22 @@ def _mask_regex_literals(script: str) -> str:
                     in_class = False
                 j += 1
             if j < n and script[j] == "/":
-                out[i + 1 : j] = "x" * (j - i - 1)
+                blanks.append((i + 1, j))
                 i = j + 1
             else:
                 i += 1
         else:
             i += 1
-    return "".join(out)
+    if not blanks:
+        return script
+    pieces: list[str] = []
+    last = 0
+    for a, b in blanks:
+        pieces.append(script[last:a])
+        pieces.append("x" * (b - a))
+        last = b
+    pieces.append(script[last:])
+    return "".join(pieces)
 
 
 def emitted_legs(script: str) -> list[EmittedLeg]:

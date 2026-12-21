@@ -500,3 +500,44 @@ def lookup(key, settings_home=None) -> dict:
         if local_acceptance:
             result["local_acceptance"] = local_acceptance
     return result
+
+
+_DELIVERED_CODEX_STAGES = ("echoed", "late", "drained", "harvested-not-forwarded")
+
+
+def _delivered(result) -> bool:
+    state, route, detail = result.get("state"), result.get("route"), result.get("detail") or {}
+    if state in ("seen", "replied"):
+        return True
+    if route == "codex":
+        return codex_stage(detail) in _DELIVERED_CODEX_STAGES
+    if route == "router-log":
+        return detail.get("event") in (*ROUTER_DELIVERED_EVENTS, "HANDED-ON-SEND")
+    if route == "after-ack":
+        return state == "handed"
+    if route == "vibe":
+        return detail.get("state") == "drained"
+    return False
+
+
+def delivery_verdict(key, settings_home=None) -> tuple:
+    """`(verdict, result)` for message id `key`: verdict is `delivered`, `lost` or `pending`; `result` is the `lookup` result that decided it.
+
+    `lost` is a `not_handed` result, or a Codex journal whose last row for `key` is a plain `failed`.
+    Everything unproven (`unknown`, router `SENT`, Codex held, aged, gone, enqueued, woken) is `pending`.
+
+    invariant: `lookup` ranks `not_handed` below `queued`, so a `held` row hides a later plain `failed`; this reads the Codex journal to see it."""
+    result = lookup(key, settings_home)
+    if _delivered(result):
+        return "delivered", result
+    if result.get("state") == "not_handed":
+        return "lost", result
+    home = Path(settings_home) if settings_home is not None else delivery_home()
+    try:
+        candidates = _codex_candidates(str(key).strip(), home)
+    except OSError:
+        candidates = []
+    if candidates and candidates[-1][3].get("event") == "failed":
+        state, route, evidence, detail = candidates[-1]
+        return "lost", {"state": state, "route": route, "evidence": evidence, "detail": dict(detail), "far_box": None}
+    return "pending", result

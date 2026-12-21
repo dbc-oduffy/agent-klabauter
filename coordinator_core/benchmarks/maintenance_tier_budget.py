@@ -5,12 +5,14 @@ and ref volume rather than a freshly-initialized empty repo.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import time
 from pathlib import Path
+from typing import Iterator, Optional
 
 from coordinator_core.git.run import run_git
-from coordinator_core.temp_layout import make_managed_temp_dir, managed_tempdir
+from coordinator_core.temp_layout import make_managed_temp_dir, managed_temp_dir, managed_tempdir
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -118,8 +120,8 @@ _DAILY_FIXTURE_PACKS = 60
 _DAILY_FIXTURE_LOOSE = 20
 
 
-def _make_throwaway_clone() -> Path:
-    work = make_managed_temp_dir(prefix="falsifier-worktree-")
+def _make_throwaway_clone(work: Optional[Path] = None) -> Path:
+    work = work or make_managed_temp_dir(prefix="falsifier-worktree-")
     run_git(["init", "-q"], cwd=str(work))
     (work / "seed.txt").write_text("seed\n", encoding="utf-8", newline="\n")
     run_git(["add", "seed.txt"], cwd=str(work))
@@ -129,6 +131,13 @@ def _make_throwaway_clone() -> Path:
         cwd=str(work),
     )
     return work
+
+
+@contextlib.contextmanager
+def _throwaway_clone() -> Iterator[Path]:
+    """A `_make_throwaway_clone` repo removed on exit: a sample left behind fails the pytest session that ran it."""
+    with managed_temp_dir("falsifier-worktree-") as work:
+        yield _make_throwaway_clone(work)
 
 
 def check_maintenance_tier_budget(repo: Path):
@@ -233,19 +242,19 @@ def check_maintenance_tier_budget(repo: Path):
         totals = []
         proc_counts = []
         for _ in range(_TIER_BUDGET_SAMPLES):
-            target = _make_throwaway_clone()
-            _apply_coordinator_registration(target)
-            _churn(target, _TIER_BUDGET_CHURN)
-            if tier == "daily":
-                add_small_packs_and_loose(target, _DAILY_FIXTURE_PACKS, _DAILY_FIXTURE_LOOSE)
             total_ms = 0.0
             total_procs = 0.0
-            for cmd in _legs_for(tier, target):
-                sample = batched_process_time_ms(cmd, k=1, cwd=str(target))
-                if sample["rc"] != 0:
-                    rc_failures.append("%s: %r rc=%d" % (tier, cmd, sample["rc"]))
-                total_ms += sample["process_time_ms"]
-                total_procs += sample["procs_per_call"]
+            with _throwaway_clone() as target:
+                _apply_coordinator_registration(target)
+                _churn(target, _TIER_BUDGET_CHURN)
+                if tier == "daily":
+                    add_small_packs_and_loose(target, _DAILY_FIXTURE_PACKS, _DAILY_FIXTURE_LOOSE)
+                for cmd in _legs_for(tier, target):
+                    sample = batched_process_time_ms(cmd, k=1, cwd=str(target))
+                    if sample["rc"] != 0:
+                        rc_failures.append("%s: %r rc=%d" % (tier, cmd, sample["rc"]))
+                    total_ms += sample["process_time_ms"]
+                    total_procs += sample["procs_per_call"]
             totals.append(total_ms)
             proc_counts.append(total_procs)
         mean_ms = sum(totals) / len(totals)

@@ -294,12 +294,17 @@ def _scratch_log(tree: Path, run_id: str, row_id: str, text: str, scratch_dir: O
 
 
 def _record(plan_path: str, row_id: str, text: str, tree: Path) -> Optional[str]:
-    """Append `text` as evidence on plan row `row_id` through `plan.tasks.mutate` evidence-append; None, else the refusal."""
+    """Append `text` as evidence on plan row `row_id` through `plan.tasks.mutate` evidence-append, marked `met`
+    by its own status word so a failed measure never closes the row; None, else the refusal."""
     from coordinator_core.ops import plan_tasks_mutate
 
     reply = asyncio.run(
         plan_tasks_mutate._handler(
-            {"verb": "evidence-append", "plan_path": plan_path, "id": row_id, "text": text}, tree
+            {
+                "verb": "evidence-append", "plan_path": plan_path, "id": row_id, "text": text,
+                "met": not text.startswith(f"{EVIDENCE_PREFIX} {STATUS_NOT_MET}"),
+            },
+            tree,
         )
     )
     return None if reply.get("exit_code") == 0 else str(reply.get("error") or reply)[:300]

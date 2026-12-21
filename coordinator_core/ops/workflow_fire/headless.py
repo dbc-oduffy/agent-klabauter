@@ -18,7 +18,7 @@ import time
 import uuid
 
 from coordinator_core.ops._path_guard import safe_id
-from coordinator_core.ops.workflow_fire import backend_preflight, fire, intended_stop
+from coordinator_core.ops.workflow_fire import backend_preflight, fire, intended_stop, peer_delivery
 from coordinator_core.ops.workflow_fire.backends import check as check_backend
 from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV, publish_host_fire, read_host_fire, stamp_fire_ownership
 from coordinator_core.ops.workflow_fire.session_runs import OWNER_REFRESH_FAILED, OWNER_REFRESH_FILE, journal_phase_event
@@ -634,7 +634,7 @@ def _land_route(operation: str, params: dict, record: dict, script: str, repo: P
 
     run_id = params.get('run_id') or record.get('run_id')
     token = params.get('run_token') or (run_token.escrowed(Path(repo), run_id) if isinstance(run_id, str) else None)
-    if not (isinstance(run_id, str) and isinstance(token, str) and run_token.admits(Path(repo), run_id, token, script)):
+    if not (isinstance(run_id, str) and isinstance(token, str) and run_token.claim_admits(Path(repo), run_id, token, script)):
         raise LandRefused(f'run {run_id}: no admitted run token for dispatch.land_run; the land was not sent')
     return 'dispatch.land_run', {**params, 'run_id': run_id, 'run_token': token}
 
@@ -913,7 +913,7 @@ def _emitted_host_root(result: dict, record: dict) -> dict:
     if digest != result.get('sha256') or receipt.get('sha256') != digest:
         raise ValueError('emitted root script digest mismatch')
     token = run_token.escrowed(repo, run_id)
-    if not token or not run_token.admits(repo, run_id, token, str(script)):
+    if not token or not run_token.claim_admits(repo, run_id, token, str(script)):
         raise ValueError('emitted root live run binding mismatch')
     return {'run_id': run_id, 'script_path': str(script), 'script_sha256': digest,
             'caller_session_id': caller}
@@ -2912,15 +2912,22 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
         record.update(landing=landing)
         landing_failure = _result_failure(landing, landing=True)
         failure = _result_failure(result) or landing_failure
-        stop = intended_stop.classify(result) if failure and landing_failure is None else None
+        awaiting = failure is None and bool(peer_delivery.pending_deliveries(result))
+        stop = intended_stop.classify(result) if (failure and landing_failure is None) or awaiting else None
         refused_close = None
         if failure and landing_failure is None and stop is None and failure.startswith('research.close refused'):
             refused_close = fire.classify_returned_segment_halts(record, result)
             if refused_close is not None and refused_close[0] != 'halted':
                 refused_close = None
         if stop is not None:
-            record.update(outcome=stop[0], outcome_basis=stop[1], stop_kind=stop[2], driver_exit_code=0, exit_code=0,
-                          stop_detail=failure)
+            record.update(outcome=stop[0], outcome_basis=stop[1], stop_kind=stop[2], driver_exit_code=0, exit_code=0)
+            if failure:
+                record['stop_detail'] = failure
+            else:
+                opened = peer_delivery.open_record(result)
+                if opened is not None:
+                    record['peer_delivery'] = opened
+                    record.update(peer_delivery.settle(record))
         elif refused_close is not None:
             outcome, basis, halts = refused_close
             record.update(outcome=outcome, outcome_basis=basis, segment_halts=halts, driver_exit_code=0,

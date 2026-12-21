@@ -997,6 +997,7 @@ def _checkpoint_gate(run_id: object, key: Optional[str], root: Path, tested: Seq
         "check": check,
         "deleted_note": getattr(tested, "deleted_note", "") or "",
         "foreign_evidence": json.loads(json.dumps(foreign, default=str)) if foreign else None,
+        "leak_advisory": json.loads(json.dumps(list(getattr(tested, "leak_advisory", ()) or ()), default=str)),
         "receipt": {
             "gate": "landing_test_gate", "check": check, "head": head_sha(root),
             "measured_rev": _gate_measured_rev(root, run_id), "paths": len(live),
@@ -7043,13 +7044,14 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     )
     deleted_notes: list = []
     base_red_evidence: dict = {}
+    leak_advisory: list = []
     settled_stage: dict = {}
     try:
         land_deadline.check("land_run.integrity")
         findings = _integrity(
             root, params, paths, deleted, record_abs, sibling_run_id, request.plan_path, residue_py=residue_py,
             own_declared=declared, session_id=session_id, minted_before=own_seniority,
-            deleted_notes=deleted_notes, foreign_evidence=base_red_evidence,
+            deleted_notes=deleted_notes, foreign_evidence=base_red_evidence, leak_advisory=leak_advisory,
             released_holders=(
                 frozenset(auto_landed_holders or ()) | {h for _hunks, h, _p in halted_clear.values()}
                 | {h for hs in measured_released.values() for h in hs}
@@ -8223,11 +8225,11 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         reply["needed_path_carried"] = needed_carried
     if deleted_notes:
         reply["targeted_tests_note"] = "; ".join(deleted_notes)
-    if base_red_evidence:
+    if base_red_evidence or leak_advisory:
         reply["advisory"] = [
             {"path": n, "reason": "failing-at-base", "detail": "; ".join(map(str, ev))}
             for n, ev in sorted(base_red_evidence.items())
-        ]
+        ] + list(leak_advisory)
     reply.update(_fence_reply(fence))
     reply.update(_peer_held_left(peer_held))
     if new_red_gate:
@@ -9278,7 +9280,7 @@ def _integrity(
     session_id: Optional[str] = None, minted_before: Optional[tuple] = None,
     deleted_notes: Optional[list] = None, released_holders: frozenset = frozenset(),
     settled: Optional[dict] = None, foreign_evidence: Optional[dict] = None,
-    landing_blobs: Optional[Mapping] = None,
+    landing_blobs: Optional[Mapping] = None, leak_advisory: Optional[list] = None,
 ) -> list:
     """Pre-commit findings over the landing set: unparseable ``.py``, a ``.py`` importing what the
     commit leaves out of HEAD, a dirty declared ``.py`` the landing leaves behind that imports what
@@ -9287,7 +9289,8 @@ def _integrity(
     run-deleted-targets line is appended when present. A co-declared hold by a ``released_holders``
     run is skipped; one ``co_declared_settle.settle`` settles is no finding and its own hunks land in
     the ``settled`` out-dict (``{path: [Hunk]}``). ``foreign_evidence`` is an out-dict: the gate's failing-at-base
-    nodes (``{node: [evidence]}``), which the reply reports as ``advisory``."""
+    nodes (``{node: [evidence]}``), which the reply reports as ``advisory``. ``leak_advisory`` is an out-list:
+    the gate's managed-temp-leak entries, which the reply reports as ``advisory`` too."""
     from coordinator_core.ops.dispatch_emit import landing_integrity as li
 
     skip = set(deleted)
@@ -9356,6 +9359,7 @@ def _integrity(
         tested = li.GateFindings()
         tested.deleted_note = carried.get("deleted_note") or ""
         tested.foreign_evidence = carried.get("foreign_evidence") or None
+        tested.leak_advisory = carried.get("leak_advisory") or ()
         _checkpoint_gate(run_id, gate_key, root, tested, str(carried.get("check") or ""), live)
     else:
         with land_deadline.excepted() as yielded:
@@ -9373,6 +9377,8 @@ def _integrity(
         deleted_notes.append(tested.deleted_note)
     if foreign_evidence is not None and tested.foreign_evidence:
         foreign_evidence.update(tested.foreign_evidence)
+    if leak_advisory is not None and tested.leak_advisory:
+        leak_advisory.extend(tested.leak_advisory)
     return findings + tested
 
 

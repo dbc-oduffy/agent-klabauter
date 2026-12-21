@@ -101,12 +101,28 @@ _EXIT_SUCCESSOR_NOT_ANSWERING = 6
 
 #: Twin of `coordinator_core.warm.server.DUMP_REQUEST_FILENAME` (pinned equal by test).
 _DUMP_REQUEST_FILENAME = "dump-request"
+#: Twin of `coordinator_core.warm.server.DUMP_REQUEST_PORT_FILENAME` (pinned equal by test).
+_DUMP_REQUEST_PORT_FILENAME = "dump-request.port"
 _DUMP_WAIT_SECS = 0.5
+
+
+def _wake_server_dump_poll(svc) -> None:
+    """Send the server's dump poll one empty datagram at the loopback port it published beside the
+    request file. No port file, or a send failure, leaves the poll's own timeout to find the request."""
+    import socket
+
+    try:
+        port = int((svc / _DUMP_REQUEST_PORT_FILENAME).read_text(encoding="utf-8").strip())
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.sendto(b"", ("127.0.0.1", port))
+    except (OSError, ValueError, OverflowError):
+        pass
 
 
 def _request_server_dump(wait_secs: float = _DUMP_WAIT_SECS) -> bool:
     """Ask the live server for an all-threads record in `<svc>/stall-dumps/` via a
-    request file its `dump-request-poll` thread answers by deleting it. Bounded at
+    request file its `dump-request-poll` thread answers by deleting it, after a wake datagram
+    to the port beside the request. Bounded at
     `wait_secs`; the caller stops the pair regardless. Never raises.
 
     Trap: the request write is itself unbounded on a stalled svc dir, and with no live
@@ -121,6 +137,7 @@ def _request_server_dump(wait_secs: float = _DUMP_WAIT_SECS) -> bool:
         request.write_text("", encoding="utf-8")
     except Exception:  # noqa: BLE001
         return False
+    _wake_server_dump_poll(request.parent)
     deadline = time.monotonic() + wait_secs
     acked = False
     while True:

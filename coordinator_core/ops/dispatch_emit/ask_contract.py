@@ -32,6 +32,7 @@ import json
 import os
 import re
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -700,12 +701,64 @@ _RESEARCH_RECEIPT_SUFFIX = ".workflow.mjs.emitted.json"
 _BRIEF_POINTER_BYTES = 400
 
 
-def _names_sizing(path_text: object, norm: str) -> bool:
-    """True when `path_text` (repo-relative or absolute, either slash) is the sizing `norm`."""
-    if not isinstance(path_text, str):
-        return False
-    p = path_text.strip().replace("\\", "/")
-    return bool(p) and (p == norm or p.endswith("/" + norm))
+def _receipt_keys(base: Path, name: str) -> set:
+    """Every `/`-boundary suffix of each path the research run's receipt names: its `sizing`, its `brief`, and the
+    tokens of the first bytes of the scratch `brief.md` a `brief` pointing at one stands for."""
+    receipt = _read_json_object(base / f"{name}{_RESEARCH_RECEIPT_SUFFIX}") or {}
+    named = [receipt.get("sizing"), receipt.get("brief")]
+    brief = receipt.get("brief")
+    if isinstance(brief, str) and brief.replace("\\", "/").endswith("/brief.md"):
+        try:
+            with open(base / name / "brief.md", encoding="utf-8", errors="replace") as fh:
+                named += fh.read(_BRIEF_POINTER_BYTES).split("`")
+        except OSError:
+            pass
+    keys: set = set()
+    for text in named:
+        if isinstance(text, str):
+            path = text.strip().replace("\\", "/")
+            while path:
+                keys.add(path)
+                path = path.partition("/")[2]
+    return keys
+
+
+#: `str(RUN_DIR_ROOT)` -> (its mtime_ns, {sizing path: newest research run naming it}), one entry per repo.
+_RESEARCH_INDEX: dict = {}
+_RESEARCH_SETTLE_NS = 2_000_000_000
+
+
+def _research_index(base: Path, wrd) -> Optional[dict]:
+    """`{sizing path: newest `pipeline-research-<stamp>` run whose receipt names it}`, rebuilt only when `base`'s
+    mtime changed; None when `base` is unreadable. trap: a receipt written within `_RESEARCH_SETTLE_NS` may still be
+    mid-write and its directory mtime will not move again, so such an index is not kept."""
+    try:
+        sig = os.stat(base).st_mtime_ns
+    except OSError:
+        return None
+    held = _RESEARCH_INDEX.get(str(base))
+    if held is not None and held[0] == sig:
+        return held[1]
+    entries = wrd.listing(base)
+    if entries is None:
+        return None
+    index: dict = {}
+    recent = False
+    for entry in sorted(entries, key=lambda e: e.name):
+        n = entry.name
+        if not (n.startswith(_RESEARCH_RUN_PREFIX) and n.endswith(_RESEARCH_RECEIPT_SUFFIX)):
+            continue
+        run = n[: -len(_RESEARCH_RECEIPT_SUFFIX)]
+        if not safe_id(run):
+            continue
+        recent = recent or time.time_ns() - entry.mtime_ns < _RESEARCH_SETTLE_NS
+        for key in _receipt_keys(base, run):
+            index[key] = run
+    if recent:
+        _RESEARCH_INDEX.pop(str(base), None)
+    else:
+        _RESEARCH_INDEX[str(base)] = (sig, index)
+    return index
 
 
 def _ask_research_run(root: Path, ask_stamp: str, norm: str) -> Optional[str]:
@@ -713,40 +766,14 @@ def _ask_research_run(root: Path, ask_stamp: str, norm: str) -> Optional[str]:
 
     A research ask launches as a pipeline-research run, live or closed (the close leaves its scratch dir and
     emission receipt in place), never as a `warp-<stem>` run. The receipt's `brief` is the sizing itself, or
-    the scratch `brief.md` whose first line points at it. One listing of `RUN_DIR_ROOT`, a receipt read per
-    later-stamped research run, no git spawn. Like the warp listing this is a heuristic: a later research run
+    the scratch `brief.md` whose first line points at it. Each receipt is read once per change of `RUN_DIR_ROOT`
+    (`_research_index`), no git spawn. Like the warp listing this is a heuristic: a later research run
     of the same sizing matches too."""
     from coordinator_core.ops import warp_run_deliverable as wrd
 
-    base = Path(root) / RUN_DIR_ROOT
-    entries = wrd.listing(base)
-    if entries is None:
-        return None
-    listing = [e.name for e in entries]
-    floor = ask_stamp[:15]
-    hits = sorted(
-        n[: -len(_RESEARCH_RECEIPT_SUFFIX)]
-        for n in listing
-        if n.startswith(_RESEARCH_RUN_PREFIX)
-        and n.endswith(_RESEARCH_RECEIPT_SUFFIX)
-        and n[len(_RESEARCH_RUN_PREFIX):len(_RESEARCH_RUN_PREFIX) + 15] >= floor
-    )
-    for name in reversed(hits):
-        if not safe_id(name):
-            continue
-        receipt = _read_json_object(base / f"{name}{_RESEARCH_RECEIPT_SUFFIX}") or {}
-        if _names_sizing(receipt.get("sizing"), norm) or _names_sizing(receipt.get("brief"), norm):
-            return name
-        brief = receipt.get("brief")
-        if isinstance(brief, str) and brief.replace("\\", "/").endswith("/brief.md"):
-            try:
-                with open(base / name / "brief.md", encoding="utf-8", errors="replace") as fh:
-                    head = fh.read(_BRIEF_POINTER_BYTES)
-            except OSError:
-                continue
-            if any(_names_sizing(tok, norm) for tok in head.split("`")):
-                return name
-    return None
+    name = (_research_index(Path(root) / RUN_DIR_ROOT, wrd) or {}).get(norm)
+    start = len(_RESEARCH_RUN_PREFIX)
+    return name if name and name[start:start + 15] >= ask_stamp[:15] else None
 
 
 #: `dispatch.ask_stage` reply key of a `stop_after=plan` park: the `stop_after_source` dict.

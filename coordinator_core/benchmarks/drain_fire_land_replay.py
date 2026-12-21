@@ -49,7 +49,7 @@ def _git(repo: Path, *args: str) -> str:
 
 def _repo(root: Path) -> tuple:
     """A seeded git repo holding an inherited minted run: its script, its escrowed token, its `minted` stage owned by OWNER, one dirty tracker."""
-    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops.dispatch_emit import requirements_ledger, run_token
     from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, RUN_STAGE_FILE, record_dir
 
     root.mkdir(parents=True, exist_ok=True)
@@ -69,6 +69,7 @@ def _repo(root: Path) -> tuple:
     stage = {"stage": "minted", "session_id": OWNER, "staged_at": "2026-12-13T19:12:33Z",
              "last_activity_at": "2020-01-01T00:00:00Z"}
     (rd / RUN_STAGE_FILE).write_text(json.dumps(stage), encoding="utf-8")
+    requirements_ledger.bind_verified_route(root, RUN_ID, {"version": 1, "session_id": SOURCE, "provider": "codex"})
     token = run_token.mint(root, RUN_ID, str(script), session_id=OWNER)
     run_token.escrow(root, RUN_ID, token)
     (root / TRACKER).write_text("written by the drain fire\n", encoding="utf-8")

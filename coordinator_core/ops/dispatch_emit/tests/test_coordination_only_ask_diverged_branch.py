@@ -236,7 +236,7 @@ def test_default_sized_workflow_returns_a_receipt_or_gate_refusal(diverged_root,
         assert result["calls"] == ["coordination-delivery"]
         assert reply["delivery_receipt"] == "peer: router accepted the handoff"
         assert reply["recipients"] == [
-            {"recipient": "peer", "state": "delivered", "receipt": "router accepted the handoff", "reply": ""}
+            {"recipient": "peer", "state": "delivered", "receipt": "router accepted the handoff", "reply": "", "msg_id": ""}
         ]
     else:
         assert result["calls"] == []

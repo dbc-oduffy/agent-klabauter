@@ -1663,6 +1663,11 @@ def _own_journal_image(repo_root: Path, run_id: str, path: str, head: bytes, tre
         return None
     base = own_edit_journal.replay(head, [], root=repo_root, path=path)
     image = own_edit_journal.replay(head, own, root=repo_root, path=path)
+    recorded = _recorded_base_lf(repo_root, run_id, path)
+    if recorded is not None:
+        on_base = own_edit_journal.replay(recorded, own, root=repo_root, path=path)
+        if on_base is not None:
+            base, image = recorded, on_base
     if base is None or image is None or image == base:
         return None
     tree_lf = tree.replace(b"\r\n", b"\n")
@@ -1678,7 +1683,23 @@ def _own_journal_image(repo_root: Path, run_id: str, path: str, head: bytes, tre
                 return None
         elif tree_lf.count(old) >= base.count(old):
             return None
+    if recorded is not None and base is recorded:
+        from coordinator_core.ops.dispatch_emit import recorded_base
+
+        return recorded_base.rebase_onto_head(base, image, head)
     return image
+
+
+def _recorded_base_lf(repo_root: Path, run_id: str, path: str) -> Optional[bytes]:
+    """The run's recorded base bytes of ``path`` in LF form; None when none is recorded or it still holds a CR."""
+    from coordinator_core.ops.dispatch_emit import recorded_base
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    raw = recorded_base.recorded_base_image(repo_root, record_dir(repo_root, run_id), path)
+    if raw is None:
+        return None
+    lf = raw.replace(b"\r\n", b"\n")
+    return None if b"\r" in lf else lf
 
 
 def _claims_of(repo_root: Path, rdirs: Sequence[Path], path: str, head_keys: list) -> Tuple[set, list]:

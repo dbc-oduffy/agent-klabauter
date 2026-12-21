@@ -114,7 +114,7 @@ def _key(workflow: str, label: str) -> Key:
 def _ask(**over) -> str:
     kw = dict(
         repo_root="REPO", prompt="add a thing", sizing_rel=None, run_id="run-1", session_id=None,
-        wrap_stage=lambda text: (_BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub",
+        wrap_stage=lambda text, **_kw: (_BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub",
         roadmap_blitz_text=_ROADMAP_TEXT, staged_out={}, xs_minimal=False, **REVIEW_KW,
     )
     kw.update(over)
@@ -410,7 +410,7 @@ def test_no_emit_script_composes_a_retired_leg():
 def _meta_titles(script: str) -> list[str]:
     import re
 
-    return re.findall(r"'([^']*)'", script.split("phases: [", 1)[1].split("]", 1)[0])
+    return re.findall(r"'([^']*)'", re.split(r"phases: ?\[", script, maxsplit=1)[1].split("]", 1)[0])
 
 
 def _parallel_blocks(script: str) -> list[str]:
@@ -572,7 +572,7 @@ _ASK_AUTHORING_LEGS: frozenset[str] = frozenset(
     {
         "size", "size-retry", "size-reword", "accept", "apply-rulings", "footprint", "plan", "plan-review", "plan-revise", "plan-patch",
         "plan-prep-repair", "pull-split", "xl-exit", "work:", "halt-fix", "ledger-fix:", "ledger-late",
-        "ledger-replan", "writes-replan", "ledger-remaining", "ledger-fixer", "owed-run", "ledger-reverify", "remnant-complete",
+        "coordination-delivery", "ledger-replan", "writes-replan", "ledger-remaining", "ledger-fixer", "owed-run", "ledger-reverify", "remnant-complete",
         "remnant-rejudge", "remnant-reverify", "verify", "status-reask:", "lost-reply-reask:", "cross-repo-route", "review:coordinator:code-reviewer",
         "review:coordinator:integrator",
     }

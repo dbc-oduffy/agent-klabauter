@@ -47,7 +47,8 @@ def run_record_pathspec(run_id: str, record_dir_rel: str, named: Iterable[str] =
     """Build the allow-set for ``run_id``. ``record_dir_rel`` must be exactly ``<warp home>/<run_id>``;
     anything else (a ``..`` segment, another run's dir, a deeper or shallower path) raises
     ``RecordPathspecError``. ``named`` holds the record files the run's own record names (sizing, halted
-    plan, outcome, baton record); a named path that escapes the repo is refused too."""
+    plan, outcome, baton record); a named path that escapes the repo is left out, so it admits nothing and
+    the run's own record still lands."""
     if not run_id or run_id in {".", ".."} or "/" in run_id or "\\" in run_id:
         raise RecordPathspecError(f"unsafe run id: {run_id!r}")
     expected = f"{record_homes.home_rel('warp')}/{run_id}"
@@ -58,7 +59,7 @@ def run_record_pathspec(run_id: str, record_dir_rel: str, named: Iterable[str] =
     for rel in named:
         norm = norm_rel(rel)
         if not norm or norm.startswith("/") or ".." in norm.split("/") or (len(norm) > 1 and norm[1] == ":"):
-            raise RecordPathspecError(f"named record path escapes the repo: {rel!r}")
+            continue
         names.add(norm)
     return RunRecordPathspec(record_dir, frozenset(names))
 

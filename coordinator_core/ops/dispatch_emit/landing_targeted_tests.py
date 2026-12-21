@@ -222,6 +222,54 @@ def leg_predates_measured_rev(leg: Mapping, measured_path: Path) -> bool:
     return leg_at < measured_at
 
 
+MANAGED_TEMP_LEAK_PREFIX = "managed-temp leak: "
+MANAGED_TEMP_LEAK_REASON = "managed-temp-leak"
+_LEFT_BY = " left by "
+_LEAK_RESIDUE_CAUSE = " left in session Temp"
+
+
+def _leak_entry(message: str) -> str:
+    """The leftover entry a leak message names (both ``test_leg_run`` forms)."""
+    body = message[len(MANAGED_TEMP_LEAK_PREFIX):]
+    if _LEFT_BY in body:
+        return body.rpartition(_LEFT_BY)[0]
+    return body.removesuffix(_LEAK_RESIDUE_CAUSE)
+
+
+def managed_temp_leaks(leg: object) -> list[dict]:
+    """The advisory entries (``advisory_entries`` shape, one per leaking test with all its leftover entries)
+    of a ``test-leg.json`` whose only fault is session-Temp leaks; [] for any other record. Leak-only: the
+    leg read fail with tests run, zero failed tests, no timeout, over-budget or incomplete-evidence mark, and
+    every failing id carries only ``managed-temp leak:`` messages (no failing id without one, no message for
+    an id outside ``failing``). Reads the record's fields only."""
+    if not isinstance(leg, Mapping) or leg.get("status_after", leg.get("status")) != "fail":
+        return []
+    ran, failed = leg.get("tests_run"), leg.get("tests_failed")
+    if not (isinstance(ran, int) and not isinstance(ran, bool) and ran > 0):
+        return []
+    if not (isinstance(failed, int) and not isinstance(failed, bool) and failed == 0):
+        return []
+    if leg.get(TIMEOUT_KEY) or leg.get("over_budget") or leg.get("incomplete_evidence"):
+        return []
+    failing, detail = leg.get("failing"), leg.get("failing_detail")
+    if not (isinstance(failing, list) and failing and isinstance(detail, list) and detail):
+        return []
+    by_node: dict[str, list[str]] = {}
+    for item in detail:
+        node = item.get("node_id") if isinstance(item, Mapping) else None
+        message = item.get("message") if isinstance(item, Mapping) else None
+        if not (isinstance(node, str) and node and isinstance(message, str) and message.startswith(MANAGED_TEMP_LEAK_PREFIX)):
+            return []
+        by_node.setdefault(node, []).append(_leak_entry(message))
+    if {str(i) for i in failing} != set(by_node) or len(failing) != len(set(map(str, failing))):
+        return []
+    return [
+        {"path": node, "reason": MANAGED_TEMP_LEAK_REASON,
+         "detail": "left in the session Temp: " + "; ".join(dict.fromkeys(entries))}
+        for node, entries in by_node.items()
+    ]
+
+
 def unmeasured_finding(path: str, detail: str) -> Finding:
     """The ``invariant-unmeasured`` finding: no test ran or failed, so nothing was measured; ``detail`` keeps the retest remedy."""
     return Finding(path, INVARIANT_UNMEASURED, detail)

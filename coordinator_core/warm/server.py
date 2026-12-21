@@ -2803,7 +2803,8 @@ def _write_stall_record(
             io_probe.arm(stall_dir.parent, repo_root)
         except Exception:  # noqa: BLE001 -- the probe never costs the dump or the restart check
             pass
-    _restart_check(stall_dir)
+    if key != hang_restart.OPERATOR_STOP_KEY:
+        _restart_check(stall_dir)
     return final
 
 
@@ -4779,27 +4780,101 @@ def _register_stack_dump_signal(engine_root=None) -> "str | None":
 #: Operator dump-request file in the svc dir; the `warm-engine-stop.py` twin
 #: constant is pinned equal by `test_warm_engine_stop_confirm.py`.
 DUMP_REQUEST_FILENAME = "dump-request"
-DUMP_REQUEST_POLL_SECS = 0.1
+#: Loopback port of the poll thread's wake socket, written beside the request file; the
+#: `warm-engine-stop.py` twin constant is pinned equal by `test_warm_engine_stop_confirm.py`.
+DUMP_REQUEST_PORT_FILENAME = "dump-request.port"
+#: Idle wait of the poll thread: serves a request file written with no wake datagram.
+DUMP_REQUEST_POLL_SECS = 5.0
+
+
+class _DumpPollStop(threading.Event):
+    """Stop event of the dump poll thread: `set()` also sends the thread a wake datagram."""
+
+    _wake_port = 0
+
+    def set(self) -> None:
+        super().set()
+        port = self._wake_port
+        if port:
+            _send_dump_wake(port)
+
+
+def _send_dump_wake(port: int) -> None:
+    """One empty datagram to the poll thread's loopback port; its content is never read. Never raises."""
+    import socket
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.sendto(b"", ("127.0.0.1", port))
+    except OSError:
+        pass
+
+
+def _bind_dump_wake_socket(svc: Path) -> "Any":
+    """UDP socket on 127.0.0.1 port 0 with its port written to `<svc>/dump-request.port`; None when it
+    cannot be bound or published (the poll then relies on its timeout alone)."""
+    import socket
+
+    sock = None
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.bind(("127.0.0.1", 0))
+        (svc / DUMP_REQUEST_PORT_FILENAME).write_text(str(sock.getsockname()[1]), encoding="utf-8")
+        return sock
+    except OSError:
+        if sock is not None:
+            sock.close()
+        return None
 
 
 def _poll_dump_requests(svc: Path, stall_dir: Path, stop: "threading.Event") -> None:
     """Answer each `<svc>/dump-request` with an all-threads record in `stall_dir`, then
-    delete the request (the deletion is the ack). Depends on neither the accept loop nor the
-    pool; works on Windows, which has no SIGUSR1. Never raises."""
+    delete the request (the deletion is the ack). Blocks on a loopback datagram socket for up
+    to `DUMP_REQUEST_POLL_SECS`; a datagram or a timeout only makes it look at the request file.
+    Depends on neither the accept loop nor the pool; works on Windows, which has no SIGUSR1.
+    The record is not hang evidence: no restart decision follows it. Never raises."""
+    import socket
+
     request = svc / DUMP_REQUEST_FILENAME
-    while not stop.wait(DUMP_REQUEST_POLL_SECS):
-        try:
-            if not request.exists():
-                continue
-            _write_stall_record(stall_dir, None, key="operator-stop", full=True)
-            request.unlink(missing_ok=True)
-        except Exception:  # noqa: BLE001 -- diagnostics never stop the server
-            pass
+    sock = _bind_dump_wake_socket(svc)
+    if sock is not None:
+        sock.settimeout(DUMP_REQUEST_POLL_SECS)
+        if isinstance(stop, _DumpPollStop):
+            stop._wake_port = sock.getsockname()[1]
+    try:
+        while not stop.is_set():
+            if sock is None:
+                if stop.wait(DUMP_REQUEST_POLL_SECS):
+                    break
+            else:
+                try:
+                    sock.recvfrom(64)
+                except socket.timeout:
+                    pass
+                except OSError:
+                    if stop.wait(0.5):
+                        break
+                if stop.is_set():
+                    break
+            try:
+                if not request.exists():
+                    continue
+                _write_stall_record(stall_dir, None, key=hang_restart.OPERATOR_STOP_KEY, full=True)
+                request.unlink(missing_ok=True)
+            except Exception:  # noqa: BLE001 -- diagnostics never stop the server
+                pass
+    finally:
+        if sock is not None:
+            sock.close()
+            try:
+                (svc / DUMP_REQUEST_PORT_FILENAME).unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _start_dump_request_poll(engine_root=None) -> "threading.Event":
     """Start the daemon `dump-request-poll` thread; returns its stop event."""
-    stop = threading.Event()
+    stop = _DumpPollStop()
     svc = breadcrumb.svc_dir(engine_root)
     try:
         (svc / DUMP_REQUEST_FILENAME).unlink(missing_ok=True)
@@ -6423,6 +6498,62 @@ def _prepare_fire_owners(repo_root: Any) -> None:
         pass
 
 
+def _fire_owner_gate_key(repo_root: Any) -> tuple:
+    return ("fire-owners", str(repo_root))
+
+
+def _fire_owner_gate_skips(repo_root: Any, now: float) -> bool:
+    """True when the idle watch says `_prepare_fire_owners` has nothing to do for `repo_root`. Never on Windows,
+    whose NTFS receipt inventory is not visible to a stat."""
+    if os.name == "nt":
+        return False
+    from coordinator_core.warm import idle_watch
+
+    try:
+        return idle_watch.GATE.would_skip(_fire_owner_gate_key(repo_root), now)
+    except Exception:  # noqa: BLE001 -- an unreadable watch runs the leg
+        return False
+
+
+def _prepare_fire_owners_gated(repo_root: Any, now: float) -> None:
+    """`_prepare_fire_owners` through the idle watch: the registry folder, each fire record and the owner index's
+    marker and generation are noted before they are read, so an unchanged registry costs stats only. On Windows
+    `ntfs_receipt_owners.prepare` is a no-op once prepared and its inventory has no stat signal: ungated. An
+    index that is still incomplete, or a registry that is missing, runs again next tick. Runs on the thread that
+    reads."""
+    if os.name == "nt":
+        _prepare_fire_owners(repo_root)
+        return
+    from coordinator_core.warm import idle_watch
+
+    def _body() -> None:
+        registry = None
+        try:
+            from coordinator_core.ops.workflow_fire import fire, fire_owner_index
+
+            registry = Path(fire._registry_dir(str(repo_root)))
+            idle_watch.note_path(registry)
+            idle_watch.note_path(registry / fire_owner_index.GENERATION_FILE)
+            idle_watch.note_path(fire_owner_index._marker_path(registry))
+            try:
+                with os.scandir(registry) as entries:
+                    for entry in entries:
+                        if entry.name.endswith(".json"):
+                            idle_watch.note_path(entry.path)
+            except OSError:
+                idle_watch.note_unknown()
+        except (OSError, RuntimeError):
+            idle_watch.note_unknown()
+        _prepare_fire_owners(repo_root)
+        try:
+            if registry is None or not registry.is_dir() or not fire_owner_index.is_complete(registry):
+                idle_watch.note_unknown()
+        except Exception:  # noqa: BLE001
+            idle_watch.note_unknown()
+
+    idle_watch.GATE.run(_fire_owner_gate_key(repo_root), _body, now)
+
+
 # A replacement drain must start after the hung one's claims go stale, or it finds them claimed and mints nothing.
 _DRAIN_STUCK_BOUND_S = _ask_spool_drain.STALE_CLAIM_S
 CONTINUATION_SWEEP_INTERVAL_S = 300.0
@@ -6585,13 +6716,17 @@ class _DrainTrigger:
             ready = [repo for repo in repo_roots if str(repo) not in self._running]
             if not ready:
                 return
+            now = time.time()
+            ready = [repo for repo in ready if not _fire_owner_gate_skips(repo, now)]
+            if not ready:
+                return
             self._owner_maintenance_running = True
         _spawn_background(self._maintain_fire_owners, ready)
 
     def _maintain_fire_owners(self, repo_roots: Any) -> None:
         try:
             for repo in repo_roots:
-                _prepare_fire_owners(repo)
+                _prepare_fire_owners_gated(repo, time.time())
         finally:
             with self._lock:
                 self._owner_maintenance_running = False
@@ -8657,18 +8792,25 @@ class _ServerContext:
 
         push_cadence = _push_cadence()
         registered = recovery_roots.registered_roots()
+        served = self.served_repos()
+        swept_repos = push_cadence.registry_sweep_repos(served)
+        registry_work_repos = _idle_work_repos(swept_repos)
         recoverable_repos = [
             root
-            for root in self.served_repos()
+            for root in served
             if recovery_roots.eligible(root, registered) and _idle_workable(root, exclusion_checked=True)
         ]
-        idle_work_repos = _idle_work_repos(self.served_repos())
+        idle_work_repos = _idle_work_repos(served)
         quiet = self._quiet_window_tick()
         from coordinator_core.git.call_io_scope import call_io_scope
 
+        from coordinator_core.warm import idle_watch
+
+        kept_owner_keys = {_fire_owner_gate_key(root) for root in recoverable_repos}
+        idle_watch.GATE.retain(lambda key: not (isinstance(key, tuple) and key[:1] == ("fire-owners",)) or key in kept_owner_keys)
         with host_session_registry.tick_scope(), call_io_scope():
             self._drain_trigger.maintain_fire_owners(recoverable_repos)
-            if completion.on_idle_tick(_idle_work_repos(push_cadence.registry_sweep_repos(self.served_repos()))):
+            if completion.on_idle_tick(registry_work_repos):
                 # Completion delivery is engine work, even when no caller invokes an op.
                 # Supersession and vanished-ladder retirement remain independent arms.
                 idle.mark_invocation()
@@ -8782,9 +8924,7 @@ class _ServerContext:
             ctx_shutdown=self._ctx_shutdown,
         )
         if quiet is None:
-            push_cadence.on_idle_tick(
-                served_repos=lambda: _idle_work_repos(push_cadence.registry_sweep_repos(self.served_repos()))
-            )
+            push_cadence.on_idle_tick(served_repos=lambda: registry_work_repos, swept_repos=swept_repos)
         try:
             _pool_view = {
                 "size": _dispatch_pool_size(),

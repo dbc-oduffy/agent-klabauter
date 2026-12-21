@@ -957,8 +957,9 @@ def _landing_integrity_gate(
             for p, s in hp_settled.items()
         )
     findings, advisory = landing_targeted_tests.split_test_advisory(findings)
-    if advisory:
-        extra["advisory"] = landing_targeted_tests.advisory_entries(advisory)
+    leaks = list(getattr(tested, "leak_advisory", ()) or ())
+    if advisory or leaks:
+        extra["advisory"] = [*landing_targeted_tests.advisory_entries(advisory), *leaks]
     if findings:
         extra["refused"] = findings[0].reason
         extra["integrity"] = [

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 
 import pytest
@@ -218,3 +219,24 @@ def test_a_malformed_scratch_output_is_refused_naming_row_and_entry(tmp_path: Pa
         read_spine(tmp_path / PLAN_REL)
     assert "C7" in str(ei.value)
     assert entry in str(ei.value) or repr(entry) in str(ei.value)
+
+
+def test_every_row_field_the_plan_format_allows_is_a_known_key() -> None:
+    import coordinator_core.frontmatter as frontmatter
+
+    schema = Path(frontmatter.__file__).parent / "schemas" / "plan-tasks.schema.json"
+    allowed = set(json.loads(schema.read_text(encoding="utf-8"))["properties"])
+    assert sorted(allowed - KNOWN_ROW_KEYS) == []
+
+
+def test_the_prep_gate_accepts_an_em_row_with_a_test_criterion(tmp_path: Path) -> None:
+    from coordinator_core.roadmap import prep_gate
+
+    _plan(
+        tmp_path,
+        "  body: Edit pkg/a.py.\n- id: C4\n  title: live proof\n  body: Run the case in the editor.\n  change_kind: verification\n  surface: pkg/a.py\n  writes: []\n"
+        "  em_run: true\n  needs_slot: true\n  test_criterion:\n    kind: ue-automation\n"
+        "    tests:\n      - Game.Feature.Case\n",
+    )
+    verdict = prep_gate._spine(tmp_path / PLAN_REL, (tmp_path / PLAN_REL).read_text(encoding="utf-8"), tmp_path)
+    assert verdict["status"] == "PASS", verdict

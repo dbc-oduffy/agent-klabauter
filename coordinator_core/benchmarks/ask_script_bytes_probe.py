@@ -120,6 +120,13 @@ class _Patches:
         self._undo.append(lambda: os.environ.pop(key, None) if old is None else os.environ.__setitem__(key, old))
         os.environ[key] = value
 
+    def delenv(self, key) -> None:
+        import os
+
+        old = os.environ.pop(key, None)
+        if old is not None:
+            self._undo.append(lambda: os.environ.__setitem__(key, old))
+
     def undo(self) -> None:
         while self._undo:
             self._undo.pop()()
@@ -339,8 +346,8 @@ def compose_in_run_commit_split(shape: str, plugin_root: Optional[str], patches,
     )
 
 
-def split_components(shape: str, plugin_root: Optional[str], total: int) -> list[tuple[str, int]]:
-    """`_body_components` of the split composition: recomposed with the cap one byte under `total`, so the refusal hands over the ranking."""
+def split_components(shape: str, plugin_root: Optional[str], script: str) -> list[tuple[str, int]]:
+    """`_body_components` of the split composition: recomposed with the cap one byte under what `script` delivers, so the refusal hands over the ranking."""
     from coordinator_core.ops.dispatch_emit import ask_compose, compose_size
 
     seen: list[tuple[str, int]] = []
@@ -353,7 +360,7 @@ def split_components(shape: str, plugin_root: Optional[str], total: int) -> list
     try:
         p.setattr(compose_size, "cap_refusal", _grab)
         try:
-            compose_in_run_commit_split(shape, plugin_root, p, cap=total - 1)
+            compose_in_run_commit_split(shape, plugin_root, p, cap=_size(ask_compose.deliver_script(script)) - 1)
         except ask_compose.AskComposeRefused:
             pass
     finally:
@@ -373,14 +380,67 @@ def in_run_commit_split(plugin_root: Optional[str], top: int = 5) -> dict:
     for shape in SPLIT_SHAPES:
         p = _Patches()
         try:
-            total = _size(compose_in_run_commit_split(shape, plugin_root, p))
+            script = compose_in_run_commit_split(shape, plugin_root, p)
         finally:
             p.undo()
+        total = _size(script)
         row = {"total": total, "ceiling": ceiling, "margin_under_ceiling": ceiling - total, "margin_under_cap": runner_cap - total}
         if shape == "literal_text":
-            row["components"] = [{"name": n, "bytes": b} for n, b in split_components(shape, plugin_root, total)[:top]]
+            row["components"] = [{"name": n, "bytes": b} for n, b in split_components(shape, plugin_root, script)[:top]]
         out[shape] = row
     return out
+
+
+def repeated_lines(script: str, min_bytes: int = 40, top: int = 20) -> list[dict]:
+    """Whole script lines of at least `min_bytes` (stripped) that occur more than once. Rows: `{bytes, count, saved, head}`, by `saved` (`bytes * (count - 1)`)."""
+    counts: dict[str, int] = {}
+    for line in script.split("\n"):
+        text = line.strip()
+        if _size(text) >= min_bytes:
+            counts[text] = counts.get(text, 0) + 1
+    rows = [
+        {"bytes": _size(t), "count": n, "saved": _size(t) * (n - 1), "head": t[:80]}
+        for t, n in counts.items()
+        if n > 1
+    ]
+    rows.sort(key=lambda r: (-r["saved"], r["head"]))
+    return rows[:top]
+
+
+def literal_split(top: int = 10) -> dict:
+    """The unhoisted, unstaged in-run-commit split ask exactly as `test_ask_script_byte_headroom` composes it.
+
+    Composed under the suite's quarantine: no ambient `CLAUDE_PLUGIN_ROOT` or `COORDINATOR_SETTINGS_HOME`, and `HOME` a
+    fresh dir holding only a legacy `.coordinator-claude-settings`, so the roadmap arm stays unembedded and the settings
+    path text matches the test. `total` equals the test's `in-run-commit split (literal_text) bytes` to within the
+    length of the throwaway home path the script quotes in its example-retrieval-repo degraded line.
+    Returns `{total, components, repeated_blocks, repeated_lines}`."""
+    from coordinator_core.temp_layout import managed_temp_dir
+
+    def _quarantine(p: "_Patches", home: Path) -> None:
+        (home / ".coordinator-claude-settings" / "machine-local").mkdir(parents=True, exist_ok=True)
+        for name in ("CLAUDE_PLUGIN_ROOT", "COORDINATOR_SETTINGS_HOME", "HOMEDRIVE", "HOMEPATH"):
+            p.delenv(name)
+        p.setenv("HOME", str(home))
+        p.setenv("USERPROFILE", str(home))
+
+    with managed_temp_dir("ask-bytes-probe-literal-") as home:
+        p = _Patches()
+        try:
+            _quarantine(p, home)
+            script = compose_in_run_commit_split("literal_text", None, p)
+            total = _size(script)
+            repeats = {"repeated_blocks": repeated_blocks(script, min_bytes=128, top=top), "repeated_lines": repeated_lines(script, top=top)}
+        finally:
+            p.undo()
+        p = _Patches()
+        try:
+            _quarantine(p, home)
+            components = split_components("literal_text", None, script)
+        finally:
+            p.undo()
+    ranked = sorted(dict.fromkeys(components), key=lambda nb: -nb[1])[:top]
+    return {"total": total, "components": [{"name": n, "bytes": b} for n, b in ranked], **repeats}
 
 
 def _margin_row(total: int, ceiling: int) -> dict:
@@ -576,10 +636,10 @@ def _emit_kwargs() -> dict:
 def standalone_m_plus(plugin_root: Optional[str]) -> dict:
     """The b8ceb0 base: a standalone m_plus ask (no launcher child) composed with `dispatch.emit`'s inputs, as written to disk.
 
-    Bytes are those of `bind_script_literals(script)` with the repo root counted at the reference length.
+    Bytes are those of `deliver_script(script)`, the text production writes, with the repo root counted at the reference length.
     `delta_from_reference` is the gap to `STANDALONE_M_PLUS_REFERENCE_BYTES`, the pre-reduction on-disk b8ceb0 script; negative is the saving."""
     from coordinator_core.ops.dispatch_emit import ask_compose
-    from coordinator_core.ops.dispatch_emit.ask_staged_prompts import bind_script_literals
+    from coordinator_core.ops.dispatch_emit.ask_staged_prompts import deliver_script
     from coordinator_core.ops.dispatch_emit.compose_size import ASK_SCRIPT_CEILING_BYTES as ceiling
     from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_script_size_budget import _SIZING_REL, _measured, _write_sizing
     from coordinator_core.temp_layout import managed_temp_dir
@@ -596,7 +656,7 @@ def standalone_m_plus(plugin_root: Optional[str]) -> dict:
                 repo_root=str(root), prompt=None, sizing_rel=_SIZING_REL, run_id=TWIN_RUN_ID, session_id=None,
                 script_path=f"scratch/warp/{TWIN_RUN_ID}.workflow.mjs", staged_out={}, **_emit_kwargs(),
             )
-            total = _measured(bind_script_literals(script), root)
+            total = _measured(deliver_script(script), root)
     finally:
         p.undo()
     return {
@@ -652,7 +712,7 @@ def staged_twin(shape: str, plugin_root: Optional[str]) -> dict:
     under the shape's minimum, so a fixture that stops reproducing the shape fails loudly."""
     from coordinator_core.ops.dispatch_emit import ask_compose, ask_stage
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
-    from coordinator_core.ops.dispatch_emit.ask_staged_prompts import bind_script_literals
+    from coordinator_core.ops.dispatch_emit.ask_staged_prompts import deliver_script
     from coordinator_core.ops.dispatch_emit.compose_size import ASK_SCRIPT_CEILING_BYTES as ceiling
     from coordinator_core.ops.dispatch_emit.nested_run_contract import STAGED_TWIN_OVER_CAP_HEAD
     from coordinator_core.temp_layout import managed_temp_dir
@@ -675,7 +735,7 @@ def staged_twin(shape: str, plugin_root: Optional[str]) -> dict:
                 script_path=f"scratch/warp/{TWIN_RUN_ID}.workflow.mjs", staged_out={},
                 launcher_child=True, chain_hop=True, **_emit_kwargs(),
             )
-            body = bind_script_literals(script)
+            body = deliver_script(script)
             out = root / "scratch" / "warp" / f"{TWIN_RUN_ID}.workflow.mjs"
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(body, encoding="utf-8", newline="\n")
@@ -774,11 +834,12 @@ _FRESH_L_SIZING_REL = "state/sizings/2026-12/fresh-l-plan-probe.yaml"
 def fresh_l_plan(writes: tuple[str, ...] = FRESH_L_WRITES, notes: int = 0, plugin_root: Optional[str] = None) -> dict:
     """A fresh (or, with `notes`, refire) engine-ask compose of a size L, route plan sizing at default arguments.
 
-    Hoisting on, the real runner cap, a staged-prompt sink. `total` is the returned script, `margin` its room under
+    Hoisting on, the real runner cap, a staged-prompt sink. `total` is the delivered script (`deliver_script` of the returned one), `margin` its room under
     `ASK_SCRIPT_CEILING_BYTES`. `other_body_lines` is the pooled body-line component of the same compose at the default
     staging floor, measured by recomposing one byte under `total` with the overflow tier off so the refusal ranks it."""
     from coordinator_core.ops.dispatch_emit import ask_compose, ask_plan_blitz, ask_roadmap, compose_size, emit
     from coordinator_core.ops.dispatch_emit.compose_size import ASK_SCRIPT_CEILING_BYTES as ceiling
+    from coordinator_core.ops.dispatch_emit.ask_staged_prompts import deliver_script
     from coordinator_core.ops.dispatch_emit.emission_receipt import _load_review_inputs
     from coordinator_core.temp_layout import managed_temp_dir
     from coordinator_core.warm.caller_context import resolve_caller_context
@@ -816,7 +877,7 @@ def fresh_l_plan(writes: tuple[str, ...] = FRESH_L_WRITES, notes: int = 0, plugi
             finally:
                 p.undo()
 
-        total = _size(compose(emit._WORKFLOW_SCRIPT_BYTE_CAP))
+        total = _size(deliver_script(compose(emit._WORKFLOW_SCRIPT_BYTE_CAP)))
         out.update(total=total, margin=ceiling - total, within_ceiling=total <= ceiling)
         seen: list[tuple[str, int]] = []
         p = _Patches()
@@ -899,7 +960,7 @@ ALL_SHAPE_NAMES = (
 )
 
 
-def all_shape_bytes(plugin_root: Optional[str] = None) -> dict:
+def all_shape_bytes(plugin_root: Optional[str] = None, names: Optional[tuple] = None, ranking: bool = True) -> dict:
     """Byte size of every ask composition shape, runner cap lifted and hoisting on: {shapes, components, max_bytes, ceiling, margin}.
 
     `components[shape]` ranks that shape's `_body_components` largest first, as {name, bytes} rows.
@@ -908,7 +969,9 @@ def all_shape_bytes(plugin_root: Optional[str] = None) -> dict:
     research-belt providers, and objective legs for `OBJECTIVE_ARMS` via `_reacher_leg_probe.compose_cell`:
     `objective_<arm>` unhoisted, the literal-text shape the composer tests compose, and `objective_<arm>_hoisted`.
     Every shape composes with a `staged_out` sink, as `dispatch.emit` always does; the split reuses
-    `compose_in_run_commit_split` and carries its own. `margin` is the ceiling less `max_bytes`."""
+    `compose_in_run_commit_split` and carries its own. `margin` is the ceiling less `max_bytes`.
+
+    `names` limits the run to those shapes; `ranking=False` skips the per-shape recompose that fills `components`."""
     from coordinator_core.ops.dispatch_emit import ask_compose, prompt_fragments
     from coordinator_core.ops.dispatch_emit.compose_size import ASK_SCRIPT_CEILING_BYTES as ceiling
     from coordinator_core.ops.dispatch_emit.tests._reacher_leg_probe import compose_cell
@@ -984,14 +1047,14 @@ def all_shape_bytes(plugin_root: Optional[str] = None) -> dict:
 
     shapes: dict = {}
     components: dict = {}
-    for name in ALL_SHAPE_NAMES:
+    for name in names or ALL_SHAPE_NAMES:
         p = _Patches()
         try:
             _fixture_stack(p, plugin_root)
             shapes[name] = _size(builders[name](p, 10**9))
         finally:
             p.undo()
-        components[name] = _ranking(name, shapes[name])
+        components[name] = _ranking(name, shapes[name]) if ranking else []
     top = max(shapes.values())
     return {"shapes": shapes, "components": components, "max_bytes": top, "ceiling": ceiling, "margin": ceiling - top}
 
@@ -1262,6 +1325,260 @@ def bare_attribution() -> dict:
     }
 
 
+def _padded_blitz_from(plugin_root: Optional[str]) -> str:
+    """The installed plan-blitz padded to the 279005 bytes the byte tests use, read from `plugin_root`."""
+    from coordinator_core.ops.dispatch_emit.ask_plan_blitz import load_plan_blitz_text
+    from coordinator_core.ops.dispatch_emit.tests.test_ask_script_byte_headroom import _BLITZ_BYTES
+
+    text = load_plan_blitz_text(plugin_root)
+    short = _BLITZ_BYTES - len(text.encode("utf-8"))
+    return text if short < 19 else text + "\nconst __pad = '" + "x" * (short - 19) + "';\n"
+
+
+PRODUCTION_HEADROOM_BYTES = 8192
+PRODUCTION_CPU_SAMPLES = 5
+PRODUCTION_PROFILE_TOP = 15
+PRODUCTION_MEDIAN_SHAPES = ("relayed", "standalone_m_plus")
+PRODUCTION_OBJECTIVE_SHAPES = tuple(f"objective_{a}_hoisted" for a in OBJECTIVE_ARMS)
+PRODUCTION_SHAPES = (
+    "bare", "relayed", "m_plus_parent", "m_plus_chain_child", "m_plus_em_brief", "standalone_m_plus",
+    "m_plus_refire_1_notes", "m_plus_refire_24_notes",
+    *(f"launcher_child_refire_{s}_{leg}" for s in TWIN_SHAPES for leg in ("base", "twin")),
+    "split_production", "research_belt", "plan_blitz_ready_restage", "fresh_l_plan", *PRODUCTION_OBJECTIVE_SHAPES,
+)
+
+
+def _clear_compose_caches() -> None:
+    """Empty every in-process memo a compose reads, so a timed compose starts cold."""
+    from coordinator_core.ops.dispatch_emit import agent_body_dedupe, ask_compose, ask_staged_prompts, prompt_fragments
+
+    ask_compose._STAGE_MEMO.clear()
+    ask_compose._SCAN_SLOT[:] = [None, None]
+    prompt_fragments._chunks.cache_clear()
+    agent_body_dedupe._code_mask.cache_clear()
+    ask_staged_prompts._decode.cache_clear()
+    compact = getattr(ask_staged_prompts, "compact_delivered", None)
+    if hasattr(compact, "cache_clear"):
+        compact.cache_clear()
+
+
+class _ComposeRecorder:
+    """Records each outermost `compose_ask_script` call (script, staged sink, repo root, process time) while installed.
+
+    Calls the composer makes into itself (the spill pass) are not recorded. Memos are cleared before each recorded
+    call. With `profiler` set, the recorded call runs under it."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+        self.profiler = None
+        self._depth = 0
+        self._patches = _Patches()
+
+    def install(self) -> None:
+        import time
+
+        from coordinator_core.ops.dispatch_emit import ask_compose
+        from coordinator_core.ops.dispatch_emit.tests import _reacher_leg_probe
+
+        real = ask_compose.compose_ask_script
+        rec = self
+
+        def recorded(*args, **kwargs) -> str:
+            if rec._depth:
+                return real(*args, **kwargs)
+            rec._depth = 1
+            _clear_compose_caches()
+            if rec.profiler is not None:
+                rec.profiler.enable()
+            start = time.process_time()
+            try:
+                script = real(*args, **kwargs)
+            finally:
+                rec._depth = 0
+                if rec.profiler is not None:
+                    rec.profiler.disable()
+            rec.calls.append({
+                "script": script, "sink": kwargs.get("staged_out"), "repo_root": kwargs.get("repo_root"),
+                "cpu": time.process_time() - start,
+            })
+            return script
+
+        self._patches.setattr(ask_compose, "compose_ask_script", recorded)
+        if hasattr(_reacher_leg_probe, "compose_ask_script"):
+            self._patches.setattr(_reacher_leg_probe, "compose_ask_script", recorded)
+
+    def uninstall(self) -> None:
+        self._patches.undo()
+
+
+def _delivered_row(call: dict, ceiling: int, profiler=None) -> tuple[dict, str]:
+    """The `--production` row of one recorded compose: the delivered script's bytes, margin under `ceiling` less the headroom, and compose plus deliver process time.
+
+    `bytes` has the repo root and engine checkout counted at their reference length (as `standalone_m_plus` does) when the
+    compose ran over an absolute root; `raw_bytes` is the file as written."""
+    import time
+
+    from coordinator_core.ops.dispatch_emit.ask_staged_prompts import deliver_script
+    from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_script_size_budget import _measured
+
+    if profiler is not None:
+        profiler.enable()
+    start = time.process_time()
+    delivered = deliver_script(call["script"])
+    deliver_cpu = time.process_time() - start
+    if profiler is not None:
+        profiler.disable()
+    root = call["repo_root"]
+    raw = _size(delivered)
+    total = _measured(delivered, Path(root)) if root and Path(root).is_absolute() else raw
+    target = ceiling - PRODUCTION_HEADROOM_BYTES
+    row = {
+        "bytes": total, "raw_bytes": raw, "target": target, "margin": target - total,
+        "compose_process_time_s": call["cpu"] + deliver_cpu, "staged_files": len(call["sink"] or {}),
+    }
+    return row, delivered
+
+
+def _save_shape(out: Path, name: str, delivered: str, sink: Optional[dict]) -> None:
+    """Write the delivered script and each staged body of one shape under `out/<name>/`."""
+    shape_dir = out / name
+    (shape_dir / "staged").mkdir(parents=True, exist_ok=True)
+    (shape_dir / "script.mjs").write_text(delivered, encoding="utf-8", newline="\n")
+    for key, text in (sink or {}).items():
+        (shape_dir / "staged" / key.replace("/", "__").replace("\\", "__")).write_text(str(text), encoding="utf-8", newline="\n")
+
+
+def _profile_top(profiler, top: int) -> list[dict]:
+    """The `top` functions of `profiler` by own time: {function, own_time_s, calls}."""
+    import pstats
+
+    stats = pstats.Stats(profiler).stats
+    ranked = sorted(stats.items(), key=lambda kv: -kv[1][2])[:top]
+    return [
+        {"function": f"{Path(f).name}:{line}({fn})", "own_time_s": round(tt, 6), "calls": nc}
+        for (f, line, fn), (_cc, nc, tt, _ct, _callers) in ranked
+    ]
+
+
+def production_table(plugin_root: Optional[str] = None, out: Optional[Path] = None) -> dict:
+    """Every script production emits: delivered bytes, margin under `ceiling - 8192` and compose process time, per shape.
+
+    Shapes are `PRODUCTION_SHAPES`, each composed as `dispatch.emit` does (hoisted, with a staged sink) and counted after
+    `deliver_script`. A shape that fails to compose is `{error}` instead of a row. CPU is the median of
+    `PRODUCTION_CPU_SAMPLES` cold compose-plus-deliver samples for `PRODUCTION_MEDIAN_SHAPES`, one sample elsewhere.
+    `profile_standalone_m_plus` is the cProfile top by own time of one further standalone_m_plus compose. With `out`, each
+    shape's script and staged bodies are saved under `out/<shape>/`. Every patch is undone on return."""
+    import cProfile
+    import statistics
+
+    from coordinator_core.ops.dispatch_emit.compose_size import ASK_SCRIPT_CEILING_BYTES as ceiling
+
+    if plugin_root is None:
+        from coordinator_core.warm.caller_context import resolve_caller_context
+
+        plugin_root = resolve_caller_context().plugin_root
+    padded = _padded_blitz_from(plugin_root)
+    rec = _ComposeRecorder()
+    shapes: dict = {}
+    profile: list = []
+
+    def relayed() -> None:
+        from coordinator_core.ops.dispatch_emit import ask_compose
+
+        p = _Patches()
+        try:
+            _fixture_stack(p, plugin_root)
+            ask_compose.compose_ask_script(
+                repo_root=str(_REPO_ROOT), prompt=_BARE_ASK, sizing_rel=None, run_id="ask-probe-000000", session_id=None,
+                ask_source="relayed", staged_out={},
+            )
+        finally:
+            p.undo()
+
+    def fixtured(fn) -> object:
+        def run() -> None:
+            p = _Patches()
+            try:
+                _fixture_stack(p, plugin_root)
+                fn()
+            finally:
+                p.undo()
+
+        return run
+
+    def record(names: tuple[str, ...], fn, repeats: int = 1, extra=None) -> None:
+        """Run `fn` `repeats` times; its recorded compose calls (in order) are `names`' rows, CPU the median over the repeats."""
+        samples: list[list[float]] = [[] for _ in names]
+        last: list = []
+        try:
+            for _ in range(repeats):
+                rec.calls.clear()
+                result = fn()
+                if len(rec.calls) < len(names):
+                    raise RuntimeError(f"{len(rec.calls)} compose calls recorded, {len(names)} expected for {names}")
+                last = rec.calls[-len(names):]
+                for i, call in enumerate(last):
+                    samples[i].append(_delivered_row(call, ceiling)[0]["compose_process_time_s"])
+            for i, (name, call) in enumerate(zip(names, last)):
+                row, delivered = _delivered_row(call, ceiling)
+                row["compose_process_time_s"] = statistics.median(samples[i])
+                if repeats > 1:
+                    row["compose_process_time_samples_s"] = samples[i]
+                if extra is not None:
+                    row.update(extra(name, result) or {})
+                shapes[name] = row
+                if out is not None:
+                    _save_shape(Path(out), name, delivered, call["sink"])
+        except Exception as exc:
+            for name in names:
+                shapes[name] = {"error": f"{type(exc).__name__}: {exc}"}
+
+    rec.install()
+    try:
+        record(("bare", "relayed_ceiling_arm", "m_plus_parent", "m_plus_chain_child", "m_plus_em_brief"),
+               fixtured(lambda: ceiling_table(padded)))
+        shapes.pop("relayed_ceiling_arm", None)
+        record(("relayed",), relayed, PRODUCTION_CPU_SAMPLES)
+        record(("standalone_m_plus",), lambda: standalone_m_plus(plugin_root), PRODUCTION_CPU_SAMPLES)
+        for n in (1, 24):
+            record((f"m_plus_refire_{n}_notes",), fixtured(lambda n=n: refire_table(padded, (n,))))
+        for shape in TWIN_SHAPES:
+            twins: dict = {}
+
+            def staged(shape: str = shape, twins: dict = twins) -> dict:
+                twins.update(staged_twin(shape, plugin_root))
+                return twins
+
+            record((f"launcher_child_refire_{shape}_base",), staged,
+                   extra=lambda _n, result: {"manifest_bytes": result["manifest_bytes"]})
+            if "error" in shapes[f"launcher_child_refire_{shape}_base"]:
+                shapes[f"launcher_child_refire_{shape}_twin"] = dict(shapes[f"launcher_child_refire_{shape}_base"])
+            else:
+                shapes[f"launcher_child_refire_{shape}_twin"] = {
+                    "bytes": twins["total"], "target": ceiling - PRODUCTION_HEADROOM_BYTES,
+                    "margin": ceiling - PRODUCTION_HEADROOM_BYTES - twins["total"],
+                    "compose_process_time_s": None, "refused": twins["refused"],
+                }
+        for name in ("split_production", "research_belt", "plan_blitz_ready_restage", *PRODUCTION_OBJECTIVE_SHAPES):
+            record((name,), lambda name=name: all_shape_bytes(plugin_root, names=(name,), ranking=False))
+        record(("fresh_l_plan",), lambda: fresh_l_plan(plugin_root=plugin_root))
+        rec.profiler = cProfile.Profile()
+        rec.calls.clear()
+        try:
+            standalone_m_plus(plugin_root)
+            _delivered_row(rec.calls[-1], ceiling, profiler=rec.profiler)
+            profile = _profile_top(rec.profiler, PRODUCTION_PROFILE_TOP)
+        except Exception as exc:
+            profile = [{"error": f"{type(exc).__name__}: {exc}"}]
+    finally:
+        rec.profiler = None
+        rec.uninstall()
+    return {
+        "ceiling": ceiling, "target": ceiling - PRODUCTION_HEADROOM_BYTES, "shapes": shapes,
+        "profile_standalone_m_plus": profile,
+    }
+
+
 COMPOSE_ONLY_CAP = 524288
 
 
@@ -1360,6 +1677,9 @@ def main(argv: list[str]) -> int:
         repo_root = Path(_flag_text(argv, "--repo-root")) if "--repo-root" in argv else _REPO_ROOT
         print(json.dumps(compose_only_arm(run_id, Path(_flag_text(argv, "--out")), repo_root)))
         return 0
+    if "--literal-split" in argv:
+        print(json.dumps(literal_split()))
+        return 0
     if "--ready-restage" in argv:
         print(json.dumps(ready_restage_table(hoist="--no-hoist" not in argv), indent=2))
         return 0
@@ -1379,6 +1699,10 @@ def main(argv: list[str]) -> int:
 
         given = flag_text(argv, "--manifest")
         print(json.dumps(manifest_arm(Path(given) if given else default)))
+        return 0
+    if "--production" in argv:
+        out = Path(_flag_text(argv, "--out")) if "--out" in argv else None
+        print(json.dumps(production_table(out=out)))
         return 0
     if "--all-shapes" in argv:
         print(json.dumps(all_shape_bytes()))

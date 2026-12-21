@@ -44,3 +44,10 @@ def test_pre_stage_refusal_never_prints_a_sentinel_count(count):
 def test_pre_stage_refusal_prints_a_real_count():
     why = review_prep._refusal_why("r", {"refused": "pre-stage-dirt", "lines": "all", "unexplained": 3}, "")
     assert "3 line(s)" in why
+
+
+def test_a_file_under_a_clean_filter_never_reads_as_its_raw_bytes(tmp_path):
+    repo = _repo(tmp_path, "false", "*.bin filter=lfs\n")
+    assert kept_work.checkin_form(repo, "asset.bin", b"raw\n") is None
+    assert kept_work.checkin_form(repo, "asset.bin", CRLF) is None
+    assert kept_work.checkin_form(repo, "f.py", CRLF) == CRLF

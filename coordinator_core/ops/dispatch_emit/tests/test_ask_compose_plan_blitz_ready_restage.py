@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 
@@ -192,14 +193,43 @@ def test_a_ready_entry_carrying_readyop_error_still_halts_without_the_leg(monkey
     assert "stage refused: boom" in out["result"]["halted_by"]["reason"]
 
 
+_OWED_ERR = "the spine derives zero dispatchable rows; owed by the EM: C9 (send the memo)"
+_EM_OWED = {"plan": _PLAN, "rows": [{"id": "C9", "detail": "send the memo", "discharge": "coordinator-invoke x"}], "waiting": []}
+
+
 def test_a_zero_rows_readyop_error_halts_carrying_the_real_reason(monkeypatch):
-    err = "the spine derives zero dispatchable rows; owed by the EM: C9 (send the memo)"
-    out = _run(_script(monkeypatch, {"planPath": _PLAN, "readyOpError": err}))
+    reply = {"error": _OWED_ERR, "owed_em_ids": ["C9"], "owed_plan": _PLAN, "em_owed": _EM_OWED}
+    out = _run(_script(monkeypatch, {"planPath": _PLAN, "readyOpError": _OWED_ERR}), read={"stage_reply": reply})
     halt = out["result"]["halted_by"]
     assert halt["kind"] == "refusal"
-    assert err in halt["reason"]
+    assert _OWED_ERR in halt["reason"]
     assert "no folded stage manifest" not in halt["reason"]
+    assert _labels(out).count("blitz-stage-read") == 1
+    assert halt["em_owed"] == _EM_OWED
+
+
+def test_an_owed_by_the_em_readyop_error_with_a_stage_leg_that_returns_nothing_keeps_the_reason(monkeypatch):
+    out = _run(_script(monkeypatch, {"planPath": _PLAN, "readyOpError": _OWED_ERR}), read={"stage_reply": None})
+    halt = out["result"]["halted_by"]
+    assert halt["kind"] == "refusal" and _OWED_ERR in halt["reason"]
+    assert "no stage manifest on disk" not in halt["reason"]
+    assert _labels(out).count("blitz-stage-read") == 1
+
+
+def test_an_owed_by_the_em_readyop_reply_without_em_owed_reads_the_typed_stage_reply(monkeypatch):
+    reply = {"error": _OWED_ERR, "owed_em_ids": ["C9"], "owed_plan": _PLAN, "em_owed": _EM_OWED}
+    ready = {"planPath": _PLAN, "readyOpReply": {"error": _OWED_ERR}}
+    out = _run(_script(monkeypatch, ready), read={"stage_reply": reply})
+    assert _labels(out).count("blitz-stage-read") == 1
+    assert out["result"]["halted_by"]["em_owed"] == _EM_OWED
+    kept = _run(_script(monkeypatch, ready), read={"stage_reply": None})["result"]["halted_by"]
+    assert _OWED_ERR in kept["reason"]
+
+
+def test_a_readyop_reply_error_that_is_not_owed_by_the_em_halts_without_the_leg(monkeypatch):
+    out = _run(_script(monkeypatch, {"planPath": _PLAN, "readyOpReply": {"error": "stage broke"}}))
     assert "blitz-stage-read" not in _labels(out)
+    assert "stage broke" in out["result"]["halted_by"]["reason"]
 
 
 def test_a_refused_stage_in_the_leg_halts_naming_it(monkeypatch):
@@ -235,5 +265,12 @@ def test_the_leg_composes_only_in_the_plan_blitz_arm_behind_the_readyop_did_not_
         reread = f"elseif({entry}.readyOpReply!=null){{const_pd=_diskHalt;await_blitzStageRead();"
         assert reread in script
         assert "_relayGap='manifest_handle'" in script[script.index(reread):][:400]
-        assert f"elseif({entry}.readyOpError==null||/didnotrun/.test(String({entry}.readyOpError)))" in script
+        # The one shared regex is spelled by two sites (here and `_adoptReadyError`), so the composer hoists it to a const.
+        hoisted = re.search(r"const(_RX\d+)=/didnotrun\|owedbytheEM/;", script)
+        assert hoisted is not None
+        # `String` itself may be shared under a short const.
+        to_text = re.search(rf"elseif\({entry}\.readyOpError==null\|\|{re.escape(hoisted.group(1))}\.test\(([\w$]+)\({entry}\.readyOpError\)\)\)", script)
+        assert to_text is not None
+        assert to_text.group(1) == "String" or f"const{to_text.group(1)}=String;" in script
+        assert f"!{hoisted.group(1)}.test(_re)" in script
     assert script.index("const_blitzStageRead") < script.index("await_blitzStageRead()")

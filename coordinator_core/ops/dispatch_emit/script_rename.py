@@ -138,6 +138,7 @@ def _pool(taken: set[str]) -> Iterator[str]:
 
 
 _PLAIN_MIN_LEN = 4
+_SPLIT_FLAG = re.compile(r"_askW\d+")
 _BLITZ_SCOPE = f"async function {STAGE_FN}("
 
 
@@ -175,6 +176,9 @@ def shorten_identifiers(script: str, reserved: frozenset[str], scope_header: str
     if plain:
         blocked |= plain & set(_TOKEN.findall(other))
     taken = set(_UNDERSCORE.findall(script)) | set(reserved)
+    pool = _pool(taken)
+    pending = next(pool)
+    shortest = len(pending)
 
     occ: list[tuple[int, int, str]] = []
     declared: set[str] = set()
@@ -192,7 +196,7 @@ def shorten_identifiers(script: str, reserved: frozenset[str], scope_header: str
         elif t in ")]}":
             if opens:
                 match[opens.pop()[1]] = m.start()
-        else:
+        elif len(t) > shortest:  # invariant: a name no longer than the first free name is never renamed, so its uses are not tracked
             inner[m.start()] = opens[-1][0] if opens else ""
             inner_at[m.start()] = opens[-1][1] if opens else -1
             occ.append((m.start(), m.end(), t))
@@ -219,6 +223,8 @@ def shorten_identifiers(script: str, reserved: frozenset[str], scope_header: str
             or (nc == "=" and code[nx + 1 : nx + 2] not in ("=", ">") and not _opens_block(code, inner_at[s]))
         ):
             bad = True
+        elif _SPLIT_FLAG.fullmatch(name):
+            bad = True  # invariant: the split's flag names are carried between phase children by spelling
         elif nc == ":" and (pc in ("", "{", ",", ";", "}") or pword in _KEY_PREV_WORDS):
             bad = True
         elif nc == "(" and pword != "function":
@@ -240,9 +246,7 @@ def shorten_identifiers(script: str, reserved: frozenset[str], scope_header: str
             counts[name] = counts.get(name, 0) + 1
             first.setdefault(name, s)
     order = sorted(counts, key=lambda n: (-counts[n] * len(n), first[n]))
-    pool = _pool(taken)
     mapping: dict[str, str] = {}
-    pending = next(pool)
     for name in order:
         if len(pending) < len(name):
             mapping[name] = pending

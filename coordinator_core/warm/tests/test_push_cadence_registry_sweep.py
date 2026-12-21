@@ -222,3 +222,34 @@ def test_not_reached_lists_only_ahead_repos(tmp_path, monkeypatch):
     assert str(clean) not in row["not_reached"]
     assert str(clean) in row["skipped"]
     assert str(clean) not in row["ahead"]
+
+
+def test_idle_tick_given_a_swept_list_does_not_read_the_registry_again(tmp_path, monkeypatch):
+    repo = _repo_ahead(tmp_path, "reg")
+    reads = []
+
+    def _read():
+        reads.append(1)
+        return {"reg": str(repo)}
+
+    monkeypatch.setattr(push_cadence, "read_registry_repos", _read)
+    swept = push_cadence.registry_sweep_repos([])
+    assert len(reads) == 1
+    marked = []
+    monkeypatch.setattr(push_cadence, "mark_due_markers", lambda repos: marked.append(list(repos)) or [])
+
+    push_cadence.on_idle_tick(served_repos=lambda: swept, swept_repos=swept, clock=lambda: 0.0)
+
+    assert len(reads) == 1
+    assert marked == [swept]
+
+
+def test_idle_tick_without_a_swept_list_still_sweeps_the_registry(tmp_path, monkeypatch):
+    repo = _repo_ahead(tmp_path, "reg")
+    _registry(monkeypatch, {"reg": repo})
+    marked = []
+    monkeypatch.setattr(push_cadence, "mark_due_markers", lambda repos: marked.append(list(repos)) or [])
+
+    push_cadence.on_idle_tick(served_repos=lambda: [], clock=lambda: 0.0)
+
+    assert marked == [[repo]]

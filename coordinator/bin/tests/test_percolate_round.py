@@ -2856,6 +2856,7 @@ def _wire_lock_test_fakes(publish_mod, monkeypatch, tmp_path, row_dests: "dict[s
     monkeypatch.setattr(publish_mod, "_resolve_publish_sync_module_path", lambda setup_dir: tmp_path / "publish_sync.py")
     monkeypatch.setattr(publish_mod, "_import_publish_sync", lambda setup_dir: object())
     monkeypatch.setattr(publish_mod, "check_publish_sync_contract", lambda *a, **k: None)
+    monkeypatch.setattr(publish_mod, "dispatch_end_of_run_private_name_gate", lambda *a, **k: True)
     monkeypatch.setattr(publish_mod, "dispatch_end_of_run_identity_check", lambda *a, **k: True)
     monkeypatch.setattr(publish_mod, "dispatch_end_of_run_install_doc_payload_check", lambda *a, **k: True)
     monkeypatch.setattr(publish_mod, "dispatch_end_of_run_unscanned_published_check", lambda *a, **k: True)

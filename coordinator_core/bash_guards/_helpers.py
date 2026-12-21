@@ -698,7 +698,13 @@ def is_confined_by_roster_absence(effective_type: str) -> bool:
     """
     if not effective_type:
         return False
-    roster, error = _resolve_roster_accessor()()
+    resolver = _resolve_roster_accessor()
+    from coordinator_core.hooks import block_unenumerated_agent_type as roster_source
+
+    # A substituted resolver is the whole answer; the shortcut only stands in for the real one.
+    if resolver is roster_source.resolve_roster and roster_source.named_without_plugin_walk(effective_type):
+        return False
+    roster, error = resolver()
     if roster is None:
         return True
     return effective_type not in roster

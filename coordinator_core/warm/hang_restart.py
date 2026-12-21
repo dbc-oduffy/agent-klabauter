@@ -216,6 +216,15 @@ def exit_server(server_pid: int) -> None:
         os._exit(0)
 
 
+#: Stall-record key of an operator's dump request; such a record is a diagnostic, never hang evidence.
+OPERATOR_STOP_KEY = "operator-stop"
+
+
+def counts_as_hang_record(name: str) -> bool:
+    """False for a recycle record and an operator-stop record: neither is hang evidence."""
+    return not (name.endswith("-recycle.txt") or name.endswith(f"-{OPERATOR_STOP_KEY}.txt"))
+
+
 def _stamp_epoch(name: str) -> Optional[int]:
     try:
         return calendar.timegm(time.strptime(name[:16], _STAMP_FMT))
@@ -272,7 +281,7 @@ def _window_io_held(stall_dir: Path, since: float) -> bool:
     """True when held (io-wait / import-wait) records outnumber hung ones stamped at or after `since`."""
     held = hung = 0
     for path in stall_dir.glob("*.txt"):
-        if path.name.endswith("-recycle.txt"):
+        if not counts_as_hang_record(path.name):
             continue
         epoch = _stamp_epoch(path.name)
         if epoch is None or epoch < since:
@@ -291,7 +300,7 @@ def _recent_dumps(stall_dir: Path, since: float, io_wait: bool = False) -> list:
     Recycle records are neither; io-wait records are not hang evidence."""
     found = []
     for path in stall_dir.glob("*.txt"):
-        if path.name.endswith("-recycle.txt"):
+        if not counts_as_hang_record(path.name):
             continue
         epoch = _stamp_epoch(path.name)
         if epoch is not None and epoch >= since and _is_io_wait_record(path) == io_wait:
@@ -479,7 +488,7 @@ def _box_io_saturated(stall_dir: Path, since: float, server_pid: int) -> bool:
     restart cannot clear. Reads at most a few records' headers."""
     records = []
     for path in stall_dir.glob("*.txt"):
-        if path.name.endswith("-recycle.txt"):
+        if not counts_as_hang_record(path.name):
             continue
         epoch = _stamp_epoch(path.name)
         if epoch is not None and epoch >= since:

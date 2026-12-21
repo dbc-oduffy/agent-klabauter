@@ -147,12 +147,12 @@ def test_another_runs_refire_token_is_refused_for_this_run(repo: Path) -> None:
     assert _commit(repo, _no_block_transcript(repo)) is not None
 
 
-def test_a_run_with_no_refire_record_refuses_the_resume_script_spelling(repo: Path) -> None:
+def test_a_run_with_no_refire_record_admits_its_own_resume_script_spelling(repo: Path) -> None:
     token = run_token.mint(repo, RUN, RUN_SCRIPT)
     path = chan.params_path(repo, RUN)
     path.parent.mkdir(parents=True, exist_ok=True)
     assert chan.materialize(path, _params(token))
-    assert _commit(repo, _no_block_transcript(repo)) is not None
+    assert _commit(repo, _no_block_transcript(repo)) is None
 
 
 def test_the_ops_token_redeem_claims_the_refire_token_under_the_resume_script(repo: Path) -> None:

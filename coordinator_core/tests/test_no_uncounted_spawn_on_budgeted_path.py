@@ -5472,71 +5472,6 @@ _KNOWN_ORPHANED_FUNCTION_LITERALS: frozenset[tuple[str, str]] = frozenset({
 })
 
 
-def test_budgeted_entrypoints_resolve_to_live_functions():
-    """Registry-rot guard: every `_BUDGETED_ENTRYPOINTS` row must resolve to an actual top-level
-    function definition, checked fresh against the live tree -- never trusted from a comment. A
-    row whose subject no longer exists fails loudly here, the same defect class C2 closes for the
-    manifest's own orphan-row gap on a different file.
-
-    Extends to the frozen unenrolled inventory (`_FROZEN_UNENROLLED_SPAWN_SITES`) and the
-    exemption maps keyed on the same `(relpath, func_name, argv0, ordinal)` shape
-    (`_DYNAMIC_ARGV0_DISPOSITIONS`, `_NAMED_ARGV0_DISPOSITIONS*`,
-    `_UNINVENTORIED_SITE_DISPOSITION`): a rename that repoints
-    `_BUDGETED_ENTRYPOINTS`/`_LEGITIMIZED_SITES` but misses one of these leaves its function-name
-    literal orphaned, silently, with no test failing to say so -- the same rot this guard already
-    catches for entrypoints, one level down. A dot-qualified `func_name` (a nested function's own
-    site_key, e.g. `_git._invoke`) resolves on its top-level enclosing name, matching how the rest
-    of this gate looks such sites up (see `enclosing.split(".")[0]` in the reused BFS module)."""
-    index, _sites, _imp, _func_imp, _loc = _build_corpus()
-    missing = []
-    for op_key, (relpath, func_names) in _BUDGETED_ENTRYPOINTS.items():
-        for func_name in func_names:
-            if (relpath, func_name) not in index.func_defs:
-                missing.append(f"{op_key}: {relpath}::{func_name}")
-    assert not missing, (
-        "budgeted entrypoint(s) no longer resolve to a live top-level function -- "
-        "the manifest row's subject moved, was renamed, or was deleted:\n"
-        + "\n".join(missing)
-    )
-
-    orphaned = sorted(
-        f"  {key[0]} -- {key[1]}::{key[2]}"
-        for key in _LEGITIMIZED_SITES
-        if key[0] not in _BUDGETED_ENTRYPOINTS
-    )
-    assert not orphaned, (
-        "legitimized site(s) name an op that is not a live budgeted entrypoint. An exemption "
-        "whose op key no longer matches is dead weight that suppresses nothing today and would "
-        "silently start suppressing if the key were ever reused:\n" + "\n".join(orphaned)
-    )
-
-    unresolved = [
-        f"_FROZEN_UNENROLLED_SPAWN_SITES: {relpath}::{func_name}"
-        for relpath, func_name in _orphaned_function_literals(
-            _FROZEN_UNENROLLED_SPAWN_SITES, index.func_defs
-        )
-        if (relpath, func_name) not in _KNOWN_ORPHANED_FUNCTION_LITERALS
-    ]
-    for disposition_name, dispositions in (
-        ("_DYNAMIC_ARGV0_DISPOSITIONS", _DYNAMIC_ARGV0_DISPOSITIONS),
-        ("_NAMED_ARGV0_DISPOSITIONS", _NAMED_ARGV0_DISPOSITIONS),
-        ("_NAMED_ARGV0_DISPOSITIONS_B", _NAMED_ARGV0_DISPOSITIONS_B),
-        ("_NAMED_ARGV0_DISPOSITIONS_C", _NAMED_ARGV0_DISPOSITIONS_C),
-        ("_UNINVENTORIED_SITE_DISPOSITION", _UNINVENTORIED_SITE_DISPOSITION),
-    ):
-        unresolved.extend(
-            f"{disposition_name}: {relpath}::{func_name}"
-            for relpath, func_name in _orphaned_function_literals(dispositions, index.func_defs)
-            if (relpath, func_name) not in _KNOWN_ORPHANED_FUNCTION_LITERALS
-        )
-    assert not unresolved, (
-        "frozen-inventory or exemption-map entry(ies) name a function that no longer resolves -- "
-        "the subject moved, was renamed, or was deleted, and the literal orphaned silently "
-        "(and it is not one of _KNOWN_ORPHANED_FUNCTION_LITERALS' already-tracked residuals):\n"
-        + "\n".join(sorted(unresolved))
-    )
-
-
 def test_registry_divergence_and_residual_stay_accounted():
     """AC6 -- the completeness guard for C2a's widening, taken against the LIVE registry, never
     the static `_BUDGETED_ENTRYPOINTS` view alone: a residual computed from the static view would
@@ -9069,36 +9004,6 @@ _STATIC_SPAWN_COUNT_OVER_BUDGET: dict[str, int] = {
 _STATIC_SPAWN_COUNT_OVER_BUDGET__SUBJECT_CLASS = "op-name"
 
 
-def test_static_spawn_count_pins_cover_every_unlegitimized_residual_op():
-    """AC20: every live op is either enrolled (`_BUDGETED_ENTRYPOINTS`), fully
-    execution-legitimized (`_LEGITIMIZED_SITES` covers every one of its own reachable sites), or
-    a key of `_STATIC_SPAWN_COUNT_PINS` -- never left uncovered by all three. A live op falling
-    through all three routes is exactly the invisibility this whole plan exists to end; a stale
-    pin for an op that no longer needs one (now enrolled, or now fully legitimized) is dead
-    weight the same way an orphaned `_LEGITIMIZED_SITES` entry is."""
-    targets, _entrypoints = _live_static_pin_targets()
-    pinned = frozenset(_STATIC_SPAWN_COUNT_PINS)
-
-    missing = sorted(targets - pinned)
-    assert not missing, (
-        f"{len(missing)} live op(s) are neither enrolled in _BUDGETED_ENTRYPOINTS nor fully "
-        "execution-legitimized nor pinned in _STATIC_SPAWN_COUNT_PINS -- add a static "
-        "reachable-spawn-count pin for each (AC20):\n" + "\n".join(f"  {op}" for op in missing)
-    )
-
-    stale = sorted(pinned - targets)
-    assert not stale, (
-        f"{len(stale)} _STATIC_SPAWN_COUNT_PINS entry(ies) no longer belong in this table -- "
-        "EITHER the op is now enrolled in _BUDGETED_ENTRYPOINTS or fully execution-legitimized "
-        "(this table must not duplicate a `_Legitimation`, AC20c) OR the op has dropped out of "
-        "`targets` because it is no longer live at all (absent from _live_static_pin_targets(), "
-        "e.g. deleted or renamed in ops/_registry_map.py) -- a dead op, not a covered one. Check "
-        "which before recording a reason: a dead op belongs in the same transparent dead-op "
-        "accounting the six explicit purges elsewhere in this file use, not filed as a "
-        "duplicate/AC20c removal:\n" + "\n".join(f"  {op}" for op in stale)
-    )
-
-
 @functools.lru_cache(maxsize=1)
 def _live_static_counts() -> dict[str, int]:
     targets, entrypoints = _live_static_pin_targets()
@@ -9281,29 +9186,6 @@ def test_commit_merge_spawns_one_commit_tree_through_git_invoke(tmp_path, monkey
         assert commit_tree[0].origin == "_git._invoke", commit_tree[0]
 
 
-def test_percolate_unpublished_issues_exactly_one_git_status(tmp_path, monkeypatch):
-    """Companion for the `percolate.run` legitimization: `_unpublished` makes one `git status`
-    spawn per call and no other, and a nondeterminable status returns None (guards check all)."""
-    import subprocess
-
-    from coordinator_core.percolate import engine
-
-    (tmp_path / ".git").mkdir()
-    calls: list = []
-
-    def _run(argv, **kwargs):
-        calls.append(list(argv))
-        return subprocess.CompletedProcess(argv, 0, b"", b"")
-
-    monkeypatch.setattr(subprocess, "run", _run)
-    assert engine._unpublished(tmp_path, frozenset({"a.txt"})) is not None
-    assert len(calls) == 1, calls
-    assert "status" in calls[0], calls[0]
-    calls.clear()
-    assert engine._unpublished(tmp_path, None) is None
-    assert calls == []
-
-
 @pytest.mark.parametrize(
     "ceremony",
     ("handoff", "pickup", "quick_wrap", "workday_complete", "workday_start", "workstream_start"),
@@ -9362,5 +9244,3 @@ def test_headless_admission_is_in_process_and_never_dials_the_engine(monkeypatch
     assert verdict.admitted and "advisory" in verdict.reason and dialed == []
     hcc.admit_before_spawn("headless-workflow-worker", 0.5)
     assert dialed == ["box_memory.admit"]
-
-

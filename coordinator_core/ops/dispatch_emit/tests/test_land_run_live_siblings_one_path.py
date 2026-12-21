@@ -1,7 +1,7 @@
 """dispatch.land_run on two live ledger-bearing sibling ask runs that declare one product file: the
 junior is refused while the senior holds the path, the senior lands it whole, the junior's re-fire
 lands its own rows with the ledger met, and a ledger landing that withholds a product path for a
-non-sibling reason commits with no ledger_met."""
+non-sibling reason is reported as not landed."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ SIZING = "state/sizings/20260101-a.yaml"
 F = "pkg/shared.py"
 T = "tests/test_junior.py"
 REVIEWED = reviewed()
-VERDICT = {"items": [{"id": "R1", "status": "met", "wired": True}]}
+VERDICT = {"items": [{"id": "R1", "status": "met", "wired": True, "evidence": "fixture: the landed file holds the hunk"}]}
 DLV = "dlv-alpha-aaaaaa"
 PLAN = "docs/plans/p.md"
 NODE = "tests/test_a.py::test_x"
@@ -209,16 +209,15 @@ def test_the_junior_refire_after_the_senior_landed_lands_its_rows_with_the_ledge
     assert shared_path_landing.LEDGER_WITHHELD_PRODUCT not in out
 
 
-def test_a_ledger_landing_withholding_a_product_path_for_a_non_sibling_reason_commits_unmet(repo):
+def test_a_ledger_landing_whose_only_product_path_is_withheld_is_not_landed(repo):
     token = _declare_run(repo, SOLO, (F, T))
     _author(repo, F, BOTH_HUNKS)
     _author(repo, T, "def test_solo():\n    assert True\n")
 
     out = _land(repo, SOLO, token, withhold_paths=[{"path": F, "reason": "em keeps it"}])
 
-    assert out["committed"] is True, out
+    assert out.get("committed") is not True and out["refused"] == "land-not-landed", out
+    assert f"unlanded: {F}" in out["error"], out
     assert T in _tree(repo) and F not in _tree(repo)
     assert F in _dirty(repo)
-    assert "ledger_met" not in CLOSED[-1]
-    assert out[shared_path_landing.LEDGER_WITHHELD_PRODUCT] == [F], out
-    assert F in out["exit_criterion_not_stamped"], out
+    assert not any(c.get("ledger_met") for c in CLOSED)

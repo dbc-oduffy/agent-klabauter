@@ -387,7 +387,7 @@ class ObservedLanding:
         if (not params or mode_of(params) != 'product' or not isinstance(params.get('inline_review'), dict)
                 or params.get('session_id') != self.parent or params['run_id'] != root['run_id']
                 or (self.repo / params['script_path']).resolve(strict=True) != Path(root['script_path'])
-                or not run_token.admits(self.repo, params['run_id'], params['run_token'], root['script_path'])):
+                or not run_token.claim_admits(self.repo, params['run_id'], params['run_token'], root['script_path'])):
             raise FinalizerRefused('commit assignment differs from issued root, caller or token')
         self.contract = durable_landing_contract(self.repo, contract, root)
         self.sizing_session = None

@@ -35,9 +35,17 @@ def _resolved(script: str) -> list[str]:
     body = _DECL.sub("", script)
     for name, text in sorted(decls.items(), key=lambda kv: -len(kv[0])):
         body = re.sub(rf"\b{name}\b", lambda _m, t=text: _lit(t), body)
-    runs = []
+    runs: list[str] = []
+    joined_to_prev = False
+    last_end = 0
     for run in _literal_runs(body):
-        runs.append("".join(_decode(body[a + 1 : b - 1]) or "" for a, b in run))
+        text = "".join(_decode(body[a + 1 : b - 1]) or "" for a, b in run)
+        joined_to_prev = bool(runs) and re.fullmatch(r"\s*\+\s*", body[last_end : run[0][0]]) is not None
+        if joined_to_prev:
+            runs[-1] += text
+        else:
+            runs.append(text)
+        last_end = run[-1][1]
     return runs
 
 
@@ -137,3 +145,31 @@ def test_every_run_time_string_of_a_composed_ask_script_is_unchanged_and_the_scr
     assert len(_DECL.findall(shared)) > 10
     assert len(shared.encode("utf-8")) < len(plain.encode("utf-8")) - 50_000
     assert [r for r in _resolved(shared) if r] == [r for r in _resolved(plain) if r]
+
+
+def _overflow_script(*lines: str, objective: bool = False) -> str:
+    pad = "const pad = " + _lit("p" * (ask_compose._OVERFLOW_TEXT_BYTES + 1)) + ";\n"
+    gate = "async function _objectiveGate() {}\n" if objective else ""
+    return _script(pad + gate, *lines)
+
+
+_MID = "A mid-sized shared sentence that is spelled out in full at each of its several uses.\n"
+
+
+def test_a_repeat_under_the_floor_is_named_only_in_an_over_size_script_without_objective_legs() -> None:
+    assert ask_compose._BODY_BLOCK_OVERFLOW_MIN_BYTES <= len(_MID) < _FLOOR
+    lines = tuple(f"const s{i} = {_lit(f'Lead {i}. ' + _MID)};" for i in range(4))
+    small = _script(*lines)
+    assert _share_body_blocks(small) == small
+    big = _overflow_script(*lines)
+    out = _share_body_blocks(big)
+    assert len(_DECL.findall(out)) == 1
+    assert _resolved(out) == _resolved(big)
+    held = _overflow_script(*lines, objective=True)
+    assert _share_body_blocks(held) == held
+
+
+def test_a_repeat_under_the_overflow_floor_stays_inline_in_an_over_size_script() -> None:
+    short = "b" * (ask_compose._BODY_BLOCK_OVERFLOW_MIN_BYTES - 2) + "\n"
+    big = _overflow_script(*(f"const s{i} = {_lit(f'Lead {i}. ' + short)};" for i in range(6)))
+    assert _share_body_blocks(big) == big

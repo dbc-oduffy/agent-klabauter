@@ -180,7 +180,7 @@ def test_coverage_must_be_an_object(tmp_path):
         op._handler({"plan": REL, "coverage": "pull"}, common)
 
 
-def test_zero_dispatchable_rows_fail_spine_and_name_the_em_owned_rows(tmp_path):
+def test_zero_dispatchable_rows_pass_spine_and_name_the_em_owned_rows(tmp_path):
     common = _plan(tmp_path)
     plan = tmp_path / REL
     # A code-writing row routes to an executor even when it declares performer: em, so the
@@ -193,10 +193,9 @@ def test_zero_dispatchable_rows_fail_spine_and_name_the_em_owned_rows(tmp_path):
     )
     reply = op._handler({"plan": REL}, common)
     spine = reply["prep_gate"]["classes"]["SPINE"]
-    assert spine["status"] == "DEFECT" and spine["kind"] == "zero-dispatchable-rows"
-    assert "owed by the EM: C1" in spine["detail"]
-    assert reply["verdict"] == "pulled" and reply["pull_class"] == "substantive"
-    assert "owed by the EM: C1" in reply["reason"]
+    assert spine["status"] == "PASS" and spine["kind"] is None
+    assert "handed to the EM: C1" in spine["detail"]
+    assert reply["verdict"] != "pulled"
     _validate(reply)
 
 

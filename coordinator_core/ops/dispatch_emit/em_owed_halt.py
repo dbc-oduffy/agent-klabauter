@@ -99,6 +99,24 @@ def merge_call(run_id: str) -> str:
     return f"branch.merge_into_workstream {json.dumps({'stage': True, 'run_id': run_id}, separators=(',', ':'))}"
 
 
+def _em_owes(row: dict) -> bool:
+    """True when a refire dispatches nothing for `row`: `em_run: true`, or an em-performed row that no
+    other leg takes (a walk, live-measure or memo-send row keeps the refire; a publication-only row is not a walk)."""
+    if row.get("em_run") is True:
+        return True
+    from coordinator_core.ops.dispatch_emit.em_only_act import publication_sole_act, row_is_em_performed
+    from coordinator_core.ops.dispatch_emit.live_leg import classify_live_leg
+    from coordinator_core.ops.dispatch_emit.memo_rows import _is_memo_send_row
+    from coordinator_core.walk_leg.contract import is_walk_row
+
+    if not row_is_em_performed(row):
+        return False
+    publication_only = publication_sole_act(row) and row.get("walk") is not True
+    return not (
+        (not publication_only and (is_walk_row(row) or classify_live_leg(row) is not None)) or _is_memo_send_row(row)
+    )
+
+
 def hand_off(root: Path, record_dir: Path, halted: object, plan_rel: Optional[str], sizing_rel: Optional[str]) -> Optional[dict]:
     """The exit `next_action` for a qualifying halt whose open rows are all `em_run: true`, else None. Never raises."""
     try:
@@ -111,11 +129,16 @@ def hand_off(root: Path, record_dir: Path, halted: object, plan_rel: Optional[st
         if not plan_rel:
             return None
         rows = _open_rows(root, plan_rel)
-        if not rows or any(r.get("em_run") is not True for r in rows):
+        if not rows or not all(_em_owes(r) for r in rows):
             return None
-        named = "; ".join(
-            f"{r['id']}: {r.get('acceptance') or r.get('title') or 'no acceptance recorded'}" for r in rows
-        )
+        from coordinator_core.ops.dispatch_emit.em_only_act import publication_command
+
+        def _named(r: dict) -> str:
+            text = f"{r['id']}: {r.get('acceptance') or r.get('title') or 'no acceptance recorded'}"
+            command = publication_command(r)
+            return f"{text} (run `{command}`)" if command else text
+
+        named = "; ".join(_named(r) for r in rows)
         run_id = record_dir.name
         merge_ids = [str(r["id"]) for r in rows if _is_merge_row(r)]
         merge_note = (

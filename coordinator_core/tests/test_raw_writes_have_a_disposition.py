@@ -324,6 +324,9 @@ _INSTALL_PREFIX = "coordinator_core/install/"
 
 _DISPOSITIONS: Dict[str, Tuple[str, str]] = {
     'coordinator_core/ops/untrack_restore.py': ('in-repo-non-state', 'an untracked file a merge deleted is put back exclusively (open xb) at its own path, a tree sync not a state ledger'),
+    'coordinator_core/ops/dispatch_emit/run_test_targets.py': ('claims-explicitly', 'test_targets.jsonl lines appended through append_line in the run record dir, claimed by declare_write: record'),
+    'coordinator_core/percolate/parity_tree.py': ('outside-repo', 'parity tree files and manifest written under the caller-supplied dest and slot dirs: write, keep'),
+    'coordinator_core/ue_automation/headless_leg.py': ('in-repo-non-state', 'leg record json (tmp + os.replace) and child stdout/stderr logs in the caller-supplied run dir, per-run output not a state ledger: _finish, run_headless_leg'),
     'coordinator_core/canvas_harvest/lift.py': ('outside-repo', "inline artifact frames staged (O_CREAT 0o600 tmp + os.replace) under the system temp dir's claude/canvas-harvest-inline tree, never the repo; the export reads are O_RDONLY: _stage_inline, _exported_file"),
     'coordinator_core/canvas_harvest/reader.py': ('in-repo-non-state', "os.fdopen wraps an O_RDONLY descriptor on the reader transcript's .meta.json; the scan hit is read-only: named_reader"),
     'coordinator_core/canvas_harvest/record.py': ('in-repo-non-state', 'os.fdopen wraps an O_RDONLY export descriptor; the scan hit is read-only: bounded_bytes'),

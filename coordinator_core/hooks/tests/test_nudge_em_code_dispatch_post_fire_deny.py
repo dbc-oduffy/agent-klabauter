@@ -58,16 +58,17 @@ def _is_deny(result) -> bool:
 
 
 def _advised(result) -> bool:
-    return _is_deny(result) and "workflow.revise" in result["hookSpecificOutput"].get("permissionDecisionReason", "")
+    return bool(result) and result.get("guardLevel") == "log" and not _is_deny(result) and (
+        "workflow.revise" in result["hookSpecificOutput"].get("additionalContext", "")
+    )
 
 
 @pytest.mark.parametrize("tool", ["Edit", "Write", "MultiEdit", "NotebookEdit"])
-def test_live_run_owned_path_is_denied_with_the_engine_route(root, monkeypatch: pytest.MonkeyPatch, tool) -> None:
+def test_live_run_owned_path_is_advised_with_the_engine_route(root, monkeypatch: pytest.MonkeyPatch, tool) -> None:
     _fire(monkeypatch, ["run-1"])
     _declare(root)
     result = mod.op(_payload(root, tool, OWNED))
     assert _advised(result)
-    assert "workflow.revise" in result["hookSpecificOutput"]["permissionDecisionReason"]
 
 
 @pytest.mark.parametrize("extra", [{"agent_id": "a1"}, {"env": {"COORDINATOR_AGENT_WORKER": "1"}}, {"env": {"COORDINATOR_AGENT_ROLE": "worker"}}])

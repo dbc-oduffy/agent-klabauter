@@ -48,6 +48,12 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
+def _size_m(repo: Path) -> None:
+    """An XS sizing has no plan to stop after, so the emit refuses `stop_after: plan` on it."""
+    doc = {**_SIZING_DOC, "route": "plan", "estimate": {**_SIZING_DOC["estimate"], "tshirt": "M"}}
+    (repo / REL).write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8", newline="\n")
+
+
 def _script(reply: dict) -> str:
     return Path(reply["path"]).read_text(encoding="utf-8")
 
@@ -122,13 +128,16 @@ def test_a_refire_of_a_halted_stop_after_run_it_resumes_still_parks(repo) -> Non
 
 
 def test_an_explicit_stop_after_still_parks_over_a_superseded_ancestor(repo) -> None:
+    _size_m(repo)
     ancestor = _ancestor_ask_with_live_marker(repo)
     _halt(repo, ancestor, "criterion")
     _supersede_by_newer_warp_dir(repo)
 
     explicit = _fire(repo, **{STOP_AFTER_KEY: STOP_AFTER_PLAN})
 
-    assert OP_ASK_STAGE not in _script(explicit)
+    run_id = explicit["run_id"]
+    assert run_id != ancestor and (record_dir(repo, run_id) / STOP_AFTER_FILE).is_file()
+    assert PARKED_REPLY_KEY in _stage(repo, run_id)
 
 
 def test_lineage_replay_ancestor_marker_then_fresh_fire_then_refire_after_certification_stages(repo) -> None:
@@ -148,6 +157,7 @@ def test_lineage_replay_ancestor_marker_then_fresh_fire_then_refire_after_certif
 
 
 def test_a_parked_run_whose_own_marker_is_live_stages_on_the_rebind_onto_its_own_id(repo) -> None:
+    _size_m(repo)
     first = _dispatch_emit({"ask": True, "sizing_path": REL, STOP_AFTER_KEY: STOP_AFTER_PLAN, "target_root": str(repo)})
     assert "error" not in first, first
     parked_id = first["run_id"]

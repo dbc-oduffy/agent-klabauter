@@ -232,7 +232,19 @@ def test_without_staged_out_every_body_stays_inline() -> None:
 
 _BB_DECL = re.compile(r"^const (_BB\d+) = `((?:[^`\\]|\\.)*)`;\n", re.M | re.S)
 _COMPACT_DECL = re.compile(r"^const _readStagedPrompt ?= ?[^\n]+;\n", re.M)
-_COMPACT_READ = re.compile(r"_readStagedPrompt\('(p-[0-9a-f]{16})'\)")
+_COMPACT_READ = re.compile(r"_readStagedPrompt\('(p-[0-9a-f]{8,64})'\)")
+
+
+def _is_body_name(name: str, text: str | bytes) -> bool:
+    """`name` is `p-` and a leading run of the body's sha256 of one of the widths `compact_staging` tries."""
+    data = text.encode("utf-8") if isinstance(text, str) else text
+    digest = hashlib.sha256(data).hexdigest()
+    return any(name == f"p-{digest[:w]}" for w in (*ask_staged_prompts.STAGED_NAME_DIGITS, 64))
+
+
+# A delivered script names the reader and each staged file under whatever short names `compact_delivered` chose.
+_DELIVERED_READER_DECL = re.compile(r"^const _\w+ ?= ?\(n\) ?=> ?'Read [^\n]+;\n", re.M)
+_DELIVERED_NAME = re.compile(r"'(p-[0-9a-f]{8,64})'")
 
 
 @pytest.fixture
@@ -281,7 +293,7 @@ def test_pointer_replaced_text_equals_the_inline_script(monkeypatch: pytest.Monk
     assert references and references <= sink.keys()
     for name, text in sink.items():
         if name.startswith("p-"):
-            assert name == "p-" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+            assert _is_body_name(name, text)
             pointer = f"_readStagedPrompt('{name}')"
             staged = staged.replace("${" + pointer + "}", ask_staged_prompts._template_encode(text))
             staged = staged.replace(pointer, _js_string_literal(text))
@@ -321,10 +333,10 @@ def test_emit_writes_each_staged_body_beside_the_ask_text(
     assert written and written == {name: text.encode("utf-8") for name, text in staged.items()}
     (script,) = (tmp_path / "scratch" / "warp").glob("*.workflow.mjs")
     script_text = script.read_text(encoding="utf-8")
-    assert len(_COMPACT_DECL.findall(script_text)) == 1
+    assert len(_DELIVERED_READER_DECL.findall(script_text)) == 1
     compact = {name: body for name, body in written.items() if name.startswith("p-")}
-    assert all(name == "p-" + hashlib.sha256(body).hexdigest()[:16] for name, body in compact.items())
-    references = set(_COMPACT_READ.findall(script_text))
+    assert all(_is_body_name(name, body) for name, body in compact.items())
+    references = set(_DELIVERED_NAME.findall(script_text))
     assert references and references <= compact.keys()
     named = [n for n in written.keys() - compact.keys() if f"/prompts/{n}.md" in script_text or f"'{n}.'" in script_text]
     assert named, "no non-compact staged body is named by the script"
@@ -660,3 +672,62 @@ def test_a_phase_child_whose_text_does_not_hash_to_its_name_is_refused_unwritten
     with pytest.raises(ValueError):
         ask_staged_prompts.publish_bodies(tmp_path / "prompts", {key: "other text"})
     assert not (tmp_path / "phases").exists()
+
+
+def test_a_staged_name_takes_eight_digits_and_a_longer_one_only_on_a_collision() -> None:
+    sink: dict[str, str] = {}
+    staged, _decl = ask_staged_prompts.compact_staging(sink, "rec")
+    body = "A body long enough to stage. " * 3
+    pointer = staged("x", body)
+    (name,) = sink
+    assert re.fullmatch(r"p-[0-9a-f]{8}", name) and pointer == f"_readStagedPrompt('{name}')"
+    assert staged("y", body) == pointer and len(sink) == 1
+    other: dict[str, str] = {name: "different text"}
+    staged2, _ = ask_staged_prompts.compact_staging(other, "rec")
+    staged2("x", body)
+    (longer,) = (n for n in other if n != name)
+    assert re.fullmatch(r"p-[0-9a-f]{12}", longer) and longer.startswith(name)
+
+
+def test_unquote_keys_bares_identifier_keys_and_leaves_the_rest() -> None:
+    from coordinator_core.ops.dispatch_emit.script_minify import unquote_keys
+
+    src = "const o={\"a\":1,'b_c':{\"$d\":2},\"x-y\":3,\"__proto__\":4,\"9\":5};const s='{\"k\":1}';const t=c?'k':'j';switch(v){case \"z\":break;}"
+    out = unquote_keys(src, lambda line: False)
+    assert out == (
+        "const o={a:1,b_c:{$d:2},\"x-y\":3,\"__proto__\":4,\"9\":5};const s='{\"k\":1}';const t=c?'k':'j';switch(v){case \"z\":break;}"
+    )
+    assert unquote_keys(out, lambda line: False) == out
+    assert unquote_keys(src, lambda line: True) == src
+
+
+_RID = "ask-20261220T000000-abcdef"
+_MARKER = f"// coordinator:ask-run-manifest v1 state/warp/{_RID}/manifest.json\n"
+
+
+def test_share_literals_names_the_run_id_and_repeated_words_once() -> None:
+    body = "".join(f"x{n}=f('state/warp/{_RID}/n{n}.md','string','string');\n" for n in range(6))
+    src = f"export const meta={{}};\n{_MARKER}{body}const t=`a ${{q}} {_RID} b`;\nconst p='scratch/warp/{_RID}.workflow.mjs';\n"
+    out = ask_staged_prompts.share_literals(src)
+    assert out.startswith("export const meta={};\n" + "const _RUNID=") and _MARKER in out
+    assert out.index("const _RUNID") < out.index(_MARKER) < out.index("x0=")
+    assert f"'state/warp/'+_RUNID+'/n0.md'" in out
+    assert "${_RUNID}" in out and f"'scratch/warp/{_RID}.workflow.mjs'" in out
+    assert out.count(_RID) == 3  # the declaration, the marker line and the path another program reads whole
+    assert ask_staged_prompts.share_literals(src.replace(_MARKER, "")) == src.replace(_MARKER, "")
+
+
+def test_share_literals_keeps_keys_agent_types_and_parenthesises_before_a_member_read() -> None:
+    body = "".join(f"x{n}=f({{agentType:'coordinator:staff-eng',model:'sonnet',k:'sonnet'}});y{n}='state/{_RID}/q'.length;\n" for n in range(10))
+    out = ask_staged_prompts.share_literals(f"{_MARKER}{body}")
+    assert out.count("agentType:'coordinator:staff-eng'") == 10 and out.count("model:'sonnet'") == 10
+    assert "('state/'+_RUNID+'/q').length" in out
+
+
+def test_deliver_script_is_idempotent_and_keeps_the_hook_spellings() -> None:
+    body = "".join(f"await agent('p{n}',{{agentType:'coordinator:staff-eng'}});const _PF{n}={{\"type\":\"string\"}};\n" for n in range(6))
+    src = f"export const meta={{}};\n{_MARKER}const _STAGED_INLINE = null;\n{body}"
+    once = ask_staged_prompts.deliver_script(src)
+    assert once.count("const _STAGED_INLINE = null;") == 1 and "function __agentTier(" in once
+    assert "_PF0" not in once and "{type:" in once
+    assert ask_staged_prompts.deliver_script(once) == once

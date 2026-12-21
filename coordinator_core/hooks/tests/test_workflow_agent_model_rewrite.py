@@ -90,6 +90,22 @@ def test_forced_model_keeps_precedence_and_stamps_its_claude_tier(alias: str, ti
     assert _emitted(forced, "{agentType:'coordinator:test-runner', tier:5}", "tier") == tier
 
 
+def test_emitted_table_omits_fallback_entries_and_resolves_every_type_the_same() -> None:
+    table = {
+        "coordinator:hi": {"tier": 3, "model": "opus"},
+        "coordinator:lo": {"tier": 1, "model": "haiku"},
+        "coordinator:std": {"tier": bwua.DEFAULT_AGENT_TIER, "model": bwua.DEFAULT_AGENT_MODEL},
+    }
+    pinned = bwua.pin_agent_tiers("agent('p')", table)[0]
+    fn = pinned[pinned.index("function __agentTier("):]
+    assert "coordinator:std" not in fn and "coordinator:hi" in fn
+    for agent_type in (*table, "coordinator:unknown"):
+        want = table.get(agent_type, {"tier": bwua.DEFAULT_AGENT_TIER, "model": bwua.DEFAULT_AGENT_MODEL})
+        options = f"{{agentType:'{agent_type}'}}"
+        assert _emitted(pinned, options, "model") == want["model"]
+        assert _emitted(pinned, options, "tier") == str(want["tier"])
+
+
 def test_every_call_is_wrapped_once() -> None:
     out, n = bwua.pin_agent_tiers("await agent('p'); agent('q', {label:'x'}); agent('r', opts); agent('s',)", {})
     assert n == 4

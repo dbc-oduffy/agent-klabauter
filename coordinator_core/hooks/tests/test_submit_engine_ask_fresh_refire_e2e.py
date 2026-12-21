@@ -124,7 +124,7 @@ def test_fresh_refire_of_a_cancelled_run_reaches_the_emit_with_fresh_and_the_emi
     assert _hso(out)["permissionDecision"] == "allow"
     assert len(emit.calls) == 1
     params, _ = emit.calls[0]
-    assert "fresh" not in params and params.get("resume_run_id") is None
+    assert params.get("fresh") is True and params.get("resume_run_id") is None
     marker = json.loads((rd / "halted.json").read_text(encoding="utf-8"))
     assert marker["status"] == "superseded"
     assert op._terminal_under_fresh(root, RUN, {"fresh": True}) is True

@@ -47,6 +47,7 @@ import json
 import os
 import re
 import time
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -66,6 +67,9 @@ TICK_INTERVAL_S = 60.0
 
 #: Uncached run dirs read per tick.
 SCAN_BUDGET = 64
+
+#: A run dir with no activity for `_YOUNG_S` is statted on one tick in this many; a refire decision re-reads its run.
+COLD_SCAN_EVERY = 10
 
 #: Run dirs examined (live checks, refire or message) per tick.
 EVAL_BUDGET = 64
@@ -154,9 +158,12 @@ _last_tick: dict = {}
 _repos: dict = {}
 _sizing_cache: dict = {}
 _entry_cache: dict = {}
+_refire_entries: dict = {}
 _cursor: dict = {}
 _baton_memo: dict = {}
 _land_verdicts: dict = {}
+_sizing_tick: dict = {}
+_tick_open: list = []
 
 
 def reset() -> None:
@@ -164,11 +171,15 @@ def reset() -> None:
     _cursor.clear()
     _baton_memo.clear()
     _land_verdicts.clear()
-    _research_memo.clear()
+    _sizing_tick.clear()
+    from coordinator_core.ops.dispatch_emit import ask_contract
+
+    ask_contract._RESEARCH_INDEX.clear()
     _last_tick.clear()
     _repos.clear()
     _sizing_cache.clear()
     _entry_cache.clear()
+    _refire_entries.clear()
     _landed_cache.clear()
     _sizing_landed_cache.clear()
     new_landed_window()
@@ -223,6 +234,9 @@ class _Repo:
         self._dirty_state = False
         self.dir_sig: Optional[tuple] = None
         self.seen_names: tuple = ()
+        self.scan_turn = 0
+        self.runs_version = 0
+        self.grouped: Optional[tuple] = None
         for entry in self.notified.values():
             if not isinstance(entry, dict):
                 continue
@@ -233,6 +247,7 @@ class _Repo:
 
     def touch_runs(self) -> None:
         self._dirty_runs = True
+        self.runs_version += 1
 
     def touch_state(self) -> None:
         self._dirty_state = True
@@ -319,13 +334,22 @@ def _scan(repo: _Repo, now: float) -> None:
     for young non-terminal runs whose run-stage stat changed, and drop vanished dirs with their sent notices and settled stamps."""
     from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT
 
-    bases = ((repo.root / RECORD_DIR_ROOT, "m"), (repo.root / RUN_DIR_ROOT, "sm"))
+    bases = ((str(repo.root / RECORD_DIR_ROOT), "m"), (str(repo.root / RUN_DIR_ROOT), "sm"))
     sig = tuple(_mtime_ns(base) for base, _ in bases)
     seen: dict = {}
     if repo.dir_sig == sig:
+        repo.scan_turn += 1
         for name in repo.seen_names:
+            cached = repo.runs.get(name)
+            if (
+                cached is not None and "fire" in cached and "hm" in cached
+                and now - float(cached.get("act") or 0.0) >= _YOUNG_S
+                and zlib.crc32(name.encode("utf-8")) % COLD_SCAN_EVERY != repo.scan_turn % COLD_SCAN_EVERY
+            ):
+                seen[name] = {"m": cached.get("m", 0), "sm": cached.get("sm", 0)}
+                continue
             for base, slot in bases:
-                mtime = _mtime_ns(base / name)
+                mtime = _mtime_ns(os.path.join(base, name))
                 if mtime:
                     seen.setdefault(name, {})[slot] = mtime
     else:
@@ -396,7 +420,9 @@ def _ended_at(summary: dict) -> float:
 
 def _group(repo: _Repo) -> tuple:
     """`(newest, earlier)`: the newest run id per sizing key (the sizing, else the run itself) and the count of
-    earlier runs on that sizing, a chain parent not counted."""
+    earlier runs on that sizing, a chain parent not counted. Kept until `repo.runs` changes (`touch_runs`)."""
+    if repo.grouped is not None and repo.grouped[0] == repo.runs_version:
+        return repo.grouped[1]
     parents = {s["par"] for s in repo.runs.values() if s.get("par")}
     newest: dict = {}
     counts: dict = {}
@@ -407,10 +433,21 @@ def _group(repo: _Repo) -> tuple:
         if held is None or (_stamp_of(run_id), run_id) > (_stamp_of(held), held):
             newest[key] = run_id
     earlier = {key: max(counts[key] - (0 if newest[key] in parents else 1), 0) for key in newest}
-    return newest, earlier
+    repo.grouped = (repo.runs_version, (newest, earlier))
+    return repo.grouped[1]
 
 
 def _sizing_info(root: Path, sizing: str) -> Optional[dict]:
+    """`_read_sizing_info`, answered once per sizing within a tick."""
+    if not _tick_open:
+        return _read_sizing_info(root, sizing)
+    key = (str(root), sizing)
+    if key not in _sizing_tick:
+        _sizing_tick[key] = _read_sizing_info(root, sizing)
+    return _sizing_tick[key]
+
+
+def _read_sizing_info(root: Path, sizing: str) -> Optional[dict]:
     """`{status, plan, delivery, rel}` of the sizing file, None when it is absent or unreadable; cached on its stat.
     `rel` is the path that stats: `sizing`, or its relocated or archived copy when the recorded path is gone."""
     path, rel = root / sizing, sizing
@@ -493,23 +530,15 @@ def _alias_sizing(repo: "_Repo", run_id: str) -> Optional[str]:
 
 
 _sizing_landed_cache: dict = {}
-_research_memo: dict = {}
 
 
 def _research_run_of(root: Path, run_id: str, sizing: str, info: dict) -> Optional[str]:
     """The `pipeline-research-<stamp>` run emitted from the sizing, stamped no earlier than `run_id`; file reads only."""
-    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, _ask_research_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import _ask_research_run
 
     stamp = run_id[4:] if run_id.startswith("ask-") else _stamp_of(run_id)
-    sig = _mtime_ns(Path(root) / RUN_DIR_ROOT)
     for rel in dict.fromkeys((sizing, info.get("rel") or sizing)):
-        memo_key = (str(root), stamp, rel)
-        hit = _research_memo.get(memo_key)
-        if hit is not None and hit[0] == sig:
-            research = hit[1]
-        else:
-            research = _ask_research_run(root, stamp, rel)
-            _research_memo[memo_key] = (sig, research)
+        research = _ask_research_run(root, stamp, rel)
         if research:
             return research
     return None
@@ -1031,6 +1060,43 @@ def _record_held(repo: _Repo, stem: str, run_id: str, hold, now: float, via: Opt
     return True
 
 
+def _own_refire_entries(directory: str, suffix: str) -> list:
+    """`(name, fields)` of each `suffix` spool entry under `directory` that is a recovery entry this module queued;
+    `fields` holds `run_id`, `sizing`, `fire_indeterminate` and `withdraw_reason`. An entry is read once per file
+    stat; an unreadable one is skipped and read again next time."""
+    from coordinator_core.ask_spool import record as spool
+
+    try:
+        with os.scandir(directory) as it:
+            found = [(e.name, e.path) for e in it if e.name.endswith(suffix)]
+    except OSError:
+        found = []
+    held = _refire_entries.get((directory, suffix), {})
+    fresh: dict = {}
+    out = []
+    for name, path in found:
+        try:
+            st = os.stat(path)
+            sig = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+            known = held.get(name)
+            if known is None or known[0] != sig:
+                header, payload = spool.read_entry(path)
+                args = ((json.loads(payload).get("tool_input") or {}).get("args")) or {}
+                own = header.get("recovery_event") and str(header.get("reason") or "").startswith(SOURCE + ":")
+                known = (sig, {
+                    "run_id": args.get("resume_run_id"), "sizing": args.get("sizing"),
+                    "fire_indeterminate": header.get("fire_indeterminate"),
+                    "withdraw_reason": header.get("withdraw_reason"),
+                } if own else None)
+        except (OSError, ValueError, AttributeError):
+            continue
+        fresh[name] = known
+        if known[1] is not None:
+            out.append((name, known[1]))
+    _refire_entries[(directory, suffix)] = fresh
+    return out
+
+
 def _cancel_held_refires(repo: _Repo, root: Path, now: float) -> list:
     """Withdraw each pending refire entry of ours whose predecessor run is held, and record the cancellation on the
     sizing's queue record (`refire_cancelled_held`). An entry whose launch may already have started
@@ -1039,23 +1105,10 @@ def _cancel_held_refires(repo: _Repo, root: Path, now: float) -> list:
     from coordinator_core.ask_spool import record as spool
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
-    directory = spool.spool_dir(str(root))
-    try:
-        names = [n for n in os.listdir(directory) if n.endswith(spool.PENDING_SUFFIX)]
-    except OSError:
-        return []
     cancelled = []
-    for name in names:
-        path = os.path.join(directory, name)
-        try:
-            header, payload = spool.read_entry(path)
-            args = ((json.loads(payload).get("tool_input") or {}).get("args")) or {}
-        except (OSError, ValueError, AttributeError):
-            continue
-        if not header.get("recovery_event") or not str(header.get("reason") or "").startswith(SOURCE + ":"):
-            continue
-        run_id, sizing = args.get("resume_run_id"), args.get("sizing")
-        if not isinstance(run_id, str) or header.get("fire_indeterminate"):
+    for name, entry in _own_refire_entries(str(spool.spool_dir(str(root))), spool.PENDING_SUFFIX):
+        run_id, sizing = entry["run_id"], entry["sizing"]
+        if not isinstance(run_id, str) or entry["fire_indeterminate"]:
             continue
         hold = _run_hold(root, run_id)
         if hold is None:
@@ -1791,10 +1844,13 @@ def _tick(root: Path, now: float) -> list:
     _baton_memo.clear()
     _land_verdicts.clear()
     _own_box_memo.clear()
+    _tick_open.append(True)
     try:
         with liveness.registry_snapshot_ttl(REGISTRY_TTL_S):
             return _tick_body(root, now)
     finally:
+        _tick_open.clear()
+        _sizing_tick.clear()
         _own_box_memo.clear()
         _baton_memo.clear()
         _land_verdicts.clear()
@@ -2191,23 +2247,10 @@ def _reconcile_refused_refires(repo: _Repo, root: Path, active: set) -> dict:
     Returns `{run_id: withdraw reason}`."""
     from coordinator_core.ask_spool import record as spool
 
-    directory = spool.spool_dir(str(root))
-    try:
-        names = [n for n in os.listdir(directory) if n.endswith(spool.WITHDRAWN_SUFFIX)]
-    except OSError:
-        return {}
     out: dict = {}
-    for name in names:
-        path = os.path.join(directory, name)
-        try:
-            header, payload = spool.read_entry(path)
-            args = ((json.loads(payload).get("tool_input") or {}).get("args")) or {}
-        except (OSError, ValueError, AttributeError):
-            continue
-        if not header.get("recovery_event") or not str(header.get("reason") or "").startswith(SOURCE + ":"):
-            continue
-        run_id, sizing = args.get("resume_run_id"), args.get("sizing")
-        reason = str(header.get("withdraw_reason") or "").strip()
+    for name, entry in _own_refire_entries(str(spool.spool_dir(str(root))), spool.WITHDRAWN_SUFFIX):
+        run_id, sizing = entry["run_id"], entry["sizing"]
+        reason = str(entry["withdraw_reason"] or "").strip()
         if not isinstance(run_id, str) or not isinstance(sizing, str) or not reason:
             continue
         stem = Path(_norm(sizing)).stem

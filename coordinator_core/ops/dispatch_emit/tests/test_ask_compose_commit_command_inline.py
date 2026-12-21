@@ -11,7 +11,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
-from coordinator_core.ops.dispatch_emit.ask_staged_prompts import MIN_STAGE_BYTES, deliver_script, stage_literal_runs
+from coordinator_core.ops.dispatch_emit.ask_staged_prompts import MIN_STAGE_BYTES, bind_script_literals, stage_literal_runs
 from coordinator_core.ops.dispatch_emit.land_run_contract import OP_NAME
 from coordinator_core.ops.dispatch_emit.terminal_commit_params_channel import LINE_PREFIX, PARAMS_LINE_JS, prompt_params
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
@@ -21,7 +21,7 @@ from coordinator_core.win_portability import no_console_creationflags
 _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 _COMMAND = re.compile(rf"coordinator-invoke {re.escape(OP_NAME)} --params-file \S+ --repo \S+")
 _CARRIER = "_terminalCommitParamsLine({"
-_MARKERS = (f"{_CARRIER}..._nextAction.params","async function _commitHaltRecord()")
+_MARKERS = (f"{_CARRIER} ..._nextAction.params", "async function _commitHaltRecord()")
 _EVAL_BINDINGS = {
     "_runId": json.dumps("run-1"),
     "_RUN_TOKEN": json.dumps("tok"),
@@ -115,7 +115,7 @@ def test_default_compose_keeps_the_land_run_command_inline_before_the_one_carrie
         return out.stdout.decode("utf-8")
 
     script, sink = _compose(monkeypatch)
-    delivered = deliver_script(script)
+    delivered = bind_script_literals(script)
     assert not any(_COMMAND.search(body) for body in sink.values()), "the command was staged into a prompt file"
     assert sink, "nothing staged: the exemption must not switch staging off"
     for marker in _MARKERS:

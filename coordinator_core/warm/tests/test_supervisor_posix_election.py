@@ -20,7 +20,7 @@ class _BlockingHttpd:
         self.booted = threading.Event()
         self.release = threading.Event()
 
-    def serve_forever(self) -> None:
+    def serve_forever(self, poll_interval: float = 0.5) -> None:
         self.booted.set()
         self.release.wait(timeout=10)
 

@@ -1649,6 +1649,14 @@ def _classify_outcome(record: dict) -> tuple:
             close_refusal = _journal_close_refusal(record)
         if close_refusal:
             return "failed", f"the research pipeline's research.close refused: {close_refusal}", session_id, "research_close_refused"
+        from coordinator_core.ops.workflow_fire import intended_stop, peer_delivery
+
+        if peer_delivery.pending_deliveries(result):
+            if not isinstance(record.get("peer_delivery"), dict):
+                record["peer_delivery"] = peer_delivery.open_record(result)
+            stop = intended_stop.classify(result)
+            if stop is not None:
+                return stop[0], stop[1], session_id, None
         landed_basis = _not_landed_basis(record)
         halts, halt_next = _segment_halts(record, envelope)
         gate_halt = _tool_gate_halt(record, envelope)
@@ -1732,7 +1740,8 @@ def _annotate_record(record: dict) -> dict:
         and annotated.get("outcome_basis") != _NOT_ENDED_BASIS
     )
     current = annotated.get("_annotation_version") == _ANNOTATION_VERSION
-    chosen_stop = record.get("executor") == "headless" and outcome_now in ("parked", "handed_over", "waiting_for_answer")
+    chosen_stop = (record.get("executor") == "headless" and outcome_now in ("parked", "handed_over", "waiting_for_answer")) or (
+        isinstance(record.get("peer_delivery"), dict) and outcome_now in ("handed_over", "failed"))
     if not (settled and (current or chosen_stop)):
         annotated.pop("chained", None)
         outcome, basis, driver_session_id, failure_subtype = _classify_outcome(annotated)
@@ -1760,7 +1769,7 @@ def _annotate_record(record: dict) -> dict:
 
 _TERMINAL_RESULT_KEYS = (
     "outcome", "outcome_basis", "failure_subtype", "driver_session_id", "driver_exit_code",
-    "exit_code_note", "_annotation_version", "chained",
+    "exit_code_note", "_annotation_version", "chained", "peer_delivery",
 )
 
 
@@ -2405,12 +2414,32 @@ def fire_status(fire_id: str, cwd: Optional[str] = None) -> Optional[dict]:
     from coordinator_core.ops.workflow_fire.notify import refresh_record
 
     refreshed = dict(refresh_record(path, record, observe_live=True))
+    refreshed = _settle_peer_delivery(path, refreshed)
     view = _observe_run(refreshed, cwd, registry_dir)
     if view is not None and "stage" not in refreshed:
         refreshed["stage"] = view["stage"]
     _mark_halt_pending(refreshed, cwd)
     _refresh_codex_title(view, refreshed, cwd)
+    refreshed.setdefault("backend_family", refreshed.get("backend") or "claude")
     return _pair_iso_twin(refreshed)
+
+
+def _settle_peer_delivery(path: Path, refreshed: dict) -> dict:
+    """`refreshed`, or the record re-read after its pending peer deliveries were settled; never raises.
+
+    Invariant: a loss is not notified from here (a status read reaches no notify or child-start code);
+    `peer_delivery.settle` leaves the record unnotified and `completion.on_idle_tick` sends the notice."""
+    try:
+        from coordinator_core.ops.workflow_fire import peer_delivery
+
+        if not peer_delivery.owed(refreshed):
+            return refreshed
+        settled = peer_delivery.refresh(path)
+        if not isinstance(settled, dict):
+            return refreshed
+        return dict(settled)
+    except Exception:  # noqa: BLE001 -- a settle failure never fails fire_status
+        return refreshed
 
 
 def _mark_halt_pending(record: dict, cwd: Optional[str]) -> None:

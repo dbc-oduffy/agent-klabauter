@@ -102,7 +102,7 @@ def test_an_object_key_is_syntax_and_never_becomes_an_argument() -> None:
 
 
 def test_the_pass_runs_in_the_finish_chain_after_the_body_blocks() -> None:
-    names = ask_compose._finish_script.__code__.co_names
+    names = ask_compose._finish_script_pass.__code__.co_names
     assert names.index("_share_body_blocks") < names.index("_share_arrow_clones") < names.index("_share_overflow_text")
 
 

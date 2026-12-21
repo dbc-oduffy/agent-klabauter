@@ -64,6 +64,21 @@ def test_release_drops_only_that_path_and_records_the_reason(tmp_path: Path) -> 
     assert halted_hold_release.held_paths(root, RUN, COMMITTING) == frozenset({OTHER})
 
 
+def test_a_released_path_of_a_cancelled_run_is_no_longer_declared_against_a_peers_leg(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import live_write_guard
+
+    root = _repo(tmp_path, manifest={"rows": [{"id": "C1", "writes": [HELD, OTHER]}]})
+    path = record_dir(root, RUN) / "halted.json"
+    path.write_text(json.dumps({**_marker(root), "halted": "cancelled"}), encoding="utf-8")
+    assert live_write_guard._declaring_peers(root, COMMITTING, HELD) == [RUN]
+
+    assert _call(root, run_id=RUN, path=HELD, reason="landed by hand")["released"] is True
+
+    assert live_write_guard._declaring_peers(root, COMMITTING, HELD) == []
+    assert live_write_guard._declaring_peers(root, COMMITTING, OTHER) == [RUN]
+    assert (_marker(root)["status"], _marker(root)["halted"]) == ("halted", "cancelled")
+
+
 def test_a_repeat_release_is_a_no_op_reply(tmp_path: Path) -> None:
     root = _repo(tmp_path)
     _call(root, run_id=RUN, path=HELD, reason="r")

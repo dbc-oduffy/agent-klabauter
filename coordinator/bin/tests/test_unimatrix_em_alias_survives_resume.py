@@ -58,6 +58,7 @@ class _Era:
         fake._host_session_snapshot = router.Router._host_session_snapshot.__get__(fake)
         fake._minted_rows = router.Router._minted_rows.__get__(fake)
         fake._session_rows = lambda: fake._minted_rows(list(records), record=True)
+        fake._cycle_rows = fake._session_rows
         names, rows = router.Router.roster_rows.__get__(fake)("cli")
         return {"ok": True, "peers": [], "reachable": names, "agents": rows}
 

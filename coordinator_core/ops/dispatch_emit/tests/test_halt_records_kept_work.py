@@ -93,7 +93,7 @@ def test_done_chunk_is_recorded_and_kept_json_lands_with_the_record(repo, call):
 
     out = call(repo, _halted(False))
 
-    assert out["committed"] is True, out
+    assert out["committed"] is False and out["halt_commit"]["committed"] is True, out
     assert KEPT_REL in _head_names(repo)
     assert "a.py" not in _head_names(repo) and "b.py" not in _head_names(repo)
     kept = json.loads(_git(repo, "show", f"HEAD:{KEPT_REL}"))
@@ -196,7 +196,7 @@ def test_consumed_return_lands_and_writes_empty_done_row_is_kept(repo, call):
 
     out = call(repo, _halted(False), {"C2": "DONE: figures 960449 B", "C9": 7})
 
-    assert out["committed"] is True, out
+    assert out["committed"] is False and out["halt_commit"]["committed"] is True, out
     assert RETURNS_REL in _head_names(repo) and KEPT_REL in _head_names(repo)
     stored = json.loads(_git(repo, "show", f"HEAD:{RETURNS_REL}"))
     assert list(stored) == ["C2"] and stored["C2"]["text"] == "DONE: figures 960449 B"
@@ -214,7 +214,7 @@ def test_done_row_whose_declared_path_is_not_withheld_is_kept_with_its_return(re
 
     out = call(repo, _halted(False), {"C2": "DONE: C2 landed nothing new", "C3": "PARTIAL: C3 half"})
 
-    assert out["committed"] is True, out
+    assert out["committed"] is False and out["halt_commit"]["committed"] is True, out
     kept = json.loads(_git(repo, "show", f"HEAD:{KEPT_REL}"))
     assert kept["chunks"]["C2"] == {"paths": {}, "return": row_returns.digest("DONE: C2 landed nothing new")}
     assert "C3" not in kept["chunks"]

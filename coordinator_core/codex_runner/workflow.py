@@ -1522,8 +1522,30 @@ _AGY_OK = frozenset({"success", "ok", "completed", "done"})
 _FENCE = re.compile(r"^\s*```(?:json)?\s*\n(.*?)\n\s*```\s*$", re.DOTALL)
 
 
+def _missing_final_closer(text: str) -> str:
+    """The one bracket a reply ending in `}` or `]` still owes, else "". Two or more owed reads as a cut-off reply."""
+    if not text.rstrip().endswith(("}", "]")):
+        return ""
+    owed, in_string, escaped = [], False, False
+    for char in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "{[":
+            owed.append("}" if char == "{" else "]")
+        elif char in "}]" and (not owed or owed.pop() != char):
+            return ""
+    return owed[0] if len(owed) == 1 and not in_string else ""
+
+
 def _repair_json_text(text: str):
-    """Parse a reply with literal control characters in strings and unescaped inner quotes.
+    """Parse a reply with literal control characters in strings, unescaped inner quotes or its last bracket missing.
 
     Trap: an inner quote is escaped only where the parser stops with a missing delimiter, one
     quote at a time and bounded, so structure outside strings is never rewritten.
@@ -1534,6 +1556,9 @@ def _repair_json_text(text: str):
         except json.JSONDecodeError as exc:
             if not exc.msg.startswith(("Expecting ',' delimiter", "Expecting ':' delimiter")):
                 raise
+            closer = _missing_final_closer(text) if exc.pos >= len(text.rstrip()) else ""
+            if closer:
+                return json.loads(text + closer, strict=False)
             quote = text.rfind('"', 0, exc.pos)
             if quote < 0:
                 raise

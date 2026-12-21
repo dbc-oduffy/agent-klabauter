@@ -27,7 +27,8 @@ def _entry(raw: Any, text_key: str) -> Optional[Dict[str, str]]:
 def met_em_legs(plan_text: str, plan_file: Path) -> Dict[str, dict]:
     """`{row id: {recorded_at, text}}` for each EM leg with an evidence-append entry or a closing em-discharge.
 
-    The latest entry wins; when both exist the later `recorded_at` wins. Never raises: a missing or
+    The latest entry wins, and one recorded with `met: false` closes nothing; when an entry and a
+    discharge both close, the later `recorded_at` wins. Never raises: a missing or
     unreadable sidecar or spine yields `{}`.
     """
     try:
@@ -48,7 +49,7 @@ def met_em_legs(plan_text: str, plan_file: Path) -> Dict[str, dict]:
             entries = evidence.get(rid) if isinstance(evidence, dict) else None
             if isinstance(entries, list) and entries:
                 latest = _entry(entries[-1], "text")
-                if latest:
+                if latest and entries[-1].get("met") is not False:
                     candidates.append(latest)
             discharge = discharges.get(rid) if isinstance(discharges, dict) else None
             if discharge is not None and em_discharge_closes(row, discharge):

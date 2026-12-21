@@ -1458,9 +1458,11 @@ def on_idle_tick(
     interval_secs: float = PUSH_CADENCE_INTERVAL_SECS,
     total_ceiling_secs: float = SWEEP_TOTAL_CEILING_SECS,
     sweep_fn: Callable[..., None] = sweep_repos,
+    swept_repos: Optional[Iterable[Union[str, Path]]] = None,
 ) -> bool:
     """Call on every idle-watchdog tick (`warm.server._ServerContext.
-    _idle_tick`). Runs a sweep, synchronously, on THIS thread, iff at least
+    _idle_tick`). `swept_repos` is the caller's one `registry_sweep_repos(...)` result for this
+    tick; without it the registry is swept here. Runs a sweep, synchronously, on THIS thread, iff at least
     `interval_secs` have elapsed since the last sweep (or since the first
     tick this process ever saw) -- never before, never on a second thread.
 
@@ -1476,7 +1478,7 @@ def on_idle_tick(
     except Exception:  # noqa: BLE001 -- the head scan must never break the tick
         pass
     try:
-        mark_due_markers(registry_sweep_repos(served_repos()))
+        mark_due_markers(list(swept_repos) if swept_repos is not None else registry_sweep_repos(served_repos()))
     except Exception:  # noqa: BLE001 -- the marker scan must never break the tick
         pass
     if not _sweep_due(clock=clock, interval_secs=interval_secs):

@@ -75,3 +75,42 @@ def test_writes_non_empty_row_is_not_em_owned_in_exit_warnings(tmp_path: Path) -
     text = plan.read_text(encoding="utf-8")
     fm = {"prime_exit_criterion": {"statement": "the build row B1 runs", "derived_from": "x"}}
     assert pg._em_owned_exit_warnings(plan, text, fm) == []
+
+
+_P1 = """- id: P1
+  title: Commit and push the current branch
+  change_kind: verification
+  writes: []
+  agent_type: coordinator:executor
+  body: |
+    Run `git push origin HEAD`.
+  queue_scope: project
+  disposition: open
+"""
+
+_C2_BEHIND_P1 = """- id: C2
+  title: Code after the push
+  change_kind: code-edit
+  surface: coordinator_core/a.py
+  writes: [coordinator_core/a.py]
+  body: Edit it.
+  queue_scope: project
+  disposition: open
+  depends_on:
+    - chunk: P1
+      gate_kind: output-consumption-runtime
+"""
+
+
+def test_a_publication_only_plan_passes_the_spine_naming_the_row(tmp_path: Path) -> None:
+    plan = _write_plan(tmp_path, "2026-12-20-publication-only.md", frontmatter=_FM, spine=_P1)
+    report = pg._spine(plan, plan.read_text(encoding="utf-8"), tmp_path)
+    assert report["status"] == "PASS" and "handed to the EM" in report["detail"] and "P1" in report["detail"]
+    assert "`git push origin HEAD`" in report["detail"]
+
+
+def test_a_code_row_waiting_behind_a_publication_row_is_still_a_defect(tmp_path: Path) -> None:
+    (tmp_path / "coordinator_core").mkdir()
+    plan = _write_plan(tmp_path, "2026-12-20-publication-wait.md", frontmatter=_FM, spine=_P1 + _C2_BEHIND_P1)
+    report = pg._spine(plan, plan.read_text(encoding="utf-8"), tmp_path)
+    assert report["status"] == "DEFECT" and report["kind"] == pg.ZERO_DISPATCHABLE_KIND

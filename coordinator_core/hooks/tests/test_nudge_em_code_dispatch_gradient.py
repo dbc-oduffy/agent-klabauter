@@ -145,4 +145,4 @@ def test_the_first_edit_nag_is_an_imperative_naming_the_engine_ask_call() -> Non
 
 def test_the_xs_lane_closed_and_latched_denies_name_the_engine_ask_call() -> None:
     for text in (leaf._closed_text({"base_sha": "a" * 40}), leaf._latched_text()):
-        assert "Denied. Next call: " + _CALL in text and "do not ask the user" in text
+        assert "Next call: " + _CALL in text and "Denied" not in text and "do not ask the user" in text

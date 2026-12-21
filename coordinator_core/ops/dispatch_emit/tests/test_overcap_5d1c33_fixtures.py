@@ -1,6 +1,7 @@
 """The 865282 and 612e96 fixtures compose under the runner cap as a parent driver plus phase children, with nothing dropped.
 
-Production form: `ask_compose.compose_ask_script` over a review-heavy refire at the real runner cap, driven through
+Production form: `ask_compose.compose_ask_script` over a review-heavy refire at `SPLIT_CAP`, a cap the delivered text of
+both fixtures exceeds (they now deliver inside the runner cap unsplit), driven through
 `ask_script_bytes_probe.overcap_fixtures_arm`'s fixture builder.
 """
 
@@ -22,7 +23,7 @@ pytestmark = pytest.mark.skipif(not _PLUGIN_ROOT, reason="plugin root does not r
 
 @pytest.fixture(scope="module")
 def outcomes() -> dict[str, fx.Outcome]:
-    return {f.name: fx.compose_fixture(f, _PLUGIN_ROOT) for f in fx.FIXTURES}
+    return {f.name: fx.compose_fixture(f, _PLUGIN_ROOT, cap=fx.SPLIT_CAP) for f in fx.FIXTURES}
 
 
 @pytest.fixture(scope="module")
@@ -34,7 +35,7 @@ def uncapped() -> fx.Outcome:
 def test_the_fixture_composes_a_parent_driver_and_phase_children_at_its_pinned_size(outcomes, fixture):
     outcome = outcomes[fixture.name]
     assert outcome.refusal is None and outcome.script is not None
-    assert outcome.bytes <= fx.RUNNER_CAP
+    assert outcome.bytes <= fx.SPLIT_CAP <= fx.RUNNER_CAP
     assert len(outcome.children) >= 2
     assert "_runPhaseChildren(_PHASE_MANIFEST" in outcome.script
     assert all(k.startswith("state/warp/") for k in outcome.children)
@@ -51,7 +52,7 @@ def test_the_over_cap_row_reports_a_split_with_every_input_delivered(outcomes, f
 
 
 def test_a_delivered_compose_drops_nothing_and_a_missing_input_is_named(uncapped):
-    assert uncapped.script is not None and uncapped.bytes > fx.RUNNER_CAP
+    assert uncapped.script is not None and uncapped.bytes > fx.SPLIT_CAP
     assert fx.dropped(uncapped) == []
     victim = next(k for k in uncapped.sink if uncapped.reference[k] and uncapped.reference[k] not in uncapped.script)
     del uncapped.sink[victim]
@@ -62,7 +63,7 @@ def test_a_delivered_compose_drops_nothing_and_a_missing_input_is_named(uncapped
 
 
 def test_the_probe_prints_one_json_row_per_fixture(monkeypatch, capsys, outcomes):
-    monkeypatch.setattr(fx, "compose_fixture", lambda f, plugin_root, cap=fx.RUNNER_CAP: outcomes[f.name])
+    monkeypatch.setattr(fx, "compose_fixture", lambda f, plugin_root, cap=fx.SPLIT_CAP: outcomes[f.name])
     assert probe.main(["--overcap-fixtures"]) == 0
     rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert [r["fixture"] for r in rows] == [f.name for f in fx.FIXTURES]

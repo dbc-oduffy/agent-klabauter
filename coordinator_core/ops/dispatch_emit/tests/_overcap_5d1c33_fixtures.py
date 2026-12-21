@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Iterator, Optional
 
 RUNNER_CAP = 524288
+SPLIT_CAP = 400_000
 CHILD_PATH = re.compile(r"(?:^|/)phases/[^/]+\.phase-[0-9a-f]{64}\.workflow\.mjs$")
 SPILL_SUFFIX = "; after spill tier"
 REFIRE_NOTES = 4
@@ -55,6 +56,7 @@ class Outcome:
     bytes: int
     inputs: dict[str, list[str]] = field(default_factory=dict)
     reference: dict = field(default_factory=dict)
+    cap: int = RUNNER_CAP
 
     @property
     def children(self) -> dict[str, str]:
@@ -143,6 +145,7 @@ def compose_fixture(fixture: OvercapFixture, plugin_root: str, cap: int = RUNNER
     The staged-prompt names come from a second compose with the cap lifted, so `dropped` can name every body
     the production compose was meant to carry."""
     from coordinator_core.ops.dispatch_emit.ask_compose import AskComposeRefused
+    from coordinator_core.ops.dispatch_emit.ask_staged_prompts import deliver_script
 
     with tempfile.TemporaryDirectory(prefix="overcap-5d1c33-") as tmp:
         root, run_id = _build_root(Path(tmp))
@@ -154,8 +157,8 @@ def compose_fixture(fixture: OvercapFixture, plugin_root: str, cap: int = RUNNER
             script = _compose(fixture, root, run_id, plugin_root, cap, sink)
         except AskComposeRefused as exc:
             found = _BYTES.search(str(exc))
-            return Outcome(fixture, None, {}, str(exc), int(found.group(1)) if found else 0, inputs, reference)
-        return Outcome(fixture, script, sink, None, len(script.encode("utf-8")), inputs, reference)
+            return Outcome(fixture, None, {}, str(exc), int(found.group(1)) if found else 0, inputs, reference, cap)
+        return Outcome(fixture, script, sink, None, len(deliver_script(script).encode("utf-8")), inputs, reference, cap)
 
 
 _JS_ESCAPE = re.compile(r"\\(.)", re.S)
@@ -168,6 +171,30 @@ def _unescaped(code: str) -> str:
     return _JS_JOIN.sub("", _JS_ESCAPE.sub(lambda m: _JS_ESCAPES.get(m.group(1), m.group(1)), code))
 
 
+_JS_LITERAL = re.compile(r"'((?:[^'\\\n]|\\.)*)'")
+_COVER_MAX_BODY = 400
+
+
+def _covered(body: str, code: str) -> bool:
+    """Whether ``body`` is the concatenation of string literals spelled in ``code``: the form a hoisted fragment leaves a short staged body in."""
+    pool = {_JS_ESCAPE.sub(lambda m: _JS_ESCAPES.get(m.group(1), m.group(1)), m.group(1)) for m in _JS_LITERAL.finditer(code)}
+    pieces = [p for p in pool if len(p) >= 2 or (p and not p.isalnum())]
+    if not body or len(body) > _COVER_MAX_BODY:
+        return False
+    reach = [False] * (len(body) + 1)
+    reach[0] = True
+    for lit in pool:  # a body's first piece may be the tail of a longer literal, its last piece the head of one
+        for k in range(2, min(len(lit), len(body)) + 1):
+            if body.startswith(lit[-k:]):
+                reach[k] = True
+    for i in range(len(body)):
+        if reach[i]:
+            for piece in pieces:
+                if body.startswith(piece, i):
+                    reach[i + len(piece)] = True
+    return reach[-1] or any(reach[i] and any(lit.startswith(body[i:]) for lit in pool) for i in range(1, len(body) - 1))
+
+
 def dropped(outcome: Outcome) -> list[str]:
     """The ``kind:name`` of every fixture input absent from the parent, the children and the sink.
 
@@ -178,7 +205,7 @@ def dropped(outcome: Outcome) -> list[str]:
     missing: list[str] = []
     for name in outcome.inputs["staged"]:
         body = outcome.reference[name]
-        if name not in outcome.sink and not (isinstance(body, str) and body and body in present):
+        if name not in outcome.sink and not (isinstance(body, str) and body and (body in present or _covered(body, code))):
             missing.append(f"staged:{name}")
     missing += [f"reviewer:{r}" for r in outcome.inputs["reviewer"] if r not in present]
     heads = {n["id"]: " ".join(n["note"].split(" ", 2)[:2]) for n in carried_notes(REFIRE_NOTES)}
@@ -189,8 +216,8 @@ def dropped(outcome: Outcome) -> list[str]:
 def result_row(outcome: Outcome) -> dict:
     """The probe's JSON line: `{fixture, bytes, under_cap, parts, dropped, over_cap_refusal?}`.
 
-    `under_cap` holds when the compose returned, its parent is within the runner cap and every phase child is
-    within `ASK_CHILD_CEILING_BYTES`; `parts` is the parent plus its children (0 for a refusal)."""
+    `under_cap` holds when the compose returned, its delivered parent is within the cap the fixture was composed at
+    and every phase child is within `ASK_CHILD_CEILING_BYTES`; `parts` is the parent plus its children (0 for a refusal)."""
     from coordinator_core.ops.dispatch_emit.ask_phase_children import ASK_CHILD_CEILING_BYTES
 
     child_sizes = [len(t.encode("utf-8")) for t in outcome.children.values()]
@@ -198,7 +225,7 @@ def result_row(outcome: Outcome) -> dict:
         "fixture": outcome.fixture.name,
         "bytes": outcome.bytes,
         "under_cap": outcome.script is not None
-        and outcome.bytes <= RUNNER_CAP
+        and outcome.bytes <= outcome.cap
         and all(n <= ASK_CHILD_CEILING_BYTES for n in child_sizes),
         "parts": 0 if outcome.script is None else 1 + len(child_sizes),
         "dropped": dropped(outcome),

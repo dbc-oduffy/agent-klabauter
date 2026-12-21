@@ -166,6 +166,26 @@ def policy_unresolvable() -> bool:
     return not os.environ.get(POLICY_ENV_VAR) and _resolve_default_policy_path() is None
 
 
+_PARSED_POLICY: Optional[Tuple[str, Any]] = None
+
+
+def _parse_policy_text(raw: str) -> Any:
+    """``yaml.safe_load(raw)``, reused while the text is byte-identical (about 9 ms a parse).
+
+    Callers treat the result as read-only. One tuple is swapped in whole, so a concurrent
+    call sees the old pair or the new one, never an empty policy.
+    """
+    global _PARSED_POLICY
+    held = _PARSED_POLICY
+    if held is not None and held[0] == raw:
+        return held[1]
+    import yaml
+
+    data = yaml.safe_load(raw)
+    _PARSED_POLICY = (raw, data)
+    return data
+
+
 def load_policy(policy_path: Optional[str] = None) -> Policy:
     """Load the subagent-sandbox policy via ``yaml.safe_load``.
 
@@ -178,7 +198,7 @@ def load_policy(policy_path: Optional[str] = None) -> Policy:
     Any absent/unreadable/malformed file at any of the above, or the complete
     absence of a resolvable path, returns an empty ``Policy`` (fail-open,
     row 5). Never raises. Never vendors/copies the file — reads it fresh from
-    disk on every call.
+    disk on every call; only the parse of identical text is reused.
     """
     candidates: List[Optional[str]] = [
         policy_path,
@@ -213,7 +233,7 @@ def load_policy(policy_path: Optional[str] = None) -> Policy:
     import yaml
 
     try:
-        data = yaml.safe_load(raw)
+        data = _parse_policy_text(raw)
     except yaml.YAMLError:
         return _empty_policy()
 
@@ -554,6 +574,35 @@ def _canonical_agent_id(raw_agent_id: str, session_id: Optional[str]) -> str:
     return ""
 
 
+_ARCHIVED_SESSION_DIRS: Dict[Tuple[str, str], Tuple[int, List[Path]]] = {}
+
+
+def _archived_session_dirs(archive: Path, em_sid: str) -> List[Path]:
+    """``<archive>/<em_sid>-*`` sorted, listed again only when the archive directory changed.
+
+    The archive holds tens of thousands of sessions and this runs on every worker shell call.
+    The directory's mtime moves when an entry is added or removed, and is read BEFORE the
+    listing, so an entry added meanwhile is picked up by the next call.
+    """
+    try:
+        stamp = archive.stat().st_mtime_ns
+    except OSError:
+        return []
+    key = (str(archive), em_sid)
+    hit = _ARCHIVED_SESSION_DIRS.get(key)
+    if hit is not None and hit[0] == stamp:
+        return hit[1]
+    prefix = em_sid + "-"
+    try:
+        dirs = sorted(archive / name for name in os.listdir(archive) if name.startswith(prefix))
+    except OSError:
+        return []
+    if len(_ARCHIVED_SESSION_DIRS) >= 256:
+        _ARCHIVED_SESSION_DIRS.clear()
+    _ARCHIVED_SESSION_DIRS[key] = (stamp, dirs)
+    return dirs
+
+
 def _dispatch_files_for_session(sessions_base: Path, em_sid: str) -> list[Path]:
     """Every ``dispatched-agents.txt`` belonging to ``em_sid`` — live dir plus archive.
 
@@ -573,7 +622,10 @@ def _dispatch_files_for_session(sessions_base: Path, em_sid: str) -> list[Path]:
     live = sessions_base / em_sid / "dispatched-agents.txt"
     if live.exists():
         found.append(live)
-    found.extend(sorted(sessions_base.glob(f".archive/{em_sid}-*/dispatched-agents.txt")))
+    for session_dir in _archived_session_dirs(sessions_base / ".archive", em_sid):
+        rows = session_dir / "dispatched-agents.txt"
+        if rows.exists():
+            found.append(rows)
     return found
 
 

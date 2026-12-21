@@ -168,6 +168,8 @@ from coordinator_core.ops.dispatch_emit.em_only_act import (
     em_only_capability,
     em_run_acceptance_half,
     forbidden_sole_act,
+    publication_command,
+    publication_sole_act,
     row_is_em_performed,
 )
 from coordinator_core.ops.plan_tasks_render import RowsResult
@@ -258,7 +260,7 @@ KNOWN_ROW_KEYS = frozenset({
     "pm_disposition", "receipt", "blocked_on", "host", "appends", "falsifier_review_of",
     "satisfies", "verification_runs", "done_when", "disjoint_parallel", "premise_close",
     "em_run", "family", "stage_role", "leg", "expect_partial", "box_requires",
-    "scratch_outputs", "artifact_outputs", "runtime_writes",
+    "scratch_outputs", "artifact_outputs", "runtime_writes", "signoff", "test_criterion",
 })
 
 def _premise_close_for(raw: dict, rows_by_id: dict, verdicts: dict, opted_in: bool) -> Optional[dict]:
@@ -2038,6 +2040,8 @@ def read_spine(
         forbidden_span = forbidden_sole_act(raw)
         em_capability = em_only_capability(raw)
         em_performed = _row_em_performed(raw, inbound_close)
+        publication_cmd = publication_command(raw) if em_performed else None
+        publication_only = publication_sole_act(raw) and raw.get("walk") is not True
         memo_slug = None
         memo_delivered = False
         memo_owed = False
@@ -2263,30 +2267,34 @@ def read_spine(
                     "release it with `coordinator-invoke plan.tasks.mutate` "
                     "(verb resolve, plan_path, id, disposition coded, disposition_ref <sha>)",
                 )
-            elif em_performed and classify_live_leg(raw) is not None:
+            elif em_performed and not publication_only and classify_live_leg(raw) is not None:
                 _reason = (
                     LIVE_MEASURE_REASON,
                     "live-measure leg: the run's live-measure stage restarts the serve and runs the "
                     "measure command; it is not an EM-owned row",
                 )
-            elif walk_rows is not None and em_performed and is_walk_row(raw) and is_hosted_row(raw):
+            elif walk_rows is not None and em_performed and not publication_only and is_walk_row(raw) and is_hosted_row(raw):
                 _reason = (
                     WALK_BLOCKED_HOSTED_REASON,
                     "BLOCKED: the walk needs a real external vendor or production, so the walk leg "
                     "never passes it; EM: perform it, then run `coordinator-invoke plan.tasks.mutate` "
                     "(verb em-discharge, plan_path, id, text)",
                 )
-            elif walk_rows is not None and em_performed and is_walk_row(raw):
+            elif walk_rows is not None and em_performed and not publication_only and is_walk_row(raw):
                 _reason = (
                     WALK_REASON,
                     "walk leg: the run's trailing walk wave drives the click-through and em-discharges on PASS",
                 )
                 walk_found.append({"id": raw.get("id"), "title": raw.get("title") or ""})
             elif em_performed:
-                if raw.get("performer") == "em":
+                if raw.get("performer") == "em" and (publication_cmd is None or forbidden_span is not None):
                     _lead = "EM: perform it"
                 elif forbidden_span is not None:
                     _lead = f"EM: its only act is an agent-forbidden command (`{forbidden_span}`); perform it"
+                elif publication_cmd is not None:
+                    _lead = f"EM: perform it; its git command is `{publication_cmd}`"
+                elif publication_only:
+                    _lead = "EM: it is a commit or push only the EM may make, and not a plain one; read the row, then perform it"
                 elif em_capability is not None:
                     _lead = f"EM: it is blocked on `{em_capability}`, which only the EM session has; perform it"
                 else:

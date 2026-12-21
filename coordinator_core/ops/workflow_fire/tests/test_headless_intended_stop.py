@@ -24,9 +24,11 @@ CASES = [
     ('waiting_for_answer', {'run_id': RUN, 'halted_by': {'halted': 'needs_context', 'reason': 'which repo?'}}),
     ('waiting_for_answer', {'run_id': RUN, 'halted_by': {'halted': 'refusal', 'belt_commissions_open': True,
                                                          'reason': 'research belt commissions still need answers'}}),
+    ('handed_over', {'run_id': RUN, 'delivery_pending': [{'recipient': 'machine-a', 'msg_id': 'held-m1'}]}),
     ('handed_over', {'run_id': RUN, 'halted_by': {'halted': 'nothing-executable', 'kind': 'nothing-executable',
                                                   'reason': 'no executable rows', 'em_owed': EM_OWED}}),
 ]
+PENDING = {'run_id': RUN, 'delivery_pending': [{'recipient': 'machine-a', 'msg_id': 'held-m1'}]}
 FAULTS = [
     {'run_id': RUN, 'halted_by': {'halted': 'nothing-executable', 'kind': 'nothing-executable', 'reason': 'no executable rows'}},
     {'run_id': RUN, 'halted_by': {'halted': 'nothing-executable', 'em_owed': {'plan': 'p.md', 'rows': [{'id': 'E1'}]}}},
@@ -108,3 +110,48 @@ def test_a_status_refresh_keeps_the_recorded_stop(tmp_path, outcome):
     record = {'fire_id': 'f' * 32, 'run_id': RUN, 'repo_root': str(tmp_path), 'executor': 'headless', 'state': 'exited',
               'exit_code': 0, 'driver_exit_code': 0, 'outcome': outcome, 'outcome_basis': 'on purpose'}
     assert fire._annotate_record(dict(record))['outcome'] == outcome
+
+
+def _journal(monkeypatch, tmp_path: Path, *rows) -> Path:
+    from coordinator_core.ops.workflow_fire import peer_delivery
+
+    home = tmp_path / 'settings-home'
+    monkeypatch.setenv('COORDINATOR_SETTINGS_HOME', str(home))
+    path = peer_delivery._message_status().codex_outcomes_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(''.join(json.dumps({'at': i, 'peer': 'machine-a', 'msg_id': 'held-m1', **row}) + '\n'
+                            for i, row in enumerate(rows, 1)), encoding='utf-8')
+    return path
+
+
+def test_a_pending_delivery_ends_handed_over_exit_zero_with_the_record_pending(tmp_path, monkeypatch):
+    _journal(monkeypatch, tmp_path, {'event': 'held'})
+    result = _run(tmp_path, PENDING)
+    assert (result['outcome'], result['exit_code']) == ('handed_over', 0)
+    assert 'held-m1' in result['outcome_basis'] and 'stop_detail' not in result
+    assert result['peer_delivery']['state'] == 'pending'
+    assert [m['msg_id'] for m in result['peer_delivery']['messages']] == ['held-m1']
+
+
+def test_a_pending_delivery_already_lost_ends_failed_exit_one(tmp_path, monkeypatch):
+    _journal(monkeypatch, tmp_path, {'event': 'held'}, {'event': 'failed'})
+    result = _run(tmp_path, PENDING)
+    assert (result['outcome'], result['exit_code']) == ('failed', 1)
+    assert result['peer_delivery']['state'] == 'lost'
+    assert 'held-m1' in result['outcome_basis']
+
+
+def test_a_pending_delivery_already_delivered_keeps_the_handover(tmp_path, monkeypatch):
+    _journal(monkeypatch, tmp_path, {'event': 'held'}, {'event': 'harvested'})
+    result = _run(tmp_path, PENDING)
+    assert (result['outcome'], result['exit_code']) == ('handed_over', 0)
+    assert result['peer_delivery']['state'] == 'delivered'
+
+
+def test_a_result_with_no_pending_delivery_records_no_peer_delivery(tmp_path):
+    assert 'peer_delivery' not in _run(tmp_path, {'run_id': RUN, 'delivery_pending': [{'recipient': 'x'}]})
+
+
+def test_a_halted_result_beside_a_pending_one_is_not_a_handover(tmp_path):
+    value = {**PENDING, 'halted_by': {'halted': 'refusal', 'reason': 'stage refused'}}
+    assert _run(tmp_path, value)['outcome'] in ('failed', 'halted')

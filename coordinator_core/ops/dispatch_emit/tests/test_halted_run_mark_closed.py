@@ -45,11 +45,11 @@ def test_refused_close_records_no_verdict(tmp_path):
     assert not (rd / RUN_OUTCOME_FILE).exists()
 
 
-def test_mark_superseded_records_the_not_met_verdict(tmp_path):
+def test_mark_superseded_records_that_no_judge_ran(tmp_path):
     rd = _halt(tmp_path, "ask-20261027T000000-ffffff")
     expected = hr._read(rd)
     assert hr.mark_superseded(rd, expected, {"by": "newer"}) is True
-    assert _verdict(rd)["status"] == "not_met"
+    assert _verdict(rd)["status"] == "engine_judge_missing"
 
 
 def test_mark_superseded_mismatch_records_no_verdict(tmp_path):

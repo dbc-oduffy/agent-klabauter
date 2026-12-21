@@ -366,7 +366,7 @@ def _lineage_self_sids(worktree_root: Path, own_sid: Optional[str]) -> frozenset
         return frozenset()
     try:
         from coordinator_core import pickup_brief
-        from coordinator_core.session import claims as session_claims
+        from coordinator_core.session import claims as session_claims, record_homes
 
         matches, _errors = session_claims.list_claims_by_session_checked(
             own_sid, str(worktree_root), classes=("handoff-claims",)
@@ -374,7 +374,7 @@ def _lineage_self_sids(worktree_root: Path, own_sid: Optional[str]) -> frozenset
         related: set = set()
         for _class, basename in matches:
             try:
-                artifact = pickup_brief.resolve_artifact(f"state/handoffs/{basename}", worktree_root)
+                artifact = pickup_brief.resolve_artifact(f"{record_homes.home_rel('handoffs')}/{basename}", worktree_root)
                 text = (worktree_root / artifact["path"]).read_text(encoding="utf-8", errors="replace")
                 fm = pickup_brief._read_fm_dict(text)
                 related |= set(pickup_brief._lineage_related_sessions(worktree_root, fm))

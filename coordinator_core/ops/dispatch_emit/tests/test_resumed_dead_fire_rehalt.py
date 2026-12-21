@@ -112,5 +112,5 @@ def test_headless_failure_rehalts_its_run(tmp_path: Path) -> None:
     assert result["outcome"] == "failed"
     marker = _status(rd)
     assert marker["status"] == "halted"
-    assert marker["halted"] == hr.HALT_FIRE_ENDED
+    assert marker["halted"] == "run_failed" and marker["next_action"]["resume"]["run_id"] == RUN
     assert "changed after fire" in marker["reason"]

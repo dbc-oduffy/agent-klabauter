@@ -77,13 +77,13 @@ def test_a_refire_remint_after_the_halt_holds_again(tmp_path, monkeypatch):
     assert run_token.halt_admits(root, run_id, second, SCRIPT)
 
 
-@pytest.mark.parametrize("status", ["resumed", "landed"])
-def test_a_marker_that_is_not_halted_still_holds(tmp_path, status):
+@pytest.mark.parametrize("status, holds", [("resumed", True), ("landed", False)])
+def test_a_resumed_run_still_holds_and_a_landed_one_does_not(tmp_path, status, holds):
     root = _repo(tmp_path)
     run_id = _rid(60)
     run_token.mint(root, run_id, SCRIPT, session_id="s1", sizing_rel=SIZING)
     _marker(root, run_id, status, mtime=time.time() + 5)
-    assert run_id in _held(root)
+    assert (run_id in _held(root)) is holds
 
 
 def test_a_run_with_no_marker_still_holds(tmp_path):

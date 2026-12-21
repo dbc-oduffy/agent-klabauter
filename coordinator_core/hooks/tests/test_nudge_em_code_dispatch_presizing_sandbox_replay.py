@@ -1,8 +1,8 @@
 """r52 replay: a pre-sizing coordinator EM working in an unregistered git checkout (the ladder-sandbox
 shape) is judged by the Edit/Write door's real exemption chain; only the
-environment (temp dir, guard level, post-fire hook) is pinned. Five writes in r52
-order (audit.py x2, a test file, DELIVERY.md Write and Edit) draw nag, nag, nag, then prose is
-uncounted, and the next counted code write is denied, in the XS lane or beyond it.
+environment (temp dir, guard level, post-fire hook) is pinned. The first code write draws one nag,
+later ones stay silent until the tenth, prose is never counted, and nothing is ever denied, in the
+XS lane or beyond it.
 Entry point: nudge_em_code_dispatch.op."""
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import pytest
 
 import coordinator_core.machine_profile as mp
 from coordinator_core.hooks import _em_post_fire
+from coordinator_core.hooks import _em_write_budget as leaf
 from coordinator_core.hooks import nudge_em_code_dispatch as door
 
 SID = "sess-presizing-sandbox-replay"
@@ -63,40 +64,27 @@ def _kind(result) -> str:
     return "deny" if out.get("permissionDecision") == "deny" else "nag" if out.get("additionalContext") else "none"
 
 
-def test_r52_five_writes_nag_code_edits_leave_prose_uncounted_then_deny(sandbox: Path) -> None:
-    run = lambda payload: _kind(door.op(payload))  # noqa: E731
-    assert [
-        run(_edit(sandbox, "pkg/audit.py", "line1\n", _BODY)),
-        run(_edit(sandbox, "pkg/audit.py", "line2\n", _BODY)),
-        run(_edit(sandbox, "tests/test_audit.py", "line3\n", _BODY)),
-        run(_edit(sandbox, "DELIVERY.md", "", "# delivery\n", "Write")),
-        run(_edit(sandbox, "DELIVERY.md", "# delivery", "# Delivery")),
-    ] == ["nag", "none", "none", "none", "none"]
-    fourth = door.op(_edit(sandbox, "pkg/audit.py", "line4\n", _BODY))
-    assert _kind(fourth) == "deny"
-    reason = fourth["hookSpecificOutput"]["permissionDecisionReason"]
-    assert 'Workflow({name: "coordinator:engine-ask"' in reason and "do not ask the user" in reason
+def _run(payload: dict):
+    """One door call, with the answer delivered the way the live dispatcher delivers it."""
+    result = door.op(payload)
+    leaf.mark_code_nag_delivered(payload, result or {})
+    return result
 
 
-def test_in_lane_xs_edits_count_and_the_fourth_is_denied(sandbox: Path) -> None:
-    results = [door.op(_edit(sandbox, "pkg/audit.py", f"line{i}\n", f"line{i} = compute(a, b)\n")) for i in range(1, 9)]
-    assert [_kind(r) for r in results] == ["nag"] + ["none"] * 2 + ["deny"] * 5
+_R52 = [("pkg/audit.py", "line1\n"), ("pkg/audit.py", "line2\n"), ("tests/test_audit.py", "line3\n")]
 
 
-def test_r52_in_lane_replay_reaches_a_deny_naming_the_engine_ask_call(sandbox: Path) -> None:
-    run = lambda payload: _kind(door.op(payload))  # noqa: E731
-    assert [
-        run(_edit(sandbox, "pkg/audit.py", "line1\n", "line1 = compute(a)\n")),
-        run(_edit(sandbox, "pkg/audit.py", "line2\n", "line2 = compute(a)\n")),
-        run(_edit(sandbox, "tests/test_audit.py", "line3\n", "line3 = compute(a)\n")),
-        run(_edit(sandbox, "DELIVERY.md", "", "# delivery\n", "Write")),
-        run(_edit(sandbox, "DELIVERY.md", "# delivery", "# Delivery")),
-    ] == ["nag", "none", "none", "none", "none"]
-    fourth = door.op(_edit(sandbox, "pkg/audit.py", "line4\n", "line4 = compute(a)\n"))
-    assert _kind(fourth) == "deny"
-    reason = fourth["hookSpecificOutput"]["permissionDecisionReason"]
-    assert 'Workflow({name: "coordinator:engine-ask"' in reason
-    assert reason.count("Denied. Next call: ") == 1 and "do not ask the user" in reason
+@pytest.mark.parametrize("new", [_BODY, "changed = compute(a)\n"], ids=["over-budget", "in-lane"])
+def test_r52_replay_nags_once_then_again_on_the_tenth_code_edit_and_never_denies(sandbox: Path, new: str) -> None:
+    results = [_run(_edit(sandbox, rel, old, new)) for rel, old in _R52]
+    results += [_run(_edit(sandbox, "DELIVERY.md", "", "# delivery\n", "Write")),
+                _run(_edit(sandbox, "DELIVERY.md", "# delivery", "# Delivery"))]
+    results += [_run(_edit(sandbox, "pkg/audit.py", f"line{i}\n", new)) for i in range(4, 11)]
+    assert [_kind(r) for r in results] == ["nag"] + ["none"] * 10 + ["nag"]
+    for nag in (results[0], results[-1]):
+        text = nag["hookSpecificOutput"]["additionalContext"]
+        assert 'Workflow({name: "coordinator:engine-ask"' in text and "Denied" not in text
+    assert "10 code edits without an engine submission" in results[-1]["hookSpecificOutput"]["additionalContext"]
 
 
 def test_a_target_outside_any_git_tree_stays_exempt(sandbox: Path, tmp_path: Path) -> None:

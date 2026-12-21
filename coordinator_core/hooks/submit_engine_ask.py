@@ -269,6 +269,29 @@ def is_submission(payload: Mapping[str, Any]) -> bool:
     return isinstance(tool_input, dict) and is_submit_name(tool_input.get("name"))
 
 
+#: Keys of which an args object sent as JSON text must carry one to be read as a submission.
+_SUBMISSION_KEYS = ("ask", "asks", "sizing")
+
+
+def _with_object_args(payload: Mapping[str, Any]) -> Mapping[str, Any]:
+    """`payload` with `args` sent as JSON text parsed, when it is an object naming a submission; else `payload` itself.
+
+    Without this `{"sizing": ..., "fresh": true}` sent as text is sized as a new ask."""
+    tool_input = payload.get("tool_input")
+    args = tool_input.get("args") if isinstance(tool_input, dict) else None
+    if not isinstance(args, str) or not args.lstrip().startswith("{"):
+        return payload
+    import json
+
+    try:
+        parsed = json.loads(args)
+    except ValueError:
+        return payload
+    if not isinstance(parsed, dict) or not any(key in parsed for key in _SUBMISSION_KEYS):
+        return payload
+    return {**payload, "tool_input": {**tool_input, "args": parsed}}
+
+
 def _request(
     tool_input: Mapping[str, Any],
 ) -> tuple[Optional[str], Optional[str], Optional[str], Any]:
@@ -4907,6 +4930,7 @@ def evaluate(
     tail_deadline: Optional[float] = None
     try:
         if is_submission(payload):
+            payload = _with_object_args(payload)
             from coordinator_core.ops.dispatch_emit.run_token import WriteGate
             from coordinator_core.ops.dispatch_emit.sizing_fire import sizing_memo
 

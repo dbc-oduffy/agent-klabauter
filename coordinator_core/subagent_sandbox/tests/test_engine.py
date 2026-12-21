@@ -91,8 +91,9 @@ def _reset_git_root_cache():
 
 
 def _is_git_rev_parse(args) -> bool:
-    cmd = args[0] if args else []
-    return list(cmd)[:2] == ["git", "rev-parse"]
+    """`run_git` launches git by its resolved path with `-c` options ahead of the verb."""
+    cmd = [str(part) for part in (args[0] if args else [])]
+    return bool(cmd) and Path(cmd[0]).stem.lower() == "git" and "rev-parse" in cmd
 
 
 @pytest.fixture

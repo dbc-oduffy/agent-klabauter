@@ -7,8 +7,6 @@ import pytest
 from coordinator_core.ask_spool import drain
 from coordinator_core.benchmarks.drain_fire_land_replay import OWNER, RUN_ID, SOURCE, World
 
-pytestmark = pytest.mark.pending_fix(reason="halted run 0d7cfa landed test without drain._land_authority hunk")
-
 
 @pytest.fixture(autouse=True)
 def _settings_home(tmp_path, monkeypatch):

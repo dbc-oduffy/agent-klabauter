@@ -689,7 +689,8 @@ def test_light_daily_heals_and_rewrites_the_midx_with_no_batch_or_commit_graph(t
 
     assert result.rc == 0, result.errors
     assert result.midx_healed is True and result.packs_merged == 0 and result.loose_packed == 0
-    assert invoked == [gm._MIDX_WRITE_ARGV], invoked
+    stamp_read = ("log", "-n", gm._MIRROR_STAMP_WINDOW, "--format=%x1e%B")  # the liveness stamp's mirror check
+    assert invoked == [gm._MIDX_WRITE_ARGV, stamp_read], invoked
     assert not store_hygiene.midx_names_missing_pack(common)
     status = store_hygiene.status(common)
     assert status.midx_pack_count == status.pack_count

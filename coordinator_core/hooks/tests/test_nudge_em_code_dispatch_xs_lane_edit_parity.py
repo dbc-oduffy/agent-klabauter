@@ -97,7 +97,7 @@ TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"]
 @pytest.fixture
 def sized_unfired(root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A session that minted a sizing whose engine run has not fired: the pre-engine-ask state in
-    which the Bash guard hard-denies a product write on its first call."""
+    which the Bash guard nags about a product write on its first call."""
     sizing = "state/sizings/2026-12/x.yaml"
     for mod in (door, leaf):
         monkeypatch.setattr(mod, "_session_sizing_state", lambda payload, sid: (True, False))
@@ -105,18 +105,20 @@ def sized_unfired(root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return root
 
 
-def test_a_denied_bash_write_is_followed_by_a_denied_edit_of_the_same_file_on_its_first_call(sized_unfired: Path) -> None:
-    assert _bash_denies(sized_unfired)
+def test_a_nagged_bash_write_is_followed_by_a_nagged_edit_of_the_same_file_on_its_first_call(sized_unfired: Path) -> None:
+    bash = _bash_payload(sized_unfired)
+    record = bash_dispatch._xs_lane_shell_write_surface(bash["tool_input"]["command"], SID, str(sized_unfired), bash)
+    assert record.verdict_kind == "advisory" and REMEDY in record.em_text
     payload = _write_payload(sized_unfired, "Edit")
-    assert _edit_decision(payload) == "deny"
-    assert REMEDY in door.op(payload)["hookSpecificOutput"]["permissionDecisionReason"]
+    assert _edit_decision(payload) == "nag"
+    assert REMEDY in door.op(payload)["hookSpecificOutput"]["additionalContext"]
 
 
 @pytest.mark.parametrize("tool", TOOLS)
-def test_every_write_tool_is_denied_on_its_first_call_with_the_engine_ask_remedy(sized_unfired: Path, tool: str) -> None:
+def test_every_write_tool_is_nagged_on_its_first_call_with_the_engine_ask_remedy(sized_unfired: Path, tool: str) -> None:
     payload = _write_payload(sized_unfired, tool)
-    assert _edit_decision(payload) == "deny"
-    assert REMEDY in door.op(payload)["hookSpecificOutput"]["permissionDecisionReason"]
+    assert _edit_decision(payload) == "nag"
+    assert REMEDY in door.op(payload)["hookSpecificOutput"]["additionalContext"]
 
 
 @pytest.mark.parametrize("tool", TOOLS)

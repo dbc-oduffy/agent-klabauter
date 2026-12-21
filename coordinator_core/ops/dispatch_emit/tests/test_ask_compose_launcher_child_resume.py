@@ -10,6 +10,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose, emit
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
+from coordinator_core.ops.dispatch_emit.tests._node_support import literal_script_text, slot_gate
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_stage_handle import _BLITZ_FN, _SIZING
 
@@ -20,7 +21,8 @@ _GUARD_OPEN ="  if (!_STAGED_RESUME) {\n  phase('size');"
 
 def _script(monkeypatch, *, launcher_child: bool, raw: bool, arm: str = "s") -> str:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: arm)
-    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+    literal_script_text(monkeypatch)
+    slot_gate(monkeypatch)
     return compose_ask_script(
         repo_root="REPO", prompt="do the thing" if raw else None, sizing_rel=None if raw else _SIZING,
         run_id="run-1", session_id=None, wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]),
@@ -71,9 +73,9 @@ def test_the_gate_is_seeded_from_the_resume_block_and_its_leg_never_runs_on_resu
     assert "let _gate = _STAGED_RESUME ? { arm: _STAGED_RESUME.arm, halt: null," in raw
     sizing = _script(monkeypatch, launcher_child=True, raw=False)
     assert "let _gate = _gateUnwrap(_STAGED_RESUME ? { arm: _STAGED_RESUME.arm, halt: null," in sizing
-    (gate_leg,) = _label_index(sizing, "gate")
+    assert _label_index(sizing, "gate") == []
     seed = sizing.index("let _gate = _gateUnwrap(_STAGED_RESUME ?")
-    assert seed < gate_leg < sizing.index("\n", seed)
+    assert "agent(" not in sizing[seed:sizing.index("\n", seed)]
 
 
 @pytest.mark.parametrize("raw", [True, False])

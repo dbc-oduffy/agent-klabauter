@@ -13,6 +13,7 @@ import yaml
 
 from coordinator_core.benchmarks import ask_script_bytes_probe as probe
 from coordinator_core.ops.dispatch_emit import ask_compose, ask_plan_blitz, ask_roadmap, emit, prompt_fragments
+from coordinator_core.ops.dispatch_emit.ask_staged_prompts import deliver_script
 from coordinator_core.ops.dispatch_emit.compose_size import ASK_SCRIPT_CEILING_BYTES
 from coordinator_core.ops.dispatch_emit.emission_receipt import _load_review_inputs
 from coordinator_core.ops.dispatch_emit.tests.test_ask_script_byte_headroom import _PLUGIN_ROOT
@@ -83,7 +84,7 @@ def _compose_real_sizing(monkeypatch, *, hoist: bool) -> str:
 
 
 def test_the_192973_sizing_refire_composes_hoisted_under_the_runner_cap(monkeypatch):
-    script = _compose_real_sizing(monkeypatch, hoist=True)
+    script = deliver_script(_compose_real_sizing(monkeypatch, hoist=True))
     size = len(script.encode("utf-8"))
     assert size <= ASK_SCRIPT_CEILING_BYTES, f"192973 refire composes to {size} bytes; ceiling {ASK_SCRIPT_CEILING_BYTES}"
     assert size <= emit._WORKFLOW_SCRIPT_BYTE_CAP
@@ -92,7 +93,7 @@ def test_the_192973_sizing_refire_composes_hoisted_under_the_runner_cap(monkeypa
 def test_the_192973_sizing_refire_unhoisted_either_fits_or_names_the_pool_and_its_sources(monkeypatch):
     """The hook's first attempt composes unhoisted; an over-cap refusal there names the pool and splits it by source."""
     try:
-        script = _compose_real_sizing(monkeypatch, hoist=False)
+        script = deliver_script(_compose_real_sizing(monkeypatch, hoist=False))
     except ask_compose.AskComposeRefused as exc:
         text = str(exc)
         assert "largest inlined component" in text
@@ -130,7 +131,7 @@ def _compose_with_writes(tmp_path, monkeypatch, count: int) -> str | None:
 
 
 def test_a_refire_whose_write_set_outgrows_the_cap_is_refused_naming_the_writes_component(tmp_path, monkeypatch):
-    refused = _compose_with_writes(tmp_path, monkeypatch, 5000)
+    refused = _compose_with_writes(tmp_path, monkeypatch, 10_000)
     assert refused is not None and "composed ask script is over the Workflow runner's" in refused
     assert "largest inlined component carried writes list" in refused
 

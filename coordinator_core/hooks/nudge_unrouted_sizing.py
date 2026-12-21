@@ -717,15 +717,28 @@ def _session_touched_plan_files(session_id: str, repo_root: str) -> list[str]:
     return [ln for ln in _session_touched_lines(session_id, repo_root) if _PLAN_PATH_RE.match(ln)]
 
 
+_PARSED_SIZINGS: dict = {}  # absolute path -> (file text, parsed object)
+
+
 def _load_sizing_object(repo_root: str, rel_path: str) -> dict | None:
+    """The sizing file's mapping, read on every call; only the parse of unchanged text is reused."""
+    import copy
+
     import yaml
 
+    path = os.path.join(repo_root, rel_path)
     try:
-        with open(os.path.join(repo_root, rel_path), "r", encoding="utf-8") as fh:
-            obj = yaml.safe_load(fh)
+        with open(path, "r", encoding="utf-8") as fh:
+            text = fh.read()
+        held = _PARSED_SIZINGS.get(path)
+        if held is None or held[0] != text:
+            held = (text, yaml.safe_load(text))
+            if len(_PARSED_SIZINGS) >= 256:
+                _PARSED_SIZINGS.clear()
+            _PARSED_SIZINGS[path] = held
     except (OSError, yaml.YAMLError):
         return None
-    return obj if isinstance(obj, dict) else None
+    return copy.deepcopy(held[1]) if isinstance(held[1], dict) else None
 
 
 def _appetite_fork_open(obj: dict) -> bool:

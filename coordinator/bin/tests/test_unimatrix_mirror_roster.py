@@ -952,6 +952,9 @@ def test_pending_face_check_reads_each_unchanged_leg_record_once_and_never_a_log
     for i in range(40):
         (legs / f"dead-{i}.json").write_text(json.dumps({"conversation": f"dead-{i}", "mode": "live"}))
         (legs / f"dead-{i}.log").write_text("x" * 4096)
+    settled = time.time() - 60  # a record written moments ago is re-read on purpose
+    for record in legs.iterdir():
+        os.utime(record, (settled, settled))
     opened = []
     real_open = open
     monkeypatch.setattr(roster, "open", lambda path, *a, **k: opened.append(str(path)) or real_open(path, *a, **k),

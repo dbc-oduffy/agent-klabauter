@@ -80,8 +80,9 @@ def _call(root: Path, halted: dict | None = None, **extra) -> dict:
 
 
 def _landed(root: Path, out: dict, *show_args: str) -> list:
-    """`git show` lines over every commit the reply names: `sha`, plus `process_sha` when mixed."""
-    shas = [out["sha"]] + ([out["process_sha"]] if out.get("process_sha") else [])
+    """`git show` lines over every commit the reply names: `sha` (a records-only commit's under
+    `halt_commit`), plus `process_sha` when mixed."""
+    shas = [out["sha"] or out["halt_commit"]["sha"]] + ([out["process_sha"]] if out.get("process_sha") else [])
     return [line for sha in shas for line in _git(["show", *show_args, "--format=", sha], root).splitlines()]
 
 
@@ -188,7 +189,8 @@ def test_token_stays_live_after_landed_record_commit_and_wrong_token_refuses(rep
 
     assert out["committed"] is True
     assert run_token.is_live(repo, RUN)
-    assert run_token.admits(repo, RUN, token, "run.mjs")
+    assert run_token.halt_own_token(repo, RUN, token, "run.mjs")
+    assert not run_token.admits(repo, RUN, token, "run.mjs")  # minted before the halt: no product commit
 
 
 def _assert_success_commit_redeems(root: Path, token: str) -> None:
@@ -361,7 +363,8 @@ def test_halted_run_lands_done_chunk_not_unfinished_one(repo):
 
     out = _call(repo, LEDGER, **PASSING)
 
-    assert out["committed"] is True, out
+    assert out["committed"] is False and out["halt_commit"]["committed"] is True, out
+    assert out["holds"] == "records"
     assert "landed_chunks" not in out
     assert out["withheld"]["done.py"] == "foreign-hunk-unproduced"  # no write baseline: provenance holds it
     names = _landed(repo, out, "--name-only")
@@ -434,7 +437,8 @@ def test_token_live_after_halt_landing_done_chunk(repo):
     out = _call(repo, LEDGER, run_token=token, **PASSING)
 
     assert "landed_chunks" not in out
-    assert run_token.admits(repo, RUN, token, "run.mjs")
+    assert run_token.halt_own_token(repo, RUN, token, "run.mjs")
+    assert not run_token.admits(repo, RUN, token, "run.mjs")
 
 
 def test_refusal_halt_lands_record_only_and_withholds_chunk_product(repo):
@@ -445,7 +449,8 @@ def test_refusal_halt_lands_record_only_and_withholds_chunk_product(repo):
 
     out = _call(repo)
 
-    assert out["committed"] is True, out
+    assert out["committed"] is False and out["halt_commit"]["committed"] is True, out
+    assert out["holds"] == "records"
     assert "landed_chunks" not in out
     assert out["withheld"] == {"done.py": "halt-record-only", "product.py": "halt-record-only"}
     names = _landed(repo, out, "--name-only")
@@ -513,7 +518,7 @@ def _write_graph(root: Path, run_id: str) -> None:
     )
 
 
-def test_halt_lands_plan_baton_sizing_and_evidence_sidecar(repo):
+def test_halt_lands_the_sizing_and_names_the_plan_baton_and_evidence_it_leaves_dirty(repo):
     _write_record(repo, RUN)
     others = _dirty_elsewhere(repo)
     _write_graph(repo, RUN)
@@ -522,13 +527,14 @@ def test_halt_lands_plan_baton_sizing_and_evidence_sidecar(repo):
 
     assert out["committed"] is True, out
     names = set(_landed(repo, out, "--name-only"))
-    assert {
-        "state/sizings/g.yaml", "state/handoffs/g.md", "docs/plans/g.md", "docs/plans/g.evidence.yaml",
-    } <= names
+    assert "state/sizings/g.yaml" in names
+    kept_dirty = {"state/handoffs/g.md", "docs/plans/g.md", "docs/plans/g.evidence.yaml"}
+    assert not kept_dirty & names
+    assert {p: out["withheld"].get(p) for p in kept_dirty} == dict.fromkeys(kept_dirty, hrc.HALT_PRODUCT_REASON)
     assert "Lands-Artifacts:" in _git(["log", "-1", "--format=%B"], repo)
     assert "run_artifact_residue" not in out
     local_record = {f"{RECORD_DIR_ROOT}/{RUN}/{n}" for n in ("ask.md", "pm-intent.md", "run.json", "halted.json", "run-stage.json")}
-    assert set(_status(repo)) == others | local_record
+    assert set(_status(repo)) == others | local_record | kept_dirty
 
 
 def test_halt_lands_superseded_predecessor_record(repo):
@@ -582,7 +588,7 @@ def test_halt_record_commit_stages_no_product_path_even_when_one_is_named_as_a_r
     assert _git(["diff", "--cached", "--name-only"], repo) == ""
 
 
-def test_halt_lands_plan_handoff_and_delivery_note_the_halt_names(repo):
+def test_halt_lands_the_named_plan_and_delivery_note_and_names_the_rest(repo):
     _write_record(repo, RUN)
     (repo / "state" / "sizings").mkdir(parents=True, exist_ok=True)
     (repo / "state" / "handoffs").mkdir(parents=True, exist_ok=True)
@@ -598,7 +604,9 @@ def test_halt_lands_plan_handoff_and_delivery_note_the_halt_names(repo):
     (repo / "state" / "handoffs" / "2026-10-16-p.md").write_text(
         "---\ncarried_items: []\n---\nbaton\n", encoding="utf-8"
     )
-    (repo / "docs" / "delivery" / f"{RUN}.md").write_text("d\n", encoding="utf-8")
+    note = hrc.delivery_note_rel(RUN)
+    (repo / note).parent.mkdir(parents=True, exist_ok=True)
+    (repo / note).write_text("d\n", encoding="utf-8")
 
     out = _call(
         repo,
@@ -607,11 +615,10 @@ def test_halt_lands_plan_handoff_and_delivery_note_the_halt_names(repo):
 
     assert out["committed"] is True, out
     names = set(_landed(repo, out, "--name-only"))
-    assert {
-        "docs/plans/2026-10-16-p.md", "docs/plans/2026-10-16-p.evidence.yaml",
-        "state/handoffs/2026-10-16-p.md", f"docs/delivery/{RUN}.md", "state/sizings/p-slice-2.yaml",
-    } <= names
-    assert not [p for p in _status(repo) if p.startswith(("docs/plans", "state/handoffs", "docs/delivery"))]
+    assert {"docs/plans/2026-10-16-p.md", note, "state/sizings/p.yaml"} <= names
+    kept_dirty = {"docs/plans/2026-10-16-p.evidence.yaml", "state/handoffs/2026-10-16-p.md", "state/sizings/p-slice-2.yaml"}
+    assert not kept_dirty & names
+    assert kept_dirty <= set(out["withheld"]) and kept_dirty <= set(_status(repo))
 
 
 def test_halt_names_dirty_review_written_file_and_does_not_land_it(repo, monkeypatch):

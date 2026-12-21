@@ -529,6 +529,7 @@ class GateFindings(list):
     unknown_ids: Sequence[str] = ()
     peer_advisory: Sequence[Finding] = ()
     forced_exit_cause: str = ""
+    leak_advisory: Sequence[dict] = ()
 
 
 class RetestAwait(Finding):
@@ -597,6 +598,7 @@ def landing_test_gate(
     out.unrun_owed, out.unknown_ids = unrun, findings.unknown_ids
     out.peer_advisory = findings.peer_advisory
     out.forced_exit_cause = findings.forced_exit_cause
+    out.leak_advisory = findings.leak_advisory
     return out, "failed"
 
 
@@ -919,6 +921,7 @@ def _landing_test_gate(
         out.deleted_note, out.foreign_evidence = findings.deleted_note, findings.foreign_evidence
         out.unrun_owed = getattr(findings, "unrun_owed", ())
         out.unknown_ids = getattr(findings, "unknown_ids", ())
+        out.leak_advisory = getattr(findings, "leak_advisory", ())
         out.peer_advisory = waived
         return out, (check if named or not waived else ltt.PEER_WAIVED_CHECK)
     if waived:
@@ -1067,6 +1070,12 @@ def _landing_test_gate_body(
             # invariant: a forced-rc floor (count None, 0 or 1) naming no node is no failure unless a red test-leg record exists; a verdict naming a node, a baseline or a count above 1 never reaches here.
             cleared = GateFindings()
             cleared.forced_exit_cause = forced_exit_cause_read(verdict)
+            return cleared, "pass-on-retest"
+        leaks = _leak_only_advisory(worktree_root, run_id, verdict) if check == ZERO_FAIL_CHECK and not nodes else []
+        if leaks:
+            # invariant: only the run's own current test-leg record clears this, and only when every failure it names is a managed-temp leak; the leak stays on the record and rides the reply as an advisory.
+            cleared = GateFindings()
+            cleared.leak_advisory = leaks
             return cleared, "pass-on-retest"
         if check == UNRUN_OWED:
             owed = GateFindings()
@@ -1266,6 +1275,30 @@ def _test_leg_green(worktree_root: Path, run_id: Optional[str]) -> bool:
         return False
     ran = record.get("tests_run")
     return isinstance(ran, int) and not isinstance(ran, bool) and ran > 0 and not record.get("failing")
+
+
+def leg_leak_advisory(worktree_root: Path, run_id: Optional[str]) -> list[dict]:
+    """The advisory entries of the run's current ``test-leg.json`` when its only fault is managed-temp leaks
+    (``ltt.managed_temp_leaks``); [] for an absent, unreadable or non-object record and for one taken before
+    ``measured-rev.json``."""
+    record = test_leg_record(worktree_root, run_id)
+    if record is None or not run_id:
+        return []
+    from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
+    from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
+
+    if ltt.leg_predates_measured_rev(record, measured_rev_record_path(worktree_root, run_id)):
+        return []
+    return ltt.managed_temp_leaks(record)
+
+
+def _leak_only_advisory(worktree_root: Path, run_id: Optional[str], verdict: Mapping) -> list[dict]:
+    """``leg_leak_advisory`` when ``verdict`` is a no-baseline fail that ran tests and counts no failed test
+    (count 0 or absent); [] otherwise."""
+    count = verdict.get("tests_failed")
+    if not is_forced_rc_floor(verdict) or not (count is None or (isinstance(count, int) and count == 0)):
+        return []
+    return leg_leak_advisory(worktree_root, run_id)
 
 
 def _test_leg_red(worktree_root: Path, run_id: Optional[str]) -> bool:

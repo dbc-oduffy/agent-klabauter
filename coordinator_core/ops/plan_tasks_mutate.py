@@ -7,7 +7,7 @@ verbs `add-task` (append a chunk row, fail-loud on duplicate `id`), `stamp`
 (update fields across multiple ids in one atomic `locked_rmw`), and `resolve`
 (write a row's `disposition`/`disposition_ref`/`disposition_detail` atomically,
 refusing an ungated closed disposition — D4); plus `reopen` (id, disposition_detail),
-`depends-on` (id, action, chunk, gate_kind?, note?), `evidence-append` (id, text),
+`depends-on` (id, action, chunk, gate_kind?, note?), `evidence-append` (id, text, met?),
 `em-discharge` (id, text, commit?, evidence?, ue_report? — records an em-performed row as done in
 `<plan-stem>.evidence.yaml` under `em_discharged`, leaving the spine row as is; text or evidence that
 only claims DEFERRED/unmeasured is refused),
@@ -1603,9 +1603,12 @@ def _em_run_sha_stamp(plan_text: str, row_id: str, root: Path) -> dict:
 
 
 def _evidence_append(
-    plan_path: str, row_id: str, text: str, worktree: Path, repo_root: Path
+    plan_path: str, row_id: str, text: str, worktree: Path, repo_root: Path, met: object = None
 ) -> dict:
     """Apply the evidence-append verb: record ``text`` against ``row_id`` in the sidecar.
+
+    ``met`` (bool) is kept on the entry when given. On an EM leg the latest entry closes the leg
+    unless it carries ``met: false`` (``em_leg_met.met_em_legs``).
 
     Never reads or writes the plan body. The row id is checked against the
     plan's spine when one exists; a plan without a parsable spine accepts any id.
@@ -1618,6 +1621,8 @@ def _evidence_append(
         return _err("evidence-append: 'id' is required")
     if not isinstance(text, str) or not text.strip():
         return _err("evidence-append: 'text' must be a non-empty string")
+    if met is not None and not isinstance(met, bool):
+        return _err(f"evidence-append: 'met' must be true or false, got {met!r}")
     try:
         plan_text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -1642,7 +1647,10 @@ def _evidence_append(
         "recorded_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "text": text,
     }
-    entry.update(_em_run_sha_stamp(plan_text, row_id, worktree))
+    em_stamp = _em_run_sha_stamp(plan_text, row_id, worktree)
+    entry.update(em_stamp)
+    if met is not None:
+        entry["met"] = met
 
     def mutate(old_text: str) -> str:
         try:
@@ -1665,7 +1673,10 @@ def _evidence_append(
     except MutateAbort as exc:
         return _err(exc.args[0] if exc.args else "evidence-append: mutation aborted")
 
-    return _ok(True, f"evidence-append: recorded evidence for {row_id!r} in {sidecar.name}")
+    message = f"evidence-append: recorded evidence for {row_id!r} in {sidecar.name}"
+    if em_stamp and met is None:
+        message += f"; {row_id} now counts as met. Not met: append again with met: false"
+    return _ok(True, message)
 
 
 EM_DISCHARGE_KEY = "em_discharged"
@@ -3637,11 +3648,12 @@ async def _handler_core(params: dict, repo_root: Optional[Path] = None) -> dict:
                    and any other verdict.
         note     : id (str), text (str, non-empty) — sets the row's `note`
                    through the spine dumper (": " in text stays parseable).
-        evidence-append : id (str), text (str, non-empty) — appends a
-                   {recorded_at, text} entry for row `id` to the sidecar
+        evidence-append : id (str), text (str, non-empty), met (bool, optional) —
+                   appends a {recorded_at, text[, met]} entry for row `id` to the sidecar
                    `<plan-stem>.evidence.yaml` beside the plan. Never touches
                    the plan body, so `approved_body_sha` is unchanged. Read
-                   back with `read_row_evidence`.
+                   back with `read_row_evidence`. On an EM leg the latest entry
+                   closes the leg unless it carries met: false.
         add-task : task   (dict) — the new row; must carry a non-empty 'id'.
         stamp    : updates (list[dict]) — [{"id": <id>, ...field-updates}, ...].
                    Refuses the WHOLE batch if any entry carries
@@ -3790,6 +3802,7 @@ async def _handler_core(params: dict, repo_root: Optional[Path] = None) -> dict:
             params.get("text"),
             worktree,
             repo_root,
+            params.get("met"),
         )
 
     if verb == "em-discharge":

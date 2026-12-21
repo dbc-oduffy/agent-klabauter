@@ -2024,6 +2024,8 @@ _LITERAL_TEXT_MODULES = frozenset({
     "test_ask_bundle_split_e2e.py", "test_reply_sidecar.py",
     "test_refire_replans_register_and_token.py", "test_revise_row_replans_in_run_any_arm.py",
     "test_ask_compose_size_then_plan.py", "test_ask_compose_research_belts.py",
+    "test_ask_compose_objective_legs.py", "test_ask_compose_review_reverify.py",
+    "test_ask_compose_commit_command_inline.py",
 })
 
 

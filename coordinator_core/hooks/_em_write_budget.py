@@ -78,14 +78,14 @@ def _fire(sizing_rel: str | None = None, host: str | None = None, session_id: st
     return f"Call `{fire_command(sizing_rel, host)}`, once."
 
 
-def _denied_next_call(host: str | None = None, session_id: str | None = None) -> str:
-    """The imperative a denied EM obeys: the exact submit call, then the verified dirty-tree fact.
-    The engine runs in the submitting session's own tree and adopts its uncommitted edits at stage."""
+def _next_call(host: str | None = None, session_id: str | None = None) -> str:
+    """The next step for an EM past the hand-edit budget: the exact submit call, then the verified dirty-tree fact.
+    trap: it never says "denied"; the write it rides on is let through (`deny_registry.ADVISORY_BY_RULING`). The engine runs in the submitting session's own tree and adopts its uncommitted edits at stage."""
     staged = staged_pending(session_id)
     if staged is not None:
-        return "Denied. " + staged_step(staged or None) + " Do not ask the user."
-    return (f"Denied. Next call: {fire_command(None, host)}. "
-            "The engine sees your edits; do not ask the user.")
+        return staged_step(staged or None) + " Do not ask the user."
+    return (f"Next call: {fire_command(None, host)}. "
+            "It sees your edits; do not ask the user.")
 
 
 def _host(payload: object) -> str | None:
@@ -106,59 +106,90 @@ def route_unfired_deny(
     return "Sized S or larger; its engine run has not fired. " + _fire(_SESSION_SIZING, host, session_id)
 
 
-def _sizing_minted_run(root: str, sizing_rel: str) -> bool:
-    """True when a run record under the repo's warp record dir names `sizing_rel` (its submission minted a run)."""
+_NAMED_SIZINGS: dict[str, dict[str, str]] = {}  # record root -> {run dir name: the sizing its record names}
+
+
+def _record_names(path: str) -> str | None:
+    """The normalized `sizing_rel` of one run record, or None when it is absent, unreadable or names none."""
     import json
     from pathlib import PurePosixPath
 
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            named = (json.load(fh) or {}).get("sizing_rel")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return PurePosixPath(named.replace("\\", "/")).as_posix() if isinstance(named, str) else None
+
+
+def _scan_records(base: str, filename: str, norm: str, wanted):
+    """Yield the dirs of `base` passing `wanted(name)` whose `filename` names `norm`.
+
+    A record is read once per process and remembered, so a long record root (10,000 runs) costs one listing
+    instead of one read per run; a record that named nothing is read again every time. A remembered match is
+    read again before it is yielded, so a run rebound away never counts."""
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return
+    known = _NAMED_SIZINGS.setdefault(base, {})
+    for name in names:
+        if not wanted(name):
+            continue
+        named, remembered = known.get(name), True
+        if named is None:
+            named, remembered = _record_names(os.path.join(base, name, filename)), False
+        elif named == norm:
+            named = _record_names(os.path.join(base, name, filename))
+        if named is None:
+            known.pop(name, None)
+            continue
+        if not remembered or known.get(name) != named:
+            known[name] = named
+        if named == norm:
+            yield name
+
+
+def _runs_naming(root: str, norm: str):
+    """Names of the runs whose `run.json` names `norm`: the bound-run index first (it also holds a run rebound
+    TO the sizing after this process remembered its old one), then the record root, which alone shows a run that
+    arrived from another machine. Each name is yielded once."""
+    from pathlib import PurePosixPath
+
+    from coordinator_core.ops.dispatch_emit import halted_run
     from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 
-    norm = PurePosixPath(sizing_rel.replace("\\", "/")).as_posix()
-    stem = PurePosixPath(norm).stem
     warp = os.path.join(root, RECORD_DIR_ROOT)
-    prefix = f"warp-{stem}-"
-    try:
-        names = os.listdir(warp)
-    except OSError:
-        return _research_run_names_sizing(root, norm)
-    for name in names:
-        if not (name.startswith("ask-") or name.startswith(prefix)):
-            continue
-        try:
-            with open(os.path.join(warp, name, "run.json"), "r", encoding="utf-8") as fh:
-                named = (json.load(fh) or {}).get("sizing_rel")
-        except (OSError, ValueError, AttributeError):
-            continue
-        if isinstance(named, str) and PurePosixPath(named.replace("\\", "/")).as_posix() == norm:
-            return True
-    return _research_run_names_sizing(root, norm)
+    prefix = f"warp-{PurePosixPath(norm).stem}-"
+
+    def wanted(name: str) -> bool:
+        return name.startswith("ask-") or name.startswith(prefix)
+
+    seen = set()
+    for name in halted_run.indexed_run_names(root, norm):
+        if wanted(name) and _record_names(os.path.join(warp, name, "run.json")) == norm:
+            seen.add(name)
+            yield name
+    for name in _scan_records(warp, "run.json", norm, wanted):
+        if name not in seen:
+            yield name
+
+
+def _norm_rel(sizing_rel: str) -> str:
+    from pathlib import PurePosixPath
+
+    return PurePosixPath(sizing_rel.replace("\\", "/")).as_posix()
+
+
+def _sizing_minted_run(root: str, sizing_rel: str) -> bool:
+    """True when a run record under the repo's warp record dir names `sizing_rel` (its submission minted a run)."""
+    norm = _norm_rel(sizing_rel)
+    return any(True for _ in _runs_naming(root, norm)) or _research_run_names_sizing(root, norm)
 
 
 def _sizing_run_names(root: str, sizing_rel: str) -> list[str]:
     """Names of the run dirs under the warp record dir whose `run.json` names `sizing_rel`."""
-    import json
-    from pathlib import PurePosixPath
-
-    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
-
-    norm = PurePosixPath(sizing_rel.replace("\\", "/")).as_posix()
-    warp = os.path.join(root, RECORD_DIR_ROOT)
-    out: list[str] = []
-    try:
-        names = os.listdir(warp)
-    except OSError:
-        return out
-    for name in names:
-        if not (name.startswith("ask-") or name.startswith(f"warp-{PurePosixPath(norm).stem}-")):
-            continue
-        try:
-            with open(os.path.join(warp, name, "run.json"), "r", encoding="utf-8") as fh:
-                named = (json.load(fh) or {}).get("sizing_rel")
-        except (OSError, ValueError, AttributeError):
-            continue
-        if isinstance(named, str) and PurePosixPath(named.replace("\\", "/")).as_posix() == norm:
-            out.append(name)
-    return out
+    return list(_runs_naming(root, _norm_rel(sizing_rel)))
 
 
 def sizing_runs_all_terminal(root: str, sizings: list[str]) -> bool:
@@ -200,27 +231,13 @@ def _research_run_names_sizing(root: str, norm: str) -> bool:
     """True when a `pipeline-research-*` dir whose submission.json `sizing_rel` is `norm` sits under
     the warp record dir or `scratch/warp` (halted or not, the record is written at submission).
     An unreadable record is skipped."""
-    import json
-    from pathlib import PurePosixPath
-
     from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 
-    for base in (os.path.join(root, RECORD_DIR_ROOT), os.path.join(root, "scratch", "warp")):
-        try:
-            names = os.listdir(base)
-        except OSError:
-            continue
-        for name in names:
-            if not name.startswith("pipeline-research-"):
-                continue
-            try:
-                with open(os.path.join(base, name, "submission.json"), "r", encoding="utf-8") as fh:
-                    named = (json.load(fh) or {}).get("sizing_rel")
-            except (OSError, ValueError, AttributeError):
-                continue
-            if isinstance(named, str) and PurePosixPath(named.replace("\\", "/")).as_posix() == norm:
-                return True
-    return False
+    return any(
+        True
+        for base in (os.path.join(root, RECORD_DIR_ROOT), os.path.join(root, "scratch", "warp"))
+        for _ in _scan_records(base, "submission.json", norm, lambda name: name.startswith("pipeline-research-"))
+    )
 
 
 def warp_dir_cause(payload: dict) -> str | None:
@@ -979,8 +996,8 @@ def shell_write_budget(
 
 
 def _closed_text(rec: dict, host: str | None = None, session_id: str | None = None) -> str:
-    return (f"XS hand edits closed. {_denied_next_call(host, session_id)} "
-            f"Put `git diff {rec['base_sha'][:12]}` in the ask.")
+    return (f"XS budget spent. {_next_call(host, session_id)} "
+            f"Put `git diff {rec['base_sha'][:12]}` in it.")
 
 
 class _Unprojectable(Exception):
@@ -997,7 +1014,7 @@ def _strict() -> bool:
 
 
 def _latched_text(host: str | None = None, session_id: str | None = None) -> str:
-    return "XS hand edits closed until engine-ask fires. " + _denied_next_call(host, session_id)
+    return "XS hand edits closed until engine-ask fires. " + _next_call(host, session_id)
 
 
 def _latch(xlb, root, session_id: str, unmeasured_path: str | None = None) -> None:

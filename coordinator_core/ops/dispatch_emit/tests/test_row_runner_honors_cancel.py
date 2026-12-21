@@ -10,6 +10,11 @@ from coordinator_core.ops.dispatch_emit.tests.test_ask_compose import _compose
 _RETURN = "if(_cancelled){return{cancelled:true,run_id:_runId,error:_cancelled.error};}"
 
 
+def _aliases(script: str) -> str:
+    """The script's `_Z*` idiom consts, which the cut-out helpers call."""
+    return "\n".join(re.findall(r"const _Z[A-Z]=.*?;(?=const |\n|/)", script)) + "\n"
+
+
 def _row_runner(script: str) -> str:
     return script.split("async function _runRowInner(", 1)[1].split("let _rowFailed", 1)[0]
 
@@ -17,7 +22,7 @@ def _row_runner(script: str) -> str:
 def test_cancel_check_guards_a_runner_without_engine_op() -> None:
     script = _compose()
     helper = script.split("async function _cancelCheck(rowId){", 1)[1].split("const _needsDownstream", 1)[0]
-    assert "typeof engineOp!=='function'" in helper
+    assert "!_ZG('function')" in helper and "const _ZG=(t)=>typeof engineOp===t;" in script
     assert "engineOp('workflow.cancelled_check'," in helper
     assert "{run_id:_runId}" in helper
     assert "catch(e){}" in helper
@@ -66,7 +71,7 @@ def test_cancel_check_fails_open_when_engine_op_throws() -> None:
     script = _compose()
     helper = "async function _cancelCheck(rowId){" + script.split("async function _cancelCheck(rowId){", 1)[1].split("const _needsDownstream", 1)[0]
     harness = (
-        "let _cancelled=null,_halted=null;const _runId='r1';\n"
+        _aliases(script) + "let _cancelled=null,_halted=null;const _runId='r1';\n"
         "const engineOp=async()=>{throw new Error('transport down');};\n"
         + helper
         + "\n_cancelCheck().then((v)=>{console.log(JSON.stringify({v,c:_cancelled}));});"
@@ -93,7 +98,7 @@ def _run_two_row_chain(cancel_after_calls: int) -> dict:
     helper = "async function _cancelCheck(rowId){" + script.split("async function _cancelCheck(rowId){", 1)[1].split("const _needsDownstream", 1)[0]
     runner = "async function _runRowInner(" + _row_runner(script) + "return result;}\n"
     harness = (
-        "let _cancelled=null,_halted=null;const _runId='outer';\n"
+        _aliases(script) + "let _cancelled=null,_halted=null;const _runId='outer';\n"
         "const _rowPlan={},_haltedPlans=new Set(),_haltedPlanReasons=new Map(),_notStarted=[],_planHeld={},"
         "_blockedChunks=[],_heldBy={},_routedOut=[],_chunkReason={},_commitRefused={},_contOf={},_widenOf={},"
         "_commitOf={},_widened=[];\n"

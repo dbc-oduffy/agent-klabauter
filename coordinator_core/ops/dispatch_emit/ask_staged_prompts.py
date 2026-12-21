@@ -21,10 +21,12 @@ import functools
 import hashlib
 import re
 from bisect import bisect_right
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Callable
 
 from coordinator_core.ops.dispatch_emit.land_run_contract import OP_NAME as LAND_RUN_OP
+from coordinator_core.ops.dispatch_emit.nested_run_contract import STAGED_INLINE_SLOT
 from coordinator_core.ops.dispatch_emit.prompt_fragments import _scan, _scan_literals, string_end
 from coordinator_core.ops.workflow_fire.worker_preamble import bind_engine_commands, needs_binding
 from coordinator_core.ops.workflow_scaffold import _js_string_literal
@@ -309,20 +311,36 @@ def main(argv: list[str]) -> int:
     return 0
 
 
+#: Hash digits a staged body's file name starts with, tried in order; a longer one is used only when a shorter name in the sink holds other text.
+STAGED_NAME_DIGITS = (8, 12, 16, 64)
+
+
+def _body_name(body: str, sink: dict[str, str]) -> str:
+    """`p-<hash digits>` for ``body``: the shortest of `STAGED_NAME_DIGITS` that ``sink`` does not already hold with other text."""
+    digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    for width in STAGED_NAME_DIGITS:
+        name = f"p-{digest[:width]}"
+        if sink.get(name, body) == body:
+            return name
+    return f"p-{digest}"
+
+
 def compact_staging(sink: dict[str, str], record_dir: str) -> tuple[Stager, str]:
     """Share one path builder and one file per delivered body, including pointers inside templates."""
     fn = "_readStagedPrompt"
-    names: dict[str, str] = {}
+    names: dict[str, tuple[str, str]] = {}
 
     def staged(_name: str, text: str) -> str:
         if text.endswith(f"/{PROMPTS_DIR}/") or text == _PROMPT_TAIL:
             return _js_string_literal(text)  # the reader's own pieces: staging them makes it call itself
-        name = names.get(text)
-        if name is None:
+        known = names.get(text)
+        if known is None:
             body = bind_engine_commands(text, backend=STAGED_BACKEND)
-            name = "p-" + hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]
-            _record_prompt(name, body, sink)
-            names[text] = name
+            name = _body_name(body, sink)
+            names[text] = (name, body)
+        else:
+            name, body = known
+        _record_prompt(name, body, sink)  # invariant: a pass that restored the sink leaves the cached name unrecorded
         return f"{fn}({_js_string_literal(name)})"
 
     prefix = _js_string_literal(f"Read {record_dir}/{PROMPTS_DIR}/")
@@ -437,11 +455,168 @@ def bind_script_literals(js: str) -> str:
     return "".join(out)
 
 
+#: Names the delivered script is read by spelling: the twin writer, the resume reader and the tier hook.
+_DELIVERED_RESERVED = frozenset({"_STAGED_INLINE", "_STAGED_RESUME", "_RUN_TOKEN", "__agentTier"})
+
+
+#: A hoisted-const declaration line: the composer keeps its spaces for the tests that split it, so only delivery minifies it.
+_DECL_LINE = re.compile(r"\s*const (?:_PFC?\d+|_BB\d+) = ")
+
+
+def _delivered_protected(line: str) -> bool:
+    """A line the delivery compaction returns verbatim: the staged-inline slot and the tier hook's one-line function."""
+    return line.rstrip("\r\n") == STAGED_INLINE_SLOT or "function __agentTier(" in line
+
+
+_MANIFEST_MARKER = "// coordinator:ask-run-manifest v1 "
+_RUN_DIR = re.compile(r"([^/\s]+)/manifest\.json$")
+_MIN_RUN_ID_USES = 4
+_RUN_ID_MIN_LEN = 12
+_MIN_WORD_LEN = 4
+#: Bytes a const line costs beyond its literal (`const _a=;\n`) and a use's replacement name after shortening.
+_WORD_DECL_COST = 9
+_MIN_WORD_SAVING = 40
+_SAFE_BEFORE = frozenset("(,[{=:?;+|&<>")
+_SAFE_AFTER = frozenset("),]};:?+=<>|&")
+#: A literal the workflow hooks read from the script text (an agent's type or model), so it stays a literal.
+_HOOK_READ_BEFORE = re.compile(r"(?:agentType|subagent_type|model)\s*:\s*$")
+#: A path another program reads from the script text, never rewritten.
+_WHOLE_PATH = ".workflow.mjs"
+
+
+def _prev_sig_char(js: str, i: int) -> str:
+    i -= 1
+    while i >= 0 and js[i] in " \t\n":
+        i -= 1
+    return js[i] if i >= 0 else ""
+
+
+def _next_sig_char(js: str, i: int) -> str:
+    while i < len(js) and js[i] in " \t\n":
+        i += 1
+    return js[i] if i < len(js) else ""
+
+
+def _is_key_or_case(js: str, a: int, b: int) -> bool:
+    """True when the literal ``js[a:b]`` is an object key (`{` or `,` before, `:` after) or a `case` label."""
+    if _next_sig_char(js, b) == ":" and _prev_sig_char(js, a) in "{,":
+        return True
+    head = js[max(0, a - 24) : a]
+    return head.rstrip().endswith("case") or _HOOK_READ_BEFORE.search(head) is not None
+
+
+def share_literals(js: str) -> str:
+    """``js`` with the run id and the `typeof` words spelled once each, as consts declared ahead of the manifest marker line.
+
+    Only an ask script (one carrying the marker line) is touched. A quoted literal holding the run id becomes a
+    `+` chain over the const, parenthesised when its neighbours bind tighter than `+`; a template's static text
+    takes `${const}`; an object key, a `case` label, a `.workflow.mjs` path, a comment and a regex keep their
+    spelling. A bare `'string'`, `'object'`, `'undefined'` or `'function'` literal becomes its const. Nothing
+    before the declaration is rewritten.
+    """
+    at = js.find(_MANIFEST_MARKER)
+    if at < 0:
+        return js
+    eol = js.find("\n", at)
+    marker = js[at : len(js) if eol < 0 else eol]
+    m = _RUN_DIR.search(marker)
+    run_id = m.group(1) if m else ""
+    if len(run_id) < _RUN_ID_MIN_LEN:
+        run_id = ""
+    spans, dead = _scan(js)
+    after = [(a, b) for a, b in spans if a > at]
+    taken = set(re.findall(r"(?<![\w$])_[\w$]*", js))
+
+    def fresh(stem: str) -> str:
+        name = stem
+        while name in taken:
+            name += "_"
+        taken.add(name)
+        return name
+
+    edits: list[tuple[int, int, str]] = []
+    decls: list[str] = []
+    words: dict[str, int] = {}
+    for a, b in after:
+        text = js[a + 1 : b - 1]
+        if text not in words and (
+            len(text) < _MIN_WORD_LEN or "\\" in text or "\n" in text or "'" in text or '"' in text or run_id and run_id in text
+        ):
+            words[text] = -1
+        if words.get(text, 0) >= 0 and not _is_key_or_case(js, a, b):
+            words[text] = words.get(text, 0) + 1
+    word_name = {
+        w: fresh(f"_W{k}")
+        for k, w in enumerate(w for w, n in words.items() if n * (len(w) - 1) - len(w) - _WORD_DECL_COST >= _MIN_WORD_SAVING)
+    }
+    run_name = ""
+    if run_id and sum(js[a + 1 : b - 1].count(run_id) for a, b in after) + sum(
+        js[a:b].count(run_id) for a, b in dead if js[a] == "`" and a > at
+    ) >= _MIN_RUN_ID_USES:
+        run_name = fresh("_RUNID")
+    if not word_name and not run_name:
+        return js
+    for a, b in after:
+        text = js[a + 1 : b - 1]
+        if text in word_name and not _is_key_or_case(js, a, b):
+            edits.append((a, b, word_name[text]))
+            continue
+        if not run_name or run_id not in text or _WHOLE_PATH in text or _is_key_or_case(js, a, b):
+            continue
+        q = js[a]
+        parts = text.split(run_id)
+        pieces = [x for k, part in enumerate(parts) for x in ((run_name,) if k else ()) + ((q + part + q,) if part else ())]
+        expr = "+".join(pieces)
+        if len(pieces) > 1 and not (
+            _prev_sig_char(js, a) in _SAFE_BEFORE and _next_sig_char(js, b) in _SAFE_AFTER
+        ):
+            expr = "(" + expr + ")"
+        edits.append((a, b, expr))
+    if run_name:
+        for ts, te in _top_level_templates(dead, js):
+            if ts < at or run_id not in js[ts:te]:
+                continue
+            for sa, sb in _template_segments(js, ts, te) or ():
+                seg = js[sa:sb]
+                if run_id in seg and "\\" not in seg:
+                    edits.append((sa, sb, seg.replace(run_id, "${" + run_name + "}")))
+    edits.sort()
+    out: list[str] = []
+    last = 0
+    for a, b, new in edits:
+        if a < last:
+            return js
+        out.append(js[last:a])
+        out.append(new)
+        last = b
+    out.append(js[last:])
+    body = "".join(out)
+    if run_name:
+        decls.append(f"const {run_name}={_js_string_literal(run_id)};\n")
+    decls.extend(f"const {name}={_js_string_literal(w)};\n" for w, name in word_name.items())
+    line = body.rfind("\n", 0, at) + 1
+    return body[:line] + "".join(decls) + body[line:]
+
+
+@functools.lru_cache(maxsize=2)
+def compact_delivered(js: str) -> str:
+    """``js`` with its object keys bare, its removable code spaces dropped and its remaining `_` names shortened.
+
+    Runs on the delivered text only, so composer-time tests keep reading `_PF` consts and JSON schemas as composed.
+    """
+    from coordinator_core.ops.dispatch_emit import script_minify, script_rename
+
+    js = share_literals(js)
+    js = script_minify.unquote_keys(js, _delivered_protected)
+    js = script_minify.minify_code(js, lambda line: _DECL_LINE.match(line) is None or _delivered_protected(line))
+    return script_rename.shorten_identifiers(js, _DELIVERED_RESERVED)
+
+
 def deliver_script(js: str) -> str:
-    """The emitted run script as written to disk: literals bound and every `agent()` model fixed by its agentType."""
+    """The emitted run script as written to disk: literals bound, names and keys compacted, every `agent()` model fixed by its agentType."""
     from coordinator_core.hooks.block_workflow_unmodeled_agent import agent_tier_table, pin_agent_tiers
 
-    return pin_agent_tiers(bind_script_literals(js), agent_tier_table())[0]
+    return pin_agent_tiers(compact_delivered(bind_script_literals(js)), agent_tier_table())[0]
 
 
 _TEMPLATE_ESCAPES = {"\\": "\\", "`": "`", "$": "$", "{": "{", "n": "\n", "t": "\t"}
@@ -561,6 +736,9 @@ def _is_tagged(js: str, start: int) -> bool:
 
 
 _OBJECT_OPENERS = frozenset("(,:=[?!&|")
+#: The only characters `_in_object_literal` and `_property_keys` act on, so a scan jumps from one to the next.
+_BRACES = re.compile(r"[{}]")
+_KEY_STOPS = re.compile(r"[{(\[})\]?:,]")
 
 
 def _in_object_literal(js: str, skips: list[tuple[int, int]], starts: list[int]) -> set[int]:
@@ -589,13 +767,17 @@ def _in_object_literal(js: str, skips: list[tuple[int, int]], starts: list[int])
         nxt = want[wi]
         stop = min(nxt, spans[si][0] if si < len(spans) else n)
         while i < stop:
-            c = js[i]
-            if c == "{":
+            m = _BRACES.search(js, i, stop)
+            if m is None:
+                i = stop
+                break
+            i = m.start()
+            if js[i] == "{":
                 j = i
                 while j > 0 and js[j - 1].isspace():
                     j -= 1
                 stack.append(j == 0 or js[j - 1] in _OBJECT_OPENERS or js.endswith(("...", "return"), 0, j))
-            elif c == "}" and stack:
+            elif stack:
                 stack.pop()
             i += 1
     return out
@@ -619,9 +801,9 @@ def is_prompt_prose(text: str) -> bool:
     return _PROSE.search(text) is not None or is_long_text(text)
 
 
-def data_run_starts(js: str, runs: list[list[tuple[int, int]]]) -> set[int]:
-    """Start offsets of the ``runs`` that sit inside an object literal (a data value, never prompt text)."""
-    literals, dead = _scan(js)
+def data_run_starts(js: str, runs: list[list[tuple[int, int]]], scan: tuple | None = None) -> set[int]:
+    """Start offsets of the ``runs`` that sit inside an object literal (a data value, never prompt text); ``scan`` is `_scan(js)` when the caller holds it."""
+    literals, dead = _scan(js) if scan is None else scan
     return _in_object_literal(js, [*literals, *dead], [run[0][0] for run in runs])
 
 
@@ -664,6 +846,11 @@ def _property_keys(js: str, skips: list[tuple[int, int]], starts: list[int]) -> 
             break
         stop = min(want[wi], spans[si][0] if si < len(spans) else n)
         while i < stop:
+            m = _KEY_STOPS.search(js, i, stop)
+            if m is None:
+                i = stop
+                break
+            i = m.start()
             c = js[i]
             top = stack[-1] if stack else None
             if c == "{":
@@ -706,17 +893,32 @@ _COMPARED_BEFORE = re.compile(r"(?:===|!==|==|!=)\s*$")
 _MEMBER_PATH_TAIL = re.compile(r"[\w$?.\[\]]*$")
 
 
+_WORD_CHAR = re.compile(r"[\w$]")
+
+
+def _name_hits(js: str, name: str) -> Iterator[int]:
+    """Offsets of ``name`` in ``js`` where neither neighbour is a word character or `$`."""
+    width, n = len(name), len(js)
+    at = js.find(name)
+    while at >= 0:
+        end = at + width
+        if (at == 0 or _WORD_CHAR.match(js, at - 1) is None) and (end >= n or _WORD_CHAR.match(js, end) is None):
+            yield at
+        at = js.find(name, at + 1)
+
+
 def _key_is_content_only(js: str, key: str, skips: list[tuple[int, int]]) -> bool:
     """True when every use of the name ``key`` in ``js`` code is a property definition (`key:`) or a member read
     (`.key`) whose value is neither compared with, tested against nor parsed. Trap: a shorthand property, a
     destructured name or a bare variable of that name is a use this cannot follow, so the key is not content-only."""
     spans = sorted(skips)
     starts = [s for s, _ in spans]
-    for m in re.finditer(rf"(?<![\w$]){re.escape(key)}(?![\w$])", js):
-        k = bisect_right(starts, m.start()) - 1
-        if k >= 0 and spans[k][1] > m.start():
+    width = len(key)
+    for at in _name_hits(js, key):
+        k = bisect_right(starts, at) - 1
+        if k >= 0 and spans[k][1] > at:
             continue
-        before, after = js[max(0, m.start() - 80) : m.start()], js[m.end() : m.end() + 40]
+        before, after = js[max(0, at - 80) : at], js[at + width : at + width + 40]
         if before.endswith(".") or before.endswith("?."):
             if _MEMBER_PATH_TAIL.sub("", before).rstrip().endswith("typeof"):
                 continue  # a type test never reads the text
@@ -731,11 +933,13 @@ def _key_is_content_only(js: str, key: str, skips: list[tuple[int, int]]) -> boo
 TEXT_VALUE_KEYS = frozenset({"next_action", "note", "evidence", "summary", "description", "blocked_reason"})
 
 
-def text_value_starts(js: str, runs: list[list[tuple[int, int]]], keys: frozenset[str]) -> set[int]:
+def text_value_starts(
+    js: str, runs: list[list[tuple[int, int]]], keys: frozenset[str], scan: tuple | None = None
+) -> set[int]:
     """The subset of ``data_run_starts`` that is content: the run is (part of) the value of a property named in ``keys``,
     and the script never compares, tests or parses that property's value (`_key_is_content_only`), so staging
-    the text to a pointer changes only what an agent reads."""
-    literals, dead = _scan(js)
+    the text to a pointer changes only what an agent reads. ``scan`` is `_scan(js)` when the caller holds it."""
+    literals, dead = _scan(js) if scan is None else scan
     skips = [*literals, *dead]
     found = _property_keys(js, skips, [run[0][0] for run in runs])
     safe: dict[str, bool] = {}

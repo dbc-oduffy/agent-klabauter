@@ -149,6 +149,42 @@ def _strip_code_spaces(code: str) -> str:
     return "".join(parts)
 
 
+_KEY_NAME = re.compile(r"[A-Za-z_$][\w$]*")
+
+
+def unquote_keys(script: str, protected: Callable[[str], bool]) -> str:
+    """``script`` with each quoted object-literal key that is a plain identifier written bare.
+
+    A key is a literal right after `{` or `,` and right before `:`; `case 'a':`, a ternary branch and a call
+    argument never match. Trap: `__proto__` keeps its quotes (bare, it sets the prototype), and a literal on a
+    line ``protected`` accepts, or inside a template's `${ }`, is left alone.
+    """
+    spans, _dead = _scan(script)
+    pieces: list[str] = []
+    pos = 0
+    for a, b in spans:
+        if script[b : b + 1] != ":" or b - a < 3:
+            continue
+        name = script[a + 1 : b - 1]
+        if name == "__proto__" or not _KEY_NAME.fullmatch(name):
+            continue
+        p = a - 1
+        while p >= 0 and script[p] in " \t\n":
+            p -= 1
+        if p < 0 or script[p] not in "{,":
+            continue
+        eol = script.find("\n", b)
+        if protected(script[script.rfind("\n", 0, a) + 1 : len(script) if eol < 0 else eol]):
+            continue
+        pieces.append(script[pos:a])
+        pieces.append(name)
+        pos = b
+    if not pieces:
+        return script
+    pieces.append(script[pos:])
+    return "".join(pieces)
+
+
 def minify_code(script: str, protected: Callable[[str], bool]) -> str:
     """``script`` with each removable code-mode space run dropped; a line ``protected`` accepts is returned verbatim."""
     n = len(script)

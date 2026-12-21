@@ -7,6 +7,7 @@ import re
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.ask_compose import _GATE_SCHEMA, compose_ask_script
 from coordinator_core.ops.dispatch_emit.land_run_contract import RECONCILE_CLAUSE
+from coordinator_core.ops.dispatch_emit.tests._node_support import literal_script_text, slot_gate
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 import pytest
 
@@ -15,6 +16,8 @@ _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 
 def _script(monkeypatch, *, prompt: str | None = None) -> str:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "s")
+    literal_script_text(monkeypatch)
+    slot_gate(monkeypatch)
     return compose_ask_script(
         repo_root="REPO",
         prompt=prompt,

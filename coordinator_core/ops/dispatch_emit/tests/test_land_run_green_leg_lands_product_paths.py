@@ -134,7 +134,7 @@ def _stage_halted(root: Path) -> dict:
     return {"script_path": "run.mjs", "run_id": HRUN, HALTED_RECORD_PARAM: HALT_LEDGER, "incomplete_chunks": []}
 
 
-def test_a_resent_halted_run_lands_each_evicted_path_whose_worktree_blob_is_the_recorded_blob(halted_repo):
+def test_a_resent_halted_run_lands_records_only_and_keeps_each_evicted_path(halted_repo):
     params = _stage_halted(halted_repo)
     first = land_run_halt.land(halted_repo, halted_repo, params)
     assert first["committed"] is True and set(first["evicted"]) == set(PRODUCT), first
@@ -145,8 +145,9 @@ def test_a_resent_halted_run_lands_each_evicted_path_whose_worktree_blob_is_the_
     out = land_run._handler(params, repo_root=halted_repo / ".git")
 
     landed = set(_git(halted_repo, "show", "--name-only", "--format=", "HEAD").split())
-    assert set(PRODUCT) <= landed, (landed, out)
-    own_delta = halted_repo / HREC / "withheld-own-delta.json"
-    assert own_delta.is_file()
-    unlandable = set(json.loads(own_delta.read_text(encoding="utf-8")).get("unlandable") or ())
-    assert unlandable <= landed, (unlandable - landed, "an own-delta-unlandable path must land by its recorded blob")
+    assert landed and not landed & set(PRODUCT), (landed, out)
+    assert out["holds"] == "records" and set(out["withheld"]) == set(PRODUCT), out
+    kept = json.loads((halted_repo / HREC / halt_tree_evict.EVICTED_FILE).read_text(encoding="utf-8"))
+    for rel in PRODUCT:
+        assert kept[rel]["blob"] == index[rel]["blob"]
+        assert (halted_repo / HREC / halt_tree_evict.BLOBS_DIR / kept[rel]["blob"]).read_bytes() == (halted_repo / rel).read_bytes()

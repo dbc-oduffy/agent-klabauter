@@ -284,6 +284,102 @@ def test_a_message_with_a_router_sent_record_reports_sent_not_unknown(home):
     assert "unknown" not in words and "8c" in words
 
 
+def _verdict(home, key):
+    return ms.delivery_verdict(key, home)[0]
+
+
+def _after_ack(home, rows):
+    _write(ms.after_ack_outcomes_path(home), rows)
+
+
+@pytest.mark.parametrize("event", ["enqueued", "held", "woken"])
+def test_verdict_codex_unproven_stages_are_pending(home, event):
+    _codex(home, [{"at": 1, "peer": "p", "msg_id": "c1", "event": event}])
+    assert _verdict(home, "c1") == "pending"
+
+
+@pytest.mark.parametrize("row", [
+    {"event": "held", "outcome": "inflight-aged-5s"},
+    {"event": "held", "outcome": "holder-gone"},
+])
+def test_verdict_codex_aged_and_gone_are_pending(home, row):
+    _codex(home, [{"at": 1, "peer": "p", "msg_id": "c1", **row}])
+    assert _verdict(home, "c1") == "pending"
+
+
+@pytest.mark.parametrize("row", [
+    {"event": "injected"},
+    {"event": "injected", "outcome": "queued-late"},
+    {"event": "delivered-hook"},
+    {"event": "harvested", "forwarded": False},
+    {"event": "harvested"},
+])
+def test_verdict_codex_echoed_late_drained_harvested_are_delivered(home, row):
+    _codex(home, [{"at": 1, "peer": "p", "msg_id": "c1", **row}])
+    assert _verdict(home, "c1") == "delivered"
+
+
+def test_verdict_seen_is_delivered(home):
+    observed_state.write_seen("s1", "codex", "sess", home)
+    assert _verdict(home, "s1") == "delivered"
+
+
+def test_verdict_codex_failed_and_expired_are_lost(home):
+    _codex(home, [{"at": 1, "peer": "p", "msg_id": "c1", "event": "failed"}])
+    _codex(home, [{"at": 1, "peer": "p", "msg_id": "c1", "event": "failed", "outcome": ms.HELD_EXPIRED_RESTART}])
+    assert _verdict(home, "c1") == "lost"
+
+
+def test_verdict_held_then_a_plain_failed_is_lost_though_lookup_says_held(home):
+    _codex(home, [{"at": 1, "peer": "p", "msg_id": "c1", "event": "held"},
+                  {"at": 2, "peer": "p", "msg_id": "c1", "event": "failed"}])
+    assert ms.lookup("c1", home)["state"] == "queued"
+    verdict, result = ms.delivery_verdict("c1", home)
+    assert verdict == "lost"
+    assert result["evidence"].endswith("(failed)")
+
+
+def test_verdict_held_failed_then_enqueued_is_pending(home):
+    _codex(home, [{"at": 1, "peer": "p", "msg_id": "c1", "event": "held"},
+                  {"at": 2, "peer": "p", "msg_id": "c1", "event": "failed"},
+                  {"at": 3, "peer": "p", "msg_id": "c1", "event": "enqueued"}])
+    assert _verdict(home, "c1") == "pending"
+
+
+def test_verdict_router_sent_is_pending_and_handed_on_send_and_injected_are_delivered(home):
+    _router_log(home, [f"19:28:31 SENT local-peer -> 8c {SENT_MID}"])
+    assert _verdict(home, SENT_MID) == "pending"
+    _router_log(home, [f"19:28:31 HANDED-ON-SEND local-peer {SENT_MID}"])
+    assert _verdict(home, SENT_MID) == "delivered"
+    _router_log(home, [f"19:28:31 INJECTED local-peer {SENT_MID}"])
+    assert _verdict(home, SENT_MID) == "delivered"
+
+
+def test_verdict_after_ack_handed_is_delivered_and_failed_is_lost(home):
+    _after_ack(home, [{"at": 1, "msg_id": "a1", "event": "turn-ok"}])
+    assert _verdict(home, "a1") == "delivered"
+    _after_ack(home, [{"at": 1, "msg_id": "a2", "event": "turn-failed", "error": "boom"}])
+    assert _verdict(home, "a2") == "lost"
+
+
+def test_verdict_vibe_queued_is_pending_and_drained_is_delivered(home):
+    mid = spool_append(SID, "hello", settings_home=home)["msg_id"]
+    assert _verdict(home, mid) == "pending"
+    drain(SID, home)
+    assert _verdict(home, mid) == "delivered"
+
+
+def test_verdict_muse_stranded_is_lost(home):
+    _custody(home, "stranded")
+    assert _verdict(home, MUSE_MID) == "lost"
+
+
+def test_verdict_unknown_and_blank_keys_are_pending(home):
+    assert _verdict(home, "000000000000") == "pending"
+    assert _verdict(home, "") == "pending"
+    assert _verdict(home, None) == "pending"
+
+
 def test_a_router_sent_record_for_another_id_or_a_malformed_line_stays_unknown(home):
     _router_log(home, [
         "19:28:31 SENT local-peer -> 8c 00000000-0000-0000-0000-000000000000",

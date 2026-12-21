@@ -1004,6 +1004,10 @@ def test_zero_withheld_dependents_unstarted_closes_superseded_naming_successor(u
     assert marker["status"] == halted_run.STATUS_SUPERSEDED and marker["superseded_by"] == sha
     assert marker[halted_run.SUPERSEDED_EVIDENCE_FIELD] == {} and marker[halted_run.PATH_DISPOSITIONS_FIELD] == {}
     assert not _indexed(root)
+    assert reply["records_commit"] == _head(root)
+    halted_rel = (record / halted_run.HALTED_FILE).relative_to(root).as_posix()
+    assert _git(root, "status", "--porcelain", "--", halted_rel).strip() == ""
+    assert halted_rel in _git(root, "show", "--name-only", "--format=", "HEAD")
 
 
 def test_zero_withheld_accepts_a_run_id_successor(unstarted) -> None:

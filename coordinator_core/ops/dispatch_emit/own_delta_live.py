@@ -190,10 +190,24 @@ def _peer_hits(spans: tuple, j1: int, j2: int) -> list:
 
 
 def _journal_image(
-    root: Path, path: str, head_raw: Optional[bytes], entries: List[dict], worktree: bytes, peer_spans: Optional[Callable] = None
+    root: Path,
+    path: str,
+    head_raw: Optional[bytes],
+    entries: List[dict],
+    worktree: bytes,
+    peer_spans: Optional[Callable] = None,
+    base_raw: Optional[bytes] = None,
 ) -> Tuple[Optional[bytes], str]:
+    """The run's own image of ``path``: the journal replayed onto HEAD, or, given ``base_raw`` (the run's recorded
+    base in LF form), replayed onto that base and its delta rebased onto HEAD so stage-time foreign hunks stay out.
+    A journal that does not replay on the base falls back to the HEAD replay; a delta that collides with HEAD
+    since the base is ``(None, reason)``, never a HEAD replay."""
     from coordinator_core.ops.dispatch_emit import own_edit_journal
 
+    if base_raw is not None:
+        based = _journal_image_on_base(root, path, head_raw, entries, worktree, peer_spans, base_raw)
+        if based is not None:
+            return based
     used = list(entries)
     image = own_edit_journal.replay(head_raw, used, root=root, path=path)
     if image is None:
@@ -206,6 +220,40 @@ def _journal_image(
         # carry a peer's later hunks in the shared file; the replayed journal is the run's own image.
         return image, ""
     return _worktree_wins_in_blocks(image, worktree, used, peer_spans)
+
+
+def _journal_image_on_base(
+    root: Path,
+    path: str,
+    head_raw: Optional[bytes],
+    entries: List[dict],
+    worktree: bytes,
+    peer_spans: Optional[Callable],
+    base_raw: bytes,
+) -> Optional[Tuple[Optional[bytes], str]]:
+    """The journal replayed on ``base_raw`` and rebased onto HEAD; ``None`` when it does not replay on the base."""
+    from coordinator_core.ops.dispatch_emit import own_edit_journal, recorded_base
+    from coordinator_core.ops.dispatch_emit.grind_landing_select import _image_form
+
+    used = list(entries)
+    image = own_edit_journal.replay(base_raw, used, root=root, path=path)
+    if image is None:
+        used = [e for e in entries if _held(e, worktree)]
+        image = own_edit_journal.replay(base_raw, used, root=root, path=path)
+        if image is None:
+            return None
+    if used and used[0].get("kind") == own_edit_journal.KIND_WRITE:
+        return image, ""
+    own, why = _worktree_wins_in_blocks(image, worktree, used, peer_spans)
+    if own is None:
+        return None, why
+    head_lf = _image_form(root, path, head_raw, head_raw) if head_raw is not None else b""
+    if head_lf is None:
+        return None, "HEAD has no LF form"
+    rebased = recorded_base.rebase_onto_head(base_raw, own, head_lf)
+    if rebased is None:
+        return None, "the run's own delta collides with HEAD since its recorded base"
+    return rebased, ""
 
 
 def _peer_spans_reader(
@@ -396,6 +444,15 @@ def _recorded_peer_refusal(run: _Run, path: str, head_image: bytes, recorded: by
     return ""
 
 
+def _recorded_base_lf(run: _Run, path: str, head_raw: Optional[bytes]) -> Optional[bytes]:
+    """The run's recorded base bytes of ``path`` in LF form; ``None`` when none is recorded or it has no LF form."""
+    from coordinator_core.ops.dispatch_emit import recorded_base
+    from coordinator_core.ops.dispatch_emit.grind_landing_select import _image_form
+
+    raw = recorded_base.recorded_base_image(run.root, run.rdir, path)
+    return _image_form(run.root, path, raw, head_raw) if raw is not None else None
+
+
 def _derive_one(run: _Run, path: str, declared: bool = False) -> OwnDelta:
     from coordinator_core.ops.dispatch_emit.grind_landing_select import _image_form
 
@@ -425,6 +482,7 @@ def _derive_one(run: _Run, path: str, declared: bool = False) -> OwnDelta:
                 image, why = _journal_image(
                     run.root, path, head_raw, journaled, wt_image,
                     _peer_spans_reader(run, path, head_raw, wt_image) if declared else None,
+                    base_raw=_recorded_base_lf(run, path, head_raw),
                 )
                 if image is not None:
                     return OwnDelta(path, image, SOURCE_JOURNAL)

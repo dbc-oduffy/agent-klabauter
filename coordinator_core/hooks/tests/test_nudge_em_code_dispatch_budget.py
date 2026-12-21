@@ -209,7 +209,7 @@ def test_an_honoured_escape_admits_no_product_write(env, monkeypatch):
     monkeypatch.setattr(mod, "_take_escape", lambda *a, **k: True)
     monkeypatch.setattr(leaf, "_take_escape", lambda *a, **k: True)
     denied = mod.op(_edit(root, "a.py", "l1\n", "v1 = f(1)\n"))
-    assert _is_deny(denied) and denied["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert _is_deny(denied) and "Judged write:" in _reason(denied)
     assert xb.read_lane(root, SID) is None
 
 
@@ -484,7 +484,7 @@ def test_unsized_retry_is_admitted_only_within_remaining_budget(unsized):
     over = mod.op(_edit(root, "b.py", old, new))
     assert _is_deny(over)
     assert "Measured from landed" not in _reason(over)
-    assert "closed" in _reason(over)
+    assert "Put `git diff" in _reason(over)
 
     old, new = _insert("l1\n", 9, "t")
     assert _is_deny(mod.op(_edit(root, "b.py", old, new)))
@@ -631,7 +631,7 @@ def test_golf_corrupt_record_returns_corrupt_deny_not_closed_text(env):
     path.write_text("not json")
     result = mod.op(_edit(root, "a.py", "l1\n", "v1 = f(1)\n"))
     assert _is_deny(result)
-    assert "Size S or larger" in _reason(result) and "closed" not in _reason(result)
+    assert "Size S or larger" in _reason(result) and "Put `git diff" not in _reason(result)
 
 
 def test_golf_unmeasurable_denies_are_not_counted(env, monkeypatch):

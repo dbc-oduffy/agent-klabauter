@@ -1,6 +1,6 @@
-"""A remnant-complete leg's write outside its recorded footprint is withheld at landing by the engine
-(`outside-row-footprint`), whether the leg reported the path or its self-report is clean; in-footprint
-writes still land."""
+"""A remnant-complete leg's reported write outside its recorded footprint lands and is recorded as a widen of the
+run when the path is ordinary, and is withheld (`outside-row-footprint`) when it is edit-guarded; an unreported one
+never lands."""
 
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ from pathlib import Path
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 STRAY = "stray.py"
+GUARDED = "AGENTS.md"
 
 
 def _record_remnant(root, *, footprint, paths) -> None:
@@ -36,7 +37,9 @@ def _record_remnant(root, *, footprint, paths) -> None:
     _write(root, f"{RUN_DIR_ROOT}/{RUN}/{lr.RECOVERY_RECORD_FILE}", json.dumps({"remnant": remnant}))
 
 
-def test_a_reported_out_of_footprint_remnant_write_is_withheld_while_the_in_footprint_write_lands(repo) -> None:  # noqa: F811
+def test_a_reported_ordinary_write_outside_the_footprint_lands_and_is_recorded_as_a_widen(repo) -> None:  # noqa: F811
+    from coordinator_core.ops.dispatch_emit import in_run_widen
+
     _write(repo, "a.py", "a = 2\n")
     _write(repo, STRAY, "x = 1\n")
     _record_remnant(repo, footprint=["a.py"], paths=[STRAY])
@@ -44,10 +47,27 @@ def test_a_reported_out_of_footprint_remnant_write_is_withheld_while_the_in_foot
     out = _call(repo)
 
     assert out["committed"] is True, out
-    assert out["footprint_breach"] == [STRAY]
+    assert "footprint_breach" not in out
+    assert {"a.py", STRAY} <= set(_git(repo, "show", "--name-only", "--format=", out["sha"]).split())
+    assert STRAY in in_run_widen.widened_paths(repo / RUN_DIR_ROOT / RUN)
+
+
+@pytest.mark.parametrize("status", ["blocked", "open"])
+def test_a_reported_edit_guarded_write_is_withheld_whatever_the_record_status(repo, status) -> None:  # noqa: F811
+    _write(repo, "a.py", "a = 2\n")
+    _write(repo, GUARDED, "x\n")
+    _record_remnant(repo, footprint=["a.py"], paths=[GUARDED])
+    path = repo / RUN_DIR_ROOT / RUN / lr.RECOVERY_RECORD_FILE
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["remnant"]["status"] = status
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    out = _call(repo)
+
+    assert out["footprint_breach"] == [GUARDED], out
     landed = set(_git(repo, "show", "--name-only", "--format=", out["sha"]).split())
-    assert "a.py" in landed and STRAY not in landed
-    assert (repo / STRAY).read_text(encoding="utf-8") == "x = 1\n"
+    assert "a.py" in landed and GUARDED not in landed
+    assert (repo / GUARDED).read_text(encoding="utf-8") == "x\n"
 
 
 def test_an_unreported_out_of_footprint_remnant_write_with_a_clean_self_report_is_never_landed(repo) -> None:  # noqa: F811
@@ -62,21 +82,6 @@ def test_an_unreported_out_of_footprint_remnant_write_with_a_clean_self_report_i
     landed = set(_git(repo, "show", "--name-only", "--format=", out["sha"]).split())
     assert "a.py" in landed and STRAY not in landed
     assert STRAY in _git(repo, "status", "--porcelain", "--", STRAY)
-
-
-def test_a_record_whose_status_hides_the_breach_still_withholds_it(repo) -> None:  # noqa: F811
-    _write(repo, "a.py", "a = 2\n")
-    _write(repo, STRAY, "x = 1\n")
-    _record_remnant(repo, footprint=["a.py"], paths=[STRAY])
-    path = repo / RUN_DIR_ROOT / RUN / lr.RECOVERY_RECORD_FILE
-    data = json.loads(path.read_text(encoding="utf-8"))
-    data["remnant"]["status"] = "open"
-    path.write_text(json.dumps(data), encoding="utf-8")
-
-    out = _call(repo)
-
-    assert out["footprint_breach"] == [STRAY]
-    assert STRAY not in set(_git(repo, "show", "--name-only", "--format=", out["sha"]).split())
 
 
 _PATH = "pkg/a.py"
@@ -139,6 +144,14 @@ def _drive_remnant(root, monkeypatch, *, leg_writes):
     assert marker in loop._NODE_PROGRAM
     program = loop._NODE_PROGRAM.replace(marker, _LEG_WRITES_HOOK + marker, 1)
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
+    monkeypatch.setattr(
+        ask_compose, "compose_time_gate_reply",
+        lambda *_a, **_k: {
+            "arm": "m_plus", "halt": None, "baton": None, "resume_ledger": loop._RESUME, "tshirt": "M",
+            "route": "spec-dispatch", "run_id": "run-1", "sizing_path": loop._SIZING,
+            "stage_reply": stage_reply(loop._DISK),
+        },
+    )
     script = compose_ask_script(
         repo_root="REPO", prompt=None, sizing_rel=loop._SIZING, run_id="run-1", session_id=None,
         wrap_stage=lambda _t: (loop._BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub",
@@ -149,12 +162,12 @@ def _drive_remnant(root, monkeypatch, *, leg_writes):
         "route": "spec-dispatch", "stage_reply": stage_reply(loop._DISK),
     }
     cfg = {
-        "token": loop._TOKEN, "verify": {"items": [loop._ORPHAN]}, "commit": loop._LANDED, **readers_cfg(),
+        "token": loop._TOKEN, "verify": {"items": [loop._ORPHAN], "late_rows": []}, "commit": loop._LANDED, **readers_cfg(),
         "leg_writes": leg_writes,
         "replies": {
             "gate": gate, "gate-stage": gate,
             "remnant-complete": {"status": "DONE", "paths": [_PATH], "reason": "completed"},
-            "remnant-reverify": {"items": [loop._MET]},
+            "remnant-reverify": {"items": [loop._MET], "late_rows": []},
         },
     }
     proc = subprocess.run(
