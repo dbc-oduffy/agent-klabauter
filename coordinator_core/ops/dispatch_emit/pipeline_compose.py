@@ -37,6 +37,7 @@ from coordinator_core.ops.dispatch_emit.pipeline_contract import (
     ITEM_MARK,
     PIPELINE_RELAY_CLAUSE,
     PLACEHOLDER_RE,
+    RUN_DIR_ROOT,
     SCOPE_POST,
     SCOPE_PRE,
     SCOPE_SUBJECT,
@@ -136,19 +137,37 @@ def _anchored_rel(repo_root: str | None, rel: str) -> str:
     return rel if repo_root is None else f"{repo_root.rstrip('/')}/{rel}"
 
 
-def _revisions_decl(name: str, repo_root: str | None = None, rag_root: str | None = None) -> str:
+def _apart_from_run_dir(name: str, scratch_dir: str | None) -> bool:
+    """True when `scratch_dir` is a directory other than the run's own `RUN_DIR_ROOT/<name>` dir."""
+    if scratch_dir is None:
+        return False
+    return not scratch_dir.rstrip("/").endswith(f"{RUN_DIR_ROOT}/{name}")
+
+
+def _revisions_decl(
+    name: str, repo_root: str | None = None, rag_root: str | None = None, scratch_dir: str | None = None,
+) -> str:
     """The script's one `REVISIONS` const: the stage-start read of the run's revisions file, spliced after `RELAY`.
 
     Carries the example-retrieval-repo-first line when example-retrieval-repo serves `rag_root`, so every worker prompt
-    (all of which splice `REVISIONS`) states it; an unserved or absent root adds nothing.
+    (all of which splice `REVISIONS`) states it; an unserved or absent root adds nothing. A given
+    `scratch_dir` adds the one `Working scratch:` binding and the run-id line; when it is not the run's
+    own dir the revisions line also says it is the run's own file, not the working scratch.
     """
     from coordinator_core.ops.dispatch_emit.emit import _example_retrieval_repo_brief_line
     from coordinator_core.ops.dispatch_emit.ue_engine_facts import ue_citation_clause
 
+    own = " (the run's own file, not the working scratch)" if _apart_from_run_dir(name, scratch_dir) else ""
     revisions = (
-        f"\n\n{REVISIONS_MARKER} Revisions file: {_anchored_rel(repo_root, revisions_rel(name))} "
+        f"\n\n{REVISIONS_MARKER} Revisions file: {_anchored_rel(repo_root, revisions_rel(name))}{own} "
         "(read it if it exists; a later revision governs)."
     )
+    if scratch_dir is not None:
+        revisions += (
+            f"\n\nWorking scratch: {scratch_dir}. Read and write every stage input and output under the working "
+            "scratch; never derive a path from the run id."
+            f"\n\nRun id: {name} (this run's own files: revisions.md, finished.md under {RUN_DIR_ROOT}/{name}/)."
+        )
     rag_line = _example_retrieval_repo_brief_line(rag_root)
     if rag_line:
         revisions += f"\n\n{rag_line}"
@@ -160,9 +179,12 @@ def _revisions_decl(name: str, repo_root: str | None = None, rag_root: str | Non
     return f"const REVISIONS = {json.dumps(revisions)};"
 
 
-def _finish_decl(name: str, repo_root: str | None = None) -> str:
+def _finish_decl(name: str, repo_root: str | None = None, scratch_dir: str | None = None) -> str:
     """The script's `FINISH` const: the final stage's instruction to write the run's terminal marker."""
-    clause = f"\n\nOn finishing, write one line, this stage's label, to {_anchored_rel(repo_root, finished_rel(name))}."
+    own = " (the run's own file, not the working scratch)" if _apart_from_run_dir(name, scratch_dir) else ""
+    clause = (
+        f"\n\nOn finishing, write one line, this stage's label, to {_anchored_rel(repo_root, finished_rel(name))}{own}."
+    )
     return f"const FINISH = {json.dumps(clause)};"
 
 
@@ -262,12 +284,18 @@ def _fill(
     item: Mapping | str | None = None,
     scratch: str | None = None,
     brief: str | None = None,
+    run_id: str | None = None,
     _seen: tuple[str, ...] = (),
 ) -> str:
     """One `re.sub` pass; an unresolvable token is recorded in `errors` and left in place."""
 
     def value(match) -> str:
         token = match.group(1)
+        if token == "run_id":
+            if run_id is None:
+                errors.append("{{run_id}} used where the run id is not bound")
+                return match.group(0)
+            return run_id
         if token == "brief":
             return inputs.brief if brief is None else brief
         if token == VALIDATOR_TOKEN:
@@ -319,6 +347,7 @@ def _fill(
                 item=_ITEM_SLOT if stages[parts[1]].fan_out.kind == FAN_OUT_OVER else item,
                 scratch=scratch,
                 brief=brief,
+                run_id=run_id,
                 _seen=_seen + (parts[1],),
             )
         errors.append(f"unknown placeholder {{{{{token}}}}}")
@@ -1225,6 +1254,7 @@ def _segment(
     stage_families: StageFamilies | None = None,
     rag_block: bool = False,
     rerun_labels: tuple[str, ...] | None = None,
+    run_label: str | None = None,
 ) -> tuple[list[str], list[str], list[Stage]]:
     """A segment's data consts, its body lines and its active stages; a chained segment leaves `results` to the chain and tags its result entries with the pipeline.
 
@@ -1251,7 +1281,7 @@ def _segment(
         )
         kwargs = dict(
             manifest=manifest, inputs=inputs, stages=stages, subject=subject, errors=errors,
-            item=item, scratch=scratch,
+            item=item, scratch=scratch, run_id=run_label,
         )
         if rebinds and stage.id != first.id:
             kwargs["brief"] = _fill(first.output, **{**kwargs, "item": None})
@@ -1677,6 +1707,7 @@ def compose_chain_script(
             segment=label, skip_guard=scoped and leg_of[index] in leg_of[:index],
             fanout_group=fanout_group, tally=tally, final=index == len(segments) - 1,
             stage_families=stage_families, rag_block=splice or False, rerun_labels=segment_rerun,
+            run_label=run_name(manifest.pipeline, run_id),
         )
         if scoped and segment_rerun is not None:
             data = [f"const RERUN_LABELS = {json.dumps(list(segment_rerun))};", *data]
@@ -1720,8 +1751,8 @@ def compose_chain_script(
         "",
         f"const ITEM_MARK = {json.dumps(ITEM_MARK)};",
         _RELAY_DECL,
-        _revisions_decl(name, repo_root, rag_root),
-        _finish_decl(name, repo_root),
+        _revisions_decl(name, repo_root, rag_root, inputs.scratch_dir),
+        _finish_decl(name, repo_root, inputs.scratch_dir),
     ]
     if any(stage.fire_check for stage in active):
         out.append(_FIRE_BACKEND_DECL)

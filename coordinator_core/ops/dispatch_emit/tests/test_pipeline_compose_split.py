@@ -25,7 +25,7 @@ from coordinator_core.ops.dispatch_emit.pipeline_contract import (
 KW = {"run_id": "r", "agent_type_host": None}
 
 
-def _segment(pipeline, template="Write under {{scratch_dir}} for {{brief}}. " + "pad " * 50):
+def _segment(pipeline, template="Write under {{scratch_dir}} for {{brief}}. " + "pad " * 400):
     stage = Stage(
         id="w", agent_type="coordinator:b", model="sonnet", template="t.md", schema=None,
         web_caller=False, depends_on=(), fan_out=FanOut("over", None, None, inputs="things"),
@@ -48,9 +48,9 @@ def test_under_cap_chain_is_one_part_equal_to_chain_script():
 
 def test_over_cap_chain_splits_one_part_per_pipeline(monkeypatch):
     segments = [_segment("alpha"), _segment("beta")]
-    whole = len(compose_chain_script(segments, **KW).encode("utf-8"))
-    monkeypatch.setattr(pipeline_compose, "WORKFLOW_SCRIPT_CAP_BYTES", whole - 1)
     action = {"op": "research.close"}
+    whole = len(compose_chain_script(segments, next_action=action, **KW).encode("utf-8"))
+    monkeypatch.setattr(pipeline_compose, "WORKFLOW_SCRIPT_CAP_BYTES", whole - 1)
     parts = compose_chain_parts(segments, next_action=action, **KW)
     assert [p.pipelines for p in parts] == [("alpha",), ("beta",)]
     assert "state/scratch/y/beta" not in parts[0].script
@@ -62,9 +62,10 @@ def test_over_cap_chain_splits_one_part_per_pipeline(monkeypatch):
 def test_over_cap_split_groups_a_shared_leg_into_one_part(monkeypatch):
     segments = [_segment("pre"), _segment("nb"), _segment("web")]
     legs = {"pre": "nb"}
-    whole = len(compose_chain_script(segments, legs=legs, **KW).encode("utf-8"))
+    action = {"op": "research.close"}
+    whole = len(compose_chain_script(segments, next_action=action, legs=legs, **KW).encode("utf-8"))
     monkeypatch.setattr(pipeline_compose, "WORKFLOW_SCRIPT_CAP_BYTES", whole - 1)
-    parts = compose_chain_parts(segments, next_action={"op": "research.close"}, legs=legs, **KW)
+    parts = compose_chain_parts(segments, next_action=action, legs=legs, **KW)
     assert [p.pipelines for p in parts] == [("pre", "nb"), ("web",)]
     assert "state/scratch/y/nb" in parts[0].script and "state/scratch/y/web" in parts[1].script
     assert "state/scratch/y/nb/nb" not in parts[0].script

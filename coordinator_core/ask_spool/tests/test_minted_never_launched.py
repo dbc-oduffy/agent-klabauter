@@ -15,6 +15,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN
 NOW = 1_800_000_000.0
 OWNER = "owner-sess"
 GEM = "gem-sess"
+NOW_AGE_FAR = int(drain.MINTED_DISPATCH_DEADLINE_SECONDS) * 4
 
 
 @pytest.fixture(autouse=True)
@@ -83,6 +84,38 @@ def test_an_ask_minted_16_minutes_ago_is_noticed_to_owner_and_gem_and_refired(tm
         (n,) = _notices(tmp_path, session)
         assert n["run_id"] == run_id and n["status"] == "never_launched" and n["action"] == "refired"
     assert _marker(tmp_path, run_id) is None
+
+
+def _submission(root, run_id, **fields):
+    path = root / RUN_DIR_ROOT / run_id / "submission.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"spool_id": "sp-1", **fields}), encoding="utf-8")
+
+
+def test_a_stage_only_mint_past_the_bound_is_never_fired_or_noticed(tmp_path):
+    run_id = _ask(tmp_path, age=NOW_AGE_FAR)
+    _submission(tmp_path, run_id, stage_only=True)
+    fire = Fire()
+    result = _drain(tmp_path, fire)
+    assert fire.calls == [] and "refired" not in result
+    assert _notices(tmp_path, OWNER) == [] and _marker(tmp_path, run_id) is None
+
+
+def test_a_fire_true_mint_with_a_submission_record_is_still_refired(tmp_path):
+    run_id = _ask(tmp_path, age=NOW_AGE_FAR)
+    _submission(tmp_path, run_id)
+    fire = Fire()
+    result = _drain(tmp_path, fire)
+    assert fire.calls == [run_id] and result["refired"] == 1
+
+
+@pytest.mark.parametrize("start,expected", [(False, True), (True, None)])
+def test_the_mint_stamp_records_stage_only_only_for_a_start_false_submission(tmp_path, start, expected):
+    run_id = _ask(tmp_path)
+    _submission(tmp_path, run_id)
+    drain._stamp(tmp_path, run_id, "sp-1", stage_only=start is False)
+    data = json.loads((tmp_path / RUN_DIR_ROOT / run_id / "submission.json").read_text(encoding="utf-8"))
+    assert data.get("stage_only") is expected
 
 
 def test_the_same_ask_at_14_minutes_is_untouched(tmp_path):

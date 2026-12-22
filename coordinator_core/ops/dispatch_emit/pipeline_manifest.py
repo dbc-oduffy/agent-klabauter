@@ -963,7 +963,7 @@ def _token_problem(
     token: str, manifest: Manifest, inputs: PipelineInputs, scope: str | None,
     closure: frozenset[str] | None, by_id: dict[str, Stage], fan_out: FanOut | None = None,
 ) -> str | None:
-    if token in ("brief", "scratch_dir", VALIDATOR_TOKEN):
+    if token in ("brief", "scratch_dir", "run_id", VALIDATOR_TOKEN):
         return None
     if token == "item":
         return None if fan_out is not None and fan_out.kind == FAN_OUT_OVER else "is out of scope: the stage does not fan out over a list"
@@ -1004,7 +1004,7 @@ def _fill_for_containment(text: str, inputs: PipelineInputs, by_id: dict[str, St
             return inputs.scratch_dir
         if token == "subject":
             return "subject"
-        if token in ("brief", "item", VALIDATOR_TOKEN) or _FLAG_TOKEN_RE.match(token) or _ITEM_TOKEN_RE.match(token):
+        if token in ("brief", "item", "run_id", VALIDATOR_TOKEN) or _FLAG_TOKEN_RE.match(token) or _ITEM_TOKEN_RE.match(token):
             return "x"
         out = _STAGE_OUT_RE.match(token)
         if out and out.group(1) in by_id:

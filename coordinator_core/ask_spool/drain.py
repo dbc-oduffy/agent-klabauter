@@ -1111,15 +1111,19 @@ def _retire_recovery_leftovers(root: Path, parsed: Any, keep: Optional[str], now
         logging.getLogger(__name__).debug("recovery leftover retire failed (%s)", exc)
 
 
-def _stamp(root: Path, run_id: str, spool_id: str) -> None:
-    """Add spool_id to the run's submission record so a re-drain finds it by stamp."""
+def _stamp(root: Path, run_id: str, spool_id: str, stage_only: bool = False) -> None:
+    """Add spool_id to the run's submission record so a re-drain finds it by stamp.
+
+    `stage_only` also records `stage_only: true` there (a `start: false` mint), which `_handle_never_launched` reads."""
     from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
 
     path = root / RUN_DIR_ROOT / run_id / _SUBMISSION
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(data, dict) and data.get("spool_id") != spool_id:
+        if isinstance(data, dict) and (data.get("spool_id") != spool_id or (stage_only and data.get("stage_only") is not True)):
             data["spool_id"] = spool_id
+            if stage_only:
+                data["stage_only"] = True
             path.write_text(json.dumps(data, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
             _forget_submission(path)
     except (OSError, ValueError):
@@ -3686,7 +3690,10 @@ def _handle_never_launched(
 
     if _has_run_dir(root / RUN_DIR_ROOT / run_id):
         return
-    stamped = _read_json_file(root / RUN_DIR_ROOT / run_id / _SUBMISSION).get("spool_id")
+    submission = _read_json_file(root / RUN_DIR_ROOT / run_id / _SUBMISSION)
+    if submission.get("stage_only") is True:
+        return
+    stamped = submission.get("spool_id")
     if isinstance(stamped, str) and os.path.exists(_retry_path(str(root), stamped)):
         return
     rd = record_dir(root, run_id)
@@ -4340,7 +4347,8 @@ def _run(
                     _owe_fire(repo_root, sid, 0.0)
         else:
             taken.add(run_id)
-            _stamp(root, run_id, sid)
+            fire_spec = header.get("fire")
+            _stamp(root, run_id, sid, stage_only=isinstance(fire_spec, dict) and fire_spec.get("start") is False)
         if stamped.get("minted_here") and isinstance(stamped.get("fire"), dict):
             from coordinator_core.ops.workflow_fire import queue_grant
 
