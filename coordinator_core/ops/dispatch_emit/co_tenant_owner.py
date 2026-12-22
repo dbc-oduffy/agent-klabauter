@@ -12,6 +12,7 @@ import bisect
 import json
 import os
 import re
+import time
 from pathlib import Path, PurePosixPath
 from typing import Callable, Mapping, Optional
 
@@ -118,15 +119,32 @@ def _workflow_executing(root: Path, run_id: str) -> bool:
         return False
 
 
+def _recent_writes(root: Path, run_id: str) -> bool:
+    """True when the run's edit journal, write prints or leg bindings changed inside the heartbeat window: a run started
+    inside a launcher leaves no launch record of its own, and its legs may stamp no `last_activity_at` for that long."""
+    from coordinator_core.ops.dispatch_emit import own_edit_journal, run_write_prints
+
+    rdir = record_dir(root, run_id)
+    for name in (own_edit_journal.JOURNAL_FILE, run_write_prints.PRINTS_FILE, run_write_prints.AGENT_RUNS_FILE):
+        try:
+            if time.time() - (rdir / name).stat().st_mtime < _HEARTBEAT_WINDOW_S:
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def _recent_heartbeat(root: Path, run_id: str) -> bool:
-    """True when the run's run-stage record shows a `last_activity_at` inside the heartbeat window, or a non-`halted`
-    stage with no stamp at all: weak evidence, which only turns a not-live verdict into indeterminate. A `staged` or
+    """True when the run's run-stage record shows a `last_activity_at` inside the heartbeat window, a `staged` run wrote
+    inside it (`_recent_writes`), or a non-`halted` stage has no stamp at all: weak evidence, which only turns a not-live verdict into indeterminate. A `staged` or
     `minted` stage whose stamp is past the window is no heartbeat (the engine itself reads it died_mid_stage): Mac
     c7b973 waited forever on a9c691, staged, launcherless and its producers dead."""
     from datetime import datetime, timezone
 
     stage = ask_contract.read_run_stage(root, run_id) or {}
     if stage.get("last_activity_at") is None and isinstance(stage.get("stage"), str) and stage["stage"] not in ("halted", "landed"):
+        return True
+    if stage.get("stage") == "staged" and _recent_writes(root, run_id):
         return True
     try:
         last = datetime.fromisoformat(str(stage.get("last_activity_at")).strip().replace("Z", "+00:00"))

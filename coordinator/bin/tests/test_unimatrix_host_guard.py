@@ -187,6 +187,16 @@ def test_blocking_shim_returns_open_within_budget_recording_timeout(tmp_path, mo
     assert "child_cpu_secs" not in rec
 
 
+def test_timeout_detail_carries_the_step_record_only_when_there_is_one():
+    from coordinator_core.host_hooks import step_trace
+
+    box = {"phase": "run", "marks": {}}
+    assert "running" not in hg._timeout_detail(box, 0.0, 1.0)
+    box.update(step_trace=step_trace, steps={"open": [("nag", 0.5)], "done": [("dial", 150.0)]})
+    detail = hg._timeout_detail(box, 0.0, 1.0)
+    assert (detail["running"], detail["running_ms"], detail["steps"]) == ("nag", 500.0, [["dial", 150.0]])
+
+
 def test_agy_degrade_advisory_names_the_cause(tmp_path):
     answer, state = hg.guard("agy", CODEX_PAYLOAD, None)
     assert state == "degraded" and answer["decision"] == "allow"

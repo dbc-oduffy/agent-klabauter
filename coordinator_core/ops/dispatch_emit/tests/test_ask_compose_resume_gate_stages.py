@@ -45,3 +45,16 @@ def test_an_s_gate_without_resume_plan_a_halted_gate_and_other_arms_are_not(repo
     assert not _staged(repo, monkeypatch, {**_FIXTURE, "arm": "m_plus", "resume_rows": None})
     assert not _staged(repo, monkeypatch, {**_FIXTURE, "arm": "roadmap"})
     assert _staged(repo, monkeypatch, {**_FIXTURE, "arm": "xs", "resume_plan": None})
+
+
+def test_a_review_only_gate_stages_review_only(repo, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    calls: list = []
+    monkeypatch.setattr(ask_stage, "_handler", lambda p, r=None: calls.append(p) or {"manifest_handle": {"path": "m"}})
+    _closing(repo, {**_ACT, "review_only": True}, dict(_FIXTURE))
+    _closing(repo, _ACT, dict(_FIXTURE))
+    assert [c.get("review_only") for c in calls] == [True, None]
+
+
+def test_a_review_only_script_tells_its_gate_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert "stage_act: true, gated: _gated, review_only: true" in _presized(monkeypatch, review_only=True)
+    assert "review_only: true" not in _presized(monkeypatch)

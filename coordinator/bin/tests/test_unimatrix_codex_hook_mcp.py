@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -148,6 +149,46 @@ def test_cause_log_resolves_from_settings_home(mcp, tmp_path):
     assert mcp.cause_log_path() == tmp_path / "host-hooks" / mcp.CAUSE_LOG_NAME
 
 
+@pytest.mark.deliberate_wall_clock(reason="holds one guard step past the host guard's default wall, a wait CPU time cannot see")
+def test_a_guard_timeout_names_the_running_step_in_both_logs(mcp, monkeypatch, tmp_path):
+    from coordinator_core.bash_guards import block_perforce_submit
+    from coordinator_core.host_hooks import shim
+
+    release = threading.Event()
+    monkeypatch.setattr(shim, "_dial", lambda request: None)
+    monkeypatch.setattr(block_perforce_submit, "check_mcp", lambda payload: release.wait(30) and None)
+    mcp.PRETOOL_DEADLINE_SECS = 7.0
+    event = {"hook_event_name": "PreToolUse", "session_id": "s", "cwd": str(tmp_path),
+             "tool_name": "mcp__example_game_repo__source_control_status", "tool_input": {}}
+    message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+               "params": {"name": "hook", "arguments": {"event": event}}}
+    before = set(threading.enumerate())
+    try:
+        reply = mcp.respond(message, str(SCRIPT.parents[2]))
+    finally:
+        release.set()
+        for worker in set(threading.enumerate()) - before:
+            worker.join(5)
+
+    step = "backstop:block-perforce-submit"
+    assert step in json.loads(reply["result"]["content"][0]["text"])["systemMessage"]
+    (cause_row,) = rows(mcp)
+    assert cause_row["cause"] == "timeout" and f"running={step} running_ms=" in cause_row["detail"]
+    log = tmp_path / "host-hooks" / "host-guard-degrades.jsonl"
+    (guard_row,) = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert guard_row["running"] == step and guard_row["running_ms"] > 0
+    assert guard_row["budget_secs"] == 0.5
+    assert {"adapt", "dial"} <= {name for name, _ms in guard_row["steps"]}
+
+
+def test_timeout_text_leads_with_the_running_step_and_other_causes_are_unchanged(mcp):
+    detail = {"phase": "run", "running": "nag", "running_ms": 9.0,
+              "steps": [["a", 1.0], ["b", 4.0], ["c", 3.0], ["d", 2.0]]}
+    assert mcp._guard_text("timeout", detail) == "guard timeout running=nag running_ms=9.0 slowest=b:4.0,c:3.0,d:2.0"
+    assert mcp._guard_text("timeout", {"phase": "import"}) == "guard timeout {'phase': 'import'}"
+    assert mcp._guard_text("run_error", {"exc_type": "X"}) == "guard run_error {'exc_type': 'X'}"
+
+
 def _stdio_survives(tmp_path, raw: bytes) -> tuple[bool, bytes]:
     """Feed `raw` then a ping to the real server over stdio; (still answering the ping, its stderr tail)."""
     import os
@@ -232,6 +273,7 @@ def hook(tmp_path, monkeypatch):
     monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
     bridge = server._load("_coordinator_external_session", "coordinator-external-session.py")
     spool.append(tmp_path, spool.HeldRecord("held", "sender", MESSAGE, thread_id=SESSION, peer="parent-peer"))
+    monkeypatch.setattr(bridge, "request_title_refresh", lambda *a, **k: None)
 
     def call(tool, thread=SESSION):
         response = server.respond({
@@ -311,3 +353,124 @@ def test_close_agent_preserves_claim_on_engine_timeout(hook, monkeypatch, tmp_pa
     assert "late-response" in output["systemMessage"]
     assert MESSAGE in output["hookSpecificOutput"]["additionalContext"]
     assert (directory / "held.hooked").is_file()
+
+
+# Mid-turn title refresh asked for by PostToolUse.
+@pytest.fixture
+def titled(mcp, tmp_path, monkeypatch):
+    bridge = mcp._load("_coordinator_external_session", "coordinator-external-session.py")
+    sent, clock = [], [1000.0]
+    reply = {"result": {"accepted": True}}
+
+    def round_trip(root, request):
+        sent.append((root, request))
+        return reply
+
+    monkeypatch.setattr(bridge, "_engine_root", lambda _: tmp_path)
+    monkeypatch.setattr(bridge, "_round_trip", round_trip)
+    monkeypatch.setattr(bridge, "_clock", lambda: clock[0])
+
+    def post(thread=SESSION, tool="shell"):
+        out = mcp.respond({"id": 1, "method": "tools/call", "params": {
+            "name": "hook", "_meta": {"threadId": thread}, "arguments": {"event": {
+                "hook_event_name": "PostToolUse", "session_id": SESSION, "tool_name": tool,
+                "cwd": str(tmp_path), "transcript_path": "rollout.jsonl"}}}}, None)
+        return json.loads(out["result"]["content"][0]["text"])
+
+    def settle():
+        for sender in list(bridge._REFRESH_OUTSTANDING):
+            sender.join(5)
+
+    return SimpleNamespace(bridge=bridge, sent=sent, clock=clock, reply=reply, post=post, settle=settle)
+
+
+def test_shell_call_sends_one_refresh_request(mcp, titled, tmp_path):
+    assert titled.post() == {}
+    titled.settle()
+    [(root, request)] = titled.sent
+    assert root == tmp_path and request["method"] == "codex_status.refresh"
+    assert request["params"] == {"event": "PostToolUse", "session_id": SESSION, "cwd": str(tmp_path),
+                                 "transcript_path": "rollout.jsonl"}
+    assert request["_origin_worktree"] == str(tmp_path)
+    assert rows(mcp) == []
+
+
+def test_refresh_is_throttled_to_one_per_thread_per_interval(titled):
+    def post(at, thread=SESSION):
+        titled.clock[0] = at
+        titled.post(thread)
+        titled.settle()
+        return len(titled.sent)
+
+    assert post(1000.0) == 1
+    assert post(1029.9) == 1
+    assert post(1029.9, "child-session") == 2
+    assert post(1030.0) == 3
+
+
+def test_throttle_table_is_capped_and_evicts_the_oldest_thread(titled, monkeypatch):
+    monkeypatch.setattr(titled.bridge, "_REFRESH_MAX_THREADS", 2)
+    for thread in ("thread-a", "thread-b", "thread-c", "thread-a"):
+        titled.post(thread)
+        titled.settle()
+    assert len(titled.sent) == 4
+    assert list(titled.bridge._REFRESH_SENT) == [(SESSION, "thread-c"), (SESSION, "thread-a")]
+
+
+def test_answer_never_waits_on_a_silent_engine_and_one_request_stays_outstanding(mcp, titled, monkeypatch):
+    import subprocess
+    release, calls = threading.Event(), []
+
+    def silent(*_args):
+        calls.append(1)
+        release.wait(10)
+        return {"result": {"accepted": True}}
+
+    def spawned(*_args, **_kwargs):
+        raise AssertionError("a process was started")
+
+    monkeypatch.setattr(subprocess, "Popen", spawned)
+    monkeypatch.setattr(titled.bridge, "_round_trip", silent)
+    monkeypatch.setattr(titled.bridge, "DEADLINE_SECS", 0.05)
+    try:
+        started = time.monotonic()
+        assert titled.post() == {}
+        assert time.monotonic() - started < 2.0
+        deadline = time.monotonic() + 5
+        while not rows(mcp) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        titled.clock[0] += 60
+        assert titled.post() == {}
+        assert len(calls) == 1
+        assert not mcp._STUCK
+    finally:
+        release.set()
+    titled.settle()
+    assert [(r["cause"], r["event"]) for r in rows(mcp)] == [("timeout", "PostToolUse")]
+    titled.post()
+    titled.settle()
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("reply", [{"error": {"code": -32602, "message": "unsupported refresh event"}},
+                                   {"result": {"accepted": False}}])
+def test_refused_refresh_leaves_one_row_and_waits_out_the_interval(mcp, titled, reply):
+    titled.reply.clear()
+    titled.reply.update(reply)
+    assert titled.post() == {}
+    titled.settle()
+    titled.clock[0] += 29
+    assert titled.post() == {}
+    titled.settle()
+    assert len(titled.sent) == 1
+    assert [(r["cause"], r["event"]) for r in rows(mcp)] == [("exception", "PostToolUse")]
+
+@pytest.mark.parametrize("target", ["_round_trip", "request_title_refresh"])
+def test_a_raising_refresh_never_changes_the_answer(mcp, titled, monkeypatch, target):
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("refresh broke")
+
+    monkeypatch.setattr(titled.bridge, target, boom)
+    assert titled.post() == {}
+    titled.settle()
+    assert [r["event"] for r in rows(mcp)] == (["PostToolUse"] if target == "_round_trip" else [])

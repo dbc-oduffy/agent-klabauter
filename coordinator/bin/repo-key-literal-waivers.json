@@ -186,6 +186,14 @@
       "source": 1,
       "published": 0,
       "note": "G-EM group-em-c9 2026-11-01: same unshipped scrub #17 class; remove when #17 lands"
+    },
+    {
+      "row": "agent-klabauter-coordinator-bin",
+      "path": "check-dispatch-event-parity.py",
+      "literal": "repos.content_root",
+      "source": 1,
+      "published": 0,
+      "reason": "intended vocabulary rename: the store maps content_root to content_root, so the published script reads repos.content_root, the public install key; protecting the literal instead leaks the private name (private-name gate)"
     }
   ],
   "publish_record": "Local klabauter 93629c4829 (unpushed) carried HEAD's check-persona-names.py via the unpinned checker refresh; reset to 268caaf9c2 under G-EM GO, recoverable via E:/agent-klabauter reflog. Fixed in 4102329fff."

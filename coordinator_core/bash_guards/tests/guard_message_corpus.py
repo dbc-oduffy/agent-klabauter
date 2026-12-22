@@ -5276,15 +5276,15 @@ _ROUTE_TABLE_UE = {
         {
             "id": "ue-editor",
             "match": {"keywords": ["unreal"]},
-            "agent_type": "example-game-repo-control:ue-editor",
-            "triage_agent_type": "example-game-repo-control:ue-triage",
+            "agent_type": "holodeck-control:ue-editor",
+            "triage_agent_type": "holodeck-control:ue-triage",
             "required_tools": ["mcp__holodeck-control__"],
             "on_mismatch": "refuse",
         }
     ],
     "agent_tool_ranges": {
-        "example-game-repo-control:ue-editor": ["mcp__holodeck-control__execute_python_code"],
-        "example-game-repo-control:ue-triage": ["Read"],
+        "holodeck-control:ue-editor": ["mcp__holodeck-control__execute_python_code"],
+        "holodeck-control:ue-triage": ["Read"],
         "coordinator:executor": ["Read", "Edit", "Write", "Bash"],
     },
 }
@@ -5318,7 +5318,7 @@ def _fire_guard_agent_route_admission() -> Optional[Dict[str, Any]]:
 
 
 def _fire_guard_agent_route_admission_control() -> Optional[Dict[str, Any]]:
-    return _fire_guard_agent_route_admission_with("example-game-repo-control:ue-editor")
+    return _fire_guard_agent_route_admission_with("holodeck-control:ue-editor")
 
 
 def _fire_guard_brief_prescribed_method_with(prompt: str) -> Optional[Dict[str, Any]]:
@@ -5343,7 +5343,7 @@ def _fire_guard_brief_prescribed_method_control() -> Optional[Dict[str, Any]]:
 def _fire_guard_editor_python_direct_with(tool_name: str) -> Optional[Dict[str, Any]]:
     table = dict(_ROUTE_TABLE_UE)
     table["editor_python"] = {
-        "preferred_agent_type": "example-game-repo-control:ue-python",
+        "preferred_agent_type": "holodeck-control:ue-python",
         "level": "warn",
         "tool_names": ["mcp__holodeck-control__execute_python_code"],
     }
@@ -5390,7 +5390,7 @@ def _fire_example_retrieval_repo_detect() -> Optional[Dict[str, Any]]:
     real_find_marker_upward = _hook_example_retrieval_repo_detect._find_marker_upward
 
     def _stub_find_marker_upward(start_dir: str, marker: str, max_levels: int = 6) -> Optional[str]:
-        if marker in (".example-game-repo", os.path.join("Saved", "ExampleGameRepoProjectRag")):
+        if marker in (".holodeck", os.path.join("Saved", "ExampleGameRepoProjectRag")):
             return None
         return real_find_marker_upward(start_dir, marker, max_levels)
 
@@ -5717,19 +5717,19 @@ _ROUTE_ADMISSION_TABLE = {
         {
             "id": "ue-editor",
             "match": {"keywords": ["unreal"]},
-            "agent_type": "example-game-repo-control:ue-editor",
+            "agent_type": "holodeck-control:ue-editor",
             "required_tools": ["mcp__holodeck-control__"],
             "on_mismatch": "refuse",
         }
     ],
     "agent_tool_ranges": {
-        "example-game-repo-control:ue-editor": ["mcp__holodeck-control__execute_python_code"],
+        "holodeck-control:ue-editor": ["mcp__holodeck-control__execute_python_code"],
         "coordinator:executor": ["Read", "Edit", "Write", "Bash"],
     },
     "brief_lint": {"prescribed_method_patterns": [r"\bue_\w+_job\.py\b"], "level": "warn"},
     "editor_python": {
         "tool_names": ["mcp__holodeck-control__execute_python_code"],
-        "preferred_agent_type": "example-game-repo-control:ue-python",
+        "preferred_agent_type": "holodeck-control:ue-python",
         "level": "warn",
     },
 }
@@ -5801,7 +5801,7 @@ def _fire_guard_agent_route_admission_control() -> Optional[Dict[str, Any]]:
         _hook_guard_agent_route_admission,
         lambda cwd: {
             "tool_name": "Agent",
-            "tool_input": {"subagent_type": "example-game-repo-control:ue-editor", "prompt": "import the unreal meshes"},
+            "tool_input": {"subagent_type": "holodeck-control:ue-editor", "prompt": "import the unreal meshes"},
             "cwd": cwd,
         },
         _ROUTE_ADMISSION_TABLE,

@@ -276,9 +276,12 @@ def _undetermined_writers(root: Path, run_id: str, paths: Sequence[str]) -> dict
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
     from coordinator_core.ops.dispatch_emit.halt_resume_record import RESUME_FILE, bounded_json_object, resolve_fingerprint_plan
 
+    from coordinator_core.ops.dispatch_emit.plan_bind_contract import bound_plan
+
     directory = record_dir(root, run_id)
     resume = bounded_json_object(directory / RESUME_FILE) or {}
-    own_plan = resume.get("resume_plan_rel")
+    bound = bound_plan(root, run_id)
+    own_plan = bound.plan_path if bound else resume.get("resume_plan_rel")
     if not isinstance(own_plan, str) or not own_plan.strip():
         sizing = record_sizing_rel(root, run_id)
         own_plan = resolve_fingerprint_plan(root, directory, sizing) if sizing else None

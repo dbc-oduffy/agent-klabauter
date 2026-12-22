@@ -17,7 +17,7 @@ from coordinator_core.ops.dispatch_emit import rag_use
 
 _LOG = logging.getLogger(__name__)
 
-PREFETCH_BLOCK_MARK = "## Centralised example-retrieval-repo citations (consume these before searching)"
+PREFETCH_BLOCK_MARK = "## Centralised project-rag citations (consume these before searching)"
 # Matches emit._EXECUTION_NOTES_CHAR_CAP: the block rides every brief, so its cap is the per-brief section cap.
 PREFETCH_BLOCK_CHAR_CAP = 4000
 

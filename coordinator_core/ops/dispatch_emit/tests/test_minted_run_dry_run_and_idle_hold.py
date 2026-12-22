@@ -138,3 +138,20 @@ def test_a_minted_run_whose_owner_session_is_live_is_not_reaped_inside_its_windo
     warp_run_deliverable._live_peer_tail(repo, RUN, "owner-sess", str(repo))
     assert halted == []
     assert os.path.isdir(repo)
+
+
+@pytest.mark.parametrize("name", ["own-edits.jsonl", "write_prints.json", "agent_runs.json"])
+def test_a_staged_run_that_still_writes_holds_its_waiters_though_its_stamp_is_old(repo, monkeypatch, name) -> None:
+    """DoE db8906: started inside a launcher (no launch record), stamp 12 minutes old, journal seconds old; its waiter woke."""
+    _owned_mint(repo, monkeypatch, owner_gone=False)
+    rdir = repo / "state" / "warp" / RUN
+    rdir.mkdir(parents=True, exist_ok=True)
+    (rdir / "run-stage.json").write_text(
+        json.dumps({"stage": "staged", "last_activity_at": "2020-01-01T00:00:00Z", "session_id": "owner-sess"}), encoding="utf-8")
+    assert blocker_check._run_end(repo, RUN).state == blocker_check.CLEARED
+    journal = rdir / name
+    journal.write_text("{}\n", encoding="utf-8")
+    assert blocker_check._run_end(repo, RUN).state == blocker_check.LIVE
+    old = time.time() - 2 * co_tenant_owner._HEARTBEAT_WINDOW_S
+    os.utime(journal, (old, old))
+    assert blocker_check._run_end(repo, RUN).state == blocker_check.CLEARED

@@ -11,6 +11,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops.workflow_fire import headless, native_route, op
 
 RUN_ID = "ask-20261203T215316-aaaaaa"
+OWNER = "11111111-1111-4111-8111-111111111111"
 
 
 def _script(tmp_path: Path) -> Path:
@@ -21,6 +22,9 @@ def _script(tmp_path: Path) -> Path:
 
 
 def _fire(tmp_path: Path, **extra) -> dict:
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
+
+    ledger.bind_verified_route(tmp_path, extra.get("run_id", RUN_ID), {"version": 1, "session_id": OWNER, "provider": "codex"})
     params = {"script_path": str(_script(tmp_path)), "executor": "headless", "backend": "codex", "run_id": RUN_ID, **extra}
     return op._fire_authorized(params, tmp_path, SimpleNamespace(role="em", session_id="sess-1"))
 

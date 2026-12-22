@@ -24,7 +24,7 @@ import difflib
 import json
 import os
 from pathlib import Path
-from typing import NamedTuple, Optional
+from typing import Callable, NamedTuple, Optional
 
 BUDGET_FILES = 2
 BUDGET_LINES = 30
@@ -431,8 +431,9 @@ def project_shell_write(file_path: str, body: str, append: bool) -> Optional[str
     return body if text is None else _lf(text) + body
 
 
-def _base_texts(repo_root, base_sha: str, rels: list) -> dict:
-    """{rel: base text or None when absent at base}. Raises when the base is unreadable.
+def _base_reader(repo_root, base_sha: str, rels: list) -> "Callable[[str], Optional[str]]":
+    """A `rel -> base text or None when absent at base` reader over `rels`; each blob is read on its call.
+    Raises, here or on a call, when the base is unreadable.
 
     Trap: the git imports are function-local; the host-guard nag path imports this module for
     `read_lane`/`lane_path` only and must not pay for the object reader.
@@ -447,18 +448,24 @@ def _base_texts(repo_root, base_sha: str, rels: list) -> dict:
     if spine is None:
         raise RuntimeError("base tree unreadable")
     common_dir = git_common_dir(Path(repo_root))
-    out: dict = {}
-    for rel in rels:
+
+    def read(rel: str) -> Optional[str]:
         directory, _, name = rel.rpartition("/")
         entry = spine.get(directory, {}).get(name)
         if entry is None:
-            out[rel] = None
-            continue
+            return None
         obj = git_objects.read_object(common_dir, entry[1])
         if obj is None or obj[0] != "blob":
             raise RuntimeError(f"base blob unreadable: {rel}")
-        out[rel] = obj[1].decode("utf-8", errors="replace")
-    return out
+        return obj[1].decode("utf-8", errors="replace")
+
+    return read
+
+
+def _base_texts(repo_root, base_sha: str, rels: list) -> dict:
+    """{rel: base text or None when absent at base}. Raises when the base is unreadable."""
+    read = _base_reader(repo_root, base_sha, rels)
+    return {rel: read(rel) for rel in rels}
 
 
 def _changed_lines(base: Optional[str], now: Optional[str]) -> int:
@@ -493,21 +500,33 @@ def measure(repo_root, record: dict, triggering_path: str, projected_text: str) 
     return Usage(files, lines, files > BUDGET_FILES or lines > BUDGET_LINES or bool(record.get(UNMEASURED_KEY)))
 
 
-def applied_changes(repo_root, record: dict) -> list:
+def applied_changes(repo_root, record: dict, unexamined: Optional[list] = None) -> list:
     """[(rel, changed lines)] for each recorded path whose working text differs from its base blob,
-    read in-process from the lane ledger. Empty when the base is unreadable."""
+    read in-process from the lane ledger. Empty when the base is unreadable.
+
+    Passing a list as `unexamined` stops the count once it is over `BUDGET_FILES` or `BUDGET_LINES` and
+    appends the paths not read to that list."""
     rels = list(dict.fromkeys(_norm_rel(repo_root, p) for p in record.get("paths", [])))
     if not rels:
         return []
     try:
-        bases = _base_texts(repo_root, record["base_sha"], rels)
+        read = _base_reader(repo_root, record["base_sha"], rels)
     except Exception:
         return []
-    out = []
-    for rel in rels:
-        n = _changed_lines(bases[rel], _read_text(_abs(repo_root, rel)))
+    out: list = []
+    lines = 0
+    for index, rel in enumerate(rels):
+        try:
+            base = read(rel)
+        except Exception:
+            return []
+        n = _changed_lines(base, _read_text(_abs(repo_root, rel)))
         if n:
             out.append((rel, n))
+            lines += n
+            if unexamined is not None and (len(out) > BUDGET_FILES or lines > BUDGET_LINES):
+                unexamined.extend(rels[index + 1:])
+                break
     return out
 
 

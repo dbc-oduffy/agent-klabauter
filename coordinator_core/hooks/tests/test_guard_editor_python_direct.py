@@ -22,7 +22,7 @@ def _table(editor):
             {
                 "id": "ue",
                 "match": {"keywords": ["unreal"]},
-                "agent_type": "example-game-repo-control:ue-author",
+                "agent_type": "holodeck-control:ue-author",
                 "on_mismatch": "refuse",
             }
         ],
@@ -46,7 +46,7 @@ def _payload(tmp_path, tool, **extra):
 
 
 def _editor(level: str = "warn", **kw):
-    base = {"preferred_agent_type": "example-game-repo-control:ue-python", "level": level}
+    base = {"preferred_agent_type": "holodeck-control:ue-python", "level": level}
     base.update(kw)
     return base
 

@@ -383,11 +383,15 @@ _CAP_WARNED: set = set()
 
 
 def _run_plan_names(worktree_root: Path, rid: Optional[str], params: Mapping) -> frozenset:
-    """File names of the plans the run names: ``params`` ``plan_path``/``plan_rel`` and each ``resume.json`` ``resume_plan_rel`` along the resume chain."""
+    """File names of the plans the run names: ``params`` ``plan_path``/``plan_rel``, and each run's bound plan and
+    ``resume.json`` ``resume_plan_rel`` along the resume chain."""
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.plan_bind_contract import bound_plan
 
     rels: list = [params.get("plan_path"), params.get("plan_rel")]
     for one in ([rid, *_resumed_chain(worktree_root, rid)] if rid else []):
+        bound = bound_plan(Path(worktree_root), one)
+        rels.append(bound.plan_path if bound else None)
         try:
             data = json.loads((record_dir(Path(worktree_root), one) / "resume.json").read_text(encoding="utf-8"))
             rels.append(data.get("resume_plan_rel") if isinstance(data, dict) else None)

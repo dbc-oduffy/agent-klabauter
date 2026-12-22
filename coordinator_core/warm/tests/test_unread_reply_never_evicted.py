@@ -1,5 +1,5 @@
-"""An unread reply is never evicted from the reply ring: it spills to the journal and
-`warm.request_status` still returns it (contract § 3 "Pinned until read", § 5)."""
+"""Within capacity an unread reply is never evicted from the reply ring: it spills to the
+journal and `warm.request_status` still returns it (contract § 3 "Pinned until read", § 5)."""
 
 from __future__ import annotations
 

@@ -569,11 +569,11 @@ def carry_inbox_entries(repo_root: Path, from_run_ids: Iterable[str], to_run_id:
     return carried
 
 
-def carry_notes(repo_root: Path, from_run_ids: Iterable[str], to_run_id: str) -> list[dict]:
+def carry_notes(repo_root: Path, from_run_ids: Iterable[str], to_run_id: str, *, link: bool = True) -> list[dict]:
     """Copy the live notes of each `from_run_ids` run (its `resumed_from` chain included) that
     `to_run_id`'s own chain lacks (matched on (note, at)) into `to_run_id`'s `NOTES_FILE`, then refresh
     its requirements view; the notes copied, each with `run` naming its source. Unsafe ids and missing
-    dirs carry nothing."""
+    dirs carry nothing. `link=False` writes no successor pointer onto any source run."""
     from coordinator_core.atomic_append import append_line
     from coordinator_core.ops.dispatch_emit import run_notes
 
@@ -607,7 +607,7 @@ def carry_notes(repo_root: Path, from_run_ids: Iterable[str], to_run_id: str) ->
             moved.append({**e, "run": source_id, "origin_run": origin_run, "origin_id": origin_id})
     if moved:
         declare_write(dest / NOTES_FILE)
-        for source_id in dict.fromkeys(e["run"] for e in moved):
+        for source_id in dict.fromkeys(e["run"] for e in moved) if link else ():
             _record_successor(repo_root, source_id, to_run_id)
         _write_view(repo_root, dest, to_run_id)
     return moved
@@ -2990,8 +2990,11 @@ def _owed_from(pred: Mapping, succ: Mapping) -> tuple[list[tuple[str, Optional[i
     return verbatims, rows, sources
 
 
-def _carry_register(root: Path, from_run: str, to_run: str) -> tuple[list[str], Optional[list[dict]]]:
-    """`carry_register` plus the register rows on disk afterwards (None when no register was written)."""
+def _carry_register(
+    root: Path, from_run: str, to_run: str, *, link: bool = True
+) -> tuple[list[str], Optional[list[dict]]]:
+    """`carry_register` plus the register rows on disk afterwards (None when no register was written).
+    `link=False` sets no `SUPERSEDES_FIELD` or successor pointer; all_of_pm_ask is handed over by value."""
     if not (safe_id(from_run) and safe_id(to_run)) or from_run == to_run:
         return [], None
     dest = run_dir(root, to_run)
@@ -3001,7 +3004,7 @@ def _carry_register(root: Path, from_run: str, to_run: str) -> tuple[list[str], 
     copied: list[str] = []
     on_disk: Optional[list[dict]] = None
     if not any(run.get(k) == from_run for k in _ALL_OF_LINKS):
-        if not isinstance(run.get(SUPERSEDES_FIELD), str):
+        if link and not isinstance(run.get(SUPERSEDES_FIELD), str):
             _write_run(dest, {**run, SUPERSEDES_FIELD: from_run})
             _record_successor(root, from_run, to_run)
         else:  # SUPERSEDES_FIELD is one id: a further source hands its flag over by value
@@ -3040,7 +3043,7 @@ def _carry_register(root: Path, from_run: str, to_run: str) -> tuple[list[str], 
         if owed_rows or verbatims or owed_sources:
             on_disk = _mutate_register(root, succ["rel"], edit, extra_sources=owed_sources)
             copied.extend(f"source:{s['doc']}" for s in owed_sources)
-    moved = carry_notes(root, [from_run], to_run)
+    moved = carry_notes(root, [from_run], to_run, link=link)
     copied.extend(str(e["id"]) for e in moved)
     _write_view(root, dest, to_run, on_disk)
     return copied, on_disk

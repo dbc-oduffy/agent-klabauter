@@ -2620,6 +2620,13 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # dispatch.stage_selected_rows — MUTATING like dispatch.ask_stage: stages only the named rows of an approved plan under the run's
     # record dir and stamps the write fence into its manifest (ops/dispatch_emit/stage_selected_rows_op.py).
     "dispatch.stage_selected_rows": OpClass.MUTATING,
+    # dispatch.preflight_distinct_plan — COMPUTE_ONLY: reports on a sha-pinned off-tree draft and writes nothing in the repo
+    # (ops/dispatch_emit/distinct_plan_preflight_op.py).
+    "dispatch.preflight_distinct_plan": OpClass.COMPUTE_ONLY,
+    # dispatch.bind_distinct_plan — MUTATING: copies the draft into docs/plans, writes plan-bind.json, carries revisions and moves
+    # the sizing's plan edge. dispatch.stage_bound_plan — MUTATING like dispatch.stage_selected_rows.
+    "dispatch.bind_distinct_plan": OpClass.MUTATING,
+    "dispatch.stage_bound_plan": OpClass.MUTATING,
     # dispatch.restore_stage_ancestry — MUTATING: rewrites a run record's manifest.json, run-stage.json and stage-receipt.json
     # from its retained Stage ancestry or a content-addressed stage store (ops/dispatch_emit/stage_ancestry_restore_op.py).
     # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5

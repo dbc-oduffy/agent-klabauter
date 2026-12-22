@@ -161,7 +161,7 @@ _USAGE = f"Usage: {_PROG} [--triage|--full|--cluster NAME|--probe ID|--symptom T
 _MCP_SERVING_PLUGINS = {
     "project-rag": "project-rag",
     "holodeck-control": "holodeck-control",
-    "example-game-repo": "holodeck-control",
+    "holodeck": "holodeck-control",
     "notebooklm": "notebooklm",
 }
 

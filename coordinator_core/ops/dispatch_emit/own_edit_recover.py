@@ -2,14 +2,17 @@
 
 A write made while several runs of one session were live is logged as an ``own-edit-miss`` (path and agent, no
 text) to every candidate run. The agent's own transcript still holds the text and whether the call succeeded, and
-its workflow names the run. Spawns no process.
+its workflow names the run. ``shell_writes`` reads the same transcripts for writes made from the shell, which no
+hook journals: it names files and journals nothing. Spawns no process.
 """
 from __future__ import annotations
 
 import json
+import os
+import re
 from collections import Counter
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 
 def _missed_agents(root: Path, run_id: str, paths: Sequence[str]) -> Dict[str, float]:
@@ -111,3 +114,136 @@ def recover(root: Path, run_id: str, paths: Sequence[str]) -> Dict[str, int]:
     except Exception:  # noqa: BLE001 -- recovery adds evidence; without it attribution refuses as before
         pass
     return dict(added)
+
+
+_HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)-?[ \t]*(['\"]?)([A-Za-z_]\w*)\1")
+_INTERPRETER_RE = re.compile(r"(?:^|[;&|(\s/])(?:python[\d.]*|node|ruby|perl)(?:\s|$)")
+_SHELL_RE = re.compile(r"(?:^|[;&|(\s/])(?:bash|sh|zsh)(?:\s|$)")
+_CODE_WRITES_RE = re.compile(
+    r"""\.write|write_(?:text|bytes)|writeFile|appendFile|\bopen\([^)\n]*['"][rbt]*[wax+]|shutil\.|fileinput|inplace"""
+    r"""|os\.(?:replace|rename|remove|unlink)|\.(?:rename|unlink)\("""
+)
+_CD_RE = re.compile(r"""(?:^|[;&|(\n])[ \t]*cd[ \t]+("[^"\n]*"|'[^'\n]*'|[^\s;&|)]+)""")
+
+
+def _heredocs(command: str) -> Tuple[str, List[Tuple[str, str]]]:
+    """``(shell text without heredoc bodies, [(opening line, body)])``."""
+    shell: List[str] = []
+    docs: List[Tuple[str, str]] = []
+    lines = iter(command.split("\n"))
+    for line in lines:
+        shell.append(line)
+        for _quote, end in _HEREDOC_RE.findall(line):
+            body: List[str] = []
+            for inner in lines:
+                if inner.strip() == end:
+                    break
+                body.append(inner)
+            docs.append((line, "\n".join(body)))
+    return "\n".join(shell), docs
+
+
+def _named(rel: str, root: Path, cwds: Sequence[str]) -> "re.Pattern[str]":
+    """Matches ``rel`` as written from the root or from any of ``cwds``."""
+    target = os.path.join(str(root), rel)
+    names = {rel, target, target.replace("\\", "/")}
+    for cwd in cwds:
+        try:
+            names.add(os.path.relpath(target, cwd).replace("\\", "/"))
+        except ValueError:  # Windows: cwd is on another drive
+            continue
+    alternatives = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+    return re.compile(rf"(?<![\w./-])(?:\./)?(?:{alternatives})(?![\w/-])(?!\.\w)")
+
+
+def _writes(command: str, name: "re.Pattern[str]") -> bool:
+    """True when ``command`` may have written a file ``name`` matches. A plain read does not."""
+    from coordinator_core.write_guards.record_run_own_edit import inplace_edit_paths
+
+    shell, docs = _heredocs(command)
+    if any(name.search(p) for p in inplace_edit_paths(shell)):
+        return True
+    for target in re.findall(r"""(?<![<>=-])>{1,2}\|?[ \t]*("[^"\n]*"|'[^'\n]*'|[^\s;&|<>()]+)""", shell):
+        if name.search(target.strip("\"'")):
+            return True
+    for segment in re.split(r"[;&|\n]+", shell):
+        words = [w.strip("\"'") for w in segment.split()]
+        if not words:
+            continue
+        program = os.path.basename(words[0])
+        rest = words[1:]
+        if program in ("tee", "rm", "mv", "truncate", "patch") and any(name.search(w) for w in rest):
+            return True
+        if program in ("cp", "install") and rest and name.search(rest[-1]):
+            return True
+        if program == "git" and rest[:1] and rest[0] in ("apply", "checkout", "restore") and name.search(segment):
+            return True
+    mentioned = bool(name.search(command))
+    for opening, body in docs:
+        if _INTERPRETER_RE.search(opening):
+            if mentioned and _CODE_WRITES_RE.search(body):
+                return True
+        elif _SHELL_RE.search(opening) and _writes(body, name):
+            return True
+        elif re.search(r"\b(?:git[ \t]+apply|patch)\b", opening) and name.search(body):
+            return True
+    return mentioned and bool(_INTERPRETER_RE.search(shell)) and bool(re.search(r"[ \t]-[ce]\b", shell)) and bool(
+        _CODE_WRITES_RE.search(shell)
+    )
+
+
+def _shell_calls(transcript: Path) -> List[Tuple[str, str]]:
+    """``(command, cwd)`` of each Bash call in ``transcript``."""
+    calls: List[Tuple[str, str]] = []
+    with open(transcript, "rb") as handle:
+        for line in handle:
+            if b'"tool_use"' not in line or b'"Bash"' not in line:
+                continue
+            try:
+                row = json.loads(line)
+                content = (row.get("message") or {}).get("content")
+            except (ValueError, AttributeError):
+                continue
+            for block in content if isinstance(content, list) else []:
+                if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == "Bash":
+                    command = (block.get("input") or {}).get("command")
+                    if isinstance(command, str):
+                        calls.append((command, str(row.get("cwd") or "")))
+    return calls
+
+
+def shell_writes(root: Path, run_id: str, paths: Sequence[str]) -> Set[str]:
+    """The ``paths`` a shell command of one of the run's agents (row executor or fix leg) may have written.
+
+    The agents are those bound to the run's lineage or logged as a miss for it; only their transcripts are read.
+    Naming a path claims no hunk of it. Never raises."""
+    from coordinator_core.ops.dispatch_emit import own_hunk_candidate, run_write_prints
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage, record_dir
+    from coordinator_core.ops.dispatch_emit.resume_gate import _owners
+
+    found: Set[str] = set()
+    try:
+        lineage = sorted(own_hunk_candidate._lineage_ids(root, run_id))
+        agents: Set[str] = set(_missed_agents(root, run_id, paths))
+        sessions: Set[str] = set()
+        for member in lineage:
+            agents |= run_write_prints._bound_agents(root, member)
+            sessions |= _owners(read_run_stage(root, member) or {})
+    except Exception:  # noqa: BLE001 -- no run record to read names nothing
+        return found
+    for agent in sorted(agents):
+        try:
+            hit = next(
+                (h for sid in sorted(sessions) if (h := run_write_prints.workflow_owner(root, sid, agent, lineage))),
+                None,
+            )
+            if hit is None or (hit[0] not in lineage and agent not in run_write_prints._bound_agents(root, run_id)):
+                continue
+            for command, cwd in _shell_calls(hit[1]):
+                cwds = [cwd or str(root)]
+                for target in _CD_RE.findall(command):
+                    cwds.append(os.path.normpath(os.path.join(cwds[-1], os.path.expanduser(target.strip("\"'")))))
+                found.update(p for p in paths if p not in found and _writes(command, _named(p, root, cwds)))
+        except Exception:  # noqa: BLE001 -- one unreadable transcript names nothing
+            continue
+    return found

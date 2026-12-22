@@ -1351,6 +1351,13 @@ _SLICE_FILTER_CLAUSE = (
 )
 
 
+_UNATTRIBUTED_CLAUSE = (
+    " The reply's `unattributed_edits` lists files this run changed from the shell that are missing from the "
+    "diff in whole or part: name each file and its hunks in your review, and never report their requirement "
+    "as having no work."
+)
+
+
 def _wave_prep_instruction(
     mode_args: str,
     base_ref: str,
@@ -1412,6 +1419,7 @@ def _wave_prep_instruction(
         f"redirected to `{reply_file}` in your scratchpad and Read exactly that file whole, never "
         f"another reply file. Never complete, abbreviate "
         f"or range a `slices` list you did not see in full."
+        + (_UNATTRIBUTED_CLAUSE if run_id is not None else "")
     )
 
 

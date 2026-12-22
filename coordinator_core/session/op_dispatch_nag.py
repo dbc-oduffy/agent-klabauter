@@ -60,17 +60,19 @@ def _own_paths(repo_root, session_id: str, rec: Optional[dict] = None) -> list[s
     return out
 
 
-def _measure(repo_root: str, base_sha: str, paths: list[str]) -> tuple[int, int]:
+def _measure(repo_root: str, base_sha: str, paths: list[str], unexamined: Optional[list] = None) -> tuple[int, int]:
     """(files, lines) of the uncommitted edit within `paths` against `base_sha`, read in-process.
 
     A file absent at the base (untracked) counts all its lines; a binary file counts as a file.
     `.coordinator-local` and `state/` are engine-written records, never a hand edit, so they are
-    not counted. No spawn, none for empty `paths`.
+    not counted. No spawn, none for empty `paths`. A list passed as `unexamined` stops the count once over
+    the XS bound, making the figures lower bounds, and receives the paths left unread.
     """
     if not paths:
         return 0, 0
     kept = [p for p in paths if not p.startswith(_ENGINE_RECORD_PREFIXES)]
-    changes = xs_lane_budget.applied_changes(repo_root, {"base_sha": base_sha, "paths": kept}) if kept else []
+    changes = xs_lane_budget.applied_changes(
+        repo_root, {"base_sha": base_sha, "paths": kept}, unexamined) if kept else []
     return len(changes), sum(n for _rel, n in changes)
 
 
@@ -186,13 +188,17 @@ def advisory_for_dispatch(repo_root, session_id: Optional[str], env: Mapping[str
             return None
         rec = xs_lane_budget.read_lane(repo_root, session_id)
         paths = _own_paths(repo_root, session_id, rec)
-        files, lines = _measure(str(repo_root), rec["base_sha"], paths) if paths else (0, 0)
+        unexamined: list = []
+        files, lines = _measure(str(repo_root), rec["base_sha"], paths, unexamined) if paths else (0, 0)
         if files <= xs_lane_budget.BUDGET_FILES and lines <= xs_lane_budget.BUDGET_LINES:
             return None
         from coordinator_core import warp_fire
 
+        size: dict = {"edit_size": (files, lines)}
+        if unexamined:
+            size["edit_size_truncated"] = True
         if family == "codex":
-            return warp_fire.nag_text(session_id, host=family, edit_size=(files, lines), codex_env=env) or None
-        return warp_fire.nag_text(session_id, host=family, edit_size=(files, lines)) or None
+            size["codex_env"] = env
+        return warp_fire.nag_text(session_id, host=family, **size) or None
     except Exception:
         return None

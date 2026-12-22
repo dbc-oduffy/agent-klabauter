@@ -31,22 +31,22 @@ def test_wrong_plugin_prefix_is_refused_naming_the_installed_type(installed) -> 
     ids, first = _unroutable_rows([[_row(f"game-dev:{_STEM}")]])
     assert ids == ["C1"]
     assert isinstance(first, emit.UnresolvableQualifiedAgentTypeError)
-    assert f"example-game-repo-control:{_STEM}" in str(first)
+    assert f"holodeck-control:{_STEM}" in str(first)
 
 
 def test_uninstalled_plugin_prefix_is_refused_naming_the_installed_type(installed) -> None:
     ids, first = _unroutable_rows([[_row(f"example-game-repo:{_STEM}")]])
     assert ids == ["C1"]
     assert isinstance(first, emit.UnresolvableQualifiedAgentTypeError)
-    assert f"example-game-repo-control:{_STEM}" in str(first)
+    assert f"holodeck-control:{_STEM}" in str(first)
 
 
 def test_installed_qualified_type_passes(installed) -> None:
-    assert _unroutable_rows([[_row(f"example-game-repo-control:{_STEM}")]]) == ([], None)
+    assert _unroutable_rows([[_row(f"holodeck-control:{_STEM}")]]) == ([], None)
 
 
 def test_unrelated_missing_type_is_still_refused_with_some_closest_type(installed) -> None:
-    ids, first = _unroutable_rows([[_row("example-game-repo-control:nothing-like-it")]])
+    ids, first = _unroutable_rows([[_row("holodeck-control:nothing-like-it")]])
     assert ids == ["C1"] and "closest installed type" in str(first)
 
 

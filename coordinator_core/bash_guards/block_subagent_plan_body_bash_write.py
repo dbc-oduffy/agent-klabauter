@@ -85,6 +85,7 @@ from coordinator_core.bash_guards._helpers import (
 )
 from coordinator_core.bash_guards._verdict import record_silent
 from coordinator_core.write_guards.block_subagent_plan_body_write import (
+    _named_by_cached_sources,
     _resolve_subagent_identity,
 )
 from coordinator_core.bash_guards._tool_names import COMMAND_TOOL_NAMES
@@ -320,7 +321,10 @@ def check(payload: Dict[str, Any]) -> Optional[Any]:
                 "block_subagent_plan_body_bash_write", agent_id, git_root, None
             )
             return None
-        roster, _roster_error = _resolve_roster_accessor()()
+        resolver = _resolve_roster_accessor()
+        if _named_by_cached_sources(resolver, subagent_type):
+            return None
+        roster, _roster_error = resolver()
         if roster is None or subagent_type in roster:
             return None
 

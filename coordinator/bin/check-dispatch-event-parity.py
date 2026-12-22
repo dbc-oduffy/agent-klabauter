@@ -6,10 +6,15 @@ Usage: check-dispatch-event-parity.py --event <Event> --fixture <json>
 
 Pipes the fixture to the production `hooks/scripts/hook-dispatch.py <Event>` of the coordinator
 plugin and to the settings-home `hook-run --stdin-hook hooks.dispatch_event`, each side with its
-own fresh session id and its own temp cwd outside any git tree, then compares the parsed stdouts
+own fresh session id (named in the payload and the side's environment alike) and its own temp cwd
+outside any git tree, then compares the parsed stdouts
 (empty == {}) after replacing each side's cwd and session id with fixed tokens. `__HOME__` in a
 fixture expands to the running home directory. A native stderr that says it did not dispatch
 fails the check, so silence on both sides never reads as parity.
+A fixture's optional `_parity` object is not sent: `cwd: "git"` makes each side's cwd a fresh git
+repo, runs both sides without CLAUDE_PROJECT_DIR and also compares the files each side left there;
+`cut_after: <text>` ends the sent body right after the first occurrence of that text.
+The plugin root is CLAUDE_PLUGIN_ROOT, else installed_plugins.json, else `repos.content_root`.
 Prints `parity: equal` and exits 0, `recorded: <leg>: <reason>` and exits 0 for a diff the ledger's
 RECORDED_DIVERGENCES explains, else a unified diff and exit 1. Exit 2 is a typed refusal.
 `--corpus` runs every payload in saved_corpus (event from hook_event_name), prints one line each and
@@ -56,6 +61,11 @@ _HOME_TOKEN = "__HOME__"
 _NO_DISPATCH_MARKER = "no origin worktree resolvable"
 _CWD_TOKEN = "<CWD>"
 _SID_TOKEN = "<SESSION>"
+_SESSION_ENV = "CLAUDE_CODE_SESSION_ID"
+_OTHER_SESSION_ENV = (
+    "COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID",
+    "GROK_SESSION_ID", "VIBE_SESSION_ID", "MUSE_SESSION_ID", "COORDINATOR_AGENT_SESSION",
+)
 
 
 class Refusal(Exception):
@@ -67,7 +77,8 @@ def _claude_dir() -> Path:
 
 
 def resolve_plugin_root(env=None) -> Path:
-    """The coordinator plugin root: CLAUDE_PLUGIN_ROOT, else its installPath in installed_plugins.json."""
+    """The coordinator plugin root: CLAUDE_PLUGIN_ROOT, else its installPath in installed_plugins.json,
+    else the coordinator/ folder of the machine-local `repos.content_root`."""
     env = os.environ if env is None else env
     explicit = env.get("CLAUDE_PLUGIN_ROOT")
     if explicit:
@@ -84,7 +95,28 @@ def resolve_plugin_root(env=None) -> Path:
             path = entry.get("installPath") if isinstance(entry, dict) else None
             if path:
                 return Path(path)
-    raise Refusal("refused: CLAUDE_PLUGIN_ROOT unset and no coordinator installPath in installed_plugins.json")
+    doe = _registry_content_root()
+    if doe:
+        return Path(doe) / "coordinator"
+    raise Refusal(
+        "refused: CLAUDE_PLUGIN_ROOT unset and no coordinator installPath in installed_plugins.json"
+        " and no repos.content_root in the machine-local registry")
+
+
+def _registry_content_root() -> str | None:
+    """`repos.content_root` from the settings home's registry.local.toml, then registry.toml."""
+    for name in ("registry.local.toml", "registry.toml"):
+        try:
+            import tomllib
+
+            data = tomllib.loads((settings_home() / "machine-local" / name).read_text(encoding="utf-8"))
+        except (ImportError, OSError, ValueError):
+            continue
+        table = data.get("repos")
+        for value in (table.get("content_root") if isinstance(table, dict) else None, data.get("repos.content_root")):
+            if isinstance(value, str) and value:
+                return value
+    return None
 
 
 _LEDGER_REL = ("coordinator_core", "hooks", "production_leg_ledger.py")
@@ -229,16 +261,85 @@ def _session_id(side: str) -> str:
     return f"parity-{side}-{uuid.uuid4().hex[:16]}"
 
 
-def _run_side(argv: list[str], payload: dict, side: str) -> tuple[object, str]:
-    """(normalised masked stdout, stderr) of one side run with its own cwd and session id."""
-    cwd = make_foreign_cwd()
+_MINTED_TAIL_RE = re.compile(r'^((?:plan_id|deliverable_id): *"?(?:pln|dlv)-[a-z0-9-]*-)[0-9a-f]{6}("?)$', re.MULTILINE)
+_FRONTMATTER_RE = re.compile(r"\A---\n.*?\n---$", re.MULTILINE | re.DOTALL)
+_UNCOMPARED_DIRS = (".git", ".coordinator-local")
+_GIT_CWD_NAME = "parity-repo"
+
+
+def _init_git_cwd(repo: Path) -> None:
+    """A repo on branch main with docs/plans/, a docs/README.md Plans heading and one commit."""
+    (repo / "docs" / "plans").mkdir(parents=True)
+    (repo / "docs" / "README.md").write_text("# Docs\n\n## Plans\n", encoding="utf-8")
+    _git(["init", "-q", "-b", "main"], repo)
+    _git(["add", "docs/README.md"], repo)
+    _git(["commit", "-qm", "init"], repo)
+
+
+def _mask_minted_tails(text: str) -> str:
+    """`text` with the random tail of the frontmatter plan_id and deliverable_id lines masked."""
+    block = _FRONTMATTER_RE.match(text)
+    if block is None:
+        return text
+    return _MINTED_TAIL_RE.sub(r"\g<1><TAIL>\g<2>", block.group(0)) + text[block.end():]
+
+
+def _side_files(repo: Path, session_id: str) -> dict:
+    """{relative path: masked content} of every file in a side's repo."""
+    files = {}
+    for path in sorted(repo.rglob("*")):
+        rel = path.relative_to(repo)
+        if rel.parts[0] in _UNCOMPARED_DIRS or not path.is_file():
+            continue
+        text = path.read_bytes().decode("utf-8", errors="backslashreplace").replace("\r\n", "\n")
+        files[rel.as_posix()] = _mask_minted_tails(_mask(text, repo, session_id))
+    return files
+
+
+def _body(payload: dict, cwd: Path, session_id: str, cut_after: str | None) -> str:
+    body = json.dumps({**payload, "cwd": str(cwd), "session_id": session_id})
+    if cut_after is None:
+        return body
+    at = body.find(cut_after)
+    if not cut_after or at < 0:
+        raise Refusal(f"refused: _parity.cut_after {cut_after!r} is not in the payload body")
+    return body[: at + len(cut_after)]
+
+
+def _side_env(session_id: str, git_cwd: bool) -> dict:
+    """The environment of one side: as in a harness, it names the session the payload names.
+
+    trap: a session name inherited from the caller reaches one side's `author:` stamp and not the other's.
+    """
+    dropped = (*_OTHER_SESSION_ENV, "CLAUDE_PROJECT_DIR") if git_cwd else _OTHER_SESSION_ENV
+    env = {key: value for key, value in os.environ.items() if key not in dropped}
+    env[_SESSION_ENV] = session_id
+    return env
+
+
+def _run_side(argv: list[str], payload: dict, side: str) -> tuple[object, str, dict]:
+    """(normalised masked stdout, stderr, files) of one side run with its own cwd and session id.
+
+    `files` is filled only for a `_parity.cwd` of `git`.
+    """
+    control = payload.get("_parity") or {}
+    payload = {key: value for key, value in payload.items() if key != "_parity"}
+    git_cwd = control.get("cwd") == "git"
+    tmp = make_foreign_cwd()
+    # trap: the scaffolder writes the repo's folder name into a plan, so both sides' repos share one.
+    cwd = tmp / _GIT_CWD_NAME if git_cwd else tmp
     session_id = _session_id(side)
+    files: dict = {}
     try:
-        body = json.dumps({**payload, "cwd": str(cwd), "session_id": session_id})
-        stdout, stderr = _run(argv, body, cwd)
+        if git_cwd:
+            _init_git_cwd(cwd)
+        stdout, stderr = _run(
+            argv, _body(payload, cwd, session_id, control.get("cut_after")), cwd, _side_env(session_id, git_cwd))
+        if git_cwd:
+            files = _side_files(cwd, session_id)
     finally:
-        shutil.rmtree(cwd, ignore_errors=True)
-    return normalise(_mask(stdout, cwd, session_id)), stderr
+        shutil.rmtree(tmp, ignore_errors=True)
+    return normalise(_mask(stdout, cwd, session_id)), stderr, files
 
 
 def _without_deny(production: object) -> object:
@@ -261,11 +362,25 @@ def recorded_divergence(
     expected one: it holds `native_marker`, or is `{}` when `native_marker` is None. Where the row's
     `rewrite_needs` executable is not on PATH (`which` returns None) the door skips its rewrite, and the
     production answer minus its deny is the expected native answer instead.
+
+    Two exact forms match the whole native answer: `native_only` (native is that context alone;
+    production holds `marker`, or is `{}` when `marker` is "") and `rewrites` (production with the
+    pairs applied to its strings equals the native answer).
     """
     production_text = json.dumps(production, ensure_ascii=False)
     native_text = json.dumps(native, ensure_ascii=False)
     for row in divergences:
         if row.event != event or re.fullmatch(row.tool_regex, tool_name) is None:
+            continue
+        if row.native_only is not None:
+            expected = {"hookSpecificOutput": {"hookEventName": event, "additionalContext": row.native_only}}
+            production_matches = row.marker in production_text if row.marker else production == {}
+            if production_matches and native == expected:
+                return row
+            continue
+        if row.rewrites:
+            if row.marker in production_text and _rewritten(production, row.rewrites) == native:
+                return row
             continue
         if row.marker not in production_text:
             continue
@@ -276,6 +391,19 @@ def recorded_divergence(
         if row.rewrite_needs is not None and which(row.rewrite_needs) is None and native == _without_deny(production):
             return row
     return None
+
+
+def _rewritten(value: object, rewrites: tuple) -> object:
+    """`value` with every (regex, replacement) pair applied, in order, to each string in it."""
+    if isinstance(value, str):
+        for pattern, replacement in rewrites:
+            value = re.sub(pattern, replacement, value)
+        return value
+    if isinstance(value, list):
+        return [_rewritten(item, rewrites) for item in value]
+    if isinstance(value, dict):
+        return {key: _rewritten(item, rewrites) for key, item in value.items()}
+    return value
 
 
 def normalise(stdout: str) -> object:
@@ -309,12 +437,23 @@ def evaluate(event: str, payload: dict, plugin_root: Path) -> tuple[str, str, st
         line = f"no ledger reason for production-only leg(s): {', '.join(missing)}"
         return "unexplained", f"{header}\n{line}", line
     hook_run = hook_run_argv()
-    production, _ = _run_side(
+    production, _, production_files = _run_side(
         [sys.executable, str(plugin_root / "hooks" / "scripts" / "hook-dispatch.py"), event], payload, "prod")
-    native, native_err = _run_side(hook_run, payload, "nati")
+    native, native_err, native_files = _run_side(hook_run, payload, "nati")
     if _NO_DISPATCH_MARKER in native_err:
         line = f"native did not dispatch: {native_err.strip().splitlines()[-1]}"
         return "unexplained", f"{header}\n{line}", line
+    if production_files != native_files:
+        names = sorted(
+            name for name in {*production_files, *native_files}
+            if production_files.get(name) != native_files.get(name))
+        line = f"files differ: {', '.join(names)}"
+        diffs = [
+            "\n".join(difflib.unified_diff(
+                production_files.get(name, "").splitlines(), native_files.get(name, "").splitlines(),
+                fromfile=f"production {name}", tofile=f"native {name}", lineterm=""))
+            for name in names]
+        return "unexplained", "\n".join([header, line, *diffs]), line
     if production == native:
         return "equal", f"{header}\nparity: equal", "equal"
     row = recorded_divergence(load_recorded_divergences(), event, tool_name, production, native)
@@ -477,6 +616,7 @@ def check_applicability(plugin_root: Path, corpus_dir: Path | None = None, cases
                        bool(row.get("control"))) for row in rows]
         for path in files:
             payload = json.loads(path.read_text(encoding="utf-8"))
+            payload.pop("_parity", None)
             work_items.extend((leg, path.name, payload, None, {}, False) for leg in legs)
         for leg, name, payload, expect, setup, control in work_items:
             _prepare(repo, setup)

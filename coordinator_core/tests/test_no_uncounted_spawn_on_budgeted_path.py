@@ -8253,6 +8253,11 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # `run_git` plus `_git_lines` for provenance.verify.
     "dispatch.checkpoint_candidate": 1,
     "provenance.verify": 2,
+    # distinct-plan ops, measured reach-only ceilings: the preflight's render and the bound stage reach the
+    # same sites as dispatch.stage_selected_rows; the bind reaches run_git only.
+    "dispatch.preflight_distinct_plan": 8,
+    "dispatch.bind_distinct_plan": 1,
+    "dispatch.stage_bound_plan": 8,
     # landing.guard_selection: one reachable git site (run_git in the landing invariant node
     # selection); constant per call, never per path.
     "landing.guard_selection": 1,

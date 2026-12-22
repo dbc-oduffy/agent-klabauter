@@ -3,6 +3,7 @@
 import importlib.util
 import os
 import subprocess
+import sys
 import types
 from pathlib import Path
 
@@ -18,6 +19,68 @@ spec.loader.exec_module(cc)
 BYPASS = "--dangerously-bypass-approvals-and-sandbox"
 CONCURRENCY = "agents.max_concurrent_threads_per_session=8"
 EXPECTED_ENV = "COORDINATOR_CODEX_EXPECTED_MODEL"
+
+
+@pytest.fixture(autouse=True)
+def _disposable_codex_home(monkeypatch, tmp_path):
+    """main() reads, heals and records app-server ports under the Codex home: never the operator's."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
+
+
+OLD_PACKAGE = "OpenAI.Codex_26.1209.5187.0_x64__2p2nqsd0c76g0"
+NEW_PACKAGE = "OpenAI.Codex_26.1215.5372.0_x64__2p2nqsd0c76g0"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="WindowsApps paths carry a drive letter")
+@pytest.mark.parametrize("server", ["none", "stale"])
+def test_windows_coordinator_heals_before_the_first_spawn_and_replaces_a_stale_server(monkeypatch, tmp_path, server):
+    import json
+    import tomllib
+
+    from coordinator_core.install import codex_windowsapps_heal as heal_mod
+
+    apps = tmp_path / "WindowsApps"
+    old, new = apps / OLD_PACKAGE, apps / NEW_PACKAGE
+    (new / "app").mkdir(parents=True)
+    for name in ("node.exe", "cua.exe", "cua-repl.mjs"):
+        (new / "app" / name).write_text("")
+    config = tmp_path / "config.toml"
+    config.write_text("".join(
+        f"[mcp_servers.{repl}]\ncommand = {json.dumps(str(old / 'app' / exe))}\nargs = {json.dumps(args)}\n"
+        for repl, exe, args in (("node_repl", "node.exe", []),
+                                ("cua_repl", "cua.exe", [str(old / "app" / "cua-repl.mjs")]))), encoding="utf-8")
+    monkeypatch.setattr(heal_mod, "resolve_install_location", lambda: str(new))
+
+    launcher = cc.load_launcher()
+    monkeypatch.setattr(cc, "load_launcher", lambda: launcher)
+    monkeypatch.setattr(launcher.shutil, "which", lambda name: "codex-bin")
+    monkeypatch.setattr(launcher, "interactive_terminal", lambda: True)
+    spawns, up = [], set()
+
+    def record(argv):
+        servers = tomllib.loads(config.read_text(encoding="utf-8"))["mcp_servers"]
+        paths = [servers["node_repl"]["command"], servers["cua_repl"]["command"], *servers["cua_repl"]["args"]]
+        spawns.append((argv, all(os.path.exists(p) for p in paths)))
+
+    def popen(argv, **kw):
+        record(argv)
+        up.add(int(argv[-1].rsplit(":", 1)[1]))
+
+    port_file = launcher.ws_port_file(tmp_path, os.getcwd())
+    if server == "stale":
+        up.add(5555)
+        port_file.parent.mkdir(parents=True)
+        port_file.write_text("5555")
+    real = launcher.ensure_ws_daemon
+    monkeypatch.setattr(launcher, "ensure_ws_daemon", lambda codex, pf, **k: real(
+        codex, pf, popen=popen, live=lambda p: p in up, sleep=lambda s: None, alloc=lambda: 6666, **k))
+    monkeypatch.setattr(launcher.subprocess, "call", lambda argv, **kw: record(argv) or 0)
+
+    assert cc.main([]) == 0
+    assert [healed for _, healed in spawns] == [True, True]
+    assert spawns[0][0][1] == "app-server"
+    assert "ws://127.0.0.1:6666" in spawns[1][0]
 
 
 def test_help_describes_windows_app_server_and_embedded_concurrency(capsys):
@@ -156,9 +219,9 @@ def test_main_on_windows_inherits_the_console_with_one_model_and_the_env_set(mon
     assert cc.main(["--coordinator", "--yolo", "--cd", "/w"]) == 7
     assert calls["execv"] == []
     (argv, kw), = calls["call"]
-    assert argv[:6] == ["codex-bin", "-c", CONCURRENCY, "-c", 'model_reasoning_effort="medium"', BYPASS]
+    assert argv[:4] == ["codex-bin", "-c", CONCURRENCY, "--profile"] and argv[5] == BYPASS
     assert argv.count(BYPASS) == 1 and "--coordinator" not in argv
-    assert argv.count("-c") == 2
+    assert argv.count("-c") == 1
     assert argv.count("--model") == 1
     assert argv[argv.index("--model") + 1] == resolve("codex", 3)[1]
     assert os.environ[EXPECTED_ENV] == resolve("codex", 3)[1]

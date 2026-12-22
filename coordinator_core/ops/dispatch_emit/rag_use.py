@@ -450,8 +450,8 @@ def ue_cadence_clause(repo_root: str | Path, roles: Optional[dict] = None) -> Op
         if window <= 0 or minimum <= 0:
             return None
         return (
-            f"Cadence: make at least {minimum} example-retrieval-repo call(s) in every window of {window} tool calls, "
-            f"counted from your first tool call; a longer gap halts the run."
+            f"Cadence: make at least {minimum} project-rag call(s) in every window of {window} tool calls, "
+            f"counted from your first tool call; a longer gap is flagged in the run's record and never halts it."
         )
     except Exception:  # noqa: BLE001 -- a brief clause never turns a bug into an emit failure
         return None

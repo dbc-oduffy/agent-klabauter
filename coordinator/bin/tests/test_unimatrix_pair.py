@@ -98,11 +98,11 @@ class Rig:
         (self.home / "unimatrix" / "membership" / "events.log").unlink(missing_ok=True)
         return snap
 
-    def call(self, argv, signer=None, environ=None, stdin=None):
+    def call(self, argv, signer=None, environ=None, stdin=None, address_fn=None):
         out, err = io.StringIO(), io.StringIO()
         rc = up.main(argv, out=out, err=err, stdin=io.StringIO(stdin or ""), home=self.home, environ=environ if environ is not None else {},
                      run=self.run, signer=signer, notifier=self.notifier, own_key_fn=lambda b: (self.tmp / "relay-alpha", self.me["relay_pub"].split()[1]),
-                     authorized_keys=self.ak, is_admin=lambda: False, box="alpha", self_names={"alpha"})
+                     authorized_keys=self.ak, is_admin=lambda: False, box="alpha", self_names={"alpha"}, address_fn=address_fn)
         return rc, out.getvalue(), err.getvalue()
 
     def state(self):
@@ -696,3 +696,72 @@ def test_unpushable_member_line_names_the_repush_command(rig) -> None:
                                {"gamma": rig.tmp / "k"}, {}, rig.fake)
     assert rc == 0 and "beta: refused: no recorded pair key for beta; once recorded, re-push:" in out
     assert "unimatrix-pair.py approve" in out
+
+
+class _TunnelOnly:
+    """ssh to a box whose name is dead: only `address` answers, and only a dial that checks `known_as`'s host key."""
+
+    def __init__(self, address, known_as, reply, holds_key=True) -> None:
+        self.address, self.known_as, self.reply, self.holds_key, self.targets = address, known_as, reply, holds_key, []
+
+    def __call__(self, cmd, **kw):
+        if cmd[0] != "ssh":
+            return subprocess.run(cmd, **kw)
+        target = cmd[-3]
+        self.targets.append(target)
+        if target != f"u@{self.address}":
+            raise subprocess.TimeoutExpired(cmd, 1)
+        assert f"HostKeyAlias={self.known_as}" in cmd and "StrictHostKeyChecking=yes" in cmd
+        if not self.holds_key:
+            return subprocess.CompletedProcess(cmd, 255, b"", b"Host key verification failed.")
+        return subprocess.CompletedProcess(cmd, 0, self.reply, b"")
+
+
+def test_a_revocation_reaches_a_member_only_its_tunnel_address_answers(rig) -> None:
+    gamma = _member("gamma", rig.tmp)
+    rig.seed([rig.me, rig.beta, gamma])
+    rig.run = net = _TunnelOnly("192.0.2.7", "beta.local", json.dumps({"ok": True}).encode())
+    rc, out, err = rig.call(["revoke", "gamma"], signer=rig.fake, address_fn=lambda box: ["192.0.2.6", "192.0.2.7"])
+    assert rc == 0, err
+    assert net.targets == ["u@beta.local", "u@192.0.2.6", "u@192.0.2.7"]
+    assert "beta: pushed (at 192.0.2.7)" in out
+
+
+def test_a_repush_of_the_held_epoch_tries_the_recorded_address_too(rig) -> None:
+    rig.seed([rig.me, rig.beta])
+    rig.run = _TunnelOnly("192.0.2.7", "beta.local", json.dumps({"ok": True}).encode())
+    rc, out, err = rig.call(["approve", "-"], stdin=json.dumps(rig.beta), address_fn=lambda box: ["192.0.2.7"])
+    assert rc == 0, err
+    assert "re-pushing epoch 1" in out and "beta: pushed (at 192.0.2.7)" in out
+
+
+def test_another_machine_at_the_address_is_never_pushed_to(rig) -> None:
+    rig.seed([rig.me, rig.beta])
+    rig.run = _TunnelOnly("192.0.2.7", "beta.local", b"", holds_key=False)
+    rc, out, _ = rig.call(["approve", "-"], stdin=json.dumps(rig.beta), address_fn=lambda box: ["192.0.2.7"])
+    assert rc == 0 and "beta: offline" in out
+
+
+def test_a_member_that_answers_at_its_name_is_not_dialled_at_an_address(rig) -> None:
+    rig.seed([rig.me, rig.beta])
+    for reply in ({"ok": True}, {"ok": False, "reason": "older epoch"}):
+        rig.push_reply = reply
+        rig.pushes.clear()
+        rig.call(["approve", "-"], stdin=json.dumps(rig.beta), address_fn=lambda box: ["192.0.2.7"])
+        assert len(rig.pushes) == 1
+
+
+def test_fetch_falls_back_to_the_recorded_address(rig, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(up, "_ssh_hostname", lambda name: name)
+    snap = mem.next_snapshot(None, {"op": "join", "member": rig.beta})
+    body = mem.canonical_bytes(snap) + b"\n" + base64.b64encode(rig.fake.sign(mem.canonical_bytes(snap))) + b"\n"
+    rig.run = net = _TunnelOnly("192.0.2.7", "beta.local", body)
+    rc, _, err = rig.call(["fetch", "u@beta.local"], address_fn=lambda box: ["192.0.2.7"] if box == "beta" else [])
+    assert rc == 0, err
+    assert net.targets == ["u@beta.local", "u@192.0.2.7"] and mem.load_snapshot(rig.home)[0]["epoch"] == 1
+
+
+def test_fetch_from_an_unreachable_box_says_so(rig) -> None:
+    rig.push_reply = None
+    rc, _, err = rig.call(["fetch", "u@beta.local"])
+    assert rc == 1 and "u@beta.local returned no membership snapshot" in err

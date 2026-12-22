@@ -84,6 +84,7 @@ from coordinator_core.ops.dispatch_emit.cross_repo_write_refusal import (
 from coordinator_core.ops.dispatch_emit.commit_request import (
     ChunkCommit,
     CommitRequest,
+    parse_marker,
     render_marker,
 )
 from coordinator_core.ops.dispatch_emit.credit_gate import (
@@ -140,6 +141,7 @@ from coordinator_core.ops.requirement_register import pin_drift_reason, plan_pin
 from coordinator_core.ops.review_findings_ledger import LedgerError, targets_add
 from coordinator_core.ops.dispatch_emit.request_validation import Field, validate_params
 from coordinator_core.ops.dispatch_emit import halt_tree_evict, kept_work, requirements_ledger, resume_snapshot, row_returns, sibling_split
+from coordinator_core.ops.dispatch_emit import set_aside_reports
 from coordinator_core.ops.dispatch_emit.land_run import _DELIVERED_REPORT_RE, _UNDELIVERED_REPORT_RE
 from coordinator_core.ops.dispatch_emit.selected_rows_contract import FENCE_KEY
 from coordinator_core.ops.dispatch_emit.self_dr_discharge import discharge_clauses
@@ -197,6 +199,7 @@ _PARAMS = (
     Field("prime_review", "dict"),
     Field("materialise_wave", "str"),
     Field("research_belt_answers", "bool"),
+    Field("review_only", "bool"),
 )
 
 #: One file under the run dir holding every deferred row brief (a JSON line per file: wave, repo-relative path, text).
@@ -795,9 +798,134 @@ def _set_aside_prior_report(root: Path, report_rel: str, listings: Optional[dict
     return _rel(root, prior)
 
 
-def _kept_row_holds(root: Path, snap: Optional[resume_snapshot.Snapshot], row_id: str, report_rel: str) -> bool:
+#: Manifest and reply key: the archives a stage could not accept as a row's report.
+SET_ASIDE_REPORTS_KEY = "set_aside_reports"
+
+
+def _prior_report_rel(root: Path, report_rel: str) -> str:
+    """The `<row id>.prior.md` path `_set_aside_prior_report` renames `report_rel` to."""
+    report = root / report_rel
+    return _rel(root, report.with_name(report.stem + ".prior.md"))
+
+
+def _set_aside_lineage(root: Path, run_id: str, kept_run: str = "") -> list:
+    """`set_aside_reports.lineage_dirs`, plus the kept run's record dir when the chain does not name it."""
+    return set_aside_reports.lineage_dirs(root, run_id, (kept_run,) if kept_run else ())
+
+
+def _note_set_aside(found: dict, row_id: str, restored: "set_aside_reports.Restored") -> None:
+    """Keep a refused verdict for the stage reply: one naming an archive, or an unreadable record. A row
+    that never had a report has neither."""
+    refused = restored.verdict not in (set_aside_reports.RESTORED, set_aside_reports.LIVE)
+    if refused and (restored.archive or set_aside_reports.FILE in restored.detail):
+        found[row_id] = {
+            "row": row_id, "verdict": restored.verdict, "archive": restored.archive, "detail": restored.detail
+        }
+
+
+def _restore_not_run(
+    root: Path, dirs: Sequence[Path], reports: Mapping[str, str], found: dict, kept: Collection[str] = ()
+) -> None:
+    """Restore each of `reports` (row id to report path) that has no live report; `kept` names the rows the stage
+    proved kept. A row with a live report afterwards drops any refusal an earlier stage noted in `found`."""
+    for row_id, report_rel in reports.items():
+        found.pop(row_id, None)
+        if not (root / report_rel).is_file():
+            _note_set_aside(
+                found, row_id, set_aside_reports.restore(root, dirs, row_id, report_rel, kept=row_id in kept)
+            )
+
+
+def _set_aside_reports_for_launch(root: Path, record: Path, launched: Sequence[tuple[str, str]]) -> list:
+    """Hash, record, then rename each launched row's live report. Returns `(report, prior)` paths
+    renamed, for `_undo_set_aside`; undoes its own renames before raising."""
+    done: list = []
+    try:
+        for row_id, report_rel in launched:
+            report = root / report_rel
+            if not report.is_file():
+                continue
+            set_aside_reports.record(
+                record, row_id, report_rel, _prior_report_rel(root, report_rel), report.read_bytes()
+            )
+            prior = _set_aside_prior_report(root, report_rel)
+            if prior:
+                done.append((report, root / prior))
+    except BaseException:
+        _undo_set_aside(done)
+        raise
+    return done
+
+
+def _undo_set_aside(done: Sequence[tuple[Path, Path]]) -> None:
+    """Put each renamed report back; one that cannot move is logged, so the rest still do."""
+    for report, prior in done:
+        try:
+            if not report.exists():
+                prior.replace(report)
+        except OSError:
+            logging.getLogger(__name__).warning("could not put %s back at %s", prior, report, exc_info=True)
+
+
+def _undo_not_run(record: Path, before: Optional[Collection[str]]) -> None:
+    if before is None:
+        return
+    try:
+        set_aside_reports.mark_not_run(record, before)
+    except (OSError, ValueError):
+        logging.getLogger(__name__).warning("could not put the not_run rows of %s back", record, exc_info=True)
+
+
+def _is_review_only(root: Path, sizing_rel: Optional[str], flag: bool) -> bool:
+    from coordinator_core.ops.dispatch_emit import pending_oracle
+
+    return flag or bool(sizing_rel and pending_oracle.sizing_scope(root, sizing_rel) == pending_oracle.REVIEW_ONLY_SCOPE)
+
+
+def _restore_staged_set_asides(root: Path, run_id: str, record: Path, params: Mapping) -> list:
+    """For an already-staged run: restore the reports of the rows its manifest does not launch (the
+    recorded `not_run` rows, the `kept_from` rows and, review-only with no record yet, every executor
+    row) and return the refused archives, the stage's own included. Never raises."""
+    manifest = _recorded_manifest(record) or {}
+    found = {
+        str(e.get("row")): dict(e) for e in manifest.get(SET_ASIDE_REPORTS_KEY) or () if isinstance(e, Mapping)
+    }
+    try:
+        marker = parse_marker((root / str(manifest["marker_path"])).read_text(encoding="utf-8"))
+        reports = {c.id: c.report for c in marker.chunks if c.report} if marker else {}
+        rows = [r for r in manifest.get("rows") or () if isinstance(r, Mapping)]
+        recorded = set_aside_reports.not_run(record)
+        kept = {str(r.get("id")): str(r.get("kept_from")) for r in rows if r.get("kept_from")}
+        ids = set(recorded) | set(kept)
+        sizing_rel = (
+            params.get("sizing_path") or params.get("commit_sizing_path") or _recorded_sizing_rel(root, run_id)
+        )
+        if not (record / set_aside_reports.FILE).is_file() and _is_review_only(
+            root, sizing_rel, bool(params.get("review_only"))
+        ):
+            ids |= {str(r.get("id")) for r in rows if r.get("agent_type") != REVIEWER_AGENT_TYPE}
+        if ids != set(recorded):
+            set_aside_reports.mark_not_run(record, ids)
+        _restore_not_run(
+            root, set_aside_reports.lineage_dirs(root, run_id, kept.values()),
+            {i: reports[i] for i in sorted(ids) if i in reports}, found, kept,
+        )
+    except (OSError, ValueError, KeyError):
+        logging.getLogger(__name__).warning("restoring set-aside reports of %s failed", run_id, exc_info=True)
+    return list(found.values())
+
+
+def _kept_row_holds(
+    root: Path,
+    snap: Optional[resume_snapshot.Snapshot],
+    row_id: str,
+    report_rel: str,
+    run_id: str = "",
+    found: Optional[dict] = None,
+) -> bool:
     """True when the gate's snapshot names `row_id` kept, the kept run's `kept.json` fingerprints
-    still match the tree, no live note names the row, and the row's report reads DONE.
+    still match the tree, no live note names the row, and the row's report reads DONE. A report an
+    earlier stage set aside is restored first; a refused archive is noted in `found`.
     Never raises: any unreadable fact is False and the row stages as a fresh execute."""
     if snap is None or not snap.kept_run or row_id not in snap.kept:
         return False
@@ -812,6 +940,12 @@ def _kept_row_holds(root: Path, snap: Optional[resume_snapshot.Snapshot], row_id
             return False
         if not entry.get("paths"):
             return True  # writes-empty: DONE-ness was read from the persisted return
+        if not (root / report_rel).is_file():
+            got = set_aside_reports.restore(
+                root, _set_aside_lineage(root, run_id, snap.kept_run), row_id, report_rel, kept=True
+            )
+            if found is not None:
+                _note_set_aside(found, row_id, got)
         text = (root / report_rel).read_text(encoding="utf-8")
     except (OSError, ValueError):
         return False
@@ -2721,6 +2855,8 @@ def stage(
     gate_hashes: Optional[dict] = None,
     exact_rows: bool = False,
     slot_granted: Optional[Collection[str]] = None,
+    review_only: bool = False,
+    set_aside_problems: Optional[list] = None,
 ) -> StageManifest:
     """Stage the run for `plan_rel`, or for the XS sizing `sizing_rel` (minted to X1 over `writes`).
 
@@ -2750,6 +2886,8 @@ def stage(
     naming this run) before the plan is read, never staged even when `only_rows` names them, and reported in
     `retired_resume_rows`; a landed, coded or closed id refuses before any write. `prime_review` is recorded
     in the manifest payload.
+    `review_only` (or a review-only sizing) moves no executor row's report. `set_aside_problems`, when
+    given, is filled with the archives refused as a row's report.
     `exact_rows=True` stages exactly `only_rows`: no resume-snapshot widening, no pivot additions, no
     open-edge closure; an open edge target outside `only_rows` refuses.
     `plan_parse` is the handler's one parse of an unmodified full plan; it is ignored under
@@ -3112,7 +3250,9 @@ def stage(
     manifest_rows: list[ManifestRow] = []
     chunks: list[ChunkCommit] = []
     declared: list[str] = []
-    report_listings: dict = {}
+    review_only = _is_review_only(root, run_sizing_rel, review_only)
+    launched_reports: list[tuple[str, str]] = []
+    set_aside_found: dict = {}
     brief_sizes: dict[str, int] = {}
     row_families: dict[str, str] = {}
     kept_ids: set[str] = set()
@@ -3260,7 +3400,8 @@ def stage(
                 report_rel = _dispatch_report_path(plan_posix, row.id)
                 kept_from = (
                     resume_snap.kept_run
-                    if agent_type != REVIEWER_AGENT_TYPE and _kept_row_holds(root, resume_snap, row.id, report_rel)
+                    if agent_type != REVIEWER_AGENT_TYPE
+                    and _kept_row_holds(root, resume_snap, row.id, report_rel, run_id, set_aside_found)
                     else ""
                 )
                 if kept_from and refire_notes and _note_names_row(refire_notes, row.id, row.writes):
@@ -3270,7 +3411,12 @@ def stage(
                     if role_family or row_family != "claude":
                         agent_type, role_family, row_family = _EXECUTOR_AGENT_TYPE, "", "claude"
                         model = resolve_agent_model(agent_type, None)
-                prior = None if kept_from else _set_aside_prior_report(root, report_rel, report_listings)
+                prior = None
+                launches = not kept_from and not (review_only and agent_type != REVIEWER_AGENT_TYPE)
+                # A fresh stat, not a listing: a report restored above must still be set aside.
+                if launches and (root / report_rel).is_file():
+                    prior = _prior_report_rel(root, report_rel)
+                    launched_reports.append((row.id, report_rel))
                 prior_line = ""
                 if kept_from:
                     text = _kept_brief(kept_from)
@@ -3709,7 +3855,38 @@ def stage(
         fence = None if exact_rows else _carried_fence(record)
         if fence is not None:
             payload[FENCE_KEY] = fence
-        reply_sidecar.write_reply(root, record / "manifest.json", payload)
+        not_run_ids = {
+            r.id for r in manifest_rows
+            if r.kept_from or (review_only and r.agent_type != REVIEWER_AGENT_TYPE)
+        }
+        renamed: list = []
+        not_run_before: Optional[Collection[str]] = None
+        try:
+            # Below every refusal, so a refused stage moves no report.
+            renamed = _set_aside_reports_for_launch(root, record, launched_reports)
+            if not_run_ids or (record / set_aside_reports.FILE).is_file():
+                not_run_before = set_aside_reports.not_run(record)
+                set_aside_reports.mark_not_run(record, not_run_ids)
+            _restore_not_run(
+                root,
+                _set_aside_lineage(root, run_id, resume_snap.kept_run if resume_snap else ""),
+                {c.id: c.report for c in chunks if c.id in not_run_ids and c.report},
+                set_aside_found,
+                {r.id for r in manifest_rows if r.kept_from},
+            )
+            if set_aside_found:
+                payload[SET_ASIDE_REPORTS_KEY] = list(set_aside_found.values())
+            reply_sidecar.write_reply(root, record / "manifest.json", payload)
+        except set_aside_reports.SetAsideUnreadable as exc:
+            _undo_set_aside(renamed)
+            _undo_not_run(record, not_run_before)
+            raise AskStageError(str(exc)) from exc
+        except BaseException:
+            _undo_set_aside(renamed)
+            _undo_not_run(record, not_run_before)
+            raise
+        if set_aside_problems is not None:
+            set_aside_problems.extend(set_aside_found.values())
     from coordinator_core.ops.dispatch_emit import stage_dirt_snapshot
 
     with leg("dirt_snapshot"):
@@ -5266,6 +5443,9 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
             ):
                 _publish_run_basis(prior_dir, root, run_id)
                 again = {"manifest_handle": recorded, ask_stage_receipt.ALREADY_STAGED_KEY: True}
+                refused = _restore_staged_set_asides(root, run_id, prior_dir, params)
+                if refused:
+                    again[SET_ASIDE_REPORTS_KEY] = refused
                 _, again_twin = reply_sidecar.handle_and_twin(root, prior_dir / "manifest.json", source_receipt=again)
                 if again_twin is not None:
                     again["twin_path"] = again_twin
@@ -5311,6 +5491,7 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
     family_report: dict = {}
     target_reasons: dict = {}
     gate_hashes: dict = {}
+    set_aside_problems: list = []
     ledger_retired = params.get("retired_rows") if params.get("ledger_resume") is True else None
     try:
         with leg("research_belt"):
@@ -5344,6 +5525,8 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
             ledger_resume=bool(ledger_retired),
             plan_parse=plan_parse,
             slot_granted=slot_granted,
+            review_only=bool(params.get("review_only")),
+            set_aside_problems=set_aside_problems,
         )
         if ledger_retired:
             spine_sha = _spine_sha(root, params.get("plan_path") or None)
@@ -5407,6 +5590,8 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
             with leg("release"):
                 ask_stage_receipt.release(prior_dir)
     reply = {"manifest_handle": handle, **family_report, **source_receipt}
+    if set_aside_problems:
+        reply[SET_ASIDE_REPORTS_KEY] = set_aside_problems
     if twin_rel is not None:
         reply["twin_path"] = twin_rel
     if stamp is not None and stamp["outcome"] != "unchanged":

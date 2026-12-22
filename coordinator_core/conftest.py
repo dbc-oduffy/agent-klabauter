@@ -40,6 +40,7 @@ fixture is the backstop for the ones nobody remembered to pair.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import site
 import tempfile
@@ -2026,7 +2027,54 @@ _LITERAL_TEXT_MODULES = frozenset({
     "test_ask_compose_size_then_plan.py", "test_ask_compose_research_belts.py",
     "test_ask_compose_objective_legs.py", "test_ask_compose_review_reverify.py",
     "test_ask_compose_commit_command_inline.py",
+    "test_agent_leg_remote.py", "test_ask_checkpoint_carries_sizing.py",
+    "test_ask_checkpoint_waits_for_wave_tests.py", "test_ask_halt_detail.py",
+    "test_ask_halt_names_criterion_blocking_drops.py", "test_ask_last_wave_no_checkpoint.py",
+    "test_ask_owed_handback.py", "test_ask_plan_prep_repair_prompt_complete.py",
+    "test_ask_refusal_owed_next_action.py", "test_ask_roadmap.py", "test_brief_outranks_relayed_chat.py",
+    "test_chain_hop_consumes_written_sizing.py", "test_close_job_next_action_run_id.py",
+    "test_criterion_leg_judge_gating.py", "test_executor_error_halts_naming_row.py",
+    "test_family_cli_failure_halt.py", "test_halt_exit_terminal_stage.py", "test_halt_names_one_refire.py",
+    "test_judge_deferred_fields_and_verbatim_refusal.py", "test_late_row_dispatch_same_gates.py",
+    "test_ledger_check_empty_register_is_refusal.py", "test_ledger_em_context_row_never_halts.py",
+    "test_ledger_halt_names_only_register_rows.py", "test_ledger_owed_by_rows_land_code.py",
+    "test_ledger_remaining_prompt_footprint.py", "test_ledger_replan_retires_superseded.py",
+    "test_ledger_sandbox_discharge_never_halts.py", "test_leg_reads_recorded_ask_not_live_pm_turn.py",
+    "test_m_plus_chain_child_no_nested_reader.py", "test_next_action_valid_revise_input.py",
+    "test_no_redundant_verify_leg.py", "test_pipeline_compose_close_criterion_not_met.py",
+    "test_pipeline_compose_halts_unless_fail_closed.py", "test_plan_route_empty_register_ledger_check.py",
+    "test_pm_row_remedy.py", "test_refire_plans_revise_rows_compose.py",
+    "test_refire_post_approval_halt_resumes_approved_plan.py", "test_refire_remeasures_stale_test_leg.py",
+    "test_research_route_chains_in_run.py", "test_research_split_chains_in_run.py",
+    "test_resume_ledger_carries_gap_lines.py", "test_resume_ledger_unclaimed_rows_no_blocking.py",
+    "test_reverify_no_assertion_text_infra.py", "test_review_out_of_footprint_demand_advisory.py",
+    "test_row_verify_folds_into_terminal.py", "test_stage_hijack_tripwire_compose.py",
+    "test_staged_resume_after_guard_denial.py", "test_structured_reply_parse_recovery.py",
+    "test_ue_phase_dispatch_types.py", "test_xs_scout_values.py",
 })
+
+
+_CAP_PINNING_NAME = re.compile(r"size|cap|ceiling|budget|overflow|twin|bytes")
+
+
+def _reads_literal_ask_text(name: str) -> bool:
+    """A listed literal-text module, or a composer one (`test_ask_compose_*`, `test_ask_stage_*`) that does not itself pin a size or cap."""
+    return name in _LITERAL_TEXT_MODULES or (
+        name.startswith(("test_ask_compose_", "test_ask_stage_")) and not _CAP_PINNING_NAME.search(name))
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _literal_ask_text_caps_for_module_fixtures(request: pytest.FixtureRequest):
+    """A module-scoped fixture that composes the script runs before any function-scoped patch, so the cap lift is also applied per module."""
+    if not (_under_dispatch_emit_tests(request) and _reads_literal_ask_text(request.node.path.name)):
+        yield
+        return
+    from coordinator_core.ops.dispatch_emit import ask_compose, emit
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+        mp.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -2037,7 +2085,7 @@ def _unhoisted_ask_scripts(request: pytest.FixtureRequest, monkeypatch: pytest.M
     from coordinator_core.ops.dispatch_emit import prompt_fragments
 
     monkeypatch.setattr(prompt_fragments, "HOIST_ENABLED", False)
-    if request.node.path.name in _LITERAL_TEXT_MODULES:
+    if _reads_literal_ask_text(request.node.path.name):
         from coordinator_core.ops.dispatch_emit import emit
 
         monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)

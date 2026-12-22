@@ -1685,7 +1685,7 @@ _RELAY_EXE_ALLOW = "Bash(coordinator-invoke.exe:*)"
 # label "Execute" is display only; Execute(...) and PowerShell(...) are not rule names, measured). The
 # allows are redundant under bypassPermissions; the mode is what pre-approves a call.
 _SHELL_ALLOW = ("Bash",)
-_EXAMPLE_RETRIEVAL_REPO_ALLOW = "MCPTool(example_retrieval_repo__*)"
+_EXAMPLE_RETRIEVAL_REPO_ALLOW = "MCPTool(project-rag__*)"
 # Trap: grok's headless allow gate never matches a command led by the `&` call operator (measured: every
 # `--allow Bash...` rule still answers "permission required"), so grok is told the bare form; settings-home
 # bin is on its PATH (_grok_child_path), which resolves sizing-assemble and coordinator-invoke by name.
@@ -1785,7 +1785,7 @@ def _operation_allow(options: dict, prompt: str | None = None) -> list[str]:
     """`--allowedTools` argv for a Claude child whose agent options declare one engine `op_id`; none when undeclared.
 
     Each launcher form (the bare command word, the quoted settings-home path ask_compose's `_INVOKE` emits,
-    the resolved launcher path) admits `coordinator-invoke <op_id>` and nothing else under both the Bash and
+    the resolved launcher path, and that path quoted as a staged prompt spells it) admits `coordinator-invoke <op_id>` and nothing else under both the Bash and
     PowerShell shell tools; on Windows the `.exe` and backslash-native launcher spellings join the PowerShell
     rules (a prefix rule on the bare word never matches the path forms).
     A malformed `op_id` fails the agent. A staged prompt (`ask_staged_prompts`) is a pointer the agent
@@ -1798,9 +1798,9 @@ def _operation_allow(options: dict, prompt: str | None = None) -> list[str]:
         return []
     if not isinstance(op_id, str) or not _OP_ID.fullmatch(op_id):
         raise AgentFailed(f"invalid op_id: {op_id!r}")
-    from coordinator_core.ops.dispatch_emit.invoke_form import resolved_launcher_path
+    from coordinator_core.ops.dispatch_emit.invoke_form import bind_settings_home, resolved_launcher_path
 
-    words = ("coordinator-invoke", _settings_home_invoke(), resolved_launcher_path())
+    words = ("coordinator-invoke", _settings_home_invoke(), resolved_launcher_path(), bind_settings_home(_settings_home_invoke()))
     shell_words = list(words)
     if os.name == "nt":
         launcher = words[2]

@@ -427,6 +427,7 @@ def test_fire_workflow_refuses_once_cap_reached(repo, script, monkeypatch):
     monkeypatch.setattr(fire.time, "sleep", lambda *_: None)
     monkeypatch.setattr(fire, "_pid_alive", lambda pid: True)
     monkeypatch.setattr(fire, "_birth_matches", lambda pid, birth: True)
+    monkeypatch.setattr(fire, "_driver_live", lambda record: True)
 
     for _ in range(2):
         fire.fire_workflow(str(script), cwd=str(repo), concurrency_cap=2)
@@ -485,6 +486,7 @@ def test_fire_status_leaves_live_pid_running(repo, script, monkeypatch):
     record = fire.fire_workflow(str(script), cwd=str(repo))
     monkeypatch.setattr(fire, "_pid_alive", lambda pid: True)
     monkeypatch.setattr(fire, "_birth_matches", lambda pid, birth: True)
+    monkeypatch.setattr(fire, "_driver_live", lambda record: True)
     refreshed = fire.fire_status(record["fire_id"], cwd=str(repo))
     assert refreshed["state"] == "running"
 
@@ -841,6 +843,7 @@ def test_a_running_record_with_no_log_yet_keeps_re_checking(repo, monkeypatch):
     live["state"] = "running"
     monkeypatch.setattr(fire, "_pid_alive", lambda _pid: True)
     monkeypatch.setattr(fire, "_birth_matches", lambda pid, birth: True)
+    monkeypatch.setattr(fire, "_driver_live", lambda record: True)
 
     refreshed = fire._refresh_record_state(live)
 
@@ -852,6 +855,8 @@ def _running_on_disk(repo, fire_id, **fields):
     path = fire._record_path(fire._registry_dir(str(repo)), fire_id)
     record = _exited_record(repo, fire_id=fire_id, state="running", pid=os.getpid(), **fields)
     fire._write_record(path, record)
+    stale = record["started_at"]
+    os.utime(record["log_path"], (stale, stale))
     return path
 
 

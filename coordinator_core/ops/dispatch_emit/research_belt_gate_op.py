@@ -942,7 +942,7 @@ def _pre_planning(
             skipped.append({"plugin": plugin, "cause": ac.BELT_SKIP_RAG_DEGRADED, "message": message})
             degraded.add(plugin)
             doc = {k: v for k, v in doc.items() if k != "rag_degraded"}
-            doc["thin_corpus"] = [*doc["thin_corpus"], {"topic": "example-retrieval-repo index", "owner": plugin, "note": f"rag_degraded: {reason}"}]
+            doc["thin_corpus"] = [*doc["thin_corpus"], {"topic": "project-rag index", "owner": plugin, "note": f"rag_degraded: {reason}"}]
             raw = (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
         found.append((plugin, doc, raw))
         if parsed is not None:

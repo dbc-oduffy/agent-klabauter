@@ -12,5 +12,5 @@ coordinator:eng-director
 game-dev:staff-game-dev
 coordinator:test-runner
 coordinator:exit-criterion-falsifier
-Example-game-repo-control:ue-infra-engineer
-Example-game-repo-control:ue-metahuman-likeness-specialist
+holodeck-control:ue-infra-engineer
+holodeck-control:ue-metahuman-likeness-specialist

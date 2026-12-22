@@ -87,7 +87,34 @@ def test_only_the_workflow_agent_role_is_verified(assigned, role) -> None:
     assert not _verify(assigned["repo"], env={**ENV, "COORDINATOR_AGENT_ROLE": role})
 
 
-def test_a_missing_run_id_is_refused(assigned) -> None:
+def _end_fire(assigned: dict) -> None:
+    assigned["record"]["state"] = "exited"
+    assigned["path"].write_text(json.dumps(assigned["record"]))
+
+
+def _add_second_active_fire(assigned: dict) -> None:
+    script = assigned["repo"] / "second.mjs"
+    script.write_text("export const meta={}; return {};")
+    fire_id = "c" * 32
+    script.with_name(script.name + ".emitted.json").write_text(
+        json.dumps({"fire": {"fire_id": fire_id, "token_sha256": fire_token_digest("assigned-token")}}))
+    record = {**assigned["record"], "fire_id": fire_id, "script_path": str(script.resolve()),
+              "sha256": hashlib.sha256(script.read_bytes()).hexdigest(), "run_id": "ask-20261213T000000-second"}
+    (assigned["path"].parent / (fire_id + ".json")).write_text(json.dumps(record))
+
+
+def test_a_missing_run_id_derives_the_callers_single_active_run(assigned) -> None:
+    assert _verify(assigned["repo"], run_id=None)
+
+
+def test_a_missing_run_id_is_refused_when_the_caller_holds_no_active_run(assigned) -> None:
+    _end_fire(assigned)
+    assert not _verify(assigned["repo"], run_id=None)
+
+
+def test_a_missing_run_id_is_refused_when_the_caller_holds_several_active_runs(assigned) -> None:
+    _add_second_active_fire(assigned)
+    assert _verify(assigned["repo"])
     assert not _verify(assigned["repo"], run_id=None)
 
 
@@ -122,11 +149,22 @@ def test_direct_dispatch_emit_for_the_workflow_agents_own_run_is_not_refused(ass
         assert TOKEN not in json.dumps(emit_op._dispatch_emit(params, assigned["repo"]))
 
 
+def test_direct_dispatch_emit_naming_no_run_is_chained_to_the_callers_own(assigned, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[dict] = []
+    monkeypatch.setattr(emit_op, "_dispatch_emit_body",
+                        lambda params, *a, **k: seen.append(params) or {"path": "p.mjs", "run_id": "child"})
+    with bind_caller_env(ENV):
+        emit_op._dispatch_emit({"ask": True, "launcher_child": True}, assigned["repo"])
+    assert [p["chain_parent"] for p in seen] == [RUN_ID]
+
+
 @pytest.mark.parametrize("chain_parent", ["ask-20261213T000000-other0", None])
 def test_direct_dispatch_emit_outside_the_workflow_agents_own_run_stays_refused(assigned, chain_parent) -> None:
     params = {"ask": True, "launcher_child": True}
     if chain_parent:
         params["chain_parent"] = chain_parent
+    else:
+        _end_fire(assigned)
     with bind_caller_env(ENV):
         error = emit_op._dispatch_emit(params, assigned["repo"])["error"]
     assert TOKEN in error and "[own-run delegation:" in error

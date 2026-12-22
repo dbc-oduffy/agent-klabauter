@@ -3,7 +3,7 @@ import sys
 import threading
 import uuid
 
-from coordinator_core.codex_status import WORKFLOW_PROGRESS
+from coordinator_core.codex_status import MID_TURN, WORKFLOW_PROGRESS
 from coordinator_core.ipc import register_op, CallerFacingValidationError
 from coordinator_core.group_em.atomic_record import LockTimeout
 
@@ -17,7 +17,7 @@ PARAMS_SCHEMA = {
 }
 
 
-REFRESH_EVENTS = ("SessionStart", "Stop", "SubagentStop", "PostCompact", WORKFLOW_PROGRESS)
+REFRESH_EVENTS = ("SessionStart", "Stop", "SubagentStop", "PostCompact", WORKFLOW_PROGRESS, MID_TURN)
 REFRESH_PAYLOAD_KEYS = ("session_id", "cwd", "transcript_path", "agent_transcript_path")
 REFRESH_PARAMS_SCHEMA = {
     "type": "object", "properties": {
@@ -31,9 +31,13 @@ MAX_CONCURRENT_REFRESHES = 4
 MAX_PENDING_PROGRESS = 64
 MAX_PENDING_LIFECYCLE = 64
 _refresh_slots = threading.BoundedSemaphore(MAX_CONCURRENT_REFRESHES)
+# Taken by a workflow-progress refresh only, when every shared slot is busy.
+_progress_slots = threading.BoundedSemaphore(1)
 _refresh_lock = threading.Lock()
 _active_sessions: set[str] = set()
 _pending_refreshes: list[tuple[str, dict, str]] = []
+# Sessions whose running refresh is mid-turn; while any is, a lifecycle refresh queues instead of being skipped.
+_mid_turn_sessions: set[str] = set()
 
 
 def _session_key(sid: str | None) -> str:
@@ -47,16 +51,21 @@ def _session_key(sid: str | None) -> str:
 
 def _queue_refresh(key: str, payload: dict, event: str) -> dict:
     progress = event == WORKFLOW_PROGRESS
-    if progress:
+    if progress or event == MID_TURN:
         for index, (queued_key, _, queued_event) in enumerate(_pending_refreshes):
-            if queued_key == key and queued_event == WORKFLOW_PROGRESS:
+            if queued_key == key and queued_event == event:
                 _pending_refreshes[index] = (key, payload, event)
                 return {"accepted": True, "queued": True}
-    limit = MAX_PENDING_PROGRESS if progress else MAX_PENDING_LIFECYCLE
-    if sum((queued_event == WORKFLOW_PROGRESS) == progress for _, _, queued_event in _pending_refreshes) >= limit:
-        if progress:
-            return {"accepted": False, "skipped": "progress queue full"}
-        return {"accepted": True, "skipped": "busy"}
+    if event != MID_TURN:
+        limit = MAX_PENDING_PROGRESS if progress else MAX_PENDING_LIFECYCLE
+        if sum((queued_event == WORKFLOW_PROGRESS) == progress
+               for _, _, queued_event in _pending_refreshes if queued_event != MID_TURN) >= limit:
+            if progress:
+                return {"accepted": False, "skipped": "progress queue full"}
+            return {"accepted": True, "skipped": "busy"}
+        if not progress:
+            # A lifecycle refresh reads all the usage a waiting mid-turn one would.
+            _pending_refreshes[:] = [item for item in _pending_refreshes if (item[0], item[2]) != (key, MID_TURN)]
     _pending_refreshes.append((key, payload, event))
     return {"accepted": True, "queued": True}
 
@@ -71,29 +80,59 @@ def _apply_refresh(payload: dict, event: str) -> None:
         record_result(payload.get("session_id"), event, {"updated": False, "reason": reason})
         print(f"codex status: {reason}", file=sys.stderr)
         return
-    if not result.get("updated") and result.get("reason") not in {"unchanged", "no exact registered route alias"}:
+    quiet = event == MID_TURN or result.get("reason") in {"unchanged", "no exact registered route alias"}
+    if not result.get("updated") and not quiet:
         print(f"codex status: {result.get('reason')}", file=sys.stderr)
 
 
-def _refresh_worker(payload: dict, event: str) -> None:
+def _activate(key: str, event: str) -> None:
+    _active_sessions.add(key)
+    if event == MID_TURN:
+        _mid_turn_sessions.add(key)
+
+
+def _deactivate(key: str) -> None:
+    _active_sessions.discard(key)
+    _mid_turn_sessions.discard(key)
+
+
+def _next_refresh(slot: threading.Semaphore) -> tuple[tuple[str, dict, str] | None, threading.Semaphore]:
+    """Pop the next runnable refresh for the holder of ``slot``; call under ``_refresh_lock``.
+
+    Mid-turn work goes last. The progress slot takes progress work first, and takes anything else
+    only by moving to a free shared slot, so work queued behind it is never stranded.
+    """
+    ready = [i for i, (key, _, _) in enumerate(_pending_refreshes) if key not in _active_sessions]
+    ready.sort(key=lambda i: _pending_refreshes[i][2] == MID_TURN)
+    if slot is _progress_slots:
+        progress = [i for i in ready if _pending_refreshes[i][2] == WORKFLOW_PROGRESS]
+        if progress:
+            ready = progress
+        elif ready and _refresh_slots.acquire(blocking=False):
+            slot.release()
+            slot = _refresh_slots
+        else:
+            ready = []
+    return (_pending_refreshes.pop(ready[0]) if ready else None), slot
+
+
+def _refresh_worker(payload: dict, event: str, slot: threading.Semaphore) -> None:
     key = _session_key(payload.get("session_id"))
     try:
         while True:
             _apply_refresh(payload, event)
             with _refresh_lock:
-                _active_sessions.discard(key)
-                for index, (next_key, _, _) in enumerate(_pending_refreshes):
-                    if next_key not in _active_sessions:
-                        key, payload, event = _pending_refreshes.pop(index)
-                        _active_sessions.add(key)
-                        break
-                else:
-                    _refresh_slots.release()
+                _deactivate(key)
+                queued, slot = _next_refresh(slot)
+                if queued is None:
+                    slot.release()
                     return
+                key, payload, event = queued
+                _activate(key, event)
     except BaseException:
         with _refresh_lock:
-            _active_sessions.discard(key)
-            _refresh_slots.release()
+            _deactivate(key)
+            slot.release()
         raise
 
 
@@ -103,7 +142,9 @@ def refresh(params, repo_root=None) -> dict:
 
     Acknowledges at once. Refreshes for one session are applied sequentially so a delayed
     lifecycle snapshot cannot overwrite newer workflow progress. Different sessions share the
-    four daemon workers. Failures go to stderr and the session's last-refresh.json.
+    four daemon workers, plus one kept for workflow progress. A mid-turn (PostToolUse) refresh
+    waits at most once per session and is dropped when every worker is busy. Failures are
+    recorded in the session's last-refresh.json; a mid-turn non-update is not printed to stderr.
     """
     p = params if isinstance(params, dict) else {}
     unknown = set(p) - {"event", *REFRESH_PAYLOAD_KEYS}
@@ -121,17 +162,20 @@ def refresh(params, repo_root=None) -> dict:
     with _refresh_lock:
         if key in _active_sessions:
             return _queue_refresh(key, payload, event)
-        if not _refresh_slots.acquire(blocking=False):
-            if progress or event == "SubagentStop":
-                return _queue_refresh(key, payload, event)
-            return {"accepted": True, "skipped": "busy"}
-        _active_sessions.add(key)
+        slot = _refresh_slots
+        if not slot.acquire(blocking=False):
+            slot = _progress_slots
+            if not (progress and slot.acquire(blocking=False)):
+                if progress or event == "SubagentStop" or (_mid_turn_sessions and event != MID_TURN):
+                    return _queue_refresh(key, payload, event)
+                return {"accepted": True, "skipped": "busy"}
+        _activate(key, event)
     try:
-        threading.Thread(target=_refresh_worker, args=(payload, event), name="codex-status-refresh", daemon=True).start()
+        threading.Thread(target=_refresh_worker, args=(payload, event, slot), name="codex-status-refresh", daemon=True).start()
     except BaseException:
         with _refresh_lock:
-            _active_sessions.discard(key)
-            _refresh_slots.release()
+            _deactivate(key)
+            slot.release()
         raise
     return {"accepted": True}
 

@@ -11,7 +11,7 @@ from coordinator_core.hooks import cater_subagent_start as mod
 from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as chan
 
 _KEY = "repos.claude_unreal_holodeck"
-_KEY_MARK = "example-retrieval-repo repo key for this run:"
+_KEY_MARK = "project-rag repo key for this run:"
 _SENTENCE = f'{_KEY_MARK} pass repo="{_KEY}" (never the directory name).'
 _LINE_MARK = "Code lookup: example-retrieval-repo first."
 

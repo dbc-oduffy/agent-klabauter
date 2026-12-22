@@ -1,18 +1,21 @@
 """Codex WindowsApps self-heal: rewrite stale OpenAI.Codex_<ver> install paths in Codex host configs.
 
 The Codex desktop app auto-updates into a new versioned WindowsApps folder, leaving the old path
-hard-coded in $CODEX_HOME/config.toml [mcp_servers.*] and plugins/cache/**/.mcp.json. heal() resolves
-the current InstallLocation and rewrites only the stale package segment; off Windows it does nothing.
+hard-coded in $CODEX_HOME/config.toml [mcp_servers.*] and plugins/cache/**/.mcp.json. When a referenced
+path is gone, heal() resolves the current InstallLocation and rewrites only the stale package segment;
+off Windows it does nothing.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
 import sys
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Mapping, Optional
+from typing import Callable, Iterator, Mapping, Optional
 
 from coordinator_core.install.host_install_codex import HostInstallRefused, _atomic_write
 from coordinator_core.install.host_targets import _is_windows, resolve_home
@@ -28,6 +31,10 @@ _SEP = r"(?:\\\\|\\|/)"
 # prefix is any drive path ending in WindowsApps, so a relocated WindowsApps root still matches.
 _STALE = re.compile(
     r"[A-Za-z]:[^\"'\r\n]*?WindowsApps" + _SEP + r"OpenAI\.Codex_[^\\/\"'\s]+"
+)
+# a whole referenced path inside one decoded config string; `;` ends it for PATH-style lists
+_REFERENCED = re.compile(
+    r"[A-Za-z]:[^\"'\r\n;]*?WindowsApps" + _SEP + r"OpenAI\.Codex_[^\"'\r\n;]*"
 )
 _PS_QUERY = (
     "Get-AppxPackage OpenAI.Codex | Sort-Object Version | "
@@ -89,23 +96,71 @@ def codex_root(home: Optional[Path], env: Mapping[str, str], platform: Optional[
     return (Path(home) if home is not None else resolve_home(env, platform)) / ".codex"
 
 
+def _config_files(root: Path) -> list[Path]:
+    targets = [root / "config.toml"]
+    cache = root / "plugins" / "cache"
+    if cache.is_dir():
+        targets.extend(sorted(cache.rglob(".mcp.json")))
+    return [t for t in targets if t.is_file()]
+
+
+def _strings(value: object) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+
+
+def _referenced_paths(targets: list[Path]) -> Iterator[str]:
+    """Every WindowsApps OpenAI.Codex_ path the files name, decoded; an unreadable or invalid file names none."""
+    for path in targets:
+        try:
+            text = path.read_bytes().decode("utf-8-sig")
+            document = json.loads(text) if path.suffix == ".json" else tomllib.loads(text)
+        except (OSError, ValueError):
+            continue
+        for value in _strings(document):
+            yield from _REFERENCED.findall(value)
+
+
+def _definitely_missing(path: str) -> bool:
+    """True only when the filesystem says `path` is not there; a path that cannot be checked is not missing."""
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except (OSError, ValueError):
+        return False
+    return False
+
+
+def referenced_packages(root: Path) -> frozenset[str]:
+    """The OpenAI.Codex_ package folder names the Codex home `root` references."""
+    return frozenset(
+        _leaf(match.group(0))
+        for path in _referenced_paths(_config_files(root))
+        for match in _STALE.finditer(path)
+    )
+
+
 def heal(
     home: Optional[Path] = None,
     env: Optional[Mapping[str, str]] = None,
     platform: Optional[str] = None,
     install_location_resolver: Callable[[], Optional[str]] = resolve_install_location,
 ) -> HealResult:
-    """Rewrite stale OpenAI.Codex_ WindowsApps paths in config.toml and plugins/cache/**/.mcp.json."""
+    """Rewrite stale OpenAI.Codex_ WindowsApps paths in config.toml and plugins/cache/**/.mcp.json.
+
+    The resolver runs only when one of those files references such a path that is gone."""
     env = os.environ if env is None else env
     if not _is_windows(platform):
         return HealResult()
-    root = codex_root(home, env, platform)
-    targets = [root / "config.toml"]
-    cache = root / "plugins" / "cache"
-    if cache.is_dir():
-        targets.extend(sorted(cache.rglob(".mcp.json")))
-    targets = [t for t in targets if t.is_file()]
-    if not targets:
+    targets = _config_files(codex_root(home, env, platform))
+    if not any(_definitely_missing(path) for path in _referenced_paths(targets)):
         return HealResult()
     install = install_location_resolver()
     if not install:

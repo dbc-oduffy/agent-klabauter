@@ -105,6 +105,23 @@ _UNKNOWABLE_OUTCOMES = (OUTCOME_ABANDONED, OUTCOME_WORKER_LOST, OUTCOME_KILLED)
 _dispatch_seq = itertools.count()
 
 
+_strict_lock = threading.Lock()
+_strict_last_ns = 0
+
+
+def _strict_monotonic_ns() -> int:
+    """`time.monotonic_ns()` made strictly increasing per process: a coarse clock (Windows,
+    ~15 ms) returns one tick for many calls, which would let a store's `boot_ns` equal a key
+    minted after it and refuse that key."""
+    global _strict_last_ns
+    with _strict_lock:
+        now = time.monotonic_ns()
+        if now <= _strict_last_ns:
+            now = _strict_last_ns + 1
+        _strict_last_ns = now
+        return now
+
+
 def mint_key(pid: Optional[int] = None) -> str:
     """The one dispatch-key minter, `<pid>-<seq>-<monotonic_ns>` (contract § 1).
 
@@ -117,7 +134,7 @@ def mint_key(pid: Optional[int] = None) -> str:
     evicted key's tail, so a key from another clock domain refuses every later
     key from this one.
     """
-    return f"{os.getpid() if pid is None else pid}-{next(_dispatch_seq)}-{time.monotonic_ns()}"
+    return f"{os.getpid() if pid is None else pid}-{next(_dispatch_seq)}-{_strict_monotonic_ns()}"
 
 
 def mint_ns_of(key: str) -> Optional[int]:
@@ -964,7 +981,7 @@ class AckStore:
         self._clock = clock
         self._executing_bound = executing_bound
         self._capacity = capacity
-        self.boot_ns = time.monotonic_ns() if boot_ns is None else boot_ns
+        self.boot_ns = _strict_monotonic_ns() if boot_ns is None else boot_ns
         self.low_water_ns = self.boot_ns
         self._lock = threading.Lock()
         self._changed = threading.Condition(self._lock)
@@ -972,9 +989,8 @@ class AckStore:
         self._results_bytes = 0
         self._order: "deque[str]" = deque()
         self._records: dict = {}
-        #: Finished keys not yet returned by `status`/`wait`, oldest first. Capacity
-        #: and result-LRU eviction skip them; one leaves memory only once its result
-        #: is journaled, and `status` then reads it back from the journal.
+        #: Finished keys not yet returned by `status`/`wait`, oldest first. Result-LRU
+        #: eviction skips an unjournaled one; capacity eviction does not.
         self._pinned: "OrderedDict[str, None]" = OrderedDict()
 
     def admit(self, key: str, method: Optional[str]) -> bool:
@@ -1306,7 +1322,8 @@ class AckStore:
     def _pin(self, key: str) -> None:
         """Pin a finished key until it is read. Past RESULT_RETAIN_COUNT pinned, the
         oldest journaled ones leave memory (`status` answers them from the journal);
-        an unread key whose result is not durable stays pinned and resident."""
+        an unread key whose result is not durable stays pinned and resident until
+        capacity eviction takes it."""
         self._pinned[key] = None
         over = len(self._pinned) - RESULT_RETAIN_COUNT
         if over <= 0:
@@ -1630,14 +1647,13 @@ class AckStore:
             return {"state": STATE_UNKNOWABLE, "reason": REASON_NO_RESIDENT_ENGINE}
 
     def _evict_if_needed(self) -> None:
-        skipped = 0
-        while len(self._order) > self._capacity and skipped < len(self._order):
+        """Drop the oldest records past capacity, read or not. Capacity is a hard bound:
+        keeping an unread one would push eviction onto the newest key and lift
+        `low_water_ns` to now, refusing every frame still on its way to `admit`."""
+        while len(self._order) > self._capacity:
             evicted_key = self._order.popleft()
-            if evicted_key in self._pinned:
-                self._order.append(evicted_key)
-                skipped += 1
-                continue
             self._records.pop(evicted_key, None)
+            self._pinned.pop(evicted_key, None)
             dropped = self._results.pop(evicted_key, None)
             if dropped is not None:
                 self._results_bytes -= dropped[1]
@@ -1645,4 +1661,6 @@ class AckStore:
             if mint_ns is not None and mint_ns > self.low_water_ns:
                 # TRAP: a client-supplied key stamped past this engine's clock would lift the mark
                 # beyond every key the engine mints and refuse all later admissions; clamp to now.
-                self.low_water_ns = min(mint_ns, time.monotonic_ns())
+                # "Now" includes `_strict_last_ns`: on a coarse clock a minted tail runs ahead of
+                # `monotonic_ns`, and clamping below it would re-admit the evicted key.
+                self.low_water_ns = min(mint_ns, max(time.monotonic_ns(), _strict_last_ns))

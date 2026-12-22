@@ -185,6 +185,17 @@ def _classify_guard_degrade(cause: str, detail: dict | None) -> str:
     return "exception"
 
 
+def _guard_text(cause: str, detail: dict | None) -> str:
+    """The cause-log text for a guard degrade. A timeout with a step record leads with the running step and the
+    three slowest finished ones, so the log's length cut cannot drop the name."""
+    if cause == "timeout" and detail and "running" in detail:
+        named = (s for s in detail.get("steps") or () if s[0] != "other")  # "other" is a sum, not a step
+        slowest = sorted(named, key=lambda s: s[1], reverse=True)[:3]
+        return "guard timeout running=%s running_ms=%s slowest=%s" % (
+            detail["running"], detail.get("running_ms"), ",".join("%s:%s" % (n, ms) for n, ms in slowest))
+    return f"guard {cause}" + (f" {detail}" if detail else "")
+
+
 def cause_log_path() -> Path:
     """<settings home>/host-hooks/codex-hook-mcp-degrades.jsonl; COORDINATOR_SETTINGS_HOME overrides the home."""
     env = os.environ.get("COORDINATOR_SETTINGS_HOME")
@@ -247,7 +258,7 @@ def answer(event: dict, meta: dict | None, engine_root: str | None, notes: list 
             out, state = guard.guard("codex", json.dumps(payload), engine_root, pending=pending)
         if state == "degraded":
             cause, gdetail = captured[-1] if captured else ("unknown", None)
-            kind, text = _classify_guard_degrade(cause, gdetail), f"guard {cause}" + (f" {gdetail}" if gdetail else "")
+            kind, text = _classify_guard_degrade(cause, gdetail), _guard_text(cause, gdetail)
             if notes is not None:
                 notes.append((kind, text))
             return advisory(kind, text)
@@ -260,6 +271,12 @@ def answer(event: dict, meta: dict | None, engine_root: str | None, notes: list 
     held = ""
     if name == "PostToolUse":
         held = bridge.held_drain(payload, claims)
+
+        def refresh_missed(exc: BaseException, elapsed: float) -> None:
+            record_cause(classify_exception(exc), f"title refresh: {bridge._degrade_text(exc)}", "PostToolUse", elapsed)
+
+        with contextlib.suppress(Exception):  # a half-installed older bridge has no refresh; the answer stands
+            bridge.request_title_refresh(payload, ["--engine-root", engine_root] if engine_root else [], refresh_missed)
         # Legacy payloads omitted tool_name; preserve their lifecycle path.
         tool = payload.get("tool_name")
         if tool is not None and not _POST_TOOL_ENGINE_CONSUMERS.fullmatch(str(tool)):
@@ -360,7 +377,32 @@ def respond(message: dict, engine_root: str | None) -> dict | None:
     return {"jsonrpc": "2.0", "id": msg_id, "result": result}
 
 
+def _start_prefetch(engine_root: str | None) -> threading.Thread | None:
+    """Import the guard's post-wait modules on a daemon thread, so the first slow-engine call does not pay for them.
+
+    Never raises and never writes to stdout; the real call resolves the engine again and owns any failure."""
+    try:
+        # trap: the guard loads on the serving thread; two threads in _load can build two guard modules.
+        guard = _load("_unimatrix_host_guard", "unimatrix-host-guard.py")
+
+        def work() -> None:
+            try:
+                root = engine_root
+                if not root or not Path(root).is_dir():
+                    root, _error = guard._resolve_engine_root(root)
+                guard._load_shim(root).import_post_wait_modules()
+            except BaseException:  # noqa: BLE001 -- a prefetch never ends or disturbs the server
+                pass
+
+        thread = threading.Thread(target=work, daemon=True)
+        thread.start()
+        return thread
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def serve(stdin, stdout, engine_root: str | None) -> None:
+    prefetched = False
     for line in stdin:
         line = line.strip()
         if not line:
@@ -389,6 +431,9 @@ def serve(stdin, stdout, engine_root: str | None) -> None:
             _finish_unsettled(False)
             raise
         _finish_unsettled("result" in reply)
+        if not prefetched and message.get("method") == "initialize":
+            prefetched = True
+            _start_prefetch(engine_root)
 
 
 def main(argv=None) -> int:

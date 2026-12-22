@@ -2788,6 +2788,16 @@ def _resume_plan_halt_js(g: str) -> str:
     )
 
 
+def _review_only_stage_params(js: str, review_only: bool) -> str:
+    """`js` (text holding `dispatch.ask_stage` params objects, JS or JSON) with `review_only: true` in each
+    one when the script is review-only, else unchanged. Every stage-op site passes through it."""
+    if not review_only:
+        return js
+    return js.replace("{ run_id: _runId, ", "{ review_only: true, run_id: _runId, ").replace(
+        '{"run_id": ', '{"review_only": true, "run_id": '
+    )
+
+
 #: JS: the `dispatch.ask_stage` params for a recovery stage. Trap: `_gate` may be undeclared or still unassigned
 #: where a fold site runs, so it is read inside try.
 _STAGE_RECOVER_PARAMS_JS = (
@@ -8892,7 +8902,9 @@ def compose_ask_script(
     b.append(_ADMIT_MANIFEST_JS)
     b.append(_stage_reply_js(launcher_child))
     if not stop_after:  # a stop_after script never stages; `_stageRecover` stays null (guarded by typeof)
-        b.append(_stage_recover_js(head=head, anchor=anchor, repo_root=repo_root, run_id=run_id))
+        b.append(_review_only_stage_params(
+            _stage_recover_js(head=head, anchor=anchor, repo_root=repo_root, run_id=run_id), review_only
+        ))
     b.append(f"  let {_OWNER_ROWS_JS} = [];")
     b.append("  let _viaRoadmap = false;")
     b.append("  let _splitExit = null;")
@@ -9038,9 +9050,10 @@ def compose_ask_script(
         b.append("  " + _AS_PLAN_FALSIFIER_JS)
     def _stage_params_js(sizing_js: str, gated_js: str) -> str:
         """The complete XS stage params as one ``js:`` expression: sizing_path and gated inside it, never plan_path."""
-        return (
+        return _review_only_stage_params(
             "js:JSON.stringify({ run_id: _runId, writes: _writes, cross_repo_approved: "
-            f"_crossRepoApproved, session_id: _SESSION_ID, sizing_path: {sizing_js}, gated: {gated_js} }})"
+            f"_crossRepoApproved, session_id: _SESSION_ID, sizing_path: {sizing_js}, gated: {gated_js} }})",
+            review_only,
         )
 
     def _stage_act_parts(*params: str) -> tuple[str, ...]:
@@ -9068,7 +9081,7 @@ def compose_ask_script(
     def _stage_gate_extra_js(stage_act: bool) -> str:
         extra_js = ""
         if stage_act and fold_stage:
-            extra_js += ", stage_act: true, gated: _gated"
+            extra_js += ", stage_act: true, gated: _gated" + (", review_only: true" if review_only else "")
         if stage_act and not blitz_fn:
             extra_js += ", chain_emit: true, target_root: REPO_ROOT" + (f", stop_after: {_lit(stop_after)}" if stop_after else "")
         if extra_js:
@@ -9253,7 +9266,7 @@ def compose_ask_script(
                     "session_id": session_id or "", "sizing_path": sizing_write_rel,
                 }
             )[:-1] + ', "writes": <your writes array>, "gated": <your gated array>}'
-            scout_closing_tail += "".join(_stage_act_parts(_scout_base))
+            scout_closing_tail += "".join(_stage_act_parts(_review_only_stage_params(_scout_base, review_only)))
         scout_closing_tail += "".join(_chain_emit_act(json.dumps({
             "ask": True, "sizing_path": sizing_write_rel, "session_id": session_id or "", "target_root": repo_root,
             LAUNCHER_CHILD_EMIT_PARAM: True, **({"cross_repo_approved": True} if cross_repo_approved else {}),
@@ -10249,8 +10262,8 @@ def compose_ask_script(
                     if not fold_stage else (
                         f"As your very last act, when you added at least one row or retired one, run `{_invoke()} {OP_ASK_STAGE} '<params>'{_repo_flag(repo_root)}` "
                         "once, <params> being the JSON object ",
-                        "js:JSON.stringify({ run_id: _runId, plan_path: _planRel, "
-                        "cross_repo_approved: _crossRepoApproved, session_id: _SESSION_ID, ledger_resume: true, "
+                        _review_only_stage_params("js:JSON.stringify({ run_id: _runId, plan_path: _planRel, ", review_only)
+                        + "cross_repo_approved: _crossRepoApproved, session_id: _SESSION_ID, ledger_resume: true, "
                         f"...({rl}?.{RESUME_LEDGER_PIVOT_FIELD} === true ? {{ pivot_resume: true }} : {{}}), "
                         f"...(({rl}.{RESUME_LEDGER_UNCLAIMED_FIELD} ?? []).length ? {{ claim_register_rows: true }} : {{}}), "
                         "...(_sizingRel ? { commit_sizing_path: _sizingRel } : {}) })",
@@ -10290,8 +10303,11 @@ def compose_ask_script(
                 _carried_outputs_part("_planRel"),
                 f" Return the plan's repo-relative path as plan_rel and added_rows as []. As your very last act run "
                 f"`{_invoke()} {OP_ASK_STAGE} '<params>'{_repo_flag(repo_root)}` once, <params> being the JSON object ",
-                "js:JSON.stringify({ run_id: _runId, plan_path: _planRel, cross_repo_approved: _crossRepoApproved, "
-                "session_id: _SESSION_ID, ...(_sizingRel ? { commit_sizing_path: _sizingRel } : {}) })",
+                _review_only_stage_params(
+                    "js:JSON.stringify({ run_id: _runId, plan_path: _planRel, cross_repo_approved: _crossRepoApproved, "
+                    "session_id: _SESSION_ID, ...(_sizingRel ? { commit_sizing_path: _sizingRel } : {}) })",
+                    review_only,
+                ),
                 ", and return its JSON reply verbatim as stage_reply (a manifest_handle, or the {\"error\": ...} "
                 f"refusal). Commit nothing.{session_tail}",
             )
@@ -10348,11 +10364,12 @@ def compose_ask_script(
         if blitz_fn and fold_stage:
             # The one stage leg of the plan-blitz arm: it runs only when readyOp never ran, and the
             # sidecar it names is paged and verified like any other stage reply.
-            blitz_read_params_js = (
+            blitz_read_params_js = _review_only_stage_params(
                 "{ run_id: _runId, plan_path: _planRel, "
                 "cross_repo_approved: _crossRepoApproved, session_id: _SESSION_ID, "
                 "...(Array.isArray(_gate.resume_rows) && _gate.resume_rows.length ? { only_rows: _gate.resume_rows } : {}), "
-                "...(_sizingRel ? { commit_sizing_path: _sizingRel } : {}) }"
+                "...(_sizingRel ? { commit_sizing_path: _sizingRel } : {}) }",
+                review_only,
             )
             blitz_read_prompt = _cat(
                 f"{head}\n\n{anchor}\n\n",
@@ -10583,8 +10600,11 @@ def compose_ask_script(
 
         # plan-blitz-ready-op-contract: omitted once staged and in a stop_after script (never stages).
         ready_op_js = (
-            f"...(!_stagedManifest ? {{ readyOp: {{ op: {_lit(OP_ASK_STAGE)}, params: {{ run_id: _runId, "
-            "cross_repo_approved: _crossRepoApproved, session_id: _SESSION_ID, "
+            _review_only_stage_params(
+                f"...(!_stagedManifest ? {{ readyOp: {{ op: {_lit(OP_ASK_STAGE)}, params: {{ run_id: _runId, ",
+                review_only,
+            )
+            + "cross_repo_approved: _crossRepoApproved, session_id: _SESSION_ID, "
             + _ONLY_ROWS_JS
             + "...(_sizingRel ? { commit_sizing_path: _sizingRel } : {}) }, "
             + f"schema: {json.dumps(STAGE_REPLY_SCHEMA, sort_keys=True)} }} }} : {{}}), "
@@ -12628,7 +12648,7 @@ def compose_ask_script(
     )
 
     _hoist_shared_js(b, _shared_slot)
-    return _finish_script(
+    script = _finish_script(
         b,
         manifest_rel,
         (
@@ -12652,6 +12672,8 @@ def compose_ask_script(
         chatty=bool((plan_blitz_args or {}).get("chatty")),
         repo_roots=(repo_root_abs, repo_root),
     )
+    # The plan-stage params declaration is added by `_finish_script`, after every stage site above.
+    return script.replace(_STAGE_PLAN_PARAMS_DECL, _review_only_stage_params(_STAGE_PLAN_PARAMS_DECL, review_only))
 
 
 _CHAIN_EMIT_SCHEMA = _obj(["path", "run_id"], {"path": _STR, "run_id": _STR, "error": _STR})
@@ -14293,7 +14315,7 @@ def _alias_code_idioms(script: str) -> str:
 
 
 # external-constraint: the twin writer and the const-reading helpers match these names by spelling.
-_MINIFY_RESERVED = frozenset({"_STAGED_INLINE", "_STAGED_RESUME", "_RUN_TOKEN", "_readStagedPrompt"})
+_MINIFY_RESERVED = frozenset({"_STAGED_INLINE", "_STAGED_RESUME", "_RUN_TOKEN", "_readStagedPrompt", "_runBase"})
 _MINIFY_RESERVED_REF = re.compile(r"_(?<!\w_)(?:PFC?|BB)\d*\b")
 # external-constraint: the slot line is matched whole and `resolve_fragment_refs` splits const declarations on ` + `.
 _MINIFY_PROTECTED_DECL = re.compile(r"\s*const (?:_PFC?\d+|_BB\d+) = ")

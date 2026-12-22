@@ -14,7 +14,7 @@ from coordinator_core.ops.dispatch_emit import ue_route_source
 from coordinator_core.ops.dispatch_emit.wave_map import WaveRow
 
 FIXTURE = Path(__file__).parent / "fixtures" / "example_game_repo_route_table.json"
-SPECIALIST = "example-game-repo-control:ue-python-executor"
+SPECIALIST = "holodeck-control:ue-python-executor"
 MCP = "mcp__holodeck-control__"
 
 
@@ -66,7 +66,7 @@ def test_manifest_job_shape_routes_to_specialist(world) -> None:
     assert out[0].agent_type == SPECIALIST
     assert routes["C1"].work_class == "ue-editor-python"
     assert routes["C1"].primary[0] == SPECIALIST
-    assert notes == ["C1 -> example-game-repo-control:ue-python-executor (class ue-editor-python)"]
+    assert notes == ["C1 -> holodeck-control:ue-python-executor (class ue-editor-python)"]
 
 
 def test_consumer_cpp_path_is_not_routed_by_plugin_path_class(world) -> None:

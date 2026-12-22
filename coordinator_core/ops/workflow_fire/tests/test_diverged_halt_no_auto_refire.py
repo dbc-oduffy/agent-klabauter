@@ -28,7 +28,7 @@ def _halt(repo, now, reason=DIVERGED_REASON, kind="land-ref-diverged"):
 def test_a_diverged_ref_halt_queues_no_automatic_retry_and_names_the_reason(repo, monkeypatch) -> None:
     now = time.time()
     run = _halt(repo, now)
-    monkeypatch.setattr(upstream_behind, "check", lambda root, run_id=None: _verdict(upstream_behind.DIVERGED))
+    monkeypatch.setattr(upstream_behind, "check", lambda root, run_id=None, **_: _verdict(upstream_behind.DIVERGED))
 
     acts = unlanded_ask.tick(repo, now)
 
@@ -46,7 +46,7 @@ def test_a_diverged_ref_halt_queues_no_automatic_retry_and_names_the_reason(repo
 def test_the_same_halt_refires_once_the_ref_is_reconciled(repo, monkeypatch) -> None:
     now = time.time()
     run = _halt(repo, now)
-    monkeypatch.setattr(upstream_behind, "check", lambda root, run_id=None: _verdict(upstream_behind.CURRENT, 0, 0))
+    monkeypatch.setattr(upstream_behind, "check", lambda root, run_id=None, **_: _verdict(upstream_behind.CURRENT, 0, 0))
 
     acts = unlanded_ask.tick(repo, now)
 
@@ -57,7 +57,7 @@ def test_the_same_halt_refires_once_the_ref_is_reconciled(repo, monkeypatch) -> 
 def test_a_halt_of_another_kind_refires_even_while_the_ref_is_diverged(repo, monkeypatch) -> None:
     now = time.time()
     run = _halt(repo, now, reason="never dispatched", kind="minted_without_dispatch")
-    monkeypatch.setattr(upstream_behind, "check", lambda root, run_id=None: _verdict(upstream_behind.DIVERGED))
+    monkeypatch.setattr(upstream_behind, "check", lambda root, run_id=None, **_: _verdict(upstream_behind.DIVERGED))
 
     assert [(a["action"], a["run_id"]) for a in unlanded_ask.tick(repo, now)] == [("refire", run)]
 

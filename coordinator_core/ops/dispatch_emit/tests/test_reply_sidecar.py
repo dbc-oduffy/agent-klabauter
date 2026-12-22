@@ -238,6 +238,14 @@ def test_stage_reply_schema_accepts_already_staged_and_in_flight_replies(sidecar
         jsonschema.validate({"manifest_handle": handle, "already_stagedd": True}, rs.STAGE_REPLY_SCHEMA)
 
 
+def test_stage_reply_schema_carries_the_refused_set_aside_reports(sidecar) -> None:
+    _, _, handle = sidecar
+    refused = [{"row": "C1", "verdict": "changed", "archive": "a/C1.prior.md", "detail": ""}]
+    jsonschema.validate({"manifest_handle": handle, "set_aside_reports": refused}, rs.STAGE_REPLY_SCHEMA)
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate({"manifest_handle": handle, "set_aside_reports": ["C1"]}, rs.STAGE_REPLY_SCHEMA)
+
+
 def test_stage_reply_schema_accepts_both_shapes_and_refuses_manifest_key(sidecar) -> None:
     _, _, handle = sidecar
     jsonschema.validate({"manifest_handle": handle}, rs.STAGE_REPLY_SCHEMA)

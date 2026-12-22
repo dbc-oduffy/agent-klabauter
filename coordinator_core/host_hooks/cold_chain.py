@@ -13,6 +13,8 @@ import importlib
 import re
 from typing import Any, Callable, Dict, Generator, List, Mapping, NamedTuple, Optional, Tuple
 
+from coordinator_core.host_hooks import step_trace
+
 # The registry itself is a heavy import this module avoids; the table below is pinned against
 # deny_registry.GUARD_DENY_CLASS and dispatch's GuardEntry names by the ratchet tests.
 _PATCH_GUARD_PACKAGE = "coordinator_core.write_guards."
@@ -266,7 +268,8 @@ def _shell(engine_event: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     completed = False
     for name in candidates:
         try:
-            result = _invoke_shell(name, payload, command)
+            with step_trace.step("cold_chain:%s" % name):
+                result = _invoke_shell(name, payload, command)
             advisory = name in ADVISORY_SHELL_GUARDS
             verdict = None if advisory else _flat_deny(result, name)
         except Exception:  # noqa: BLE001 -- a raising guard is skipped, never a hook failure
@@ -303,7 +306,8 @@ def _patch(engine_event: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     for event in events:
         for name, check in checks:
             try:
-                verdict = _flat_deny(check(event), name)
+                with step_trace.step("cold_chain:%s" % name):
+                    verdict = _flat_deny(check(event), name)
             except Exception:  # noqa: BLE001
                 _trace.append((name, "raised"))
                 continue

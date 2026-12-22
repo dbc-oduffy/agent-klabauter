@@ -2,7 +2,7 @@
 
 Advisory-only: a direct Agent dispatch of a non-example-game-repo `subagent_type` whose brief matches a work
 class of the installed example-game-repo-control route table, in a UE repo, gets a context line naming
-`route to example-game-repo-control:<specialist>`. It never denies and never rewrites `updatedInput`.
+`route to holodeck-control:<specialist>`. It never denies and never rewrites `updatedInput`.
 
 Forwarder contract. `evaluate(payload, env=None, repo_root=None) -> dict` is the one body behind the
 registered op and the seam a thin external hook script forwards to. It returns `{}` (no advisory) or
@@ -22,7 +22,7 @@ from coordinator_core._hook_envelope import context_only, no_advisory, payload_o
 from coordinator_core.hooks.guard_agent_route_admission import _path_tokens
 from coordinator_core.ipc import register_op
 
-EXEMPT_PREFIXES = ("example-game-repo-control:", "game-dev:")
+EXEMPT_PREFIXES = ("holodeck-control:", "game-dev:")
 # invariant: a web-research dispatch is never rerouted to a specialist; the specialist carries no
 # WebSearch/WebFetch, so following the advisory would drop the web leg (PM 2026-12-18: an Unreal
 # topic may use the internet).

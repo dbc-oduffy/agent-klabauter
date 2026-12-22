@@ -2920,7 +2920,7 @@ _EXAMPLE_RETRIEVAL_REPO_LINE_MARK = f"Code lookup: {_RAG} first."
 _EXAMPLE_RETRIEVAL_REPO_PLUGIN_TOKEN = "EXAMPLE-RETRIEVAL-REPO-FIRST"
 _EXAMPLE_RETRIEVAL_REPO_FALLBACK_RULE = (
     "If a code-index call fails, retry it once, then fall back to scoped grep and report the fallback. "
-    "When no example-retrieval-repo tool is exposed (ToolSearch finds none) or every call fails, work from Grep/Read, "
+    "When no project-rag tool is exposed (ToolSearch finds none) or every call fails, work from Grep/Read, "
     "record rag_unavailable: {reason, tools_missing} in the frontmatter of the artifact you write, "
     "and never return blocked for it."
 )
@@ -2948,7 +2948,7 @@ def _example_retrieval_repo_brief_line(repo_root) -> Optional[str]:
     return f"{line} {key_sentence}" if key_sentence else line
 
 
-_EXAMPLE_RETRIEVAL_REPO_REPO_KEY_MARK = "example-retrieval-repo repo key for this run:"
+_EXAMPLE_RETRIEVAL_REPO_REPO_KEY_MARK = "project-rag repo key for this run:"
 
 
 def _example_retrieval_repo_repo_key_sentence(repo_root) -> Optional[str]:

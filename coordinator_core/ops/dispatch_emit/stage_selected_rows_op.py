@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path, PurePosixPath
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.frontmatter.primitives import split_frontmatter
@@ -132,8 +132,6 @@ def _write_receipt(
 
 def stage_selected(root: Path, params: dict) -> dict:
     """The ``dispatch.stage_selected_rows`` reply for `params` over the main worktree `root`."""
-    from coordinator_core.ops.dispatch_emit import ask_stage
-    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
     from coordinator_core.ops.dispatch_emit.stage_preview_op import _plan_rel
 
     run_id = params.get("run_id")
@@ -146,10 +144,33 @@ def stage_selected(root: Path, params: dict) -> dict:
     plan_rel = _plan_rel(root, run_id, params)
     if not plan_rel or not (root / plan_rel).is_file():
         return _refuse("no plan to stage: name plan_path or record one in halted.json", run_id)
+    return stage_plan_rows(root, params, run_id, rows, plan_rel, _approved_only)
+
+
+def _approved_only(status: Optional[str]) -> Optional[str]:
+    if status in APPROVED_STATUSES:
+        return None
+    return f"plan status {status!r} is not approved or certified: a selected-rows stage runs an approved plan only"
+
+
+def stage_plan_rows(
+    root: Path, params: dict, run_id: str, rows: list[str], plan_rel: str,
+    status_refusal: Callable[[Optional[str]], Optional[str]],
+    on_staged: Optional[Callable[[stage_ancestry.Snapshot, dict], None]] = None,
+    amend: Optional[Any] = None,
+) -> dict:
+    """Stage `rows` of the existing plan `plan_rel` under `run_id`, rolled back on refusal.
+
+    `status_refusal` maps the plan's `status` to a refusal, or None to accept it. `on_staged` runs inside the
+    run-stage hold after a successful stage, with the pre-stage snapshot and the reply; a raise from it restores
+    the snapshot and propagates. `amend.begin()` runs before the stage,
+    `amend.apply(snapshot, manifest)` edits the manifest before it is written, and `amend.undo()` runs on any failure. `params` supplies only `exact_tests`."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
     plan_text = (root / plan_rel).read_text(encoding="utf-8")
-    status = _plan_status(plan_text)
-    if status not in APPROVED_STATUSES:
-        return _refuse(f"plan status {status!r} is not approved or certified: a selected-rows stage runs an approved plan only", run_id)
+    refusal = status_refusal(_plan_status(plan_text))
+    if refusal:
+        return _refuse(refusal, run_id)
     refusal = _spine_refusal(plan_text, rows)
     if refusal:
         return _refuse(refusal, run_id)
@@ -157,17 +178,26 @@ def stage_selected(root: Path, params: dict) -> dict:
     with stage_ancestry.hold(record):
         snap = stage_ancestry.snapshot(record)
         pin_made: Optional[Path] = None
+        if amend is not None:
+            amend.begin()
         try:
             if params.get("exact_tests") is not None:
                 pin_made, refusal = _pin_list(root, run_id, plan_text, params["exact_tests"])
                 if refusal:
                     return _refuse(refusal, run_id)
-            reply = _stage_and_stamp(root, record, run_id, plan_rel, rows)
+            before_write = None if amend is None else (lambda manifest: amend.apply(snap, manifest))
+            reply = _stage_and_stamp(root, record, run_id, plan_rel, rows, before_write)
+            if on_staged is not None and reply.get("ok") is True:
+                on_staged(snap, reply)
         except BaseException:
+            if amend is not None:
+                amend.undo()
             stage_ancestry.restore(record, snap)
             _drop_pin(pin_made)
             raise
         if reply.get("ok") is not True:
+            if amend is not None:
+                amend.undo()
             stage_ancestry.restore(record, snap)
             _drop_pin(pin_made)
         elif snap.manifest is not None:
@@ -211,7 +241,10 @@ def _drop_pin(path: Optional[Path]) -> None:
         path.unlink(missing_ok=True)
 
 
-def _stage_and_stamp(root: Path, record: Path, run_id: str, plan_rel: str, rows: list[str]) -> dict:
+def _stage_and_stamp(
+    root: Path, record: Path, run_id: str, plan_rel: str, rows: list[str],
+    before_write: Optional[Callable[[dict], None]] = None,
+) -> dict:
     """Stage `rows` exactly, check no stray row, stamp the fence, receipt and run-stage; a refusal reply or raise leaves
     the rollback to the caller, which holds the record's run-stage lock."""
     from coordinator_core.ops.dispatch_emit import ask_stage, reply_sidecar
@@ -236,6 +269,8 @@ def _stage_and_stamp(root: Path, record: Path, run_id: str, plan_rel: str, rows:
         return _refuse(f"stage manifest unreadable: {exc}", run_id)
     fence = _fence_of(manifest)
     manifest[FENCE_KEY] = fence
+    if before_write is not None:
+        before_write(manifest)
     reply_sidecar.write_reply(root, manifest_path, manifest)
     launcher = {"run_id": run_id, "plan_path": plan_rel, "rows": sorted(staged), FENCE_KEY: fence}
     if manifest_model.exact_tests:

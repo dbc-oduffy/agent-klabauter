@@ -19,7 +19,7 @@ CHECK = {
     "command": "read the verdict and checked_at from reads_cache",
     "reads_cache": CACHE_REL,
     "max_age_hours": 6,
-    "fallback_command": "example-retrieval-repo-cli freshness-verdict --repo <slug> --line",
+    "fallback_command": "project-rag-cli freshness-verdict --repo <slug> --line",
     "on_stale": "queue",
     "applies_when": "consumer repo with a example-retrieval-repo index",
 }

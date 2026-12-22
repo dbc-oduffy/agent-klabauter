@@ -201,10 +201,15 @@ def with_worker_preamble(backend: str, prompt: str, repo_root: Path | None = Non
     if backend not in WORKER_BACKENDS:
         return prompt
     from coordinator_core.ops.dispatch_emit.ask_contract import SIZING_ASSEMBLE_CMD
+    from coordinator_core.ops.dispatch_emit.invoke_form import bind_settings_home
 
-    if SIZING_ASSEMBLE_CMD in prompt:
+    # A delivered script or staged prompt already holds the host path in place of the portable spelling.
+    spellings = [s for s in (SIZING_ASSEMBLE_CMD, bind_settings_home(SIZING_ASSEMBLE_CMD)) if s in prompt]
+    if spellings:
         name = "sizing-assemble.exe" if os.name == "nt" else "sizing-assemble"
-        prompt = prompt.replace(SIZING_ASSEMBLE_CMD, _quoted((settings_home() / "bin" / name).resolve().as_posix(), shell))
+        command = _quoted((settings_home() / "bin" / name).resolve().as_posix(), shell)
+        for spelled in spellings:
+            prompt = prompt.replace(spelled, command)
         prompt += "\n\n" + SIZING_USAGE
     if shell == "powershell" and "& '" in prompt:
         prompt += "\n\n" + CALL_OPERATOR_NOTE

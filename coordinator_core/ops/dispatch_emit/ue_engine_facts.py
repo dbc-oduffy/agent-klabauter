@@ -38,12 +38,12 @@ CLAUSE = CLAUSE_STALE_LINE + "\n" + CLAUSE_ENUMERATION_LINE + "\n" + CLAUSE_DEGR
 
 
 EXAMPLE_GAME_REPO_FIRST_LINE = (
-    "To drive a live Unreal editor, use the example-game-repo-control tools before writing your own script."
+    "To drive a live Unreal editor, use the holodeck-control tools before writing your own script."
 )
 
 CITATION_MARK = "cite every UE fact"
 CITATION_CLAUSE = (
-    f"UE project with example-game-repo: {EXAMPLE_GAME_REPO_FIRST_LINE} Query example-retrieval-repo before writing or asserting any UE fact, and "
+    f"UE project with example-game-repo: {EXAMPLE_GAME_REPO_FIRST_LINE} Query project-rag before writing or asserting any UE fact, and "
     f"{CITATION_MARK} as `[rag: <tool> <subject>]`, <tool> the bare tool name you called and "
     "<subject> a string from its input. For each UE file you edit, your final report carries one "
     "line `<repo-relative path>: [rag: ...]`. Citations go in the report, never in source "

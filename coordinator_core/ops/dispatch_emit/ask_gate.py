@@ -153,6 +153,7 @@ _PARAMS = (
     Field("em_size", "nonempty_str"),
     Field("family", "nonempty_str"),
     Field("stage_act", "bool"),
+    Field("review_only", "bool"),
     Field("gated", "list"),
     Field("chain_emit", "bool"),
     Field("target_root", "nonempty_str"),
@@ -2604,7 +2605,7 @@ def _close_gate_leg(params: dict, out: dict, repo_root: Optional[Path]) -> dict:
     """The gate leg's closing acts, run in-process so the leg is one op call.
 
     Adds the sizing's `tshirt` and `route` to every gate reply. With `stage_act` (bool; stage params
-    `cross_repo_approved`, `session_id`, `gated`) and a null halt it stages through `dispatch.ask_stage` for an
+    `cross_repo_approved`, `session_id`, `gated`, `review_only`) and a null halt it stages through `dispatch.ask_stage` for an
     XS arm, an S arm with `resume_plan`, or an M+ resume (`resume_plan` and non-null `resume_rows`), replying
     `stage_reply`; a reply already carrying `manifest_handle` or `manifest` is passed through as `stage_reply`,
     staging nothing. With `chain_emit` (bool; `target_root`
@@ -2648,6 +2649,8 @@ def _close_gate_leg(params: dict, out: dict, repo_root: Optional[Path]) -> dict:
             base = {"cross_repo_approved": bool(params.get("cross_repo_approved"))}
             if params.get("session_id"):
                 base["session_id"] = params["session_id"]
+            if params.get("review_only"):
+                base["review_only"] = True
             if out.get("resume_plan"):
                 stage_params = {**base, "run_id": params.get("run_id"), "plan_path": out["resume_plan"],
                                 "commit_sizing_path": sizing_rel}

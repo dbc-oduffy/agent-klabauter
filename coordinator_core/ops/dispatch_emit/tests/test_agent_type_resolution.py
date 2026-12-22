@@ -130,7 +130,7 @@ def _row(agent_type):
 def test_emit_qualifies_a_bare_type_naming_one_installed_plugin_agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _home_with_plugins(tmp_path, monkeypatch, "holodeck-control")
     script = _emit_bare_row(tmp_path, monkeypatch, _STEM)
-    assert f"example-game-repo-control:{_STEM}" in script
+    assert f"holodeck-control:{_STEM}" in script
 
 
 def test_emit_refuses_an_unknown_bare_type_by_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -149,7 +149,7 @@ def test_emit_refuses_an_ambiguous_bare_type_naming_every_candidate(tmp_path: Pa
     with pytest.raises(UnresolvableBareAgentTypeError) as exc:
         _emit_bare_row(tmp_path, monkeypatch, _STEM)
     msg = str(exc.value)
-    assert _STEM in msg and f"example-game-repo-control:{_STEM}" in msg and f"example-game-repo:{_STEM}" in msg
+    assert _STEM in msg and f"holodeck-control:{_STEM}" in msg and f"example-game-repo:{_STEM}" in msg
 
 
 def test_row_agent_type_leaves_qualified_and_builtin_types_unchanged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

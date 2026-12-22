@@ -23,6 +23,7 @@ def _clean(monkeypatch):
     monkeypatch.setattr(op, "_active_sessions", set())
     monkeypatch.setattr(op, "_pending_refreshes", [])
     monkeypatch.setattr(op, "_progress_slots", threading.BoundedSemaphore(1))
+    monkeypatch.setattr(op, "_mid_turn_sessions", set())
     monkeypatch.setattr(hook, "record_result", lambda *a, **k: None)
     yield
     assert _wait(lambda: not op._active_sessions and not op._pending_refreshes)
@@ -185,3 +186,67 @@ def test_refresh_without_session_id_is_refused():
     with pytest.raises(CallerFacingValidationError, match="session_id is required"):
         op.refresh({"event": "Stop", "cwd": "/tmp"})
     assert op._active_sessions == set() and op._pending_refreshes == []
+
+
+def _gated(monkeypatch):
+    gate = threading.Event()
+    seen = []
+
+    def handle(payload, event):
+        assert gate.wait(5)
+        seen.append((payload["session_id"], event, payload.get("transcript_path")))
+        return {"updated": True}
+
+    monkeypatch.setattr(hook, "handle", handle)
+    return gate, seen
+
+
+def test_one_mid_turn_waits_per_session_with_the_newest_payload(monkeypatch):
+    sid = "00000000-0000-0000-0000-000000000050"
+    gate, seen = _gated(monkeypatch)
+    op.refresh(_req("Stop", sid))
+    for name in ("a", "b", "c"):
+        assert op.refresh({**_req("PostToolUse", sid), "transcript_path": name}) == {"accepted": True, "queued": True}
+    gate.set()
+    assert _wait(lambda: len(seen) == 2)
+    time.sleep(0.05)
+    assert [(event, path) for _, event, path in seen] == [("Stop", None), ("PostToolUse", "c")]
+
+
+def test_mid_turn_is_dropped_when_every_worker_is_busy(monkeypatch):
+    sids = [f"00000000-0000-0000-0000-00000000006{i}" for i in range(5)]
+    gate, seen = _gated(monkeypatch)
+    for sid in sids[:4]:
+        op.refresh(_req("Stop", sid))
+    assert op.refresh(_req("PostToolUse", sids[4])) == {"accepted": True, "skipped": "busy"}
+    assert op._pending_refreshes == []
+    gate.set()
+    assert _wait(lambda: len(seen) == 4)
+
+
+def test_lifecycle_refresh_is_queued_not_skipped_while_mid_turns_hold_workers(monkeypatch):
+    sids = [f"00000000-0000-0000-0000-00000000007{i}" for i in range(5)]
+    gate, seen = _gated(monkeypatch)
+    for sid in sids[:4]:
+        assert op.refresh(_req("PostToolUse", sid)) == {"accepted": True}
+    assert op.refresh(_req("Stop", sids[4])) == {"accepted": True, "queued": True}
+    gate.set()
+    assert _wait(lambda: len(seen) == 5)
+    assert (sids[4], "Stop", None) in seen
+
+
+def test_mid_turn_never_displaces_or_outranks_queued_lifecycle_work(monkeypatch):
+    sid = "00000000-0000-0000-0000-000000000080"
+    other = "00000000-0000-0000-0000-000000000081"
+    gate, seen = _gated(monkeypatch)
+    monkeypatch.setattr(op, "MAX_PENDING_LIFECYCLE", 2)
+    monkeypatch.setattr(op, "_refresh_slots", threading.BoundedSemaphore(1))
+    op.refresh(_req("Stop", sid))
+    op.refresh(_req("PostToolUse", sid))
+    for event in ("SubagentStop", "SubagentStop"):
+        assert op.refresh(_req(event, other)) == {"accepted": True, "queued": True}
+    op.refresh(_req("WorkflowProgress", sid))
+    op.refresh(_req("PostToolUse", sid))
+    gate.set()
+    assert _wait(lambda: len(seen) == 5)
+    assert [event for _, event, _ in seen] == ["Stop", "SubagentStop", "SubagentStop", "WorkflowProgress", "PostToolUse"]

@@ -52,4 +52,4 @@ def test_guard_timeout_row_carries_the_phase_through_guard(monkeypatch):
     args, kwargs = recorded[0]
     assert "timeout" in args
     assert kwargs["detail"]["phase"] == "run"
-    assert set(kwargs["detail"]) == {"phase", "thread_start_ms", "import_ms", "run_ms"}
+    assert set(kwargs["detail"]) == {"phase", "thread_start_ms", "import_ms", "run_ms", "running", "running_ms", "steps"}

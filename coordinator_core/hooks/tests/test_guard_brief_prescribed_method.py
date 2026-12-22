@@ -22,7 +22,7 @@ def _table(root, level: str = "warn", lint: bool = True) -> None:
             {
                 "id": "ue",
                 "match": {"keywords": ["unreal"]},
-                "agent_type": "example-game-repo-control:ue-asset",
+                "agent_type": "holodeck-control:ue-asset",
                 "on_mismatch": "refuse",
             }
         ],

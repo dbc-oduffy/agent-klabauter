@@ -118,7 +118,7 @@ def test_served_without_repo_root_leaves_preamble_untouched(monkeypatch: pytest.
     assert emit._with_example_retrieval_repo_line("p", None) == "p"
 
 
-_KEY_MARK = "example-retrieval-repo repo key for this run:"
+_KEY_MARK = "project-rag repo key for this run:"
 
 
 def test_brief_line_names_the_canonical_repo_key(monkeypatch: pytest.MonkeyPatch) -> None:

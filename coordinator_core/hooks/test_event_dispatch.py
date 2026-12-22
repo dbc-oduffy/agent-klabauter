@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import re
+import subprocess
+import threading
+import time
+import uuid
 
 from coordinator_core import _hook_envelope as env
 from coordinator_core.hooks import event_dispatch as ed
@@ -120,6 +124,7 @@ def test_workflow_row_resolves_in_manifest_order():
         "hooks.preuse_workflow_dispatch",
     )
     assert ed.ops_for("PreToolUse", "Agent") == (
+        "hooks.guard_agent_route_admission",
         "hooks.guard_brief_prescribed_method",
         "hooks.nudge_em_agent_dispatch",
         "hooks.preuse_agent_dispatch",
@@ -319,3 +324,126 @@ def test_deny_after_advisory_keeps_context_through_dispatch(monkeypatch):
     hso = out["hookSpecificOutput"]
     assert hso["permissionDecision"] == "deny"
     assert hso["additionalContext"] == "[coordinator] note"
+
+
+def _repo(path):
+    (path / ".git").mkdir(parents=True)
+    (path / "docs" / "plans").mkdir(parents=True)
+    (path / "docs" / "README.md").write_text("# Docs\n\n## Plans\n", encoding="utf-8")
+    return path
+
+
+def _named_agent(cwd) -> dict:
+    return {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Agent",
+        "tool_input": {
+            "subagent_type": "coordinator:executor",
+            "name": "worker-a",
+            "description": "probe",
+            "prompt": "Say hello.",
+        },
+        "cwd": str(cwd),
+        "session_id": str(uuid.uuid4()),
+        "env": {},
+    }
+
+
+def _exit_plan_mode(cwd) -> dict:
+    return {
+        "hook_event_name": "PostToolUse",
+        "tool_name": "ExitPlanMode",
+        "tool_response": {"plan": "# Parity probe\n\nbody"},
+        "cwd": str(cwd),
+        "session_id": str(uuid.uuid4()),
+        "env": {},
+    }
+
+
+def test_exit_plan_mode_writes_the_plan_and_readme_row(tmp_path):
+    repo = _repo(tmp_path / "repo")
+    out = ed.dispatch_event(_exit_plan_mode(repo))
+    assert "PLAN PERSISTED" in out["hookSpecificOutput"]["additionalContext"]
+    (plan,) = (repo / "docs" / "plans").rglob("*parity-probe*.md")
+    assert re.search(r"\d{4}-\d{2}-\d{2}", plan.name)
+    assert "body" in plan.read_text(encoding="utf-8")
+    assert plan.name in (repo / "docs" / "README.md").read_text(encoding="utf-8")
+
+
+def test_slow_persist_past_the_deadline_still_writes_the_plan_in_a_live_process(tmp_path, monkeypatch):
+    from coordinator_core.hooks import _preuse_phases as pp
+    from coordinator_core.hooks import plan_persistence_check as ppc
+
+    real_persist = ppc.persist_captured_plan
+    real_merge = ed.merge_envelopes
+    replied = threading.Event()
+    chain_done = threading.Event()
+
+    def slow_persist(*args, **kwargs):
+        replied.wait(30)
+        return real_persist(*args, **kwargs)
+
+    def merge(*args):
+        chain_done.set()
+        return real_merge(*args)
+
+    monkeypatch.setattr(ppc, "persist_captured_plan", slow_persist)
+    monkeypatch.setattr(ed, "merge_envelopes", merge)
+    monkeypatch.setattr(pp, "_door_deadline_s", lambda: 3.0)
+    repo = _repo(tmp_path / "repo")
+
+    started = time.monotonic()
+    assert ed.dispatch_event(_exit_plan_mode(repo)) == {}
+    assert time.monotonic() - started < 10
+    replied.set()
+    assert chain_done.wait(60)
+    (plan,) = (repo / "docs" / "plans").rglob("*parity-probe*.md")
+    assert "body" in plan.read_text(encoding="utf-8")
+    assert plan.name in (repo / "docs" / "README.md").read_text(encoding="utf-8")
+
+
+def test_named_agent_keeps_allow_beside_the_rewrite(tmp_path):
+    hso = ed.dispatch_event(_named_agent(tmp_path))["hookSpecificOutput"]
+    assert hso["permissionDecision"] == "allow"
+    assert "name" not in hso["updatedInput"]
+
+
+def test_agent_in_a_git_cwd_carries_the_engine_ask_reminder_first(tmp_path):
+    repo = _repo(tmp_path / "repo")
+    hso = ed.dispatch_event(_named_agent(repo))["hookSpecificOutput"]
+    assert hso["additionalContext"].startswith("[coordinator] Reminder: engine-ask")
+    assert hso["permissionDecision"] == "allow"
+
+
+def test_later_deny_replaces_a_kept_allow():
+    rewrite = {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "allow",
+            "permissionDecisionReason": "rewritten",
+            "updatedInput": {"a": 1},
+        }
+    }
+    kept = ed.merge_envelopes("PreToolUse", [rewrite])["hookSpecificOutput"]
+    assert (kept["permissionDecision"], kept["permissionDecisionReason"]) == ("allow", "rewritten")
+    for deny in (env.deny("PreToolUse", "no"), {"decision": "block"}):
+        hso = ed.merge_envelopes("PreToolUse", [rewrite, deny])["hookSpecificOutput"]
+        assert hso.get("permissionDecision") != "allow"
+        assert hso.get("permissionDecisionReason") != "rewritten"
+
+
+def test_allow_is_dropped_outside_the_agent_rewrite(monkeypatch):
+    def allow(updated):
+        hso = {"hookEventName": "PreToolUse", "permissionDecision": "allow", "additionalContext": "x"}
+        if updated:
+            hso["updatedInput"] = {"a": 1}
+        return lambda e: {"hookSpecificOutput": hso}
+
+    _stub_ops(monkeypatch, {"hooks.rewrite_sendmessage_peer_name": allow(True)})
+    out = ed.dispatch_event({"hook_event_name": "PreToolUse", "tool_name": "SendMessage"})
+    assert out["hookSpecificOutput"]["updatedInput"] == {"a": 1}
+    assert "permissionDecision" not in out["hookSpecificOutput"]
+
+    _stub_ops(monkeypatch, {"hooks.preuse_agent_dispatch": allow(False)})
+    out = ed.dispatch_event({"hook_event_name": "PreToolUse", "tool_name": "Agent"})
+    assert "permissionDecision" not in out["hookSpecificOutput"]

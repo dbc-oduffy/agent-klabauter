@@ -386,7 +386,7 @@ class TestLikenessSpecialistPytest:
 
     @pytest.mark.parametrize(
         "agent_type",
-        ["example-game-repo-control:ue-metahuman-likeness-specialist", "example-game-repo-control:ue-other-specialist"],
+        ["holodeck-control:ue-metahuman-likeness-specialist", "holodeck-control:ue-other-specialist"],
     )
     @pytest.mark.parametrize("cmd", CMDS)
     def test_a_specialist_pytest_is_refused(self, host, cmd, agent_type):
@@ -1760,7 +1760,7 @@ _PLUGIN_FORMS = [
     "dotnet Engine/Binaries/DotNET/UnrealBuildTool/UnrealBuildTool.dll Foo Win64",
     "UnrealBuildTool.exe Foo Win64",
 ]
-_LISTED = ["coordinator:staff-eng", "example-game-repo-control:ue-infra-engineer"]
+_LISTED = ["coordinator:staff-eng", "holodeck-control:ue-infra-engineer"]
 _UNLISTED = ["coordinator:executor", "general-purpose"]
 
 

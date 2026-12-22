@@ -14,9 +14,9 @@ from pathlib import Path
 
 pytestmark = pytest.mark.complete
 
-UE = "example-game-repo-control:ue-editor"
+UE = "holodeck-control:ue-editor"
 UE_PLUGIN = UE.split(":", 1)[0]
-UE_TRIAGE = "example-game-repo-control:ue-triage"
+UE_TRIAGE = "holodeck-control:ue-triage"
 MCP = "mcp__holodeck-control__"
 
 #: Resolved at import: the `env` fixture repoints CLAUDE_HOME at an empty tree.
@@ -330,7 +330,7 @@ def test_unmatched_executor_row_under_executor_default_is_unchanged(env) -> None
 
 
 def test_routed_type_with_no_model_raises(env) -> None:
-    cls = {**_table()["work_classes"][0], "agent_type": "example-game-repo-control:ue-nomodel"}
+    cls = {**_table()["work_classes"][0], "agent_type": "holodeck-control:ue-nomodel"}
     _write(env, _table(work_classes=[cls]))
     with pytest.raises(ar.RouteAdmissionError) as exc:
         ar.route_rows([_row()], env)
@@ -359,7 +359,7 @@ def test_routed_class_agent_lacking_its_own_required_tools_raises(env) -> None:
 def test_targets_hold_only_covering_types_with_models(env) -> None:
     t = _table(
         default_agent_type="coordinator:executor",
-        agent_tool_ranges={"example-game-repo-control:ue-nomodel": [MCP], "x:other": ["Read"]},
+        agent_tool_ranges={"holodeck-control:ue-nomodel": [MCP], "x:other": ["Read"]},
     )
     t["work_classes"][0]["triage_agent_type"] = UE_TRIAGE
     _write(env, t)

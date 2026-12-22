@@ -11,6 +11,9 @@ expected model; it never touches the shared daemon. On Windows an interactive la
 app-server for its own launch directory: one detached app-server per directory on a loopback ws port
 (recorded under the Codex home, cap applied at daemon start), started in that directory so its threads
 record it as their cwd.
+On Windows a launch first rewrites config paths a Codex app update deleted, and attaches to a live
+app-server only if it started under the Codex package the config names now (or the config names
+none); a replaced server is left running.
 Non-interactive subcommands, non-TTY streams, options codex refuses with --remote, and a failed
 start run codex embedded (SessionStart fires at the first prompt, the session title cannot be
 set). An explicit --remote endpoint is passed through unchanged. If the daemon cannot start, an explicit model launch runs plain.
@@ -24,11 +27,15 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
+import tomllib
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -38,6 +45,8 @@ if TYPE_CHECKING:
 HERE = Path(__file__).resolve().parent
 READY_SECONDS = 20
 EXPECTED_MODEL_ENV = "COORDINATOR_CODEX_EXPECTED_MODEL"
+EFFORT_KEY = "model_reasoning_effort"
+_EFFORT_VALUES = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
 
 
 def _session_server() -> "ModuleType":
@@ -168,6 +177,35 @@ def read_ws_port(port_file) -> int | None:
         return None
 
 
+def package_record_file(port_file) -> Path:
+    """The record beside `port_file` of the Codex packages the config named when its daemon started."""
+    target = Path(os.fspath(port_file))
+    # trap: the name must not match the `ws-port*` glob, which would reap it as a dead port file
+    return target.with_name(f"codex-packages.{target.name}")
+
+
+def _reusable(port_file, port, packages) -> bool:
+    """True when the daemon on `port` may serve a config naming `packages`: it names none, or the daemon started under the same ones."""
+    if not packages:
+        return True
+    try:
+        recorded = package_record_file(port_file).read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError):
+        return False
+    return recorded[:1] == [str(port)] and frozenset(recorded[1:]) == packages
+
+
+def _record_packages(port_file, port, packages) -> None:
+    record = package_record_file(port_file)
+    try:
+        if packages:
+            record.write_text("\n".join([str(port), *sorted(packages)]), encoding="utf-8")
+        else:
+            record.unlink(missing_ok=True)
+    except OSError as exc:
+        print(f"unimatrix-codex-launch: daemon package record not written ({exc})", file=sys.stderr)
+
+
 def reap_dead_port_files(port_dir, keep, live=ws_live) -> None:
     """Remove every `ws-port*` record in `port_dir` (the retired shared `ws-port` included) except `keep` whose recorded daemon is not live."""
     for f in port_dir.glob("ws-port*"):
@@ -176,6 +214,7 @@ def reap_dead_port_files(port_dir, keep, live=ws_live) -> None:
         port = read_ws_port(f)
         if port is None or not live(port):
             f.unlink(missing_ok=True)
+            package_record_file(f).unlink(missing_ok=True)
 
 
 def _take_lock(lock, stale_seconds) -> bool:
@@ -194,9 +233,11 @@ def _take_lock(lock, stale_seconds) -> bool:
 
 def ensure_ws_daemon(codex, port_file, popen=subprocess.Popen, live=ws_live, sleep=time.sleep,
                      ready_seconds=READY_SECONDS, concurrency=None,
-                     alloc=free_loopback_port, env=None, cwd=None) -> tuple[int, bool]:
+                     alloc=free_loopback_port, env=None, cwd=None, packages=frozenset()) -> tuple[int, bool]:
     """(port, started): reuse the daemon recorded in `port_file` when it is live, else start one on a fresh port.
 
+    A live daemon is reused only if it started while the config named `packages`, the Codex packages it names now
+    (any live daemon when it names none); a replaced daemon is left running.
     A started daemon runs in `cwd`, the directory every thread it serves records.
     A lock file beside `port_file` serializes starters, so concurrent first launches share one daemon.
     A daemon already live keeps the cap it started with; `concurrency` applies only to a daemon this call starts.
@@ -208,14 +249,14 @@ def ensure_ws_daemon(codex, port_file, popen=subprocess.Popen, live=ws_live, sle
     deadline = time.monotonic() + ready_seconds * 2
     while not _take_lock(lock, ready_seconds * 2 + 5):
         port = read_ws_port(target)
-        if port is not None and live(port):
+        if port is not None and live(port) and _reusable(target, port, packages):
             return port, False
         if time.monotonic() >= deadline:
             raise RuntimeError(f"another launch holds {lock} and no daemon came up")
         sleep(0.25)
     try:
         port = read_ws_port(target)
-        if port is not None and live(port):
+        if port is not None and live(port) and _reusable(target, port, packages):
             return port, False
         reap_dead_port_files(target.parent, target, live)
         port = alloc()
@@ -227,6 +268,8 @@ def ensure_ws_daemon(codex, port_file, popen=subprocess.Popen, live=ws_live, sle
         ready = time.monotonic() + ready_seconds
         while time.monotonic() < ready:
             if live(port):
+                # record first: a launch waiting on the lock must not see the new port without it
+                _record_packages(target, port, packages)
                 target.write_text(str(port))
                 return port, True
             sleep(0.25)
@@ -248,7 +291,7 @@ def tui_argv(codex, sock, args):
 _VALUE_OPTIONS = frozenset({
     "-c", "--config", "--enable", "--disable", "--remote", "--remote-auth-token-env",
     "-i", "--image", "--local-provider", "-p", "--profile", "-s", "--sandbox",
-    "-C", "--cd", "--add-dir", "-a", "--ask-for-approval", "-m", "--model",
+    "-C", "--cd", "--add-dir", "-a", "--ask-for-approval", "-m", "--model", "--env",
 })
 
 # external-constraint: codex 0.172 subcommands that do not start an interactive session (`codex --help`)
@@ -294,11 +337,119 @@ def _config_keys(options, *, compact=False) -> list[str]:
 
 
 def em_effort_options(args: list[str]) -> list[str]:
-    """Return the launch-scoped Codex EM effort flags when the caller omitted effort."""
+    """Return the legacy headless effort flags when the caller omitted effort."""
     end = args.index("--") if "--" in args else len(args)
-    if "model_reasoning_effort" in _config_keys(args[:end], compact=True):
+    if EFFORT_KEY in _config_keys(args[:end], compact=True):
         return []
     return ["-c", 'model_reasoning_effort="medium"']
+
+
+def _option_value(args, index, short, long):
+    option = args[index]
+    if option in (short, long):
+        return args[index + 1] if index + 1 < len(args) else "", 2
+    if option.startswith(long + "="):
+        return option[len(long) + 1:], 1
+    if option.startswith(short) and not option.startswith("--"):
+        return option[len(short):].removeprefix("="), 1
+    return "", 0
+
+
+def _effort_profile_source(source, effort):
+    assignment = f'{EFFORT_KEY} = "{effort}"\n'
+    parsed = tomllib.loads(source)
+    if EFFORT_KEY not in parsed:
+        return assignment + source
+    parsed[EFFORT_KEY] = effort
+    # Validate the splice against the whole document, including tables and multiline strings.
+    key = rf"""(?m)^[ \t]*(?:{EFFORT_KEY}|"{EFFORT_KEY}"|'{EFFORT_KEY}')[ \t]*="""
+    for match in re.finditer(key, source):
+        for newline in re.finditer(r"\n|\Z", source[match.end():]):
+            end = match.end() + newline.end()
+            candidate = source[:match.start()] + assignment + source[end:]
+            try:
+                if tomllib.loads(candidate) == parsed:
+                    return candidate
+            except tomllib.TOMLDecodeError:
+                continue
+    raise ValueError(f"cannot replace {EFFORT_KEY} in caller profile")
+
+
+@contextmanager
+def _interactive_effort_profile(args):
+    """Yield runtime-client args with a private effort profile, cleaned up after the client exits."""
+    end = args.index("--") if "--" in args else len(args)
+    options = args[:end]
+    if first_positional(args) in _NON_INTERACTIVE or _ALWAYS_EMBEDDED.intersection(options):
+        yield args
+        return
+    effort = None
+    profile = None
+    profile_span = (0, 0)
+    forwarded = []
+    i = 0
+    while i < len(options):
+        value, consumed = _option_value(options, i, "-c", "--config")
+        if consumed:
+            key, _, raw = value.partition("=")
+            if key.strip() == EFFORT_KEY:
+                try:
+                    selected = tomllib.loads(f"value = {raw}")["value"]
+                except tomllib.TOMLDecodeError:
+                    selected = raw
+                if not isinstance(selected, str) or selected not in _EFFORT_VALUES:
+                    yield args
+                    return
+                effort = selected
+            else:
+                forwarded.extend(options[i:i + consumed])
+        else:
+            value, consumed = _option_value(options, i, "-p", "--profile")
+            if consumed:
+                if profile is not None or not re.fullmatch(r"[a-zA-Z0-9_-]+", value):
+                    yield args
+                    return
+                profile = value
+                profile_span = (len(forwarded), len(forwarded) + consumed)
+            else:
+                consumed = 2 if options[i] in _VALUE_OPTIONS else 1
+            forwarded.extend(options[i:i + consumed])
+        i += consumed
+    configured_home = os.environ.get("CODEX_HOME")
+    home = Path(configured_home) if configured_home else Path.home() / ".codex"
+    if configured_home and not home.is_dir():
+        yield [*em_effort_options(args), *args]
+        return
+    source = ""
+    if profile is not None:
+        try:
+            source = (home / f"{profile}.config.toml").read_text(encoding="utf-8")
+            caller_settings = tomllib.loads(source)
+        except (OSError, ValueError):
+            # Let the native client diagnose an unreadable or invalid caller profile.
+            yield args
+            return
+        if effort is None and EFFORT_KEY in caller_settings:
+            yield args
+            return
+    content = _effort_profile_source(source, effort or "medium")
+    home.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".unimatrix-effort-", dir=home) as staging:
+        name = Path(staging).name.removeprefix(".")
+        filename = f"{name}.config.toml"
+        staged = Path(staging) / filename
+        target = home / filename
+        with os.fdopen(os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
+                       "w", encoding="utf-8") as stream:
+            stream.write(content)
+        # Link only after the file is complete, and never replace an existing profile.
+        os.link(staged, target)
+        try:
+            del forwarded[profile_span[0]:profile_span[1]]
+            yield ["--profile", name, *forwarded, *args[end:]]
+        finally:
+            if target.exists() and os.path.samestat(staged.stat(), target.stat()):
+                target.unlink()
 
 
 def embedded_reason(args) -> str | None:
@@ -368,6 +519,59 @@ def redirected_streams() -> dict[str, object]:
     return streams
 
 
+def _windowsapps_heal() -> "ModuleType":
+    return importlib.import_module("coordinator_core.install.codex_windowsapps_heal")
+
+
+def _heal_windowsapps() -> None:
+    """Repair config paths a Codex app update deleted; never blocks the launch."""
+    try:
+        heal = _windowsapps_heal()
+        for note in heal.heal(install_location_resolver=heal.resolve_install_location).notes:
+            print(f"unimatrix-codex-launch: {note}", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 -- fail open
+        print(f"unimatrix-codex-launch: WindowsApps path heal skipped ({exc})", file=sys.stderr)
+
+
+def _config_packages() -> frozenset[str]:
+    """The Codex packages the config names now; empty (reuse as usual) when that cannot be read."""
+    try:
+        heal = _windowsapps_heal()
+        return heal.referenced_packages(heal.codex_root(None, os.environ, None))
+    except Exception as exc:  # noqa: BLE001 -- fail open
+        print(f"unimatrix-codex-launch: Codex package check skipped ({exc})", file=sys.stderr)
+        return frozenset()
+
+
+def _windows_launch(codex, args, session_server) -> int:
+    from coordinator_core.codex_runner.codex_spawn_env import place_installed_pwsh
+
+    served_args, requested_cap = split_concurrency(args)
+    cap = requested_cap or session_server.CONCURRENCY_DEFAULT
+    env = place_installed_pwsh(dict(os.environ), os.environ, windows=True)
+    options = args[:args.index("--")] if "--" in args else args
+    if any(arg == "--remote" or arg.startswith("--remote=") for arg in options):
+        return subprocess.call([codex, *args], env=env, **redirected_streams())
+    cmd = [codex, "-c", cap, *served_args]
+    reason = embedded_reason(args)
+    if reason is None and interactive_terminal():
+        try:
+            pc = load_sibling("unimatrix-peer-codex")
+            launch_cwd = os.getcwd()
+            port, started = ensure_ws_daemon(codex, ws_port_file(pc.codex_home(), launch_cwd),
+                                             concurrency=cap, env=env, cwd=launch_cwd,
+                                             packages=_config_packages())
+            if requested_cap and not started:
+                print(f"unimatrix-codex-launch: this directory's daemon already live; requested {requested_cap} "
+                      "not applied (it keeps the cap it started with)", file=sys.stderr)
+            cmd = ws_tui_argv(codex, port, served_args)
+        except (RuntimeError, OSError) as exc:
+            reason = f"{exc}"
+    if reason:
+        print(f"unimatrix-codex-launch: {reason}; starting codex without --remote", file=sys.stderr)
+    return subprocess.call(cmd, env=env, **redirected_streams())
+
+
 def main(argv=None) -> int:
     session_server = _session_server()
     for name in (session_server.SOCK_ENV, session_server.HOST_PID_ENV):
@@ -387,35 +591,24 @@ def main(argv=None) -> int:
               "If unavailable, run `codex login` and retry; no fallback model is selected.", file=sys.stderr)
     else:
         os.environ.pop(EXPECTED_MODEL_ENV, None)
-    if first_positional(args) not in _NON_INTERACTIVE - {"exec", "e", "review"}:
-        # The TUI applies effort to the thread even when the app-server is already running.
+    positional = first_positional(args)
+    if os.name == "nt":
+        sys.path.insert(0, str(HERE.parents[1]))
+        # before anything reads the config: a hook runs too late, Codex loads MCP servers first
+        _heal_windowsapps()
+        if positional in {"exec", "e", "review"}:
+            args = [*em_effort_options(args), *args]
+        with ExitStack() as stack:
+            try:
+                client_args = stack.enter_context(_interactive_effort_profile(args))
+            except (OSError, ValueError):
+                client_args = [*em_effort_options(args), *args]
+            return _windows_launch(codex, client_args, session_server)
+    # POSIX replaces the host PID with Codex for private-server registration and lifetime.
+    if positional not in _NON_INTERACTIVE - {"exec", "e", "review"}:
         args = [*em_effort_options(args), *args]
     served_args, requested_cap = split_concurrency(args)
     cap = requested_cap or session_server.CONCURRENCY_DEFAULT
-    if os.name == "nt":
-        sys.path.insert(0, str(HERE.parents[1]))
-        from coordinator_core.codex_runner.codex_spawn_env import place_installed_pwsh
-        env = place_installed_pwsh(dict(os.environ), os.environ, windows=True)
-        options = args[:args.index("--")] if "--" in args else args
-        if any(arg == "--remote" or arg.startswith("--remote=") for arg in options):
-            return subprocess.call([codex, *args], env=env, **redirected_streams())
-        cmd = [codex, "-c", cap, *served_args]
-        reason = embedded_reason(args)
-        if reason is None and interactive_terminal():
-            try:
-                pc = load_sibling("unimatrix-peer-codex")
-                launch_cwd = os.getcwd()
-                port, started = ensure_ws_daemon(codex, ws_port_file(pc.codex_home(), launch_cwd),
-                                                 concurrency=cap, env=env, cwd=launch_cwd)
-                if requested_cap and not started:
-                    print(f"unimatrix-codex-launch: this directory's daemon already live; requested {requested_cap} "
-                          "not applied (it keeps the cap it started with)", file=sys.stderr)
-                cmd = ws_tui_argv(codex, port, served_args)
-            except (RuntimeError, OSError) as exc:
-                reason = f"{exc}"
-        if reason:
-            print(f"unimatrix-codex-launch: {reason}; starting codex without --remote", file=sys.stderr)
-        return subprocess.call(cmd, env=env, **redirected_streams())
     options = args[:args.index("--")] if "--" in args else args
     if any(arg == "--remote" or arg.startswith("--remote=") for arg in options):
         os.execv(codex, [codex, *args])

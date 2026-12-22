@@ -594,6 +594,14 @@ def test_codex_supervised_exec_preserves_caller_effort(extra, want) -> None:
     assert [word for word in options if "model_reasoning_effort" in word] == want
 
 
+def test_codex_supervised_remote_exec_keeps_legacy_effort_and_resume_argv() -> None:
+    extra = ["--remote", "ws://127.0.0.1:4242", "-c", "model_reasoning_effort=high",
+             "exec", "resume", "thread-id", "continue"]
+    rc, calls, child = _run(extra=extra)
+    assert rc == 0 and child[hel.PROVIDER_ENV] == "codex"
+    assert calls[0][1] == ["/bin/codex", *_add_dir(), *extra]
+
+
 def test_codex_dir_already_passed_is_not_doubled() -> None:
     rc, calls, _ = _run("codex", env={"PATH": "x"}, extra=_add_dir())
     assert rc == 0 and calls[0][1] == ["/bin/codex", *CODEX_EM_EFFORT, *_add_dir()]

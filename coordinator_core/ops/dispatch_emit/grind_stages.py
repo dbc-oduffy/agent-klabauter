@@ -460,7 +460,7 @@ def _join_prompt_parts(parts: Sequence[tuple[str, str]]) -> str:
 
 #: The bare name is not on an agent's PATH; name the settings-home shim.
 def _assemble_cmd() -> str:
-    return f"${{COORDINATOR_SETTINGS_HOME:-$HOME/{settings_home_basename()}}}/bin/backlog-grind-assemble"
+    return f'"${{COORDINATOR_SETTINGS_HOME:-$HOME/{settings_home_basename()}}}/bin/backlog-grind-assemble"'
 
 
 def __getattr__(name: str) -> str:

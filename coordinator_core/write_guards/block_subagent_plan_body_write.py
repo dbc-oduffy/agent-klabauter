@@ -244,6 +244,18 @@ def _resolve_roster_accessor():
     return resolve_roster
 
 
+def _named_by_cached_sources(resolver, subagent_type: str) -> bool:
+    """True when `resolver` is the real `resolve_roster` and the cached sources name the type.
+
+    False is not a verdict: ask `resolver`. A replaced `resolve_roster` is never short-cut.
+    """
+    from coordinator_core.hooks import block_unenumerated_agent_type as roster_mod
+
+    return resolver is roster_mod.PLUGIN_WALKING_RESOLVER and roster_mod.named_without_plugin_walk(
+        subagent_type
+    )
+
+
 CLASS = "hard-deny"
 MATCHERS = ["Write", "Edit", "MultiEdit", "NotebookEdit"]
 PRIORITY = 40
@@ -680,7 +692,10 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 "block_subagent_plan_body_write", agent_id, git_root, None
             )
             return None
-        roster, _roster_error = _resolve_roster_accessor()()
+        resolver = _resolve_roster_accessor()
+        if _named_by_cached_sources(resolver, subagent_type):
+            return None
+        roster, _roster_error = resolver()
         if roster is None or subagent_type in roster:
             return None
         is_invented = True

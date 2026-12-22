@@ -6195,6 +6195,10 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         request = _anchor_request(root, params, inline_review)
     if request is None:
         return {"committed": False, "nothing_to_commit": True}
+    set_aside_refused = (
+        restore_unlaunched_reports(root, PurePosixPath(manifest.run_dir).name, request, manifest.rows)
+        if manifest is not None else {}
+    )
     anchor_only = not request.chunks
     withheld_by_gate: dict = {}
     if manifest is not None:
@@ -6588,7 +6592,9 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     em_withheld = _withhold_reasons(root, artifacts, record_dir_rel)
     try:
         em_withheld.update(param_withholds(params))
-        em_withheld.update(unexecuted_withholds(root, request, manifest.rows if manifest is not None else (), inband))
+        em_withheld.update(unexecuted_withholds(
+            root, request, manifest.rows if manifest is not None else (), inband, set_aside_refused
+        ))
         upstream_held = upstream_withholds(root, request)
         em_withheld.update(upstream_held)
         carried_paths = review_carried_withholds(request)
@@ -8828,11 +8834,43 @@ def _superseded(
     return names, extra
 
 
-def unexecuted_withholds(root: Path, request, staged_rows, inband: Optional[Mapping[str, str]] = None) -> dict:
+def restore_unlaunched_reports(root: Path, run_id: str, request, staged_rows) -> dict[str, str]:
+    """Put back the verified set-aside report of each row this run did not launch (stamped ``kept_from`` or
+    recorded ``not_run``) whose live report is absent; call before the landing first reads a report. A launched
+    row is never restored. Returns ``{row id: refusal text}`` for the archives not accepted ("" keys an
+    unreadable record). Never raises."""
+    from coordinator_core.ops.dispatch_emit import set_aside_reports as sar
+
+    refused: dict[str, str] = {}
+    if request is None:
+        return refused
+    kept = {r.id: r.kept_from for r in staged_rows if r.kept_from}
+    dirs = sar.lineage_dirs(root, run_id, kept.values())
+    if not dirs:
+        return refused
+    try:
+        ids = set(sar.not_run(dirs[0]))
+    except sar.SetAsideUnreadable as exc:
+        ids, refused[""] = set(), str(exc)
+    ids.update(kept)
+    for chunk in request.chunks:
+        if chunk.id not in ids or not chunk.report or (root / chunk.report).is_file():
+            continue
+        got = sar.restore(root, dirs, chunk.id, chunk.report, kept=chunk.id in kept)
+        if got.verdict not in (sar.RESTORED, sar.LIVE) and (got.archive or sar.FILE in got.detail):
+            refused[chunk.id] = f"{chunk.id}: set-aside report {got.verdict} ({got.archive or got.detail})"
+    return refused
+
+
+def unexecuted_withholds(
+    root: Path, request, staged_rows, inband: Optional[Mapping[str, str]] = None,
+    refused: Optional[Mapping[str, str]] = None,
+) -> dict:
     """``{path: message}`` for every request chunk's product path while a staged row never ran.
 
     A row ran when its report file exists (any status) or ``inband`` (``row_returns.inband_reports``) holds its
     reply. Empty when every staged row at or after the earliest executed wave ran, or no staged row did.
+    The message also names each unexecuted row's entry in ``refused`` (`restore_unlaunched_reports`).
     """
     from coordinator_core.ops.dispatch_emit import unexecuted_plan_rows as upr
 
@@ -8844,6 +8882,7 @@ def unexecuted_withholds(root: Path, request, staged_rows, inband: Optional[Mapp
     if not ids:
         return {}
     text = upr.message(ids)
+    text += "".join(f"; {refused[i]}" for i in ("", *ids) if refused and i in refused)
     return {p: text for c in request.chunks for p in c.paths}
 
 

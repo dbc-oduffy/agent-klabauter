@@ -266,7 +266,7 @@ def test_posix_general_grok_stage_keeps_shell_allows_not_the_invoke_rule(
     _run(tmp_path, "coordinator:executor")
     argv = seen[0]
     rules = [argv[i + 1] for i, flag in enumerate(argv) if flag == "--allow"]
-    assert rules == ["Bash", "MCPTool(example_retrieval_repo__*)"]
+    assert rules == ["Bash", "MCPTool(project-rag__*)"]
 
 
 def test_grok_preamble_says_never_run_cd_or_pushd(tmp_path: Path, stub) -> None:
@@ -353,7 +353,7 @@ def test_headless_grok_stage_may_call_example_retrieval_repo_tools(tmp_path: Pat
     seen, box = stub
     box.update(STUB_ENVELOPE=json.dumps({"text": '{"a": 1}', "stopReason": "end_turn"}))
     assert _run(tmp_path, agent_type) == {"a": 1}
-    assert "MCPTool(example_retrieval_repo__*)" in _allows(seen[0])
+    assert "MCPTool(project-rag__*)" in _allows(seen[0])
 
 
 def test_general_grok_stage_pre_approves_project_engine_examples_by_the_example_retrieval_repo_glob(tmp_path: Path, stub) -> None:
@@ -374,7 +374,7 @@ def test_headless_grok_code_stage_pre_approves_the_shell_tool_it_is_told_to_call
     seen, box = stub
     box.update(STUB_ENVELOPE=json.dumps({"text": '{"a": 1}', "stopReason": "end_turn"}))
     assert _run(tmp_path, "coordinator:executor") == {"a": 1}
-    assert {"Bash", "MCPTool(example_retrieval_repo__*)"} <= set(_allows(seen[0]))
+    assert {"Bash", "MCPTool(project-rag__*)"} <= set(_allows(seen[0]))
     assert seen[0][seen[0].index("--permission-mode") + 1] == "bypassPermissions"
     prompt = (tmp_path / "art" / "prompt.txt").read_text(encoding="utf-8")
     assert "run_terminal_command for commands" in prompt
@@ -408,7 +408,7 @@ def test_invoke_only_children_get_no_example_retrieval_repo_allow(tmp_path: Path
     box.update(STUB_ENVELOPE=json.dumps({"text": '{"a": 1}', "stopReason": "end_turn"}))
     assert _run(tmp_path, agent_type) == {"a": 1}
     assert _allows(seen[0]) == _invoke_allow()
-    assert "MCPTool(example_retrieval_repo__*)" not in _allows(seen[0])
+    assert "MCPTool(project-rag__*)" not in _allows(seen[0])
 
 
 def test_cancelled_stop_reason_fails_with_named_error_carrying_stderr(tmp_path: Path, stub) -> None:

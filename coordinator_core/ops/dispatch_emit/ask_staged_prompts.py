@@ -25,6 +25,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Callable
 
+from coordinator_core.ops.dispatch_emit.invoke_form import bind_settings_home
 from coordinator_core.ops.dispatch_emit.land_run_contract import OP_NAME as LAND_RUN_OP
 from coordinator_core.ops.dispatch_emit.nested_run_contract import STAGED_INLINE_SLOT
 from coordinator_core.ops.dispatch_emit.prompt_fragments import _scan, _scan_literals, string_end
@@ -57,7 +58,7 @@ def stage(name: str, text: str, sink: dict[str, str], *, record_dir: str) -> str
     committed composer keeps the portable `python -m coordinator_core...` form, but the agent reading
     the file may not have that `python` or an importable `coordinator_core`.
     """
-    _record_prompt(name, bind_engine_commands(text, backend=STAGED_BACKEND), sink)
+    _record_prompt(name, bind_settings_home(bind_engine_commands(text, backend=STAGED_BACKEND)), sink)
     return _js_string_literal(f"Read {record_dir}/{PROMPTS_DIR}/{name}{_PROMPT_TAIL}")
 
 
@@ -335,7 +336,7 @@ def compact_staging(sink: dict[str, str], record_dir: str) -> tuple[Stager, str]
             return _js_string_literal(text)  # the reader's own pieces: staging them makes it call itself
         known = names.get(text)
         if known is None:
-            body = bind_engine_commands(text, backend=STAGED_BACKEND)
+            body = bind_settings_home(bind_engine_commands(text, backend=STAGED_BACKEND))
             name = _body_name(body, sink)
             names[text] = (name, body)
         else:
@@ -456,7 +457,8 @@ def bind_script_literals(js: str) -> str:
 
 
 #: Names the delivered script is read by spelling: the twin writer, the resume reader and the tier hook.
-_DELIVERED_RESERVED = frozenset({"_STAGED_INLINE", "_STAGED_RESUME", "_RUN_TOKEN", "__agentTier"})
+# external-constraint: `checkpoint_stamp.script_run_base` reads `let _runBase = ` out of the delivered script by spelling.
+_DELIVERED_RESERVED = frozenset({"_STAGED_INLINE", "_STAGED_RESUME", "_RUN_TOKEN", "__agentTier", "_runBase"})
 
 
 #: A hoisted-const declaration line: the composer keeps its spaces for the tests that split it, so only delivery minifies it.
@@ -627,10 +629,10 @@ def compact_delivered(js: str) -> str:
 
 
 def deliver_script(js: str) -> str:
-    """The emitted run script as written to disk: literals bound, names and keys compacted, every `agent()` model fixed by its agentType."""
+    """The emitted run script as written to disk: launcher path and literals bound, names and keys compacted, every `agent()` model fixed by its agentType."""
     from coordinator_core.hooks.block_workflow_unmodeled_agent import agent_tier_table, pin_agent_tiers
 
-    return pin_agent_tiers(compact_delivered(bind_script_literals(js)), agent_tier_table())[0]
+    return pin_agent_tiers(compact_delivered(bind_script_literals(bind_settings_home(js))), agent_tier_table())[0]
 
 
 _TEMPLATE_ESCAPES = {"\\": "\\", "`": "`", "$": "$", "{": "{", "n": "\n", "t": "\t"}

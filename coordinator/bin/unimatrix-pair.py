@@ -346,11 +346,29 @@ def default_box():
     return socket.gethostname().split(".")[0]
 
 
-def push_one(member, snapshot_line, sig_line, key, run, pin_line=None):
-    """pushed | offline | refused: <reason> for one member over `ssh -i key user@host membership put`.
-    A `pin_line` rides as a third stdin line so a pinless receiver can seed its pin."""
-    cmd = ["ssh", "-i", str(key), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "AddressFamily=inet", "-o", "ConnectTimeout=5",
-           f"{member['user']}@{member['host']}", "membership", "put"]
+def _membership_argv(key, target, verb, host_key_alias=None):
+    """`ssh <target> membership <verb>` with this box's relay key. With `host_key_alias` the target is a recorded
+    address: ssh accepts it only when it presents the host key already known under that name."""
+    argv = ["ssh", "-i", str(key), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "AddressFamily=inet", "-o", "ConnectTimeout=5"]
+    if host_key_alias:
+        argv += ["-o", f"HostKeyAlias={host_key_alias}", "-o", "StrictHostKeyChecking=yes"]
+    return argv + [target, "membership", verb]
+
+
+def push_member(member, snapshot_line, sig_line, key, run, pin_line=None, address_fn=None):
+    """`push_one` at the member's own name; while that reads offline, again at each address recorded for the box."""
+    result = push_one(member, snapshot_line, sig_line, key, run, pin_line)
+    for address in (address_fn(member["box"]) or []) if address_fn and result == "offline" else ():
+        result = push_one(member, snapshot_line, sig_line, key, run, pin_line, address)
+        if result != "offline":
+            return f"{result} (at {address})"
+    return result
+
+
+def push_one(member, snapshot_line, sig_line, key, run, pin_line=None, address=None):
+    """pushed | offline | refused: <reason> for one member over `ssh -i key user@host membership put`, or at `address`
+    under the host's known key. A `pin_line` rides as a third stdin line so a pinless receiver can seed its pin."""
+    cmd = _membership_argv(key, f"{member['user']}@{address or member['host']}", "put", member["host"] if address else None)
     lines = [snapshot_line, sig_line] + ([pin_line] if pin_line else [])
     try:
         r = run(cmd, input=("\n".join(lines) + "\n").encode("ascii"), capture_output=True,
@@ -397,7 +415,7 @@ def _describe(mem, m, out):
 
 
 def _apply(mem, relay, home, snap, signer, run, notifier, authorized_keys, is_admin, box, own_key_fn, self_names, out,
-          alias_fn=None, candidate_fn=None, target=None):
+          alias_fn=None, candidate_fn=None, target=None, address_fn=None):
     """Sign `snap` once, adopt it through the relay's put path, then push to the other members."""
     sig = signer.sign(mem.canonical_bytes(snap))
     snapshot_line = mem.canonical_bytes(snap).decode("ascii")
@@ -407,7 +425,8 @@ def _apply(mem, relay, home, snap, signer, run, notifier, authorized_keys, is_ad
     if reply.get("ok") is not True:
         raise mem.MembershipError(f"signed snapshot was not adopted: {reply.get('reason')}")
     print(f"epoch {snap['epoch']} adopted locally; authorized_keys {reply.get('authorized_keys')}", file=out)
-    _push_all(mem, home, snap, snapshot_line, sig_line, run, own_key_fn, self_names, out, alias_fn, candidate_fn, target)
+    _push_all(mem, home, snap, snapshot_line, sig_line, run, own_key_fn, self_names, out, alias_fn, candidate_fn, target,
+              address_fn)
 
 
 def _others(snap, self_names):
@@ -438,7 +457,7 @@ def _refuse_if_none_pushable(snap, self_names, own_key_fn, alias_fn, candidate_f
 
 
 def _push_all(mem, home, snap, snapshot_line, sig_line, run, own_key_fn, self_names, out, alias_fn=None,
-              candidate_fn=None, target=None):
+              candidate_fn=None, target=None, address_fn=None):
     """Push the signed snapshot to every member that is not this box, one report line each."""
     pin = mem.load_pin(home)
     pin_line = " ".join(pin.split()[:2]) if pin else None
@@ -449,7 +468,7 @@ def _push_all(mem, home, snap, snapshot_line, sig_line, run, own_key_fn, self_na
             print(f"  {m['box']}: refused: no recorded pair key for {m['box']}; once recorded, re-push: "
                   f"{_repush_command(target)}", file=out)
             continue
-        print(f"  {m['box']}: {push_one(m, snapshot_line, sig_line, key, run, pin_line)}", file=out)
+        print(f"  {m['box']}: {push_member(m, snapshot_line, sig_line, key, run, pin_line, address_fn)}", file=out)
 
 
 def main(argv=None, out=None, err=None, stdin=None, home=None, environ=None, run=subprocess.run, signer=None,
@@ -500,11 +519,20 @@ def main(argv=None, out=None, err=None, stdin=None, home=None, environ=None, run
             label = args.host.rpartition("@")[2]
             key, _ = pair_key_for_host(label.split(".")[0], label, own_key_fn, alias_fn, candidate_fn,
                                        args.host.rpartition("@")[0] or None)
-            cmd = ["ssh", "-n", "-i", str(key), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "AddressFamily=inet", "-o", "ConnectTimeout=5",
-                   args.host, "membership", "get"]
-            r = run(cmd, capture_output=True, timeout=PUSH_TIMEOUT_SECONDS, creationflags=_no_window())
-            lines = (r.stdout or b"").decode("utf-8", "replace").splitlines()
-            if r.returncode or len(lines) < 2:
+            user, _, name = args.host.rpartition("@")
+            attempts = [(args.host, None)] + [
+                (f"{user}@{a}" if user else a, _ssh_hostname(name)) for a in ((address_fn(name.split(".")[0]) or []) if address_fn else [])]
+            lines = []
+            for target, known_as in attempts:
+                cmd = _membership_argv(key, target, "get", known_as)
+                try:
+                    r = run([cmd[0], "-n", *cmd[1:]], capture_output=True, timeout=PUSH_TIMEOUT_SECONDS, creationflags=_no_window())
+                except (OSError, subprocess.SubprocessError):
+                    continue
+                lines = (r.stdout or b"").decode("utf-8", "replace").splitlines() if r.returncode == 0 else []
+                if len(lines) >= 2:
+                    break
+            if len(lines) < 2:
                 raise mem.MembershipError(f"{args.host} returned no membership snapshot")
             kw = {"is_admin": is_admin} if is_admin else {}
             reply = relay.membership_put(home, lines[0], lines[1], mem, ak, notifier=notifier, run=run, **kw)
@@ -528,7 +556,7 @@ def main(argv=None, out=None, err=None, stdin=None, home=None, environ=None, run
                 held, held_sig = mem.load_snapshot(home)
                 print(f"{member['box']} is already a member; re-pushing epoch {held['epoch']}", file=out)
                 _push_all(mem, home, held, mem.canonical_bytes(held).decode("ascii"),
-                          base64.b64encode(held_sig).decode("ascii"), run, own_key_fn, names, out, alias_fn, candidate_fn, hint)
+                          base64.b64encode(held_sig).decode("ascii"), run, own_key_fn, names, out, alias_fn, candidate_fn, hint, address_fn)
                 return 0
             else:
                 snap = mem.next_snapshot(prev, {"op": "join", "member": member})
@@ -547,7 +575,7 @@ def main(argv=None, out=None, err=None, stdin=None, home=None, environ=None, run
         if signer is None:
             signer = make_agent_signer(mem, mem.pin_path(home), environ=environ, run=run)
         _apply(mem, relay, home, snap, signer, run, notifier, ak, is_admin, box, own_key_fn, names, out, alias_fn,
-               candidate_fn, hint if args.cmd == "approve" else None)
+               candidate_fn, hint if args.cmd == "approve" else None, address_fn)
         return 0
     except (mem.MembershipError, ValueError, RuntimeError, OSError) as ex:
         print(f"unimatrix-pair: {ex}", file=err)

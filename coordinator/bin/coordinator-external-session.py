@@ -206,6 +206,69 @@ def _dial(root: Path, request: dict) -> 'dict | Exception':
     return box.get('value', TimeoutError(f'no warm response within {DEADLINE_SECS}s'))
 
 
+REFRESH_OP = 'codex_status.refresh'
+REFRESH_EVENT = 'PostToolUse'
+REFRESH_INTERVAL_SECS = 30.0
+_REFRESH_MAX_THREADS = 256
+_REFRESH_SENT: dict = {}  # (session_id, thread) -> monotonic send time, oldest first
+_REFRESH_OUTSTANDING: list = []  # the one sender thread; alive until the engine answers or the dial fails
+_clock = time.monotonic
+
+
+def request_title_refresh(payload: dict, root_args: 'list[str]', on_miss=None) -> 'threading.Thread | None':
+    """Ask the warm engine to refresh the thread title mid-turn, entirely off the caller's wait.
+
+    At most one request per (session, thread) per REFRESH_INTERVAL_SECS, and one outstanding per process. A missed or refused request calls `on_miss(exc, elapsed_secs)` once. Returns the sender thread, or None when nothing was due. Single caller at a time."""
+    session = payload.get('session_id')
+    if not isinstance(session, str) or not session:
+        return None
+    if _REFRESH_OUTSTANDING and _REFRESH_OUTSTANDING[0].is_alive():
+        return None
+    key, now = (session, payload.get('agent_id') or session), _clock()
+    last = _REFRESH_SENT.get(key)
+    if last is not None and now - last < REFRESH_INTERVAL_SECS:
+        return None
+    _REFRESH_SENT.pop(key, None)
+    if len(_REFRESH_SENT) >= _REFRESH_MAX_THREADS:
+        del _REFRESH_SENT[next(iter(_REFRESH_SENT))]
+    _REFRESH_SENT[key] = now
+    fields = {name: payload[name] for name in ('session_id', 'cwd', 'transcript_path') if isinstance(payload.get(name), str)}
+    sender = threading.Thread(target=_send_refresh, args=(fields, list(root_args), on_miss), daemon=True)
+    _REFRESH_OUTSTANDING[:] = [sender]
+    sender.start()
+    return sender
+
+
+def _send_refresh(fields: dict, root_args: 'list[str]', on_miss) -> None:
+    started = time.monotonic()
+    box: dict = {}
+
+    def dial() -> None:
+        try:
+            fields.setdefault('cwd', os.getcwd())
+            request = {'jsonrpc': '2.0', 'id': 1, 'method': REFRESH_OP,
+                       'params': {'event': REFRESH_EVENT, **fields}, '_origin_worktree': fields['cwd'],
+                       '_caller': {'cwd': fields['cwd'], 'pid': os.getpid()},
+                       '_dispatch_key': f'{os.getpid()}-1-{time.monotonic_ns()}'}
+            response = _round_trip(_engine_root(root_args), request)
+            result = response.get('result')
+            if 'error' in response or not isinstance(result, dict) or result.get('accepted') is False:
+                box['miss'] = RuntimeError(f'warm engine refused {REFRESH_OP}: {str(response.get("error", result))[:200]}')
+        except BaseException as exc:  # noqa: BLE001 -- every failure is a miss
+            box['miss'] = exc
+
+    worker = threading.Thread(target=dial, daemon=True)
+    worker.start()
+    worker.join(DEADLINE_SECS)
+    miss = TimeoutError(f'no warm response within {DEADLINE_SECS}s') if worker.is_alive() else box.get('miss')
+    if miss is not None and on_miss is not None:
+        try:
+            on_miss(miss, time.monotonic() - started)
+        except Exception:  # noqa: BLE001 -- reporting a miss never raises
+            pass
+    worker.join()
+
+
 def _degrade_text(exc: BaseException) -> str:
     if isinstance(exc, Classified):
         return str(exc)

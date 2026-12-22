@@ -14,6 +14,7 @@ import shlex
 from pathlib import Path
 from typing import Any, Dict, Iterator, Optional
 
+from coordinator_core.host_hooks import step_trace
 from coordinator_core.host_hooks.contract import HostEvent
 
 # Pinned against deny_registry.GUARD_DENY_CLASS by tests/test_backstop.py.
@@ -924,9 +925,10 @@ def match(host_event: HostEvent) -> Optional[Dict[str, str]]:
     del _trace[:]
     if host_event.tool_name.startswith("mcp__"):
         try:
-            module = importlib.import_module(GUARD_MODULES["block-perforce-submit"])
-            record = module.check_mcp({"tool_name": host_event.tool_name,
-                                       "tool_input": dict(host_event.tool_input or {})})
+            with step_trace.step("backstop:block-perforce-submit"):
+                module = importlib.import_module(GUARD_MODULES["block-perforce-submit"])
+                record = module.check_mcp({"tool_name": host_event.tool_name,
+                                           "tool_input": dict(host_event.tool_input or {})})
             _trace.append(("block-perforce-submit", "deny" if record else "allow"))
             if record:
                 return {"decision": "deny", "reason": _reason(record, "block-perforce-submit")}
@@ -941,7 +943,8 @@ def match(host_event: HostEvent) -> Optional[Dict[str, str]]:
         return None
     for guard, module_name in GUARD_MODULES.items():
         try:
-            record = importlib.import_module(module_name).check(dict(payload))
+            with step_trace.step("backstop:%s" % guard):
+                record = importlib.import_module(module_name).check(dict(payload))
         except Exception:  # noqa: BLE001 -- a raising guard is skipped
             _trace.append((guard, "raised"))
             continue
@@ -949,7 +952,8 @@ def match(host_event: HostEvent) -> Optional[Dict[str, str]]:
         if record:
             return {"decision": "deny", "reason": _reason(record, guard)}
     try:
-        forced = _force_push_to_main(payload["tool_input"]["command"], payload.get("cwd") or "")
+        with step_trace.step("backstop:force-push-main"):
+            forced = _force_push_to_main(payload["tool_input"]["command"], payload.get("cwd") or "")
         _trace.append(("force-push-main", "deny" if forced else "allow"))
         if forced:
             return {"decision": "deny", "reason": _FORCE_MAIN_REASON}

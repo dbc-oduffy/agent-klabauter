@@ -36,7 +36,7 @@ without them stays readable by ``stored_reply_for_run`` (and recomputes in workt
 
 Shared files: a worktree-mode run_id prep narrows a declared file that another run (live or halted) also
 holds uncommitted hunks of to HEAD plus the run's own hunks (``own_hunk_candidate.candidate``). A path is
-dropped only when every hunk is proved foreign; a tied or unprinted hunk stays frozen, a ``mixed`` hunk
+dropped only when every hunk is proved foreign and the run journaled none; a tied or unprinted hunk stays frozen, a ``mixed`` hunk
 (sharing a changed line with the run's own print) is left out of the view and named, and an unattributable
 path is frozen whole. The reply and sidecar carry ``shared_hunks`` ``[{path, owner, outcome}]`` (outside
 ``_STORED_KEYS``, never in ``foreign_claims``: a sliced foreign claim refuses the review stamp), and a
@@ -45,6 +45,12 @@ stored reply is served only while the fresh view map and ``shared_hunks`` equal 
 ``stage-split``, ``pre-stage`` and ``inherited``: lines already in the file when the run staged that halted runs of a
 departed session recorded (owner: those runs), left out of the frozen view and the landing bytes, never credited to
 the run. A pre-stage line no run recorded stays ``pre-stage``.
+
+Shell edits: a worktree-mode run_id prep adds ``unattributed_edits`` ``[{path, hunks: [{lines, text, cut?}], cause}]``
+(omitted when empty, outside ``_STORED_KEYS``) for each declared path a run agent wrote from the shell
+(``own_edit_recover.shell_writes``) whose delta is missing from the diff in whole or part. The hunks are evidence
+only: none joins a view. Such a path is never excluded as bare ``no-delta``, and a prep that would slice nothing
+while hunks are unattributed replies with an ``error`` naming them.
 
 Both modes write a write-once pre-review snapshot beside the sidecar (``review.reverify`` refuses a prefix without one):
 ``<slice_prefix>.pre-review/manifest.json`` (``base``, ``head``, ``recorded_at``, ``paths``, ``files``: product
@@ -110,7 +116,7 @@ from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Seq
 import yaml
 
 from coordinator_core.atomic_replace import atomic_write_bytes
-from coordinator_core.frontmatter.primitives import split_frontmatter
+from coordinator_core.frontmatter.primitives import rebuild, split_frontmatter
 from coordinator_core.frontmatter.yaml_load import safe_load as _safe_load
 from coordinator_core.git import git_state
 from coordinator_core.git.content_hash import eol_folded_sha256
@@ -756,7 +762,7 @@ def _stored_reply(
         return None
     reply = {**{k: fm[k] for k in _STORED_KEYS}, "error": None}
     reply["shared_hunks"] = fm.get("shared_hunks") or []
-    for pinned in ("reviewed_sha256", VERDICT_JUDGED_KEY, "touched_no_delta"):
+    for pinned in ("reviewed_sha256", VERDICT_JUDGED_KEY, "touched_no_delta", "unattributed_edits"):
         if pinned in fm:
             reply[pinned] = fm[pinned]
     reply["peer_held"] = fm.get("peer_held") or []
@@ -942,7 +948,7 @@ def stored_reply_for_run(
             "sidecar_path": _rel(sidecar, repo_root),
             "shared_hunks": fm.get("shared_hunks") or [],
         }
-        for optional in ("reviewed_sha256", "recorded_at", "touched_no_delta", "replaced_paths"):
+        for optional in ("reviewed_sha256", "recorded_at", "touched_no_delta", "replaced_paths", "unattributed_edits"):
             if optional in fm:
                 entry[optional] = fm[optional]
         kept.append(entry)
@@ -1724,10 +1730,9 @@ def _claims_of(repo_root: Path, rdirs: Sequence[Path], path: str, head_keys: lis
     return blocks, edits
 
 
-def _claims_block(block: tuple, claims: Tuple[set, list], partial: bool = False) -> bool:
+def _claims_block(block: tuple, claims: Tuple[set, list]) -> bool:
     """True when ``claims`` cover ``block``: a recorded block, or an edit whose new text holds all of the block's
-    added lines (a pure deletion: whose old text holds the removed lines). ``partial`` also counts one
-    substantive added line (six characters or more) held by an edit, for a merged block a peer's edit touches."""
+    added lines (a pure deletion: whose old text holds the removed lines)."""
     blocks, edits = claims
     if block in blocks:
         return True
@@ -1735,7 +1740,23 @@ def _claims_block(block: tuple, claims: Tuple[set, list], partial: bool = False)
     for old, new in edits:
         if (added in new) if added else (bool(removed) and removed in old and removed not in new):
             return True
-        if partial and any(len(line.strip()) >= 6 and line in new for line in block[1]):
+    return False
+
+
+def _merged_into(added: Sequence[bytes], edits: list, head_set: set) -> bool:
+    """True when a peer edit is merged into the run's block: ``added`` holds two of the substantive lines the
+    edit inserted that HEAD lacks, or the only one. One line shared with a longer edit identifies no writer."""
+    from coordinator_core.ops.dispatch_emit import own_hunk_candidate as ohc, run_hunk_claims as rhc
+
+    for old, new in edits:
+        new_keys = ohc._key(new)
+        inserted = [
+            line
+            for _t, _i1, _i2, j1, j2 in rhc.changed_opcodes(ohc._key(old), new_keys)
+            for line in new_keys[j1:j2]
+            if len(line.strip()) >= 6 and line not in head_set
+        ]
+        if inserted and sum(line in added for line in inserted) >= min(2, len(inserted)):
             return True
     return False
 
@@ -1752,20 +1773,99 @@ def _atoms(ops: Sequence[tuple]) -> List[tuple]:
     return atoms
 
 
+def _blob_atoms(repo_root: Path, common: Path, rdirs: Sequence[Path], path: str, head_keys: list) -> set:
+    """``(removed, added)`` atoms (``_atoms``) of every blob ``rdirs`` record for ``path``, against HEAD."""
+    from coordinator_core.ops.dispatch_emit import own_hunk_candidate as ohc
+
+    shas: set = set()
+    for rdir in rdirs:
+        shas |= ohc._recorded(rdir, path)
+    held: set = set()
+    for keys, i1, i2, j1, j2 in ohc._opcodes(repo_root, common, path, head_keys, sorted(shas)):
+        for a1, a2, b1, b2 in _atoms([("", i1, i2, j1, j2)]):
+            held.add((tuple(head_keys[a1:a2]), tuple(keys[b1:b2])))
+    return held
+
+
+def _distinct(lines: Sequence[bytes], head_set: set) -> bool:
+    """True when a substantive line of ``lines`` is absent from HEAD, so it can identify who wrote it."""
+    return any(len(line.strip()) >= 6 and line not in head_set for line in lines)
+
+
+def _pending_blocks(edits: list, head_keys: list) -> set:
+    """``(removed, added)`` atoms the journaled ``edits`` make where they apply to HEAD, in order. An edit
+    whose old text is gone, or whose new text already stands, has landed and makes none."""
+    from coordinator_core.ops.dispatch_emit import run_hunk_claims as rhc
+    from coordinator_core.ops.dispatch_emit.own_hunk_candidate import _key
+
+    current = b"".join(line + b"\n" for line in head_keys)
+    for old, new in edits:
+        if old and old in current and not (old in new and new in current):
+            current = current.replace(old, new, 1)
+    keys = _key(current)
+    return {
+        (tuple(head_keys[i1:i2]), tuple(keys[j1:j2]))
+        for i1, i2, j1, j2 in _atoms(_matched_hunks(rhc, head_keys, keys) or [])
+    }
+
+
+def _peer_wrote(block: tuple, journal: Tuple[set, list], head_set: set, pending: set) -> bool:
+    """True when a peer's journal records all of ``block`` as its own, against a run blob that also holds it."""
+    if block in journal[0] or block in pending:
+        return True
+    added = b"\n".join(block[1])
+    return _distinct(block[1], head_set) and any(added in new and added not in old for old, new in journal[1])
+
+
+def _peer_lines_within(added: Sequence[bytes], journal: Tuple[set, list], head_set: set) -> set:
+    """Offsets in ``added`` of a peer edit merged into the run's block: every line run the edit inserted
+    sits whole in ``added`` and holds a line HEAD lacks."""
+    from coordinator_core.ops.dispatch_emit import own_hunk_candidate as ohc, run_hunk_claims as rhc
+
+    cut: set = set()
+    for old, new in journal[1]:
+        new_keys = ohc._key(new)
+        found: set = set()
+        for _t, _i1, _i2, j1, j2 in rhc.changed_opcodes(ohc._key(old), new_keys):
+            run = new_keys[j1:j2]
+            if not run:
+                continue
+            at = next((k for k in range(len(added) - len(run) + 1) if list(added[k:k + len(run)]) == run), None)
+            if at is None or not _distinct(run, head_set):
+                found = set()
+                break
+            found.update(range(at, at + len(run)))
+        cut |= found
+    return cut
+
+
 def _peer_free_bytes(
     head: bytes, tree: bytes, head_keys: list, tree_keys: list, ops: Sequence[tuple], own: Tuple[set, list],
-    peer: Tuple[set, list], pre_blocks: set, since_stage: bool,
+    peer: Tuple[set, list], pre_blocks: set, since_stage: bool, held: set, peer_journal: Tuple[set, list],
 ) -> Tuple[bytes, int, int]:
-    """``(HEAD plus the kept hunks of tree, kept, dropped)``. A hunk own records claim is kept; else one a peer
-    claims (partly or wholly) or one dirty before stage is dropped; the rest are kept when ``since_stage``."""
+    """``(HEAD plus the kept hunks of tree, kept, dropped)``. A hunk the run's journal (``own``) claims is kept.
+    One a run blob holds (``held``) is kept unless ``peer_journal`` records it whole; lines of a peer edit merged
+    into it are cut. Else one a peer claims (``_claims_block``, ``_merged_into``) or one dirty before stage is
+    dropped; the rest are kept when ``since_stage``."""
     h_lines, t_lines = head.splitlines(True), tree.splitlines(True)
+    head_set = set(head_keys)
+    pending = _pending_blocks(peer_journal[1], head_keys)
     out: List[bytes] = []
     pos = kept = dropped = 0
     for i1, i2, j1, j2 in _atoms(ops):
         block = (tuple(head_keys[i1:i2]), tuple(tree_keys[j1:j2]))
         out += h_lines[pos:i1]
-        if _claims_block(block, own) or (
-            since_stage and not (_claims_block(block, peer, partial=True) or block in pre_blocks)
+        journaled = _claims_block(block, own)
+        if not journaled and block in held and not _peer_wrote(block, peer_journal, head_set, pending):
+            cut = _peer_lines_within(block[1], peer_journal, head_set)
+            survivors = [line for k, line in enumerate(t_lines[j1:j2]) if k not in cut]
+            out += h_lines[i1:i2] if cut and not survivors else survivors
+            kept += not cut or bool(survivors)
+            dropped += bool(cut)
+        elif journaled or (
+            block not in held
+            and since_stage
+            and not (_claims_block(block, peer) or _merged_into(block[1], peer[1], head_set) or block in pre_blocks)
         ):
             out += t_lines[j1:j2]
             kept += 1
@@ -1815,25 +1915,25 @@ def _stage_split_image(repo_root: Path, run_id: str, path: str, head: bytes, tre
     common = resolve_git_common_dir(repo_root)
     own_dirs = [record_dir(repo_root, m) for m in sorted(ohc._lineage_ids(repo_root, run_id))]
     own_claims = _claims_of(repo_root, own_dirs, path, head_keys)
-    shas: set = set()
-    for rdir in own_dirs:
-        shas |= ohc._recorded(rdir, path)
-    own_claims[0].update(ohc._blocks(repo_root, common, path, head_keys, sorted(shas)))
     peer_dirs = ohc._peer_dirs(repo_root, run_id, path)
     parent = ohc._chain_ask(repo_root, run_id)
+    held_dirs = own_dirs if parent is None else [*own_dirs, parent]
+    held = _blob_atoms(repo_root, common, held_dirs, path, head_keys)
     if parent is not None:
         peer_dirs.pop(parent.name, None)
-    peer_claims = _claims_of(repo_root, list(peer_dirs.values()), path, head_keys)
-    peer_claims[0].update(ohc._peer_owners(repo_root, common, run_id, path, head_keys, peer_dirs))
+    peer_journal = _claims_of(repo_root, list(peer_dirs.values()), path, head_keys)
+    peer_blobs = ohc._peer_owners(repo_root, common, run_id, path, head_keys, peer_dirs)
+    peer_claims = (peer_journal[0] | set(peer_blobs), peer_journal[1])
     view, kept, _dropped = _peer_free_bytes(
-        head, tree, head_keys, tree_keys, tree_ops, own_claims, peer_claims, pre_blocks, True
+        head, tree, head_keys, tree_keys, tree_ops, own_claims, peer_claims, pre_blocks, True, held, peer_journal
     )
     return view if kept else None
 
 
 def _journal_narrowed(repo_root: Path, run_id: str, path: str, head: bytes, view: bytes) -> bytes:
-    """``view`` less each hunk a live peer's journal claims and the run's own records do not: the candidate
+    """``view`` less each hunk a peer's journal takes from the run (``_peer_free_bytes``): the candidate
     reads peers' blobs only, so a peer that wrote through the journal alone leaves its hunks in ``view``."""
+    from coordinator_core.git.git_dir import resolve_git_common_dir
     from coordinator_core.ops.dispatch_emit import own_hunk_candidate as ohc, run_hunk_claims as rhc
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
@@ -1849,10 +1949,51 @@ def _journal_narrowed(repo_root: Path, run_id: str, path: str, head: bytes, view
     peer = _claims_of(repo_root, list(peer_dirs.values()), path, head_keys)
     if not peer[0] and not peer[1]:
         return view
+    held_dirs = own_dirs if parent is None else [*own_dirs, parent]
+    held = _blob_atoms(repo_root, resolve_git_common_dir(repo_root), held_dirs, path, head_keys)
     out, _kept, dropped = _peer_free_bytes(
-        head, view, head_keys, keys, ops, _claims_of(repo_root, own_dirs, path, head_keys), peer, set(), True
+        head, view, head_keys, keys, ops, _claims_of(repo_root, own_dirs, path, head_keys), peer, set(), True,
+        held, peer,
     )
     return out if dropped else view
+
+
+def _journaled_drop_image(
+    repo_root: Path, run_id: str, path: str, head: bytes, tree: bytes, owners: Sequence[str]
+) -> Optional[bytes]:
+    """HEAD plus the run's hunks of a path the candidate proved all foreign although the run's journal claims
+    one of them: a peer blob taken over the whole file also holds the run's hunks. Kept and dropped as
+    ``_peer_free_bytes``. None when the run journaled none of the hunks, or an ``owners`` run journaled no edit
+    of ``path`` (its hunks cannot be told apart)."""
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.ops.dispatch_emit import own_hunk_candidate as ohc, run_hunk_claims as rhc
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    head_keys, tree_keys = ohc._key(head), ohc._key(tree)
+    ops = _matched_hunks(rhc, head_keys, tree_keys)
+    if not ops:
+        return None
+    own_dirs = [record_dir(repo_root, m) for m in sorted(ohc._lineage_ids(repo_root, run_id))]
+    own = _claims_of(repo_root, own_dirs, path, head_keys)
+    if not any(
+        _claims_block((tuple(head_keys[i1:i2]), tuple(tree_keys[j1:j2])), own) for i1, i2, j1, j2 in _atoms(ops)
+    ):
+        return None
+    peer_dirs = ohc._peer_dirs(repo_root, run_id, path)
+    parent = ohc._chain_ask(repo_root, run_id)
+    if parent is not None:
+        peer_dirs.pop(parent.name, None)
+    for owner in owners:
+        claims = _claims_of(repo_root, [record_dir(repo_root, owner)], path, head_keys)
+        if not claims[0] and not claims[1]:
+            return None
+    peer = _claims_of(repo_root, list(peer_dirs.values()), path, head_keys)
+    held_dirs = own_dirs if parent is None else [*own_dirs, parent]
+    held = _blob_atoms(repo_root, resolve_git_common_dir(repo_root), held_dirs, path, head_keys)
+    view, kept, _dropped = _peer_free_bytes(
+        head, tree, head_keys, tree_keys, ops, own, peer, set(), False, held, peer
+    )
+    return view if kept else None
 
 
 def _own_hunk_views(
@@ -1926,6 +2067,14 @@ def _own_hunk_views(
                 e["owner"] != own_hunk_candidate.UNKNOWN_OWNER and not e.get("mixed") for e in foreign
             )
             owner = _owners(foreign) or ("" if res.get("owner") in (None, own_hunk_candidate.UNKNOWN_OWNER) else str(res["owner"]))
+            if proved:
+                try:
+                    journaled = _journaled_drop_image(repo_root, run_id, path, stored[1], tree, owner.split(","))
+                except (OSError, ValueError):
+                    journaled = None
+                if journaled is not None:
+                    views[path] = _PathView(journaled, True, False, (("narrowed", owner),))
+                    continue
             views[path] = _PathView(
                 None, False, proved, (("dropped" if proved else "refused", owner),), "" if proved else _refusal_why(run_id, res, owner, repo_root, path)
             )
@@ -3082,6 +3231,181 @@ def _unfrozen_reply(
     }
 
 
+_HUNK_TEXT_CAP = 1000
+_HUNKS_PER_PATH_CAP = 10
+_UNATTRIBUTED_REASON = "unattributed-shell-edit"
+
+
+def _hunk(lines: str, text: str) -> dict:
+    cut = len(text) > _HUNK_TEXT_CAP
+    return {"lines": lines, "text": text[:_HUNK_TEXT_CAP], **({"cut": True} if cut else {})}
+
+
+def _unattributed_hunks(repo_root: Path, run_id: str, path: str, head: bytes, tree: bytes, view: bytes) -> List[dict]:
+    """The hunks of ``tree`` against ``head`` that ``view`` (HEAD plus what the diff holds) lacks and no peer's
+    journal or recorded blob claims."""
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.ops.dispatch_emit import own_hunk_candidate as ohc, run_hunk_claims as rhc
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    if tree == head or tree == view:
+        return []
+    head_keys, tree_keys, view_keys = ohc._key(head), ohc._key(tree), ohc._key(view)
+    ops = _matched_hunks(rhc, head_keys, tree_keys)
+    if ops is None:
+        return [_hunk("all", tree.decode("utf-8", "replace"))]
+    held = {
+        (tuple(head_keys[i1:i2]), tuple(view_keys[j1:j2]))
+        for i1, i2, j1, j2 in _atoms(_matched_hunks(rhc, head_keys, view_keys) or [])
+    }
+    peer_dirs = ohc._peer_dirs(repo_root, run_id, path)
+    parent = ohc._chain_ask(repo_root, run_id)
+    if parent is not None:
+        peer_dirs.pop(parent.name, None)
+    for member in ohc._lineage_ids(repo_root, run_id):
+        peer_dirs.pop(record_dir(repo_root, member).name, None)
+    peer = _claims_of(repo_root, list(peer_dirs.values()), path, head_keys)
+    blobs = _blob_atoms(repo_root, resolve_git_common_dir(repo_root), list(peer_dirs.values()), path, head_keys)
+    head_set = set(head_keys)
+    spans: List[list] = []
+    for i1, i2, j1, j2 in _atoms(ops):
+        block = (tuple(head_keys[i1:i2]), tuple(tree_keys[j1:j2]))
+        if block in held or block in blobs or _claims_block(block, peer) or _merged_into(block[1], peer[1], head_set):
+            continue
+        if spans and spans[-1][1] == i1 and spans[-1][3] == j1:
+            spans[-1][1], spans[-1][3] = i2, j2
+        else:
+            spans.append([i1, i2, j1, j2])
+    hunks = []
+    for i1, i2, j1, j2 in spans[:_HUNKS_PER_PATH_CAP]:
+        text = "\n".join(
+            [*("-" + ln.decode("utf-8", "replace") for ln in head_keys[i1:i2]),
+             *("+" + ln.decode("utf-8", "replace") for ln in tree_keys[j1:j2])]
+        )
+        hunks.append(_hunk(f"{j1 + 1}-{j2}" if j2 > j1 + 1 else str(j1 + 1), text))
+    if len(spans) > _HUNKS_PER_PATH_CAP:
+        hunks[-1]["cut"] = True
+    return hunks
+
+
+def _unattributed_edits(
+    repo_root: Path, run_id: str, paths: Sequence[str], sliced: Sequence[str], views: Mapping[str, Optional[bytes]]
+) -> List[dict]:
+    """One ``{path, hunks, cause}`` per declared path the run wrote from the shell whose delta is missing from the
+    slices in whole or part. Spawns nothing."""
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.git.git_objects import read_object
+    from coordinator_core.ops.dispatch_emit import kept_work
+
+    wanted = {}
+    for p in paths:
+        bare = str(p).removeprefix(":(literal)").replace("\\", "/")
+        if is_magic_pathspec(bare) or bare.endswith("/") or is_record_path(bare) or not _inside_repo(bare):
+            continue
+        if not (repo_root / bare).is_dir():
+            wanted[bare] = p
+    if not wanted:
+        return []
+    written = own_edit_recover.shell_writes(repo_root, run_id, sorted(wanted))
+    if not written:
+        return []
+    index = _cover_index(sliced)
+    common = resolve_git_common_dir(repo_root)
+    heads = git_state.head_blobs(repo_root, sorted(written))
+    entries: List[dict] = []
+    for path in sorted(written):
+        in_slices = _covers(path, index)
+        view = views.get(path, views.get(str(wanted[path])))
+        if in_slices and view is None:
+            continue
+        try:
+            stored = read_object(common, heads[path][1]) if path in heads and heads[path] else None
+            head = stored[1] if stored is not None else b""
+            raw = _read_or_none(repo_root / path)
+            tree = b"" if raw is None else kept_work.checkin_form(repo_root, path, raw)
+            if tree is None or (path in heads and stored is None):
+                raise ValueError("unreadable")
+            hunks = _unattributed_hunks(repo_root, run_id, path, head, tree, view if in_slices else head)
+        except (OSError, ValueError):
+            entries.append({"path": path, "hunks": [], "cause": "written from the shell; its bytes are unreadable"})
+            continue
+        if hunks:
+            cause = "written from the shell; no record attributes these hunks"
+        elif in_slices:
+            continue
+        elif tree == head:
+            cause = "written from the shell; the file equals HEAD"
+        else:
+            cause = "written from the shell; every hunk is claimed by a peer's records"
+        entries.append({"path": path, "hunks": hunks, "cause": cause})
+    return entries
+
+
+def _store_unattributed(sidecar: Path, fm: dict, split: Any) -> None:
+    text = yaml.dump(
+        fm, Dumper=getattr(yaml, "CSafeDumper", yaml.SafeDumper), default_flow_style=False, sort_keys=False
+    ).strip()
+    atomic_write_bytes(sidecar, rebuild(split, text).encode("utf-8"))
+
+
+def unattributed_summary(entries: Sequence[Mapping]) -> str:
+    """``path lines a-b, c`` per entry that names hunks, joined by ``; ``."""
+    return "; ".join(
+        f"{e['path']} lines {', '.join(str(h.get('lines')) for h in e['hunks'])}" if e.get("hunks")
+        else f"{e['path']} (no hunk)"
+        for e in entries
+    )
+
+
+def _with_unattributed(
+    repo_root: Path, run_id: str, reply: dict, paths: Sequence[str], views: Mapping[str, Optional[bytes]]
+) -> dict:
+    """``reply`` carrying ``unattributed_edits``, also written into its stored record."""
+    sidecar = fm = split = None
+    named = reply.get("sidecar_path")
+    if named:
+        sidecar = repo_root / str(named)
+        try:
+            split = split_frontmatter(sidecar.read_text(encoding="utf-8"))
+            fm = _safe_load(split.fm_text) if split else None
+        except (OSError, yaml.YAMLError):
+            fm = None
+    full = fm if isinstance(fm, dict) else reply
+    sliced = [f for s in full.get("slices") or [] for f in _file_list(s.get("files"))]
+    entries = _unattributed_edits(repo_root, run_id, paths, sliced, views)
+    named_paths = {e["path"] for e in entries}
+
+    def relabel(excluded: Sequence[dict]) -> List[dict]:
+        return [
+            {**x, "reason": _UNATTRIBUTED_REASON}
+            if x.get("reason") == "no-delta" and x.get("path") in named_paths else x
+            for x in excluded or []
+        ]
+
+    if isinstance(fm, dict):
+        updated = {**fm, "excluded": relabel(fm.get("excluded"))}
+        updated.pop("unattributed_edits", None)
+        if entries:
+            updated["unattributed_edits"] = entries
+        if updated != fm:
+            _store_unattributed(sidecar, updated, split)
+    reply = {k: v for k, v in reply.items() if k != "unattributed_edits"}
+    if not entries:
+        return reply
+    reply["unattributed_edits"] = entries
+    reply["excluded"] = relabel(reply.get("excluded"))
+    with_hunks = [e for e in entries if e["hunks"]]
+    if with_hunks and (reply.get("error") or not sliced):
+        detail = "; ".join(
+            f"{e['path']} " + " ".join(f"[lines {h['lines']}: {h['text']}]" for h in e["hunks"]) for e in with_hunks
+        )
+        prior = reply.get("error") or "review.prep: nothing sliced"
+        reply["error"] = f"{prior}; unattributed shell edits: {detail}"
+        reply["review_skip"] = None
+        reply["verdict"] = None
+    return reply
+
+
 @register_op("review.prep")
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "review.prep". Params: ``base`` (str sha), exactly one of ``paths`` (list[str]) and
@@ -3272,7 +3596,8 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
             if _declared(p)
         }
         if failed_peer_views and any(_inside_repo(str(p)) and not is_record_path(str(p)) for p in paths):
-            return _unfrozen_reply(failed_peer_views, shared_hunks)
+            refusal = _unfrozen_reply(failed_peer_views, shared_hunks)
+            return _with_unattributed(repo_root, run_id, refusal, declared_pins, {})
         from coordinator_core.ops.dispatch_emit import measured_rev
 
         own_measured = set(measured_rev.touched_paths(repo_root, run_id))
@@ -3366,6 +3691,9 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
         reply = {**reply, "repinned_peer_drift": repinned_peer_drift}
     if (halted_foreign or foreign_withheld) and not reply.get("error"):
         reply = {**reply, "foreign_claims": sorted({*(reply.get("foreign_claims") or []), *halted_foreign, *foreign_withheld})}
+    if run_id and not head:
+        with review_prep_legs.leg("handler.unattributed_edits"):
+            reply = _with_unattributed(repo_root, run_id, reply, declared_pins, own_hunk_bytes)
     if bind_run_id is not None and not reply.get("error"):
         reply = _record_bind(repo_root, bind_run_id, base, slice_prefix, paths, bind_added, reply)
     return reply

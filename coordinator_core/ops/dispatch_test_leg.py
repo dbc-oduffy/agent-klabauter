@@ -229,6 +229,14 @@ def _plan_test_targets(plan_file: Path, root: Optional[Path] = None) -> "list[st
     try:
         resume = json.loads((plan_file.parent / "resume.json").read_text(encoding="utf-8"))
         rel = resume.get("resume_plan_rel") if isinstance(resume, dict) else None
+    except (OSError, ValueError):
+        rel = None
+    from coordinator_core.ops.dispatch_emit.plan_bind_contract import bound_plan
+
+    bound = bound_plan(base, plan_file.parent.name)
+    if bound:
+        rel = bound.plan_path
+    try:
         if isinstance(rel, str) and rel:
             plan_text = (base / rel).read_text(encoding="utf-8", errors="replace")
             spine = _with_node_ids([p for p in spine_writes(plan_text) if _is_test_path(p)], plan_text, base)

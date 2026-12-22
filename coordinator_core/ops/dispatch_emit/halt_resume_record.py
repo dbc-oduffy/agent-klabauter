@@ -541,13 +541,17 @@ def fingerprint_for_run(
 
 
 def resolve_fingerprint_plan(root: Union[str, Path], record_dir: Union[str, Path], sizing_rel: str) -> Optional[str]:
-    """The plan both sides hash, resolved from the sizing and the halt marker alone (never from the
-    record): the sizing's `plan:` edge, else `s_plan_path` at arm S, else the marker's halt plan.
-    Spawns nothing; a sizing that will not load falls through to the marker's plan."""
+    """The plan both sides hash, resolved from the run's bound plan, else the sizing and the halt marker
+    (never from the resume record): the sizing's `plan:` edge, else `s_plan_path` at arm S, else the marker's
+    halt plan. Spawns nothing; a sizing that will not load falls through to the marker's plan."""
     from coordinator_core.ops.dispatch_emit import halted_run
     from coordinator_core.ops.dispatch_emit.ask_contract import HALT_PLAN_FIELD
     from coordinator_core.ops.dispatch_emit import sizing_fire
+    from coordinator_core.ops.dispatch_emit.plan_bind_contract import bound_plan
 
+    bound = bound_plan(Path(root), Path(record_dir).name)
+    if bound:
+        return bound.plan_path
     try:
         sizing = sizing_fire.load_sizing(Path(root), sizing_rel)
     except (OSError, ValueError, sizing_fire.SizingFireRefused):

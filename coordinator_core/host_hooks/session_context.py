@@ -13,8 +13,8 @@ from coordinator_core.warp_fire import fire_step
 
 _ADAPTER_UNAVAILABLE_SENTENCE = re.compile(r"Report the unavailable route[^;.\n]*[;.]\s*")
 _UNVERIFIED_ROUTE_LINE = (
-    "example-retrieval-repo route readiness could not be checked in this launch's time budget (the route was not refused): "
-    "call the example-retrieval-repo tools directly and trust their result; do not substitute training recall.")
+    "project-rag route readiness could not be checked in this launch's time budget (the route was not refused): "
+    "call the project-rag tools directly and trust their result; do not substitute training recall.")
 
 
 def load_adapter(plugin_root=None) -> ModuleType:

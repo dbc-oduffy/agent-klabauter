@@ -123,10 +123,13 @@ def test_grep_scope_and_bulk_priority_dispositions():
 
 def test_recorded_divergences_name_a_ledger_leg_a_marker_and_a_reason():
     legs = {row.leg: row for row in RECORDED_DIVERGENCES}
-    assert set(legs) == {"guard-home-root-write", "guard-loop-arming-cadence", "guard-runaway-spawn"}
+    assert set(legs) == {
+        "guard-home-root-write", "guard-loop-arming-cadence", "guard-runaway-spawn",
+        "preuse-monitor-dispatch", "preuse-agent-dispatch", "preuse-workflow-dispatch",
+        "preuse-bash-dispatch"}
     for row in RECORDED_DIVERGENCES:
         assert row.leg in PRODUCTION_LEG_LEDGER
-        assert row.marker and row.reason.strip()
+        assert (row.marker or row.native_only) and row.reason.strip()
     assert "ADVISORY_BY_RULING" in legs["guard-home-root-write"].reason
     assert legs["guard-home-root-write"].marker == "AN-AGENT-WRITE-TO-THE-HOME-ROOT-IS-REFUSED"
     assert legs["guard-home-root-write"].native_marker
@@ -142,6 +145,27 @@ def test_only_the_bash_launch_guard_row_names_a_rewrite_dependency():
 def test_recorded_divergence_refuses_a_placeholder_reason():
     with pytest.raises(ValueError):
         RecordedDivergence("l", "PreToolUse", "Write", "m", None, "Not ported yet.")
+
+
+def test_the_launch_anchor_record_covers_both_shells_and_only_a_silent_native_answer():
+    row = next(r for r in RECORDED_DIVERGENCES if r.leg == "preuse-bash-dispatch")
+    assert (row.tool_regex, row.marker, row.native_marker) == ("Bash|PowerShell", "bump-foreign-repo-write", None)
+    assert "CLAUDE_PROJECT_DIR" in row.reason
+
+
+def test_recorded_divergence_exact_forms_refuse_a_mixed_or_empty_match():
+    with pytest.raises(ValueError):
+        RecordedDivergence("l", "PreToolUse", "Write", "m", "n", "why", native_only="c")
+    with pytest.raises(ValueError):
+        RecordedDivergence("l", "PreToolUse", "Write", "", None, "why")
+    assert RecordedDivergence("l", "PreToolUse", "Write", "", None, "why", native_only="c").native_only == "c"
+
+
+def test_the_monitor_record_holds_the_context_the_op_emits():
+    from coordinator_core.hooks.preuse_monitor_dispatch import TIMER_ONLY_ADVISORY
+
+    row = next(r for r in RECORDED_DIVERGENCES if r.leg == "preuse-monitor-dispatch")
+    assert row.native_only == f"[coordinator] {TIMER_ONLY_ADVISORY}"
 
 
 def _native_op_cases():

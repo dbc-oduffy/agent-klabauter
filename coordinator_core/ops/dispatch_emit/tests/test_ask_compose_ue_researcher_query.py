@@ -29,7 +29,7 @@ def _compose(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, prompt: str, ue
 def test_declared_ue_repo_blank_task_text_still_carries_the_store_query_and_envelope_record(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     script = _compose(monkeypatch, tmp_path, prompt="", ue=True)
     assert research_belt_legs.BLANK_ASK_NOTE in script
-    assert "query the example-retrieval-repo UE store" in script
+    assert "query the project-rag UE store" in script
     assert "ue-store-queries.json" in script
     assert "result envelope" in script and "empty or miss envelopes included" in script
     assert "never a reason to ABSTAIN" in script
@@ -39,10 +39,10 @@ def test_declared_ue_repo_task_text_is_preserved_verbatim_in_the_researcher_prom
     script = _compose(monkeypatch, tmp_path, prompt="wire the grapple hook", ue=True)
     assert "wire the grapple hook" in script
     assert research_belt_legs.BLANK_ASK_NOTE not in script
-    assert "query the example-retrieval-repo UE store" in script
+    assert "query the project-rag UE store" in script
 
 
 def test_non_ue_repo_carries_no_ue_store_query_clause(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     script = _compose(monkeypatch, tmp_path, prompt="", ue=False)
-    assert "query the example-retrieval-repo UE store" not in script
+    assert "query the project-rag UE store" not in script
     assert "ue-store-queries.json" not in script

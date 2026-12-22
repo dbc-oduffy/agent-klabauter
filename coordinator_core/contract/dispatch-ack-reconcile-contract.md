@@ -130,16 +130,17 @@ a non-serialisable reply still digests. `result_dropped` names why the full repl
 `over-cap`, `not-serialisable`, or `evicted` (LRU count/bytes).
 
 **Pinned until read.** A key stamped `result` or `error` is pinned until `status`/`wait` has returned
-it once: capacity eviction (§ 5) re-queues a pinned key and the result LRU evicts unpinned results
-first, so a caller that got -32004 and polls later still reads the result. The engine cannot know
-which callers timed out, so the pin is "stamped and not yet read", not an indeterminate mark. The
+it once: the result LRU evicts unpinned results first, so a caller that got -32004 and polls later
+still reads the result while the key is within capacity. The pin does not hold against capacity
+eviction (§ 5). The engine cannot know which callers timed out, so the pin is "stamped and not yet
+read", not an indeterminate mark. The
 pinned set is capped at `RESULT_RETAIN_COUNT` in memory, not in reads: past it, or past
 `RESULT_RETAIN_BYTES`, the oldest pinned result whose journal entry was written leaves memory
 and `status` answers it from the journal (`read_outcome`), so the first unread key still reads
 `finished` with its `result`. A pinned key whose journal write failed, or an engine with no
-`journal_dir`, keeps its result resident: an unread reply is never dropped by count or bytes
-(each is at most `RESULT_RETAIN_BYTES // 4` by `_measure`). `result_dropped: evicted` is
-reported only for a result that is neither resident nor journaled.
+`journal_dir`, keeps its result resident: the result ring's count and byte limits never drop an
+unread reply (each is at most `RESULT_RETAIN_BYTES // 4` by `_measure`). `result_dropped: evicted`
+is reported only for a result that is neither resident nor journaled.
 
 ## 4. Poll states and the outcome → state mapping
 
@@ -181,9 +182,13 @@ regardless of whether the tombstone record for it personally survived eviction. 
 that later gets evicted is still refused, because `low_water_ns` alone is the refusal condition —
 not the tombstone record's continued presence.
 
-**Eviction never drops an unread reply.** Capacity eviction re-queues a pinned key, and the
-result ring spills an unread result to the journal before releasing its memory (§ 3 "Pinned
-until read"); `warm.request_status` after a -32004 therefore always returns the result.
+**Capacity is a hard bound.** Over capacity the oldest record leaves, whether or not it is pinned,
+unread or journaled, so the newest key is never the one evicted and `low_water_ns` follows the mint
+times of evicted records only. `warm.request_status` after a -32004 returns the result while the key
+is within capacity, and from the journal beyond it; an engine with no `journal_dir` (or a failed
+journal write) answers `unknowable(expired)` beyond it, never `not_received`, for a key that carries
+a mint time (§ 1). A frame minted at or before an already-evicted key is still refused: the store
+cannot tell it from a replay.
 
 **A poll for `warm.request_status` is never itself subject to `admit`'s tombstone or skew
 refusal.** `_serve_line` intercepts `warm.request_status` and answers it directly from

@@ -140,12 +140,12 @@ def test_hook_renders_unverified_route_as_call_directly_within_latency_budget(tm
     elapsed = time.monotonic() - started
     text = out['hookSpecificOutput']['additionalContext']
     assert elapsed < 0.3
-    assert 'call the example-retrieval-repo tools directly' in text
+    assert 'call the project-rag tools directly' in text
     assert 'Report the unavailable route' not in text
     refused = session_context.context(payload, {}, plugin_root=tmp_path, observed={},
                                       probe=lambda: {'ready': False, 'verdict': 'unavailable', 'reason': 'transport_unavailable'})
     refused_text = refused['hookSpecificOutput']['additionalContext']
-    assert 'call the example-retrieval-repo tools directly' not in refused_text and 'Report the unavailable route' in refused_text
+    assert 'call the project-rag tools directly' not in refused_text and 'Report the unavailable route' in refused_text
 
 
 def test_configured_tools_without_ue_capabilities_never_claim_solution(tmp_path: Path) -> None:

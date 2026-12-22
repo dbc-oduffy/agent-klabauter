@@ -10,8 +10,8 @@ from coordinator_core.hooks import guard_ue_specialist_advisory as guard
 from coordinator_core.ops.dispatch_emit import ue_route_source
 from pathlib import Path
 
-SPECIALIST = "example-game-repo-control:ue-metahuman"
-GHOST = "example-game-repo-control:ue-ghost"
+SPECIALIST = "holodeck-control:ue-metahuman"
+GHOST = "holodeck-control:ue-ghost"
 EXECUTOR = "coordinator:executor"
 
 
@@ -78,7 +78,7 @@ def test_never_a_deny_or_rewrite(world) -> None:
     assert "updatedInput" not in hso
 
 
-@pytest.mark.parametrize("subagent_type", [SPECIALIST, "example-game-repo-control:anything", "game-dev:ue-gameplay"])
+@pytest.mark.parametrize("subagent_type", [SPECIALIST, "holodeck-control:anything", "game-dev:ue-gameplay"])
 def test_example_game_repo_and_game_dev_agents_get_none(world, subagent_type) -> None:
     assert guard.evaluate(_payload(world["repo"], subagent_type=subagent_type)) == {}
 

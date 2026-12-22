@@ -330,7 +330,8 @@ def _degrade(host, cause, budget_secs, cpu_secs=None, stdin_text=None, engine_ro
 
 def _run_shim(host, stdin_text, engine_root, box) -> None:
     """Worker body. Stamps box["phase"] (thread_start, import, run, done) and box["marks"] (perf_counter at
-    thread start, import done, run done) so a timeout row can name where the wall went."""
+    thread start, import done, run done) and binds box["steps"] as the shim's step record, so a timeout row can
+    name where the wall went."""
     marks = box.setdefault("marks", {})
     marks["thread_started"] = time.perf_counter()
     box["phase"] = "import"
@@ -342,6 +343,14 @@ def _run_shim(host, stdin_text, engine_root, box) -> None:
         return
     marks["imported"] = time.perf_counter()
     box["phase"] = "run"
+    try:
+        from coordinator_core.host_hooks import step_trace
+    except Exception:  # an older engine has no step record
+        pass
+    else:
+        box["steps"] = {}
+        step_trace.bind(box["steps"])
+        box["step_trace"] = step_trace
     try:
         take = getattr(shim, "take_pending_nag", None)
         take_eval = getattr(shim, "take_evaluation", None)
@@ -363,7 +372,8 @@ def _run_shim(host, stdin_text, engine_root, box) -> None:
 
 def _timeout_detail(box, t0, now) -> dict:
     """Timeout-row detail: `phase` the worker was in at expiry (thread_start when it never ran) and the ms spent
-    reaching each mark, measured from `t0` (worker.start); a phase still open is measured up to `now`."""
+    reaching each mark, measured from `t0` (worker.start); a phase still open is measured up to `now`. With a
+    step record, also `running`, `running_ms` and `steps`."""
     phase = box.get("phase") or "thread_start"
     marks = dict(box.get("marks") or {})
     ms = lambda a, b: round((b - a) * 1000, 1)
@@ -374,6 +384,9 @@ def _timeout_detail(box, t0, now) -> dict:
         detail["import_ms"] = ms(started, imported if imported is not None else now)
     if imported is not None:
         detail["run_ms"] = ms(imported, marks.get("ran", now))
+    trace = box.get("step_trace")
+    if trace is not None:
+        detail.update(trace.snapshot(box["steps"], now))
     return detail
 
 

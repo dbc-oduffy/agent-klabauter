@@ -17,13 +17,14 @@ from coordinator_core.session import host_session_registry
 from .__main__ import cached_snapshot, snapshot
 from .collect import load, save, bind_subagent_stop
 from .model import warn
-from . import WORKFLOW_PROGRESS, session_server
+from . import MID_TURN, WORKFLOW_PROGRESS, session_server
 from .render import render, render_native_title
 from coordinator_core.tui_status.fields import _columns, terminal_columns
 from coordinator_core.group_em.atomic_record import LockTimeout, holder_lock, write_json_atomic
 from coordinator_core._settings_home import settings_home
 
-EVENTS = ("SessionStart", "Stop", "SubagentStop", "PostCompact", WORKFLOW_PROGRESS)
+EVENTS = ("SessionStart", "Stop", "SubagentStop", "PostCompact", WORKFLOW_PROGRESS, MID_TURN)
+SUBAGENT_TRANSCRIPT_REASON = "mid-turn transcript is a subagent's or unreadable"
 TRANSITION_EVENT = "RunTransition"
 _RUN_SLOT_KEYS = ("run_id", "stage", "terminal_outcome", "fire_id", "exit_code", "next_action", "freshness")
 # TRAP: a cold proxy spawn plus upgrade/initialize measures ~0.6s on Windows; a 0.2s handshake
@@ -167,6 +168,17 @@ def rollout_thread_id(transcript_path: object) -> str | None:
         return None
 
 
+def names_parent(transcript_path: str) -> bool | None:
+    """Whether a rollout's first record names a parent (a subagent's transcript); None when unreadable."""
+    try:
+        with open(transcript_path, encoding="utf-8") as handle:
+            meta = (json.loads(handle.readline()).get("payload") or {})
+        source = meta.get("source")
+        return bool(meta.get("parent_thread_id") or (isinstance(source, dict) and source.get("subagent")))
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+
+
 def own_thread_id(payload: dict, sid: str) -> str | None:
     """The thread id the event's own `transcript_path` carries when it differs from `sid`, else None.
 
@@ -174,16 +186,8 @@ def own_thread_id(payload: dict, sid: str) -> str | None:
     """
     path = payload.get("transcript_path")
     thread_id = rollout_thread_id(path)
-    if not thread_id or thread_id == sid:
+    if not thread_id or thread_id == sid or names_parent(path):
         return None
-    try:
-        with open(path, encoding="utf-8") as handle:
-            meta = (json.loads(handle.readline()).get("payload") or {})
-        source = meta.get("source")
-        if meta.get("parent_thread_id") or (isinstance(source, dict) and source.get("subagent")):
-            return None
-    except (OSError, ValueError, AttributeError, TypeError):
-        pass
     return thread_id
 
 
@@ -207,6 +211,8 @@ def record_result(sid: object, event: str, result: dict) -> None:
 def handle(payload: dict, event: str) -> dict:
     """Run one status refresh and record its outcome; emits no hook stdout."""
     result = _handle(payload, event)
+    if result.get("reason") == SUBAGENT_TRANSCRIPT_REASON:
+        return result  # keeps the session's own last receipt
     record_result(payload.get("session_id") if isinstance(payload, dict) else None, event, result)
     return result
 
@@ -287,6 +293,11 @@ def _handle(payload: dict, event: str) -> dict:
         if not isinstance(sid, str) or not isinstance(cwd, str) or not Path(cwd).is_absolute():
             return {"updated": False, "reason": "event lacks a genuine session identity/repository"}
         sid = str(uuid.UUID(sid))
+        mid_turn = event == MID_TURN
+        transcript = payload.get("transcript_path")
+        # Refused before anything is read or written: apply_title would fall back to the child's thread.
+        if mid_turn and isinstance(transcript, str) and names_parent(transcript) is not False:
+            return {"updated": False, "reason": SUBAGENT_TRANSCRIPT_REASON}
         paths = []
         for key in ("transcript_path", "agent_transcript_path"):
             raw = payload.get(key)
@@ -327,7 +338,7 @@ def _handle(payload: dict, event: str) -> dict:
         # Cached application history cannot establish the currently displayed title.
         # apply_title reads current native metadata before deciding unchanged.
         try:
-            if progress:
+            if progress or mid_turn:
                 result = apply_title(value, cwd, existing_server_only=True)
             else:
                 result = apply_title(value, cwd)

@@ -77,7 +77,7 @@ from typing import Any, Optional
 
 from coordinator_core.hooks.support.message_envelope import compose, render
 
-_WIKI_ANCHOR = "coordinator/docs/wiki/guard-message-concision.md#named-dispatch-strip"
+_WIKI_ANCHOR = "coordinator/docs/wiki/guards/guard-message-concision.md#named-dispatch-strip"
 
 #: CONFINEMENT reason. Naming one of these discards a read-only tool
 #: restriction (`tools` falls back to `"*"`), so a rewrite this module cannot

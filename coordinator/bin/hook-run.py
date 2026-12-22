@@ -105,11 +105,31 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 
 
-def _read_event() -> dict:
-    raw = sys.stdin.read()
+_SUBMISSION_RE = re.compile(r'(?<![A-Za-z_])name\\?"\s*:\s*\\?"(?:[^"\\]*:)?(engine-ask|bug-blitz)')
+_CUT_SUBMISSION_TEXT = (
+    "The engine could not read this Workflow submission: the hook payload was cut off, so nothing "
+    "in it was checked. If no run starts, submit it again."
+)
+
+
+def _is_cut_submission(raw: str) -> bool:
+    """A payload that does not parse but names a PreToolUse engine-ask or bug-blitz Workflow call."""
+    if '"Workflow"' not in raw or '"PreToolUse"' not in raw or _SUBMISSION_RE.search(raw) is None:
+        return False
+    try:
+        json.loads(raw)
+    except ValueError:
+        return True
+    return False
+
+
+def _read_event(raw: "str | None" = None) -> dict:
+    if raw is None:
+        raw = sys.stdin.read()
     if not raw.strip():
         return {}
     try:
@@ -382,7 +402,18 @@ def _serve(op_name: str, advisory: bool) -> int:
         sys.stdout.write("\n")
         return 0
 
-    event = _read_event()
+    # A cut can land inside a multi-byte character, which a strict read raises on.
+    buffer = getattr(sys.stdin, "buffer", None)
+    raw = sys.stdin.read() if buffer is None else buffer.read().decode("utf-8", "replace")
+    if op_name == "hooks.dispatch_event" and _is_cut_submission(raw):
+        # Advice, not a deny: only deny-registry guards may deny.
+        body = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": _CUT_SUBMISSION_TEXT}}
+        sys.stdout.write(json.dumps(body))
+        sys.stdout.write("\n")
+        sys.stdout.flush()
+        _ask_for_the_engine_back()
+        return 0
+    event = _read_event(raw)
     event_name = event.get("hook_event_name")
     if not isinstance(event.get("env"), dict):
         event = {**event, "env": dict(os.environ)}

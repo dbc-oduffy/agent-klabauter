@@ -127,7 +127,7 @@ def test_external_plugin_prefix_skipped(tmp_path: Path) -> None:
         {"coordinator": {"skills": ["plan"]}},
         {
             "coordinator/skills/plan/SKILL.md": (
-                "# plan\n\nDispatch `example-game-repo-control:ue-asset-author`. "
+                "# plan\n\nDispatch `holodeck-control:ue-asset-author`. "
                 "See `superpowers:writing-plans` too.\n"
             )
         },
@@ -189,7 +189,7 @@ def test_subagent_template_placeholder_not_flagged(tmp_path: Path) -> None:
         {"coordinator": {"skills": ["session-start"]}},
         {
             "coordinator/skills/session-start/SKILL.md": (
-                "# session-start\n\nExample: `Agent(subagent_type='example-game-repo-control:ue-{domain}')`.\n"
+                "# session-start\n\nExample: `Agent(subagent_type='holodeck-control:ue-{domain}')`.\n"
             )
         },
     )

@@ -93,7 +93,12 @@ def _read_notes(record_dir: Path) -> tuple:
 
 
 def _plan_rel(root: Path, record_dir: Path) -> Optional[str]:
-    """The run's plan: its resume record's `resume_plan_rel`, else its sizing's `plan`."""
+    """The run's plan: its bound plan, else its resume record's `resume_plan_rel`, else its sizing's `plan`."""
+    from coordinator_core.ops.dispatch_emit.plan_bind_contract import bound_plan
+
+    bound = bound_plan(root, record_dir.name)
+    if bound:
+        return bound.plan_path
     resume = _read_json(record_dir / "resume.json") or {}
     rel = resume.get("resume_plan_rel")
     if isinstance(rel, str) and rel:

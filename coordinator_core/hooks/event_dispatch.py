@@ -57,6 +57,7 @@ class EventRow:
 EVENT_TABLE: Tuple[EventRow, ...] = (
     EventRow("PreToolUse", "Bash|PowerShell", ("hooks.preuse_bash_dispatch",), False, BLOCKING),
     EventRow("PreToolUse", "AskUserQuestion", ("hooks.nudge_autonomous_askuserquestion",), True, RECONSTRUCTABLE),
+    EventRow("PreToolUse", "Agent", ("hooks.guard_agent_route_admission",), False, BLOCKING),
     EventRow("PreToolUse", "Agent|Workflow", ("hooks.guard_brief_prescribed_method",), False, BLOCKING),
     EventRow("PreToolUse", "Agent|Workflow", ("hooks.nudge_em_agent_dispatch",), True, RECONSTRUCTABLE),
     EventRow("PreToolUse", "Agent", ("hooks.preuse_agent_dispatch",), False, BLOCKING),
@@ -95,6 +96,7 @@ EVENT_TABLE: Tuple[EventRow, ...] = (
         RECONSTRUCTABLE,
     ),
     EventRow("PostToolUse", "Agent", ("hooks.agent_postuse_dispatch",), True, RECONSTRUCTABLE),
+    EventRow("PostToolUse", "ExitPlanMode", ("hooks.plan_persistence_check",), True, RECONSTRUCTABLE),
     EventRow(
         "PostToolUse",
         "Write|Edit|MultiEdit|NotebookEdit|Agent|Workflow",
@@ -133,6 +135,17 @@ def _is_deny(envelope: Any) -> bool:
 
 _SHAPED_EVENTS = frozenset({"PreToolUse", "PostToolUse"})
 
+#: The one op whose `updatedInput` carries `allow` through shaping (supplied when the op answers
+#: none: a rewrite without a decision is denied in auto mode). Any other `allow` would override the
+#: user's permission settings.
+_ALLOW_KEEPING_OP = "hooks.preuse_agent_dispatch"
+
+_DECISION_KEYS = ("permissionDecision", "permissionDecisionReason")
+
+
+def _is_allowed_rewrite(hso: dict) -> bool:
+    return hso.get("permissionDecision") == "allow" and isinstance(hso.get("updatedInput"), dict)
+
 
 class _Gathered:
     """What the ops before this one contributed, as production's `_Merge` holds it."""
@@ -144,12 +157,16 @@ class _Gathered:
         self.specific: dict = {}
 
     def absorb(self, envelope: dict) -> None:
-        for key, value in _hso(envelope).items():
+        hso = _hso(envelope)
+        for key, value in hso.items():
             if key == "additionalContext":
                 if value:
                     self.contexts.append(str(value))
-            elif key in ("hookEventName", "permissionDecision", "permissionDecisionReason"):
+            elif key == "hookEventName":
                 continue
+            elif key in _DECISION_KEYS:
+                if _is_allowed_rewrite(hso):
+                    self.specific[key] = value
             elif key == "updatedInput":
                 self.specific[key] = value
             else:
@@ -172,6 +189,8 @@ class _Gathered:
             out["systemMessage"] = "\n".join(self.messages)
         specific = dict(self.specific)
         if deny is not None:
+            for key in _DECISION_KEYS:
+                specific.pop(key, None)
             deny_hso = _hso(deny)
             if deny_hso.get("permissionDecision"):
                 specific["permissionDecision"] = deny_hso["permissionDecision"]
@@ -205,10 +224,11 @@ def merge_envelopes(event: str, envelopes: Iterable[Any]) -> dict:
     return gathered.compose(event)
 
 
-def _shape(event_name: str, out: Any) -> Any:
+def _shape(event_name: str, out: Any, op: str = "") -> Any:
     """Narrow one op answer the way production's door does: drop `guardLevel`, an explicit `allow`
-    and the like; an answer left with only `hookEventName` contributes nothing. A non-dict answer
-    is `{}`; a shaping failure answers `{}` so one malformed answer never blanks the frame."""
+    and the like, except the Agent dispatch op's `allow` beside its `updatedInput`; an answer left
+    with only `hookEventName` contributes nothing. A non-dict answer is `{}`; a shaping failure
+    answers `{}` so one malformed answer never blanks the frame."""
     if not isinstance(out, dict):
         return {}
     if event_name not in _SHAPED_EVENTS:
@@ -226,6 +246,11 @@ def _shape(event_name: str, out: Any) -> Any:
         return {}
     if set(shaped) == {"hookSpecificOutput"} and set(_hso(shaped)) <= {"hookEventName"}:
         return {}
+    raw = _hso(out)
+    if op == _ALLOW_KEEPING_OP and isinstance(raw.get("updatedInput"), dict) and not _is_deny(out):
+        kept = {key: raw[key] for key in _DECISION_KEYS if raw.get(key) is not None}
+        kept.setdefault("permissionDecision", "allow")
+        shaped = {**shaped, "hookSpecificOutput": {**_hso(shaped), **kept}}
     return shaped
 
 
@@ -267,7 +292,7 @@ def _chain(event: dict) -> dict:
     for op in ops_for(name, event.get("tool_name")):
         check_deadline(op)
         with leg(op):
-            out = _shape(name, _call_op(op, event))
+            out = _shape(name, _call_op(op, event), op)
         envelopes.append(out)
         if _is_deny(out):
             hold_verdict(merge_envelopes(name, envelopes))

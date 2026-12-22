@@ -77,7 +77,7 @@ def test_registry_key_points_at_missing_file_is_a_defect(tool, monkeypatch, tmp_
 
 def _fake_installed_cli(directory: Path) -> Path:
     directory.mkdir()
-    exe = directory / ("example-retrieval-repo-cli.exe" if sys.platform == "win32" else "example-retrieval-repo-cli")
+    exe = directory / ("project-rag-cli.exe" if sys.platform == "win32" else "project-rag-cli")
     exe.write_text("", encoding="utf-8")
     exe.chmod(0o755)
     return exe
@@ -100,7 +100,7 @@ def test_installed_cli_absent_is_none(tool, monkeypatch, tmp_path):
 
 def test_stale_registry_pointer_falls_back_to_installed_cli(tool, monkeypatch, tmp_path):
     installed = _fake_installed_cli(tmp_path / "bin")
-    stale = tmp_path / "gone" / "example-retrieval-repo-cli.exe"
+    stale = tmp_path / "gone" / "project-rag-cli.exe"
     monkeypatch.setattr(tool, "_resolve_registry_key", lambda key: (str(stale), None))
     monkeypatch.setattr(tool, "_installed_cli", lambda: installed)
     captured = {}
@@ -136,7 +136,7 @@ def test_happy_path_spawns_with_right_argv_and_cwd(tool, monkeypatch, tmp_path):
     (the target repo root, not this script's own location) -- both load-bearing
     per the memo contract and the row-C3 chaining. `_spawn_detached` is
     monkeypatched wholesale so no real subprocess is ever created."""
-    fake_exe = tmp_path / "example-retrieval-repo-cli.exe"
+    fake_exe = tmp_path / "project-rag-cli.exe"
     fake_exe.write_text("", encoding="utf-8")
     monkeypatch.setattr(tool, "_resolve_registry_key", lambda key: (str(fake_exe), None))
 
@@ -173,7 +173,7 @@ def test_happy_path_spawns_with_right_argv_and_cwd(tool, monkeypatch, tmp_path):
 def test_main_with_ceremony_flag_spawns_exactly_one_detached_child_and_exits_zero(tool, monkeypatch, tmp_path):
     """The pull-first step lives inside the one detached sequencer: the hook still spawns a
     single child with the unchanged `--ceremony` argv and returns 0."""
-    fake_exe = tmp_path / "example-retrieval-repo-cli.exe"
+    fake_exe = tmp_path / "project-rag-cli.exe"
     fake_exe.write_text("", encoding="utf-8")
     monkeypatch.setattr(tool, "_resolve_registry_key", lambda key: (str(fake_exe), None))
     spawned = []
@@ -191,7 +191,7 @@ def test_happy_path_never_waits_on_the_spawned_child(tool, monkeypatch, tmp_path
     """`run()` returns immediately once `_spawn_detached` reports success --
     it never calls `.wait()`/`.communicate()` on anything, since `_spawn_detached`
     itself is the only subprocess entry point exercised on the happy path."""
-    fake_exe = tmp_path / "example-retrieval-repo-cli.exe"
+    fake_exe = tmp_path / "project-rag-cli.exe"
     fake_exe.write_text("", encoding="utf-8")
     monkeypatch.setattr(tool, "_resolve_registry_key", lambda key: (str(fake_exe), None))
     monkeypatch.setattr(tool, "_spawn_detached", lambda argv, cwd, log_path: True)
@@ -207,7 +207,7 @@ def test_prior_publish_line_surfaced_as_second_line(tool, monkeypatch, tmp_path)
     """When the sequencer's last-publish record is present, `run()` prints its
     `line` field as a second output line -- so an exit-4 fix reaches the next
     ceremony's own transcript, not only a log file."""
-    fake_exe = tmp_path / "example-retrieval-repo-cli.exe"
+    fake_exe = tmp_path / "project-rag-cli.exe"
     fake_exe.write_text("", encoding="utf-8")
     monkeypatch.setattr(tool, "_resolve_registry_key", lambda key: (str(fake_exe), None))
     monkeypatch.setattr(tool, "_spawn_detached", lambda argv, cwd, log_path: True)
@@ -240,7 +240,7 @@ def test_prior_publish_line_surfaced_as_second_line(tool, monkeypatch, tmp_path)
 
 
 def test_no_prior_publish_record_means_no_second_line(tool, monkeypatch, tmp_path):
-    fake_exe = tmp_path / "example-retrieval-repo-cli.exe"
+    fake_exe = tmp_path / "project-rag-cli.exe"
     fake_exe.write_text("", encoding="utf-8")
     monkeypatch.setattr(tool, "_resolve_registry_key", lambda key: (str(fake_exe), None))
     monkeypatch.setattr(tool, "_spawn_detached", lambda argv, cwd, log_path: True)
@@ -254,7 +254,7 @@ def test_no_prior_publish_record_means_no_second_line(tool, monkeypatch, tmp_pat
 
 
 def test_spawn_failure_still_reports_and_never_raises(tool, monkeypatch, tmp_path):
-    fake_exe = tmp_path / "example-retrieval-repo-cli.exe"
+    fake_exe = tmp_path / "project-rag-cli.exe"
     fake_exe.write_text("", encoding="utf-8")
     monkeypatch.setattr(tool, "_resolve_registry_key", lambda key: (str(fake_exe), None))
     monkeypatch.setattr(tool, "_spawn_detached", lambda argv, cwd, log_path: False)
@@ -283,7 +283,7 @@ def test_main_exits_zero_even_on_unexpected_exception(tool, monkeypatch, tmp_pat
 
 
 def _spawnable(tool, monkeypatch, tmp_path, spawned):
-    fake_exe = tmp_path / "example-retrieval-repo-cli.exe"
+    fake_exe = tmp_path / "project-rag-cli.exe"
     fake_exe.write_text("")
     monkeypatch.setattr(tool, "_resolve_registry_key", lambda key: (str(fake_exe), None))
     monkeypatch.setattr(tool, "_spawn_detached", lambda argv, cwd, log_path: spawned.append(argv) or True)
@@ -449,7 +449,7 @@ def test_plugin_cache_copy_without_an_engine_exits_nonzero_with_a_named_line(tmp
 
     script = _plugin_cache_script(tmp_path)
 
-    exe = tmp_path / ("example-retrieval-repo-cli.exe" if sys.platform == "win32" else "example-retrieval-repo-cli")
+    exe = tmp_path / ("project-rag-cli.exe" if sys.platform == "win32" else "project-rag-cli")
     exe.write_text("", encoding="utf-8")
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
@@ -538,7 +538,7 @@ def _sequencer(tool):
 def _sequencer_calls(tool, monkeypatch, tmp_path, pull):
     """Drives the sequencer the ceremony spawns, recording each CLI verb in call order."""
     seq = _sequencer(tool)
-    cli = tmp_path / "example-retrieval-repo-cli.exe"
+    cli = tmp_path / "project-rag-cli.exe"
     cli.write_text("", encoding="utf-8")
     verbs: list[str] = []
 

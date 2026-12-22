@@ -45,7 +45,7 @@ def tool():
 
 @pytest.fixture()
 def fake_cli(tmp_path):
-    exe = tmp_path / "example-retrieval-repo-cli.exe"
+    exe = tmp_path / "project-rag-cli.exe"
     exe.write_text("", encoding="utf-8")
     return exe
 
@@ -87,7 +87,7 @@ def test_installed_cli_found_on_path(tool, monkeypatch, tmp_path):
 
     bindir = tmp_path / "bin"
     bindir.mkdir()
-    exe = bindir / ("example-retrieval-repo-cli.exe" if sys.platform == "win32" else "example-retrieval-repo-cli")
+    exe = bindir / ("project-rag-cli.exe" if sys.platform == "win32" else "project-rag-cli")
     exe.write_text("", encoding="utf-8")
     exe.chmod(0o755)
     monkeypatch.setenv("PATH", str(bindir))
@@ -469,10 +469,10 @@ def _plugin_cache_copy(tmp_path):
 def _recording_cli(directory, verdict):
     body = json.dumps({"land": {"verdict": verdict}})
     if os.name == "nt":
-        exe = directory / "example-retrieval-repo-cli.cmd"
+        exe = directory / "project-rag-cli.cmd"
         exe.write_text(f'@echo off\r\necho %*>>"%~dp0calls.log"\r\necho {body}\r\n', encoding="utf-8")
     else:
-        exe = directory / "example-retrieval-repo-cli"
+        exe = directory / "project-rag-cli"
         exe.write_text(f"#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/calls.log\"\necho '{body}'\n", encoding="utf-8")
         exe.chmod(0o755)
     return exe

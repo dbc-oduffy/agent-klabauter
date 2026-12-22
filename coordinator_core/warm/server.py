@@ -3974,15 +3974,16 @@ def _with_reconcile_route(envelope: dict, dispatch_key: Optional[str]) -> dict:
     data["engine_pid"] = os.getpid()
     data["engine_boot_ns"] = _ack_store.boot_ns
     from coordinator_core._settings_home import settings_home_basename
+    from coordinator_core.ops.dispatch_emit.invoke_form import bind_settings_home
 
-    data["reconcile_command"] = _RECONCILE_COMMAND_TEMPLATE.format(
+    data["reconcile_command"] = bind_settings_home(_RECONCILE_COMMAND_TEMPLATE.format(
         home_name=settings_home_basename(),
         method=_REQUEST_STATUS_METHOD,
         key=dispatch_key,
         wait=int(_POOL_RESULT_DEADLINE_SECS),
         pid=os.getpid(),
         boot_ns=_ack_store.boot_ns,
-    )
+    ))
     return envelope
 
 

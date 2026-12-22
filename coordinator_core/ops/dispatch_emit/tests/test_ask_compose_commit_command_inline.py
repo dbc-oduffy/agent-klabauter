@@ -67,8 +67,19 @@ def _prompt_expr(line: str) -> str:
     """The first argument of the line's `agent(` call: the prompt expression the leg evaluates."""
     i = line.index("agent(") + len("agent(")
     depth = 0
+    quote = ""
+    escaped = False
     for j, c in enumerate(line[i:], i):
-        if c == "(":
+        if quote:
+            if escaped:
+                escaped = False
+            elif c == "\\":
+                escaped = True
+            elif c == quote:
+                quote = ""
+        elif c in "'\"`":
+            quote = c
+        elif c == "(":
             depth += 1
         elif c == ")":
             if depth == 0:

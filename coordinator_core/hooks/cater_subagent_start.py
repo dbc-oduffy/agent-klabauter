@@ -1058,7 +1058,7 @@ def _resolve_sidecar_leg(
 DOCS_CHECKER_AGENT_TYPE = "coordinator:docs-checker"
 DOCS_CHECKER_RAG_CLAUSE = (
     "project-rag is installed: use it for every claim you check. If its tools are absent or a "
-    "structural call fails, reply verdict rag_down with ABORT: example-retrieval-repo cannot answer. A "
+    "structural call fails, reply verdict rag_down with ABORT: project-rag cannot answer. A "
     "semantic miss, partial_coverage or semantic timeout is not a failure: read the source and cite file:line"
 )
 

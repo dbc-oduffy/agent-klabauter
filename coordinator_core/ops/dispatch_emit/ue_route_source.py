@@ -48,7 +48,7 @@ def example_game_repo_route_table_path() -> Optional[Path]:
 
 
 def example_game_repo_roster(root: str | os.PathLike[str]) -> frozenset[str]:
-    """`example-game-repo-control:<stem>` for each `agents/*.md` under the install `root`."""
+    """`holodeck-control:<stem>` for each `agents/*.md` under the install `root`."""
     key = os.path.abspath(os.fspath(root))
     cached = _ROSTER_CACHE.get(key)
     if cached is None:

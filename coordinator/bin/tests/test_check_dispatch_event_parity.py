@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -61,9 +62,26 @@ def _stub_runs(monkeypatch, mod, production_out, native_out, seen=None):
 def test_refuses_naming_the_key_when_no_plugin_root_resolves(mod, monkeypatch, tmp_path, capsys):
     monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "no-claude"))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "no-settings"))
     rc = mod.main(["--event", "PreToolUse", "--fixture", str(_FIXTURES / "pretooluse_bash.json")])
     assert rc == 2
-    assert "refused: CLAUDE_PLUGIN_ROOT unset" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "refused: CLAUDE_PLUGIN_ROOT unset" in out
+    assert "installed_plugins.json" in out and "repos.content_root" in out
+
+
+@pytest.mark.parametrize("name, text", [
+    ("registry.local.toml", "[repos]\ncontent_root = '{root}'\n"),
+    ("registry.toml", "\"repos.content_root\" = '{root}'\n"),
+])
+def test_plugin_root_resolves_from_the_machine_local_registry(mod, monkeypatch, tmp_path, name, text):
+    monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "no-claude"))
+    machine_local = tmp_path / "settings" / "machine-local"
+    machine_local.mkdir(parents=True)
+    (machine_local / name).write_text(text.format(root=(tmp_path / "doe").as_posix()), encoding="utf-8")
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    assert mod.resolve_plugin_root() == tmp_path / "doe" / "coordinator"
 
 
 def test_resolves_plugin_root_from_installed_plugins_when_env_unset(mod, monkeypatch, tmp_path):
@@ -228,9 +246,174 @@ def test_corpus_mode_exits_zero_when_every_payload_is_equal_or_recorded(mod, mon
     assert capsys.readouterr().out.strip().splitlines()[-1] == "corpus: 1 payloads, 0 unexplained"
 
 
-def test_saved_corpus_holds_48_event_payloads_with_placeholders_and_no_user_path():
+def _parity_fixture(tmp_path, control, event="PreToolUse", tool="Workflow"):
+    path = tmp_path / "payload.json"
+    path.write_text(json.dumps({
+        "hook_event_name": event, "session_id": "s", "cwd": "/x", "tool_name": tool,
+        "tool_input": {"name": "coordinator:engine-ask", "args": {"ask": "x"}}, "_parity": control,
+    }), encoding="utf-8")
+    return path
+
+
+def _sides(monkeypatch, mod, plugin, on_side):
+    """Fakes both hook sides (git still runs); `on_side(native, kwargs)` returns that side's stdout."""
+    real_run = subprocess.run
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin))
+
+    def fake_run(argv, **kwargs):
+        if argv[0] == "git":
+            return real_run(argv, **kwargs)
+        return subprocess.CompletedProcess(argv, 0, stdout=on_side("--stdin-hook" in argv, kwargs), stderr="")
+
+    monkeypatch.setattr(mod.subprocess, "run", fake_run)
+
+
+def _check(mod, fixture, event="PreToolUse"):
+    return mod.main(["--event", event, "--fixture", str(fixture)])
+
+
+def test_a_git_cwd_payload_runs_each_side_in_its_own_repo_without_the_project_dir(
+        mod, monkeypatch, plugin, settings, tmp_path):
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
+    seen = []
+
+    def on_side(native, kwargs):
+        cwd = Path(kwargs["cwd"])
+        branch = (cwd / ".git" / "HEAD").read_text(encoding="utf-8").strip()
+        seen.append((cwd, branch, (cwd / "docs" / "plans").is_dir(), kwargs["env"], json.loads(kwargs["input"])))
+        return ""
+
+    _sides(monkeypatch, mod, plugin, on_side)
+    assert _check(mod, _parity_fixture(tmp_path, {"cwd": "git"})) == 0
+    (prod, native) = seen
+    assert prod[0] != native[0]
+    for cwd, branch, has_plans, env, body in seen:
+        assert branch == "ref: refs/heads/main" and has_plans
+        assert "CLAUDE_PROJECT_DIR" not in env
+        assert body["cwd"] == str(cwd) and "_parity" not in body
+        assert not cwd.exists()
+
+
+@pytest.mark.parametrize("control", [None, {"cwd": "git"}])
+def test_each_side_names_its_payload_session_in_its_environment_and_no_other(
+        mod, monkeypatch, plugin, settings, tmp_path, control):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "caller-session")
+    monkeypatch.setenv("COORDINATOR_SESSION_ID", "caller-override")
+    seen = []
+
+    def on_side(native, kwargs):
+        seen.append((kwargs["env"], json.loads(kwargs["input"])))
+        return ""
+
+    _sides(monkeypatch, mod, plugin, on_side)
+    assert _check(mod, _parity_fixture(tmp_path, control)) == 0
+    assert len(seen) == 2
+    for env, body in seen:
+        assert env["CLAUDE_CODE_SESSION_ID"] == body["session_id"]
+        assert "COORDINATOR_SESSION_ID" not in env
+
+
+def test_a_cut_payload_reaches_both_sides_as_the_same_invalid_json(mod, monkeypatch, plugin, settings, tmp_path):
+    bodies = []
+
+    def on_side(native, kwargs):
+        body = kwargs["input"]
+        cwd = json.dumps(kwargs["cwd"])[1:-1]
+        bodies.append(body.replace(cwd, "<CWD>").replace("parity-nati", "parity-prod"))
+        return ""
+
+    _sides(monkeypatch, mod, plugin, on_side)
+    assert _check(mod, _parity_fixture(tmp_path, {"cut_after": "coordinator:engine-ask"})) == 0
+    prod, native = (re.sub(r"parity-prod-[0-9a-f]{16}", "S", body) for body in bodies)
+    assert prod == native
+    assert prod.endswith("coordinator:engine-ask")
+    with pytest.raises(ValueError):
+        json.loads(prod)
+
+
+def test_a_cut_after_text_the_body_does_not_hold_is_refused(mod, monkeypatch, plugin, settings, tmp_path, capsys):
+    _sides(monkeypatch, mod, plugin, lambda native, kwargs: "")
+    assert _check(mod, _parity_fixture(tmp_path, {"cut_after": "not-there"})) == 2
+    assert "not-there" in capsys.readouterr().out
+
+
+def _scaffold(tail, title="Probe"):
+    return (f'---\ntitle: "{title}"\nplan_id: "pln-probe-{tail}"\ndeliverable_id: "dlv-probe-{tail}"\n---\n\n# {title}\n')
+
+
+@pytest.mark.parametrize("production, native, rc", [
+    (_scaffold("aaaaaa"), _scaffold("bbbbbb"), 0),
+    (_scaffold("aaaaaa"), _scaffold("bbbbbb", "Other"), 1),
+    (_scaffold("aaaaaa") + "plan_id: pln-x-aaaaaa\n", _scaffold("aaaaaa") + "plan_id: pln-x-bbbbbb\n", 1),
+    (_scaffold("aaaaaa"), None, 1),
+    (None, _scaffold("aaaaaa"), 1),
+])
+def test_files_written_in_a_git_cwd_are_compared_but_for_the_minted_tails(
+        mod, monkeypatch, plugin, settings, tmp_path, capsys, production, native, rc):
+    def on_side(is_native, kwargs):
+        text = native if is_native else production
+        if text is not None:
+            (Path(kwargs["cwd"]) / "docs" / "plans" / "p.md").write_text(text, encoding="utf-8")
+        return ""
+
+    _sides(monkeypatch, mod, plugin, on_side)
+    assert _check(mod, _parity_fixture(tmp_path, {"cwd": "git"})) == rc
+    assert ("files differ: docs/plans/p.md" in capsys.readouterr().out) is bool(rc)
+
+
+def _context(text, **extra):
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": text, **extra}}
+
+
+def test_a_native_only_record_is_exact(mod):
+    rows = mod.load_recorded_divergences()
+    text = next(r.native_only for r in rows if r.leg == "preuse-monitor-dispatch")
+
+    def leg(production, native):
+        row = mod.recorded_divergence(rows, "PreToolUse", "Monitor", production, native)
+        return row and row.leg
+
+    assert leg({}, _context(text)) == "preuse-monitor-dispatch"
+    assert leg({}, _context(text + " more")) is None
+    assert leg({}, _context(text, permissionDecision="deny")) is None
+    assert leg(_context("x"), _context(text)) is None
+
+
+def test_the_cut_submission_record_is_exact(mod):
+    rows = mod.load_recorded_divergences()
+    text = next(r.native_only for r in rows if r.leg == "preuse-workflow-dispatch")
+    deny = _context("x", permissionDecision="deny", permissionDecisionReason="hook payload unparseable")
+
+    def matches(production, native):
+        return mod.recorded_divergence(rows, "PreToolUse", "Workflow", production, native) is not None
+
+    assert matches(deny, _context(text))
+    assert not matches(deny, _context(text + " more"))
+    assert not matches(deny, _context(text, permissionDecision="deny"))
+    assert not matches({}, _context(text))
+
+
+def test_a_rewrite_record_needs_the_rewritten_production_answer_and_nothing_else(mod):
+    rows = mod.load_recorded_divergences()
+    tail = " `name:` stripped.\n\nSee {}coordinator/docs/wiki/guards/g.md#a."
+    production = _context("[coordinator] Hand.\n[named-dispatch guard]" + tail.format("~/a b/DoE/"),
+                          permissionDecision="allow")
+    expected = _context("[coordinator] Hand.\n[coordinator] [named-dispatch guard]" + tail.format(""),
+                        permissionDecision="allow")
+
+    def matches(native):
+        return mod.recorded_divergence(rows, "PreToolUse", "Agent", production, native) is not None
+
+    assert matches(expected)
+    no_allow = {k: v for k, v in expected["hookSpecificOutput"].items() if k != "permissionDecision"}
+    assert not matches({"hookSpecificOutput": no_allow})
+    assert not matches({"hookSpecificOutput": {**expected["hookSpecificOutput"], "extra": 1}})
+    assert not matches(production)
+
+
+def test_saved_corpus_holds_55_event_payloads_with_placeholders_and_no_user_path():
     files = sorted((_FIXTURES / "saved_corpus").glob("*.json"))
-    assert len(files) == 48
+    assert len(files) == 55
     assert not [f for f in files if f.name == "hooks.json"]
     for path in files:
         text = path.read_text(encoding="utf-8")

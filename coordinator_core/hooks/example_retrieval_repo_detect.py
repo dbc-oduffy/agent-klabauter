@@ -157,7 +157,7 @@ def detect_banner(cwd: str, *, verdict_fn=None, spawn_fn=None, marker_root=None)
     if os.environ.get("COORDINATOR_HOOK_PROJECT_RAG_DETECT_DISABLED") == "1":
         return ""
 
-    if _find_marker_upward(cwd, ".example-game-repo") is not None:
+    if _find_marker_upward(cwd, ".holodeck") is not None:
         return ""
     if _find_marker_upward(cwd, os.path.join("Saved", "ExampleGameRepoProjectRag")) is not None:
         return ""

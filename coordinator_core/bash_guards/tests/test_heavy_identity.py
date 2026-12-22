@@ -26,8 +26,8 @@ def test_seed_allowlist_contents() -> None:
         "game-dev:staff-game-dev",
         "coordinator:test-runner",
         "coordinator:exit-criterion-falsifier",
-        "example-game-repo-control:ue-infra-engineer",
-        "example-game-repo-control:ue-metahuman-likeness-specialist",
+        "holodeck-control:ue-infra-engineer",
+        "holodeck-control:ue-metahuman-likeness-specialist",
     }
 
 

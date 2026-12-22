@@ -30,7 +30,7 @@ def fire(tmp_path, monkeypatch, twin_source, *, pending_sha=MANIFEST_SHA, gate_t
     manifest_rel = f'state/warp/{RUN_ID}/manifest.json'
     stage_reply = {'twin_sha256': gated_sha, 'twin_path': twin_rel,
                    'manifest_handle': {'path': manifest_rel, 'sha256': MANIFEST_SHA, 'bytes': 2}}
-    monkeypatch.setattr(headless, '_host_gate', lambda params, owner, directory, remaining: (
+    monkeypatch.setattr(headless, '_host_gate', lambda params, owner, directory, remaining, digest_sink=None: (
         {'stage_reply': stage_reply}, 'digest'))
     monkeypatch.setattr(finalizer, 'snapshot_contract', lambda repo, script: {
         'files': {twin_rel: gated_sha, manifest_rel: MANIFEST_SHA}, 'has_request': False})

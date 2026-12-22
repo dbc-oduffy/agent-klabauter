@@ -1200,7 +1200,7 @@ def test_search_bases_reads_engine_roots_and_band_names_from_the_settings_home(t
 def _skip_ok(out, plugin="game-dev"):
     assert out["verdict"] == "ok" and out["cause"] is None, out
     assert [(s["plugin"], s["cause"]) for s in out["skipped"]] == [(plugin, "rag_degraded")]
-    assert [r["owner"] for r in out["thin"] if r["topic"] == "example-retrieval-repo index"] == [plugin]
+    assert [r["owner"] for r in out["thin"] if r["topic"] == "project-rag index"] == [plugin]
     assert ac.BELT_SKIP_RAG_DEGRADED not in ac.BELT_CAUSES
 
 
@@ -1255,7 +1255,7 @@ def test_a_json_only_provider_with_empty_lists_and_no_rag_degraded_key_records_n
     _put(tmp_path, "rag", found=_found(agent=ADDON, findings=False))
     out = _run(tmp_path, [_json_only()])
     assert out["verdict"] == "ok" and out["skipped"] == []
-    assert not [r for r in out["thin"] if r["topic"] == "example-retrieval-repo index"]
+    assert not [r for r in out["thin"] if r["topic"] == "project-rag index"]
 
 
 @pytest.mark.parametrize("bad", ["", 3])

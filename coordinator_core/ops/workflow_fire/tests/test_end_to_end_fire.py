@@ -15,8 +15,8 @@ scoped to two halves:
      emitted script text is TOP-LEVEL (never a defined-but-uninvoked
      ``async function run(ctx) { ... }`` wrapper -- C5 fixed this; an inert
      script would fire "successfully" while dispatching zero agents) and
-     carries one terminal-commit-request marker (§ Design D4, 2026-09-27)
-     rather than a per-wave ``coordinator:git-commit-agent`` phase.
+     carries one terminal-commit-request marker plus a single
+     ``coordinator:git-commit-agent`` checkpoint-committer call site.
   2. Live-fire (``test_fired_workflow_lands_a_real_commit_in_the_scratch_
      repo``) -- spawns one real, detached ``claude -p`` child via
      ``fire.fire_workflow`` against the emitted script, polling
@@ -126,6 +126,13 @@ _live_fire_opt_in = pytest.mark.skipif(
 #: module docstring's load-norm-aware cost note.
 _LIVE_FIRE_POLL_BUDGET_S = 480
 _LIVE_FIRE_POLL_INTERVAL_S = 5
+
+
+@pytest.fixture(autouse=True)
+def _coordinator_agent_type_host(monkeypatch):
+    """Without this the emit resolves the host from ambient env and refuses every
+    ``coordinator:`` agentType on a box that declares no plugin."""
+    monkeypatch.setenv("COORDINATOR_AGENT_TYPE_HOST", "coordinator")
 
 
 def _claude_json_path() -> Path:
@@ -275,11 +282,10 @@ def test_emit_synthetic_spine_is_top_level_and_has_a_commit_phase(tmp_path):
     assert "async function run(" not in script
     assert "async function run(ctx)" not in script
 
-    # § Design D4 (2026-09-27 restructure): no per-wave commit-agent phase
-    # and no inter-wave `parallel([...])` barrier any more -- one terminal
-    # commit-request marker instead (D2/D3), read by `dispatch.terminal_
-    # commit` after the run.
-    assert "coordinator:git-commit-agent" not in script
+    # One checkpoint-committer call site, never a per-wave commit phase, and
+    # one terminal commit-request marker read by `dispatch.terminal_commit`.
+    assert script.count("agentType: 'coordinator:git-commit-agent'") == 1
+    assert "label: 'commit:wave-' + n" in script
     assert "coordinator:terminal-commit-request" in script
     assert "phase('Execute')" in script or 'phase("Execute"' in script
 

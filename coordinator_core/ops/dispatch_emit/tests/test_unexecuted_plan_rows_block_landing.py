@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import run_artifacts, terminal_commit
+from coordinator_core.ops.dispatch_emit import row_returns, run_artifacts, set_aside_reports, terminal_commit
+from coordinator_core.ops.dispatch_emit.land_run import restore_unlaunched_reports, unexecuted_withholds
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_MANIFEST_MARKER,
     RECORD_DIR_ROOT,
@@ -190,3 +192,49 @@ def test_halt_commit_with_every_row_executed_lands_the_code(repo) -> None:
     names = _landed(repo, out, "--name-only")
     assert {"c1.py", "c2.py", "c4.py", "c5.py"} <= set(names)
     assert not any("unexecuted plan rows" in str(v) for v in out.get("withheld", {}).values())
+
+
+def _set_aside(root: Path, row_id: str) -> None:
+    (root / f"{row_id}.prior.md").write_text(f"DONE: {row_id}\n", encoding="utf-8")
+    set_aside_reports.record(
+        root / RECORD_DIR_ROOT / "r1", row_id, f"{row_id}.md", f"{row_id}.prior.md",
+        (root / f"{row_id}.prior.md").read_bytes(),
+    )
+
+
+def _land(root: Path, rows) -> tuple[dict, dict]:
+    request = CommitRequest(
+        chunks=tuple(ChunkCommit(id=r.id, title=r.id, paths=r.writes, report=f"{r.id}.md") for r in rows)
+    )
+    refused = restore_unlaunched_reports(root, "r1", request, rows)
+    return refused, unexecuted_withholds(root, request, rows, {"C1": "DONE: C1"}, refused)
+
+
+def test_kept_and_not_run_rows_land_from_the_archive_and_a_launched_row_does_not(tmp_path) -> None:
+    rows = (_row("C1", 0), replace(_row("C2", 0), kept_from="r0"), _row("C4", 1), _row("C5", 1))
+    for row_id in ("C2", "C4", "C5"):
+        _set_aside(tmp_path, row_id)
+    record_dir = tmp_path / RECORD_DIR_ROOT / "r1"
+    set_aside_reports.mark_not_run(record_dir, ["C4"])
+    row_returns.write(record_dir, {"C4": "DONE: C4"})
+
+    refused, withheld = _land(tmp_path, rows)
+
+    assert refused == {}
+    assert (tmp_path / "C2.md").is_file() and (tmp_path / "C4.md").is_file()
+    assert not (tmp_path / "C5.md").exists()
+    assert withheld["c5.py"] == message(("C5",))
+
+
+@pytest.mark.parametrize("verdict", ["changed", "missing"])
+def test_a_refused_archive_is_named_in_the_withhold(tmp_path, verdict: str) -> None:
+    rows = (_row("C1", 0), _row("C4", 1))
+    _set_aside(tmp_path, "C4")
+    set_aside_reports.mark_not_run(tmp_path / RECORD_DIR_ROOT / "r1", ["C4"])
+    archive = tmp_path / "C4.prior.md"
+    archive.write_text("DONE: forged\n", encoding="utf-8") if verdict == "changed" else archive.unlink()
+
+    _refused, withheld = _land(tmp_path, rows)
+
+    assert not (tmp_path / "C4.md").exists()
+    assert f"C4: set-aside report {verdict} (C4.prior.md)" in withheld["c4.py"]

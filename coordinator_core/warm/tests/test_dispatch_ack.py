@@ -176,8 +176,8 @@ def test_eviction_of_a_server_minted_key_does_not_refuse_a_client_minted_key() -
     store = dispatch_ack.AckStore(capacity=2)
     for _ in range(3):
         assert store.admit(dispatch_ack.mint_key(), "ceremony.commit_v2") is True
-    assert store.low_water_ns < time.monotonic_ns()
-    client_key = f"{os.getpid()}-0-{time.monotonic_ns()}"
+    client_key = dispatch_ack.mint_key(os.getpid() + 1)
+    assert store.low_water_ns < dispatch_ack.mint_ns_of(client_key)
     assert store.admit(client_key, "memo.draft") is True
 
 
@@ -692,7 +692,7 @@ def test_prune_never_stats_an_entry(tmp_path, monkeypatch) -> None:
 
     monkeypatch.setattr(
         dispatch_ack.os, "scandir",
-        lambda p: _Spy(real_scandir(p)) if os.fspath(p) == str(tmp_path) else real_scandir(p),
+        lambda p: _Spy(real_scandir(p)) if not isinstance(p, int) and os.fspath(p) == str(tmp_path) else real_scandir(p),
     )
     dispatch_ack.prune_journal(tmp_path)
     assert seen == []

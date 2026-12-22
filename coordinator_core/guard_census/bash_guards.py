@@ -30,7 +30,7 @@ _REDIRECT = {
     "refuse-unrecordable-detached-spawn": "a foreground command, or run_in_background so the harness records it",
     "block-clone-shaped-cruft":"work in the real working tree, or a per-round publish dir deleted after use",
     "block-whole-filesystem-scan": "a scoped search under the repo",
-    "guard-recursive-grep-repo-root": "example-retrieval-repo, git grep with a pathspec, or rg over a subpath",
+    "guard-recursive-grep-repo-root": "project-rag, git grep with a pathspec, or rg over a subpath",
     "guard-self-clone-into-repo": "clone under paths.scratch_root or ~/.coordinator-temp, deleted after use",
     "guard-msys-ps-wait": "a mkdir lock, or a pid checked through the Windows process table",
     "guard-codex-exec-windows-sandbox": "codex exec with -c windows.sandbox=\"unelevated\"",

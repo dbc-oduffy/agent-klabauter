@@ -183,13 +183,13 @@ def repo_verdict(repo_root: Any, rag_home: Optional[Path] = None) -> Optional[Di
         state = json.loads((rag_home / "corpus-state.json").read_text(encoding="utf-8"))
         slug = _slug_for(str(repo_root), served)
         if slug is None:
-            return _entry("health_unknown_repo", f"{repo_root} is not in example-retrieval-repo's served-repos.json")
+            return _entry("health_unknown_repo", f"{repo_root} is not in project-rag's served-repos.json")
         record = state.get("repos", {}).get(slug)
         if not isinstance(record, dict):
-            return _entry("health_unknown_repo", f"{slug} has no record in example-retrieval-repo's corpus-state.json")
+            return _entry("health_unknown_repo", f"{slug} has no record in project-rag's corpus-state.json")
         return _verdict_for(record, rag_home, slug)
     except Exception as exc:  # noqa: BLE001 - a reader failure is an entry, never a failed compose
         return _entry(
-            "health_unreadable", f"example-retrieval-repo health unreadable: {type(exc).__name__}: {exc}",
+            "health_unreadable", f"project-rag health unreadable: {type(exc).__name__}: {exc}",
             mid_recount=isinstance(exc, json.JSONDecodeError),
         )

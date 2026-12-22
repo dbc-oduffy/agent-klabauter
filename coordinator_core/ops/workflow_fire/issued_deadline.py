@@ -15,6 +15,7 @@ import signal
 import socket
 import stat
 import struct
+import subprocess
 import sys
 import tempfile
 import time
@@ -23,6 +24,10 @@ from uuid import UUID
 
 MEMBER = "issued-deadline.json"
 TEARDOWN_RESERVE_NS = 200_000_000
+# Upper bounds only: each wait returns as soon as its condition holds, and a loaded host needs seconds.
+_CUSTODIAN_HANDSHAKE_S = 30.0
+_SIGTERM_GRACE_S = 0.12
+_SIGKILL_WAIT_S = 5.0
 _MAX_MEMBER_BYTES = 4096
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -536,7 +541,7 @@ def _teardown_owned_group(
     pgid: int | None, worker_entry: dict | None, subsessions: list[dict], *, reap=None
 ) -> bool:
     targets = ([worker_entry] if worker_entry else []) + list(subsessions)
-    for sig, wait_s in ((signal.SIGTERM, 0.12), (signal.SIGKILL, 0.12)):
+    for sig, wait_s in ((signal.SIGTERM, _SIGTERM_GRACE_S), (signal.SIGKILL, _SIGKILL_WAIT_S)):
         if reap is not None:
             reap()
         if os.name == "posix" and isinstance(pgid, int) and pgid > 1 and _pgid_alive(pgid):
@@ -761,7 +766,7 @@ def launch_issued_custodian(
         raise
     finally:
         lease_sock.close()
-    owner_sock.settimeout(2.0)
+    owner_sock.settimeout(_CUSTODIAN_HANDSHAKE_S)
     try:
         raw_line = b""
         while b"\n" not in raw_line and len(raw_line) < 8192:
@@ -857,9 +862,9 @@ def _custodian_run(lease_fd: int, artifacts: Path) -> int:
             )
             try:
                 worker.wait(timeout=0.2)
-            except TimeoutError:
+            except subprocess.TimeoutExpired:
                 worker.kill()
-                worker.wait(timeout=0.2)
+                worker.wait(timeout=_SIGKILL_WAIT_S)
             outcome = "incomplete" if not gone else "verified-not-started"
             witness = TerminalWitness(qualified, outcome, f"pre-gate {gate_state}")
             _atomic_write_fsync(
@@ -902,7 +907,7 @@ def _custodian_run(lease_fd: int, artifacts: Path) -> int:
                 pass
         try:
             worker.wait(timeout=0.2)
-        except TimeoutError:
+        except subprocess.TimeoutExpired:
             gone = False
         outcome = "verified-gone" if gone else "incomplete"
         witness = TerminalWitness(qualified, outcome, f"post-gate {reason}")

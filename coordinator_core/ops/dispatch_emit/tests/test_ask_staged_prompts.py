@@ -282,6 +282,7 @@ def test_pointer_replaced_text_equals_the_inline_script(monkeypatch: pytest.Monk
     monkeypatch.setattr(prompt_fragments, "HOIST_ENABLED", False)
     # Binding rewrites staged text by design; this test pins only that staging moves text verbatim.
     monkeypatch.setattr(ask_staged_prompts, "bind_engine_commands", lambda text, **_: text)
+    monkeypatch.setattr(ask_staged_prompts, "bind_settings_home", lambda text: text)
     sink: dict[str, str] = {}
     staged = _compose(staged_out=sink)
     inline = _compose()

@@ -11,8 +11,8 @@ from coordinator_core import machine_profile
 from coordinator_core.hooks import guard_agent_route_admission as guard
 from pathlib import Path
 
-UE = "example-game-repo-control:ue-editor"
-TRIAGE = "example-game-repo-control:ue-triage"
+UE = "holodeck-control:ue-editor"
+TRIAGE = "holodeck-control:ue-triage"
 EXECUTOR = "coordinator:executor"
 NEED = "mcp__holodeck-control__"
 

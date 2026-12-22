@@ -63,6 +63,11 @@ class RecordedDivergence:
     is None. `tool_regex` is matched in full against the payload's tool name. `rewrite_needs` names
     an executable the door's rewrite requires: where it is not on PATH the door skips the rewrite,
     and the expected native answer is then the production answer minus its deny.
+
+    Two exact forms match the whole native answer, so any further change is unexplained. `native_only`:
+    the native answer is exactly that additionalContext, and production holds `marker`, or is `{}`
+    when `marker` is "". `rewrites`: ordered (regex, replacement) pairs applied to the production answer's strings, which
+    holds `marker`; the result must equal the native answer.
     """
 
     leg: str
@@ -72,10 +77,16 @@ class RecordedDivergence:
     native_marker: Optional[str]
     reason: str
     rewrite_needs: Optional[str] = None
+    native_only: Optional[str] = None
+    rewrites: Tuple[Tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         if not self.reason.strip() or any(p in self.reason.lower() for p in _BANNED_REASON_PHRASES):
             raise ValueError("RecordedDivergence reason must state why the engine answers differently")
+        if self.native_only is not None and (self.native_marker or self.rewrites):
+            raise ValueError("RecordedDivergence native_only takes no native_marker or rewrites")
+        if self.native_only is None and not self.marker:
+            raise ValueError("RecordedDivergence needs a marker unless it is native_only")
 
 
 RECORDED_DIVERGENCES: Tuple[RecordedDivergence, ...] = (
@@ -116,11 +127,67 @@ RECORDED_DIVERGENCES: Tuple[RecordedDivergence, ...] = (
             "_loop_cadence.py; the engine carries no copy of those figures, so it stays silent."
         ),
     ),
+    RecordedDivergence(
+        leg="preuse-monitor-dispatch",
+        event="PreToolUse",
+        tool_regex="Monitor",
+        marker="",
+        native_marker=None,
+        reason=(
+            "The engine op carries a timer-only branch that production has no counterpart for; "
+            "it is advice and blocks nothing."
+        ),
+        native_only=(
+            "[coordinator] This Monitor command only delays a wake. Wait for the existing task's "
+            "completion notification or use one bounded foreground wait. Reuse that task; starting "
+            "another timer creates another wake."
+        ),
+    ),
+    RecordedDivergence(
+        leg="preuse-agent-dispatch",
+        event="PreToolUse",
+        tool_regex="Agent",
+        marker="[named-dispatch guard]",
+        native_marker=None,
+        reason="The engine stamps every context it emits and cannot locate the plugin checkout.",
+        rewrites=(
+            (r"(?m)^\[named-dispatch guard\]", "[coordinator] [named-dispatch guard]"),
+            (r"(?<=See )[^\n]*?[/\\](?=coordinator/docs/wiki/)", ""),
+        ),
+    ),
+    RecordedDivergence(
+        leg="preuse-workflow-dispatch",
+        event="PreToolUse",
+        tool_regex="Workflow",
+        marker="hook payload unparseable",
+        native_marker=None,
+        reason=(
+            "The deny has no deny_registry entry, so the engine says what it could not check "
+            "instead of refusing."
+        ),
+        native_only=(
+            "The engine could not read this Workflow submission: the hook payload was cut off, so "
+            "nothing in it was checked. If no run starts, submit it again."
+        ),
+    ),
+    RecordedDivergence(
+        leg="preuse-bash-dispatch",
+        event="PreToolUse",
+        tool_regex="Bash|PowerShell",
+        marker="bump-foreign-repo-write",
+        native_marker=None,
+        reason=(
+            "Native could not check the session's launch anchor: it has no session-start record or "
+            "CLAUDE_PROJECT_DIR for this caller. Production's warm listener judges against the "
+            "CLAUDE_PROJECT_DIR it inherited from whichever session started it, which is not copied."
+        ),
+    ),
 )
 
 
 PRODUCTION_LEG_LEDGER: Mapping[str, LegEntry] = {
     # --- PreToolUse: Bash|PowerShell ---
+    "preuse-bash-dispatch": _op("hooks.preuse_bash_dispatch"),
     "guard-recursive-grep-repo-root": _op("bash_guards.guard_recursive_grep_repo_root"),
     "guard-self-clone-into-repo": _op("bash_guards.guard_self_clone_into_repo"),
     "guard-msys-ps-wait": _op("bash_guards.guard_msys_ps_wait", platform="win32"),

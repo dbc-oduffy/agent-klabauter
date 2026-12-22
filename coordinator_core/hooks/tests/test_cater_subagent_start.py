@@ -1713,7 +1713,7 @@ def test_payload_type_key_still_wins_over_report_type_map(
 # ---------------------------------------------------------------------------
 
 _DOCS_CHECKER = "coordinator:docs-checker"
-_RAG_ABORT_LINE = "ABORT: example-retrieval-repo cannot answer"
+_RAG_ABORT_LINE = "ABORT: project-rag cannot answer"
 
 
 def _ue_repo(tmp_path: Path, *, rag: bool, uproject: bool = True) -> Path:

@@ -40,9 +40,10 @@ def test_headless_codex_cli_prepares_medium_from_a_foreign_directory(tmp_path):
     settings = tmp_path / "settings"
     env = {**os.environ, "COORDINATOR_SETTINGS_HOME": str(settings),
            "PYTHONPATH": str(BIN.parents[1])}
+    native_cli = "codex.exe" if os.name == "nt" else "codex"
     result = subprocess.run(
         [sys.executable, str(BIN / "headless-em-launch.py"), "codex", "--prepare-only",
-         "--native-executable", "codex", "--", "exec", "Reply with OK."],
+         "--native-executable", native_cli, "--", "exec", "Reply with OK."],
         cwd=tmp_path, env=env, capture_output=True, text=True, check=True,
     )
     assert [arg for arg in json.loads(result.stdout)["argv"] if "model_reasoning_effort" in arg] == [

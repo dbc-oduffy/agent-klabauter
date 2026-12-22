@@ -172,7 +172,7 @@ from coordinator_core.warm.entry_seam import OpUnavailableError, reentrant_dispa
 from coordinator_core.ops.dispatch_emit import bug_close, cohold_refusal, credit_gate, gate_owed, halt_baseline, pre_halt_credit, process_artifact_policy, review_floor, row_returns  # noqa: E402 -- sibling-package group
 from coordinator_core.ops.dispatch_emit.land_run import (  # noqa: E402
     _credit_absent_siblings, _em_discharged_rows, _halt_gap_lines, _leg_footprint_writes, _recovery_backing, _unclosed_halt_gaps,
-    foreign_halted_withheld, held_revision_refusal, unexecuted_withholds,
+    foreign_halted_withheld, held_revision_refusal, restore_unlaunched_reports, unexecuted_withholds,
 )
 from coordinator_core.ops.dispatch_emit.halted_run_route import halted_refusal, route_suffix  # noqa: E402
 from coordinator_core.ops.dispatch_emit.refire_inherited_scope import inherited_scope  # noqa: E402
@@ -2455,6 +2455,7 @@ def _terminal_commit_inner(
     ask_run_dir: Optional[Path] = None
     manifest_declared: tuple = ()
     staged_rows: tuple = ()
+    staged_run_id = ""
     request: Optional[CommitRequest] = None
     try:
         manifest_rel = parse_manifest_marker(script_text)
@@ -2487,6 +2488,7 @@ def _terminal_commit_inner(
             ask_run_dir = manifest_abs.parent
             manifest_declared = tuple(manifest.review_declared_paths)
             staged_rows = tuple(manifest.rows)
+            staged_run_id = PurePosixPath(manifest.run_dir).name
             from coordinator_core.ops.dispatch_emit.in_run_widen import record_widens
 
             record_widens(ask_run_dir, params.get("widened"), replay=True)
@@ -2509,6 +2511,7 @@ def _terminal_commit_inner(
         request = _anchor_request(worktree_root, params, inline_review)
     if request is None:
         return {"committed": False, "nothing_to_commit": True}
+    set_aside_refused = restore_unlaunched_reports(worktree_root, staged_run_id, request, staged_rows)
     # A declared directory (`docs/plans`) is a scope, not a file: git's pathspec staging refuses it.
     stage("terminal_commit.declared_dirs")
     root_str = str(worktree_root)
@@ -2531,7 +2534,10 @@ def _terminal_commit_inner(
     anchor_only = not request.chunks
     stage("terminal_commit.prep")
     inband = row_returns.inband_reports(params)
-    param_withheld = {**param_withheld, **unexecuted_withholds(worktree_root, request, staged_rows, inband)}
+    param_withheld = {
+        **param_withheld,
+        **unexecuted_withholds(worktree_root, request, staged_rows, inband, set_aside_refused),
+    }
     from coordinator_core.ops.workflow_fire.finalizer import review_owner as _review_owner
     reviewed_bytes, reviewed_at, prep_from_disk = _reconcile_prep(
         worktree_root, _review_owner(session_id), _run_id_of(params, ask_run_dir, script_path_raw), request, inline_review

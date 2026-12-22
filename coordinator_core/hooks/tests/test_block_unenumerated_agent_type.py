@@ -240,7 +240,7 @@ def test_repo_style_plugin_leg_alone(tmp_path: Path) -> None:
         "ue-asset-author",
     )
     names = mod._repo_style_plugin_roster(home / ".claude" / "plugins")
-    assert "example-game-repo-control:ue-asset-author" in names
+    assert "holodeck-control:ue-asset-author" in names
 
 
 def test_cache_style_plugin_leg_alone(tmp_path: Path) -> None:

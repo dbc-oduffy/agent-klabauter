@@ -148,7 +148,7 @@ def _bounded_ask(ask_text: str) -> str:
 
 
 UE_STORE_QUERY_CLAUSE = (
-    " This repo declares Unreal Engine: query the example-retrieval-repo UE store (project_engine_* and the UE-addon tools) "
+    " This repo declares Unreal Engine: query the project-rag UE store (project_engine_* and the UE-addon tools) "
     "whatever the ask text says, a blank ask included, and a miss is a result, never a reason to ABSTAIN. "
     "Write ue-store-queries.json in output_dir: a list of {tool, query, envelope} rows holding each query you "
     "actually issued and the result envelope it returned, empty or miss envelopes included."
@@ -160,10 +160,10 @@ BAND_PROOF_CLAUSE = (
     "{source: \"unreal\", bands: [<each band id you queried>], queries: <integer count of UE-band queries issued, at least 1>}; "
     "a thin_corpus row or a knowledge gap without it is refused."
 )
-BLANK_ASK_NOTE = "(no task text was supplied; the example-retrieval-repo queries below still run)"
+BLANK_ASK_NOTE = "(no task text was supplied; the project-rag queries below still run)"
 SPRAY_CLAUSE = (
-    "You always run, on any ask: a blank, short or out-of-domain ask is never a reason to ABSTAIN; ABSTAIN only when example-retrieval-repo itself is unreachable. "
-    "You are a example-retrieval-repo query worker. First spray example-retrieval-repo queries at your declared corpus across its whole surface "
+    "You always run, on any ask: a blank, short or out-of-domain ask is never a reason to ABSTAIN; ABSTAIN only when project-rag itself is unreachable. "
+    "You are a project-rag query worker. First spray project-rag queries at your declared corpus across its whole surface "
     "(for the UE addon: engine source, API and symbols, runtime and editor, docs, examples), built from the ask, the sizing and the repo; "
     "then run the same questions against the project itself (project_semantic_search, project_symbol, project_file). "
     "Record every query you actually issued with its result envelope (the tool, the query, hit count or error) in research-found-material.json, a clean miss included: "

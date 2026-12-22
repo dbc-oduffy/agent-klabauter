@@ -1,5 +1,6 @@
 """A fire that ended on an engine defect is re-fired in place by `refire`; a live fire never is."""
 import hashlib
+import time
 from pathlib import Path
 
 import pytest
@@ -17,8 +18,7 @@ def target(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(fire, "_registry_dir", lambda *a: registry)
     monkeypatch.setattr(fire, "resolve_plugin_dir", lambda: str(tmp_path))
     monkeypatch.setattr(fire, "_publish_lag_message", lambda *a: None)
-    monkeypatch.setattr(fire, "_pid_alive", lambda pid: True)
-    monkeypatch.setattr(fire, "_birth_matches", lambda pid, birth: True)
+    monkeypatch.setattr(fire, "_driver_live", lambda record: True)
     monkeypatch.setattr(fire.time, "sleep", lambda *a: None)
     started = []
 
@@ -63,7 +63,8 @@ def test_authority_refused_mint_keeps_its_run_and_fires_later_from_a_verified_em
     import json
 
     from coordinator_core.invoke.__main__ import _dispatch_argv
-    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops import engine_ask_submit
+    from coordinator_core.ops.dispatch_emit import minted_run, run_token
     from coordinator_core.ops.workflow_fire import authority, headless
     from coordinator_core.ops.workflow_fire.op import _workflow_fire
     from coordinator_core.session import host_session_registry
@@ -72,20 +73,29 @@ def test_authority_refused_mint_keeps_its_run_and_fires_later_from_a_verified_em
     sid = "11111111-2222-3333-4444-555555555555"
     monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(sid, "unknown", {}))
     monkeypatch.setattr(host_session_registry, "lookup", lambda s: None)
+    monkeypatch.setattr(engine_ask_submit, "_with_bound_identity",
+                        lambda ident, repo_root: {**ident, "session_id": sid, "caller": "grok-em", "cwd": str(root)})
     started = []
     monkeypatch.setattr(headless, "start", lambda *a, **kw: started.append((a, kw)) or {"fire_id": "later"})
     params = {"ask": "add an offline fixture", "ask_source": "relayed", "caller": "grok-em",
               "session_id": sid, "cwd": str(root), "backend": "grok"}
     stdout, _, _ = _dispatch_argv(
         ["engine_ask.submit", json.dumps(params), "--repo", str(root), "--bare"], str(root.parent), allow_warm=False)
-    refused = json.loads(stdout)
-    assert "verified EM" in refused["fire_error"] and not started
-    script = Path(refused["script_path"])
+    minted = json.loads(stdout)
+    assert minted["status"] == "emit_pending" and not started
+    assert run_token._read_rec(root, minted["run_id"]) is not None
+    refused = minted_run._start(root, minted["run_id"])
+    for _ in range(45):
+        if refused.get("status") != "emit_pending":
+            break
+        time.sleep(2)
+        refused = minted_run._start(root, minted["run_id"])
+    assert not started
+    route = refused["fire_params"]
+    script = Path(route["script_path"])
     assert script.is_file()
-    assert hashlib.sha256(script.read_bytes()).hexdigest() == refused["sha256"]
-    # A raw ask mints deferred: the refused mint's start args are its deferred script and the run's token marker;
-    # the run dir and run script land only when that script runs.
-    assert run_token._read_rec(root, refused["run_id"]) is not None
+    assert hashlib.sha256(script.read_bytes()).hexdigest() == route["expected"]
+    refused = {"run_id": minted["run_id"], "sha256": route["expected"], "fire_args": route.get("args")}
 
     monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(sid, "em", {}))
     fire_params = {"script_path": str(script), "expected": refused["sha256"], "executor": "headless",
@@ -117,6 +127,9 @@ def _op_fire(script: Path, digest: str, tmp_path: Path, **extra) -> dict:
 
     from coordinator_core.ops.workflow_fire.op import _fire_authorized
 
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
+
+    ledger.bind_verified_route(tmp_path, ASK_RUN, {"version": 1, "session_id": OWNER, "provider": "claude"})
     params = {"script_path": str(script), "expected": digest, "executor": "claude", "backend": "claude", **extra}
     return _fire_authorized(params, tmp_path, SimpleNamespace(role="em", session_id="s"))
 
@@ -153,6 +166,7 @@ def test_op_fire_of_a_succeeded_resume_script_says_it_started_nothing(target, tm
 
 
 ASK_RUN = "ask-20261203T203209-e2633e"
+OWNER = "11111111-1111-4111-8111-111111111111"
 
 
 def _clean_exit(previous: dict, tmp_path: Path, stage: "str | None") -> None:
@@ -237,7 +251,12 @@ def test_a_terminal_match_texts_name_the_one_recovery(target, tmp_path: Path, mo
 
     monkeypatch.setattr(headless, "start", lambda *a, **kw: {"fire_id": "f9", "state": "exited",
                                                               "execution_started": False, "exit_code": 2})
-    halted = op._fire_authorized({"script_path": str(script), "executor": "headless", "backend": "codex",
-                                  "run_id": ASK_RUN}, tmp_path, SimpleNamespace(role="em", session_id="s"))
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
+
+    halt_root = tmp_path / "halt-root"
+    halt_script, _ = _ask_script(halt_root)
+    ledger.bind_verified_route(halt_root, ASK_RUN, {"version": 1, "session_id": OWNER, "provider": "codex"})
+    halted = op._fire_authorized({"script_path": str(halt_script), "executor": "headless", "backend": "codex",
+                                  "run_id": ASK_RUN}, halt_root, SimpleNamespace(role="em", session_id="s"))
     assert "refire: true" in halted["halt_cause"]
     assert "not cleared by a refire" not in halted["halt_cause"]

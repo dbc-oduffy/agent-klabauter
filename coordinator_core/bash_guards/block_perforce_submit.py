@@ -172,7 +172,7 @@ def check_mcp(payload: Dict[str, Any]) -> Any:
     if not isinstance(name, str) or not name.startswith("mcp__"):
         return None
     parts = name.split("__", 2)
-    if len(parts) != 3 or "example-game-repo" not in parts[1].lower():
+    if len(parts) != 3 or "holodeck" not in parts[1].lower():
         return None
     operation = parts[2].lower()
     if not re.fullmatch(r"source_control_(?:submit|shelve|check_?in)\w*|(?:submit|shelve)_changelist", operation):

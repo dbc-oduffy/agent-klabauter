@@ -43,7 +43,11 @@ from coordinator_core.ops.dispatch_emit.row_returns import CONSUMED_RETURNS_PARA
 from coordinator_core.ops.review_test_blocker import TEST_BLOCKER
 
 # One report grammar for both landing modes: `land_run` imports this module lazily, so no cycle.
-from coordinator_core.ops.dispatch_emit.land_run import _DELIVERED_REPORT_RE, _UNDELIVERED_REPORT_RE
+from coordinator_core.ops.dispatch_emit.land_run import (
+    _DELIVERED_REPORT_RE,
+    _UNDELIVERED_REPORT_RE,
+    restore_unlaunched_reports,
+)
 
 #: ``withheld`` reason for a finished chunk's product when the halt lands the record only.
 HALT_RECORD_ONLY = "halt-record-only"
@@ -601,9 +605,31 @@ def _run_request(worktree_root: Path, script_path: object):
         return None, set(), ()
 
 
+def _staged_request(worktree_root: Path, script_path: object, record_dir_rel: str) -> tuple:
+    """``(request, staged rows)``: the script's manifest rows, else the record dir's ``manifest.json``."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import StageManifest
+
+    request, _withheld, rows = _run_request(worktree_root, script_path)
+    if request is not None and not rows:
+        try:
+            doc = json.loads((worktree_root / record_dir_rel / "manifest.json").read_text(encoding="utf-8"))
+            rows = tuple(StageManifest.from_json(doc).rows)
+        except (OSError, ValueError, KeyError, TypeError):
+            rows = ()
+    return request, rows
+
+
+def restore_halted_reports(
+    worktree_root: Path, run_id: str, script_path: object, record_dir_rel: str
+) -> dict[str, str]:
+    """`land_run.restore_unlaunched_reports` for a halted run; call before the halt first reads a report."""
+    request, rows = _staged_request(worktree_root, script_path, record_dir_rel)
+    return restore_unlaunched_reports(worktree_root, run_id, request, rows)
+
+
 def unexecuted_withholds(
     worktree_root: Path, script_path: object, halted: dict, record_dir_rel: str,
-    inband: Optional[Mapping[str, str]] = None,
+    inband: Optional[Mapping[str, str]] = None, refused: Optional[Mapping[str, str]] = None,
 ) -> dict:
     """``{path: message}`` for every request chunk's product path while a staged row never ran.
 
@@ -613,17 +639,10 @@ def unexecuted_withholds(
     Empty when no staged row is unexecuted.
     """
     from coordinator_core.ops.dispatch_emit import unexecuted_plan_rows as upr
-    from coordinator_core.ops.dispatch_emit.ask_contract import StageManifest
 
-    request, _withheld, rows = _run_request(worktree_root, script_path)
-    if request is None:
+    request, rows = _staged_request(worktree_root, script_path, record_dir_rel)
+    if request is None or not rows:
         return {}
-    if not rows:
-        try:
-            doc = json.loads((worktree_root / record_dir_rel / "manifest.json").read_text(encoding="utf-8"))
-            rows = tuple(StageManifest.from_json(doc).rows)
-        except (OSError, ValueError, KeyError, TypeError):
-            return {}
     inband = inband or {}
     ran = {c.id for c in request.chunks if c.id in inband or (c.report and (worktree_root / c.report).is_file())}
     ran.update(i for i in (halted.get("stopped_rows") or ()) if isinstance(i, str))
@@ -633,6 +652,7 @@ def unexecuted_withholds(
     if not ids:
         return {}
     text = upr.message(ids)
+    text += "".join(f"; {refused[i]}" for i in ("", *ids) if refused and i in refused)
     return {p: text for c in request.chunks for p in c.paths}
 
 
@@ -794,6 +814,26 @@ def _held_reason(halted: dict) -> Optional[str]:
         if text:
             return text
     return None
+
+
+def _with_unattributed(
+    root: Path, run_id: str, run_base: Optional[str], session_id: Optional[str], reason: Optional[str]
+) -> Optional[str]:
+    """``reason`` plus the files and lines the run's stored review prep could not attribute, less any the reason
+    already names. An absent or unreadable prep record leaves ``reason`` as it was; never raises."""
+    try:
+        from coordinator_core.ops.review_prep import stored_reply_for_run, unattributed_summary
+        from coordinator_core.session.core import resolve_session_id
+
+        session = session_id or resolve_session_id()
+        stored = stored_reply_for_run(root, session, run_base, run_key=run_id) if session else None
+        entries = [e for e in (stored or {}).get("unattributed_edits") or [] if e["path"] not in (reason or "")]
+        if not entries:
+            return reason
+        note = f"unattributed shell edits: {unattributed_summary(entries)}"
+    except Exception:  # noqa: BLE001 -- the halt marker is written whatever the prep record holds
+        return reason
+    return f"{reason}; {note}" if reason else note
 
 
 # ---- halt-side record writes ------------------------------------------------------------------
@@ -1337,10 +1377,12 @@ def _land(
     base = {"record_dir": record_dir_rel, "halted": halted["halted"]}
     kind = halted["halted"]
     halt_reason = _held_reason(halted)
+    set_aside_refused = restore_halted_reports(root, run_id, params.get("script_path"), record_dir_rel)
     run_base = landing_integrity.run_base_for(root, run_id, params)
     session_id = params.get("session_id")
     if not (isinstance(session_id, str) and _UUID_RE.fullmatch(session_id)):
         session_id = None
+    halt_reason = _with_unattributed(root, run_id, run_base, session_id, halt_reason)
 
     # Trap: the halt marker is written before any leg that reads the tree or the claims, so a land
     # that never returns still leaves the record dispatch.record_halted_run_landed accepts.
@@ -1494,7 +1536,9 @@ def _land(
 
     land_deadline.check("land_run_halt._land.integrity")
     # A halt commit carries no product: a resumed run lands it, and its bytes may be a peer's.
-    unexecuted = unexecuted_withholds(root, params.get("script_path"), halted, record_dir_rel, inband)
+    unexecuted = unexecuted_withholds(
+        root, params.get("script_path"), halted, record_dir_rel, inband, set_aside_refused
+    )
     owed_proofs = _owed_proofs(repo_root, halted, params, done_ids)
     landing = (
         {p for p in product + removed if p not in withheld and p not in unexecuted} if owed_proofs or own_set else set()

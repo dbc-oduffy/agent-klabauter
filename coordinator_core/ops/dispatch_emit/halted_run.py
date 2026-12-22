@@ -1259,7 +1259,7 @@ _KIND_REASONS = {
     "ledger-check": "the ledger check found rows unstarted or unaccounted for",
     "commit": "the run's commit step did not complete",
     HALT_PARKED: "run parked until its blockers finish or the stop-after phase is resumed",
-    HALT_RAG_CORPUS_DOWN: "the example-retrieval-repo corpus was unavailable; restore it and refire",
+    HALT_RAG_CORPUS_DOWN: "the project-rag corpus was unavailable; restore it and refire",
     HALT_EXECUTOR_ERROR: "a row's executor threw; a refire re-dispatches the row",
     HALT_PROVIDER_REFUSAL: "the model provider refused a row's turn; PM review decides",
     HALT_JUDGE_MISSING: "the run finished without a terminal judge verdict; refire to record one",
@@ -1386,6 +1386,8 @@ def write_halt_marker(
     """
     sizing_rel = sizing_rel or _next_action_sizing(Path(record_dir), next_action)
     prior = _read(Path(record_dir)) or {}
+    if plan_rel is None:
+        plan_rel = _bound_stage_plan(Path(record_dir))
     plan_rel, blocking, blocking_items = _carried_halt_fields(prior, sizing_rel, plan_rel, blocking, blocking_items)
     payload = {
         "status": STATUS_HALTED,
@@ -1527,6 +1529,16 @@ def _history_after(prior: dict, halted: str, fire_id: Optional[str]) -> list:
     if is_new_halt(prior, halted, fire_id) or resumed_halt:
         history.append({k: v for k, v in prior.items() if k != HALT_HISTORY_FIELD})
     return history[-HALT_HISTORY_MAX:]
+
+
+def _bound_stage_plan(record_dir: Path) -> Optional[str]:
+    """The plan of the run's bound stage, None when it has none: a halt after that stage is a halt of that plan,
+    not of the one the prior marker names."""
+    from coordinator_core.ops.dispatch_emit.halt_resume_record import bounded_json_object
+    from coordinator_core.ops.dispatch_emit.plan_bind_contract import BOUND_RECEIPT_FILE
+
+    plan = (bounded_json_object(record_dir / BOUND_RECEIPT_FILE) or {}).get("plan_path")
+    return plan if isinstance(plan, str) and plan else None
 
 
 def _carried_halt_fields(prior: dict, sizing_rel: Optional[str], plan_rel, blocking, blocking_items) -> tuple:

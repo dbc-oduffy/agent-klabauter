@@ -28,7 +28,7 @@ _HARNESS = r"""
 
 @pytest.mark.parametrize(
     "agent_type",
-    ["example-game-repo-control:ue-metahuman-likeness-specialist", "example-game-repo:ue-metahuman-likeness-specialist"],
+    ["holodeck-control:ue-metahuman-likeness-specialist", "example-game-repo:ue-metahuman-likeness-specialist"],
 )
 def test_plugin_namespaced_row_dispatches_with_its_agent_type(agent_type):
     node = shutil.which("node")

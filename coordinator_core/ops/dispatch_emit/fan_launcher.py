@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from coordinator_core._settings_home import settings_home_basename
+from coordinator_core.ops.dispatch_emit.invoke_form import bind_settings_home
 from coordinator_core.ops.dispatch_emit import emission_receipt
 from coordinator_core.ops.dispatch_emit.deferred_emit_script import NESTED_HALT_JS, TWIN_CHECK_JS
 from coordinator_core.ops.dispatch_emit.ask_contract import OUTPUT_PATH_REDIRECT_KEY, STOP_AFTER_KEY, lineage_stop_after
@@ -704,7 +705,7 @@ def write_launcher(
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists():
         raise FileExistsError(str(target))
-    written = claimed_write.create_exclusive(target, script)
+    written = claimed_write.create_exclusive(target, bind_settings_home(script))
     emission_receipt._write_emission_receipt(written, None, {"session_id": session_id or ""})
     return written
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -105,6 +106,39 @@ def test_mutation_switch_refusal_is_reported_not_raised(tmp_path: Path, monkeypa
     result = heal_mod.heal(tmp_path, _env(tmp_path), "win32", lambda: INSTALL)
     assert result.changed == () and result.notes
     assert cfg.read_bytes() == CONFIG.encode()
+
+
+def test_files_with_a_byte_order_mark_are_healed_and_keep_it(tmp_path: Path) -> None:
+    cfg, mcp = _plant(tmp_path)
+    bom = b"\xef\xbb\xbf"
+    cfg.write_bytes(bom + CONFIG.encode())
+    mcp.write_bytes(bom + MCP_JSON.encode())
+    result = heal_mod.heal(tmp_path, _env(tmp_path), "win32", lambda: INSTALL)
+    assert set(result.changed) == {cfg, mcp}
+    assert cfg.read_bytes().startswith(bom) and mcp.read_bytes().startswith(bom)
+
+
+def _must_not_resolve() -> str:
+    raise AssertionError("resolver must not run when no referenced path is missing")
+
+
+@pytest.mark.parametrize("error", [None, PermissionError])
+def test_present_or_uncheckable_paths_never_resolve(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error) -> None:
+    cfg, mcp = _plant(tmp_path)
+
+    def _stat(path: str) -> None:
+        if error:
+            raise error(path)
+
+    monkeypatch.setattr(heal_mod, "os", SimpleNamespace(stat=_stat, environ={}))
+    assert heal_mod.heal(tmp_path, _env(tmp_path), "win32", _must_not_resolve) == heal_mod.HealResult()
+    assert cfg.read_bytes() == CONFIG.encode() and mcp.read_bytes() == MCP_JSON.encode()
+
+
+def test_referenced_packages_reads_decoded_config_and_plugin_json(tmp_path: Path) -> None:
+    cfg, _ = _plant(tmp_path)
+    assert heal_mod.referenced_packages(cfg.parent) == frozenset({OLD})
+    assert heal_mod.referenced_packages(tmp_path / "absent") == frozenset()
 
 
 def test_default_entry_main_heals_ambient_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:

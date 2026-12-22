@@ -927,8 +927,8 @@ def test_grind_row_verb_always_run_through_backlog_grind_assemble() -> None:
     calls["ledger-sweep"] = _sweep_call()
     for kind, call_text in calls.items():
         for m in re.finditer(r"grind-row", call_text):
-            prefix = call_text[max(0, m.start() - len("backlog-grind-assemble ")):m.start()]
-            assert prefix.endswith("backlog-grind-assemble "), (
+            prefix = call_text[max(0, m.start() - len('backlog-grind-assemble" ')):m.start()]
+            assert prefix.endswith(('backlog-grind-assemble" ', "backlog-grind-assemble ")), (
                 f"{kind}: bare `grind-row` not preceded by `backlog-grind-assemble `: "
                 f"...{call_text[max(0, m.start()-40):m.start()+20]!r}..."
             )

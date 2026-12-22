@@ -8,7 +8,7 @@ from coordinator_core.ops.dispatch_emit.ask_stage import stage
 from pathlib import Path
 import pytest
 
-UE = "example-game-repo-control:ue-editor"
+UE = "holodeck-control:ue-editor"
 MCP = "mcp__holodeck-control__"
 PLAN_REL = "docs/plans/2026-10-01-route-source.md"
 

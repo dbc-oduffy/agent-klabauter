@@ -91,6 +91,7 @@ STAGE_REPLY_SCHEMA = {
         "owed_memo_rows": {"type": "array", "items": {"type": "object"}},
         "gated_rows": {"type": "array", "items": {"type": "object"}},
         "criterion_blocking_drops": {"type": "array", "items": {"type": "object"}},
+        "set_aside_reports": {"type": "array", "items": {"type": "object"}},
     },
 }
 

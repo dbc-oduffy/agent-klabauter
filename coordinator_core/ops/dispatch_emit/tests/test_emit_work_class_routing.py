@@ -16,8 +16,8 @@ from coordinator_core.ops.dispatch_emit.emit import assert_zero_errors, emit_scr
 from .conftest import REVIEW_KW
 from pathlib import Path
 
-UE = "example-game-repo-control:ue-editor"
-UE_TRIAGE = "example-game-repo-control:ue-triage"
+UE = "holodeck-control:ue-editor"
+UE_TRIAGE = "holodeck-control:ue-triage"
 MCP = "mcp__holodeck-control__"
 
 

@@ -6,6 +6,7 @@ import socket
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -25,9 +26,19 @@ hook = _load("unimatrix-codex-hook-sessionstart.py", "unimatrix_codex_hook")
 
 @pytest.fixture(autouse=True)
 def _codex_threads_are_launched_roots(monkeypatch):
-    """The fixture payloads carry no launch source; session_role needs a `cli` one before a thread enrolls."""
+    """Keep synthetic root sessions independent of the runner's worker identity."""
+    for marker in (hook.worker_env_name(), "COORDINATOR_AGENT_ROLE", "COORDINATOR_PARENT_SESSION_ID"):
+        monkeypatch.delenv(marker, raising=False)
     real = hook._not_em
     monkeypatch.setattr(hook, "_not_em", lambda payload, launched=False: real({"source": "cli", **payload}, launched))
+
+
+@pytest.fixture(autouse=True)
+def _disposable_codex_home(monkeypatch, tmp_path):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(launch, "Path", type(tmp_path))
+
+
 contract = _load("unimatrix-peer-contract.py", "unimatrix_peer_contract_t")
 
 
@@ -300,7 +311,7 @@ def test_main_selects_sol_on_every_standard_branch(tmp_path, monkeypatch, capsys
         assert env["COORDINATOR_CODEX_EXPECTED_MODEL"] == "gpt-6.2-sol"
         assert session_server.SOCK_ENV not in env
     elif branch == "windows":
-        assert seen == [["codex.exe", "--remote", "ws://127.0.0.1:4242", *EM_EFFORT, *model]]
+        assert seen == [["codex.exe", "--remote", "ws://127.0.0.1:4242", *model]]
         assert [k["concurrency"] for k in ws_calls] == [f"{CAP}=8"] and starts == []
     else:
         assert seen == [["codex.exe", "-c", f"{CAP}=8", *EM_EFFORT, *model]]
@@ -334,22 +345,82 @@ def test_interactive_launch_attaches_to_the_private_server(monkeypatch, args):
 
 
 @pytest.mark.parametrize(("args", "want"), [
-    ([], ['model_reasoning_effort="medium"']),
-    (["resume", "--last"], ['model_reasoning_effort="medium"']),
-    (["--", "--config=model_reasoning_effort=high"], ['model_reasoning_effort="medium"']),
-    (["-c", "model_reasoning_effort=high"], ["model_reasoning_effort=high"]),
-    (["resume", "--config", "model_reasoning_effort=high"], ["model_reasoning_effort=high"]),
-    (["--config=model_reasoning_effort=high"], ["--config=model_reasoning_effort=high"]),
-    (["-cmodel_reasoning_effort=high"], ["-cmodel_reasoning_effort=high"]),
-    (["-c=model_reasoning_effort=high"], ["-c=model_reasoning_effort=high"]),
+    ([], "medium"),
+    (["resume", "--last"], "medium"),
+    (["--", "--config=model_reasoning_effort=high"], "medium"),
+    (["-c", "model_reasoning_effort=high"], "high"),
+    (["resume", "--config", "model_reasoning_effort=high"], "high"),
+    (["--config=model_reasoning_effort=\"high\""], "high"),
+    (["-cmodel_reasoning_effort=high"], "high"),
+    (["-c=model_reasoning_effort=high"], "high"),
+    (["--profile", "caller", "-cmodel_reasoning_effort=high"], "high"),
+    (["--profile", "caller"], "low"),
+    (["-cmodel_reasoning_effort=low", "-cmodel_reasoning_effort=high"], "high"),
 ])
-def test_windows_reused_server_tui_receives_per_launch_effort(monkeypatch, args, want):
+def test_windows_reused_server_tui_receives_per_launch_effort(monkeypatch, tmp_path, args, want):
+    import tomllib
+
+    caller = tmp_path / "caller.config.toml"
+    original = 'model_reasoning_effort = "low"\n[features]\nweb_search = false\n'
+    caller.write_text(original, encoding="utf-8")
     calls = _nt_attach(monkeypatch, tty=True, ensure=lambda *a, **kw: (4242, False))
+    profile_paths = []
+
+    def call(argv, **kwargs):
+        calls.append(argv)
+        profile = tmp_path / f"{argv[argv.index('--profile') + 1]}.config.toml"
+        profile_paths.append(profile)
+        loaded = tomllib.loads(profile.read_text(encoding="utf-8"))
+        assert loaded["model_reasoning_effort"] == want
+        if "--profile" in args:
+            assert loaded["features"] == {"web_search": False}
+        return 0
+
+    monkeypatch.setattr(launch.subprocess, "call", call)
     launch.main(args)
     (argv,) = calls
     options = argv[:argv.index("--")] if "--" in argv else argv
     assert argv[:3] == ["codex", "--remote", "ws://127.0.0.1:4242"]
-    assert [word for word in options if "model_reasoning_effort" in word] == want
+    assert all("model_reasoning_effort" not in word for word in options)
+    assert argv[len(options):] == (args[args.index("--"):] if "--" in args else [])
+    assert caller.read_text(encoding="utf-8") == original
+    assert profile_paths[0].exists() == (want == "low")
+
+
+def test_effort_profiles_are_isolated_and_cleaned_up_on_failure(tmp_path):
+    def path(argv):
+        return tmp_path / f"{argv[1]}.config.toml"
+
+    with launch._interactive_effort_profile([]) as first:
+        with pytest.raises(OSError, match="spawn failed"):
+            with launch._interactive_effort_profile(["-c", "model_reasoning_effort=high"]) as second:
+                assert path(first) != path(second)
+                assert path(first).read_text().strip() == 'model_reasoning_effort = "medium"'
+                assert path(second).read_text().strip() == 'model_reasoning_effort = "high"'
+                raise OSError("spawn failed")
+        assert path(first).exists() and not path(second).exists()
+    assert not list(tmp_path.iterdir())
+
+
+def test_profile_without_effort_keeps_other_settings_and_gets_medium(tmp_path):
+    caller = tmp_path / "caller.config.toml"
+    original = 'approval_policy = "never"\n'
+    caller.write_text(original, encoding="utf-8")
+    args = ["-p=caller", "--config=other.setting=true", "resume", "thread-id"]
+    with launch._interactive_effort_profile(args) as forwarded:
+        assert forwarded[2:] == args[1:]
+        profile = tmp_path / f"{forwarded[1]}.config.toml"
+        assert profile.read_text(encoding="utf-8") == 'model_reasoning_effort = "medium"\n' + original
+    assert list(tmp_path.iterdir()) == [caller]
+    assert caller.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.parametrize("args", [["-c", "model_reasoning_effort="], ["-cmodel_reasoning_effort=bogus"],
+                                 ["--remote", "ws://127.0.0.1:4242", "exec", "do it"]])
+def test_effort_profile_leaves_native_diagnostics_and_headless_args_intact(tmp_path, args):
+    with launch._interactive_effort_profile(args) as forwarded:
+        assert forwarded == args
+        assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize("args", [["exec", "hi"], ["--cd", "/w", "review"], ["login"], ["help"],
@@ -426,7 +497,7 @@ def test_native_unavailable_default_model_failure_is_propagated(tmp_path, monkey
     calls = []
     monkeypatch.setattr(launch.subprocess, "call", lambda argv, **kw: calls.append(argv) or 1)
     assert launch.main([]) == 1
-    assert calls == [["codex", "-c", f"{CAP}=8", *EM_EFFORT, "--model", "gpt-6.2-sol"]]
+    assert _with_stable_profile(calls[0]) == ["codex", "-c", f"{CAP}=8", *EM_PROFILE, "--model", "gpt-6.2-sol"]
     assert "codex login" in capsys.readouterr().err
 
 
@@ -478,6 +549,15 @@ def test_tui_argv_attaches_remote_unix_socket_and_passes_args():
 
 CAP = "agents.max_concurrent_threads_per_session"
 EM_EFFORT = ["-c", 'model_reasoning_effort="medium"']
+EM_PROFILE = ["--profile", "unimatrix-effort"]
+
+
+def _with_stable_profile(argv):
+    args = list(argv)
+    name_index = args.index("--profile") + 1
+    assert args[name_index].startswith("unimatrix-effort-")
+    args[name_index] = "unimatrix-effort"
+    return args
 
 
 def test_default_socket_uses_daemon_start():
@@ -733,8 +813,25 @@ def test_a_resumed_thread_keeps_its_name_by_thread_id_not_launch_order_or_cwd(tm
     cwd = _checkout(tmp_path, "w")
     for i, t in enumerate((T1, T2), start=1):
         hook.run({"session_id": t, "cwd": cwd}, peers_file=pf, registry_dir=_bind(tmp_path, t, f"w-codex-box-{i}"))
-    hook.run({"session_id": T1, "cwd": cwd, "source": "resume"}, peers_file=pf, registry_dir=tmp_path / "bindings")
+    transcript = tmp_path / "resumed.jsonl"
+    transcript.write_text(json.dumps({"type": "session_meta", "payload": {"id": T1, "source": "cli"}}) + "\n",
+                          encoding="utf-8")
+    hook.run({"session_id": T1, "cwd": cwd, "source": "resume", "transcript_path": str(transcript)},
+             peers_file=pf, registry_dir=tmp_path / "bindings")
     assert _names(pf) == {T1: "w-codex-box-1", T2: "w-codex-box-2"}
+
+
+@pytest.mark.parametrize("marker,value", [
+    ("COORDINATOR_AGENT_ROLE", "workflow-agent"),
+    ("COORDINATOR_PARENT_SESSION_ID", T2),
+])
+def test_worker_markers_prevent_peer_registration(tmp_path, monkeypatch, marker, value):
+    monkeypatch.setenv(marker, value)
+    pf = tmp_path / "peers.json"
+    reg = _bind(tmp_path, T1, "w-codex-box-1")
+    hook.run({"session_id": T1, "cwd": _checkout(tmp_path, "w"), "source": "cli"},
+             peers_file=pf, registry_dir=reg)
+    assert not pf.exists()
 
 
 def test_unparseable_peers_file_is_left_untouched(tmp_path):
@@ -776,7 +873,7 @@ def _nt_main(monkeypatch, tmp_path, *, real):
 
 def test_windows_main_spawns_codex_with_real_pwsh_first_and_alias_dropped(monkeypatch, tmp_path):
     seen, inherited, alias, real_dir = _nt_main(monkeypatch, tmp_path, real=True)
-    assert seen["argv"] == ["codex.exe", "-c", f"{CAP}=8", *EM_EFFORT, "-m", "x"]
+    assert _with_stable_profile(seen["argv"]) == ["codex.exe", "-c", f"{CAP}=8", *EM_PROFILE, "-m", "x"]
     path = next(v for k, v in seen["env"].items() if k.upper() == "PATH").split(os.pathsep)
     assert path == [str(real_dir)] and str(alias) not in path
 
@@ -797,7 +894,10 @@ def test_windows_direct_launch_applies_the_default_cap_and_keeps_an_explicit_one
     monkeypatch.setenv("COORDINATOR_CODEX_EXPECTED_MODEL", "")
     launch.main(["-m", "x"])
     launch.main(["-c", f"{CAP}=3", *EM_EFFORT, "-m", "x"])
-    assert calls == [["codex", "-c", f"{CAP}=8", *EM_EFFORT, "-m", "x"], ["codex", "-c", f"{CAP}=3", *EM_EFFORT, "-m", "x"]]
+    assert [_with_stable_profile(call) for call in calls] == [
+        ["codex", "-c", f"{CAP}=8", *EM_PROFILE, "-m", "x"],
+        ["codex", "-c", f"{CAP}=3", *EM_PROFILE, "-m", "x"],
+    ]
 
 
 def test_ws_daemon_argv_listens_on_loopback_with_the_cap():
@@ -955,15 +1055,15 @@ def test_windows_cd_after_a_live_server_for_another_directory_launches_in_the_ne
     monkeypatch.setattr(launch, "load_sibling", lambda name: _Peer())
     monkeypatch.chdir(a)
     launch.main(["-m", "x"])
-    assert calls == [["codex", "--remote", "ws://127.0.0.1:5555", *EM_EFFORT, "-m", "x"]]
+    assert _with_stable_profile(calls[0]) == ["codex", "--remote", "ws://127.0.0.1:5555", *EM_PROFILE, "-m", "x"]
     monkeypatch.chdir(b)
     launch.main(["-m", "x"])
     assert [os.path.realpath(p) for p in popens] == [os.path.realpath(a), os.path.realpath(b)]
-    assert calls[1] == ["codex", "--remote", "ws://127.0.0.1:6666", *EM_EFFORT, "-m", "x"]
+    assert _with_stable_profile(calls[1]) == ["codex", "--remote", "ws://127.0.0.1:6666", *EM_PROFILE, "-m", "x"]
     assert not any("5555" in part for part in calls[1])
     monkeypatch.chdir(a)
     launch.main(["-m", "x"])
-    assert calls[2] == calls[0] and len(popens) == 2
+    assert _with_stable_profile(calls[2]) == _with_stable_profile(calls[0]) and len(popens) == 2
 
 
 def _nt_attach(monkeypatch, *, tty, ensure):
@@ -985,7 +1085,8 @@ def test_windows_attaches_to_the_shared_daemon_with_the_cap_on_the_daemon_not_th
     calls = _nt_attach(monkeypatch, tty=True, ensure=lambda c, pf, **k: seen.append(k["concurrency"]) or (4242, True))
     launch.main(["-m", "x"])
     launch.main(["-c", f"{CAP}=3", *EM_EFFORT, "-m", "x"])
-    assert calls == [["codex", "--remote", "ws://127.0.0.1:4242", *EM_EFFORT, "-m", "x"]] * 2
+    assert [_with_stable_profile(call) for call in calls] == [
+        ["codex", "--remote", "ws://127.0.0.1:4242", *EM_PROFILE, "-m", "x"]] * 2
     assert seen == [f"{CAP}=8", f"{CAP}=3"] and "without --remote" not in capsys.readouterr().err
 
 
@@ -993,14 +1094,14 @@ def test_windows_default_model_launch_attaches_to_the_shared_daemon(monkeypatch,
     calls = _nt_attach(monkeypatch, tty=True, ensure=lambda c, pf, **k: (4242, True))
     em = launch.select_model([])[1]
     launch.main([])
-    assert calls == [["codex", "--remote", "ws://127.0.0.1:4242", *EM_EFFORT, "--model", em]]
+    assert _with_stable_profile(calls[0]) == ["codex", "--remote", "ws://127.0.0.1:4242", *EM_PROFILE, "--model", em]
     assert "without --remote" not in capsys.readouterr().err
 
 
 def test_windows_without_a_terminal_or_after_a_daemon_failure_runs_embedded_with_the_cap(monkeypatch, capsys):
     calls = _nt_attach(monkeypatch, tty=False, ensure=lambda *a, **k: pytest.fail("no daemon without a terminal"))
     launch.main(["-m", "x"])
-    assert calls == [["codex", "-c", f"{CAP}=8", *EM_EFFORT, "-m", "x"]]
+    assert _with_stable_profile(calls[0]) == ["codex", "-c", f"{CAP}=8", *EM_PROFILE, "-m", "x"]
     assert "without --remote" not in capsys.readouterr().err
 
     def boom(*a, **k):
@@ -1008,14 +1109,37 @@ def test_windows_without_a_terminal_or_after_a_daemon_failure_runs_embedded_with
 
     calls = _nt_attach(monkeypatch, tty=True, ensure=boom)
     launch.main(["-m", "x"])
-    assert calls == [["codex", "-c", f"{CAP}=8", *EM_EFFORT, "-m", "x"]]
+    assert _with_stable_profile(calls[0]) == ["codex", "-c", f"{CAP}=8", *EM_PROFILE, "-m", "x"]
     assert "boom; starting codex without --remote" in capsys.readouterr().err
 
 
 def test_windows_explicit_remote_is_passed_through_without_a_daemon(monkeypatch):
     calls = _nt_attach(monkeypatch, tty=True, ensure=lambda *a, **k: pytest.fail("endpoint is caller-owned"))
     launch.main(["--remote", "ws://h:1", "-m", "x"])
-    assert calls == [["codex", *EM_EFFORT, "--remote", "ws://h:1", "-m", "x"]]
+    assert _with_stable_profile(calls[0]) == ["codex", *EM_PROFILE, "--remote", "ws://h:1", "-m", "x"]
+
+
+@pytest.mark.parametrize("effort", [[], ["-c", "model_reasoning_effort=high"]])
+def test_windows_profile_link_failure_preserves_legacy_effort(monkeypatch, tmp_path, effort):
+    calls = _nt_attach(monkeypatch, tty=True, ensure=lambda *a, **kw: (4242, False))
+
+    def unavailable_link(*args):
+        raise OSError("hard links unavailable")
+
+    monkeypatch.setattr(launch.os, "link", unavailable_link)
+    assert launch.main(effort + ["-m", "x"]) == 0
+    assert calls == [["codex", "--remote", "ws://127.0.0.1:4242",
+                      *(effort or EM_EFFORT), "-m", "x"]]
+    assert not list(tmp_path.iterdir())
+
+
+def test_windows_missing_codex_home_preserves_default_effort(monkeypatch, tmp_path):
+    missing = tmp_path / "missing"
+    monkeypatch.setenv("CODEX_HOME", str(missing))
+    calls = _nt_attach(monkeypatch, tty=True, ensure=lambda *a, **kw: (4242, False))
+    assert launch.main(["-m", "x"]) == 0
+    assert calls == [["codex", "--remote", "ws://127.0.0.1:4242", *EM_EFFORT, "-m", "x"]]
+    assert not missing.exists()
 
 
 def test_starting_a_daemon_reaps_dead_port_records_and_keeps_live_ones(tmp_path):
@@ -1034,3 +1158,175 @@ def test_starting_a_daemon_reaps_dead_port_records_and_keeps_live_ones(tmp_path)
     launch.ensure_ws_daemon("codex", d / "ws-port-mine", popen=popen, live=lambda p: p in up,
                             sleep=lambda s: None, alloc=lambda: 7777)
     assert sorted(f.name for f in d.iterdir()) == ["ws-port-live", "ws-port-mine", "ws-port-other.lock"]
+
+
+OLD_PACKAGE = "OpenAI.Codex_26.1209.5187.0_x64__2p2nqsd0c76g0"
+NEW_PACKAGE = "OpenAI.Codex_26.1215.5372.0_x64__2p2nqsd0c76g0"
+_WINDOWS_PATHS = pytest.mark.skipif(sys.platform != "win32", reason="WindowsApps paths carry a drive letter")
+
+
+class _Codex:
+    """A temporary CODEX_HOME, an installed package, and a fake codex recording the config at each spawn."""
+
+    def __init__(self, monkeypatch, home, *, tty=True):
+        from coordinator_core.install import codex_windowsapps_heal as heal_mod
+
+        monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
+        self.home, self.config = home, home / "config.toml"
+        self.old, self.new = home / "WindowsApps" / OLD_PACKAGE, home / "WindowsApps" / NEW_PACKAGE
+        (self.new / "app").mkdir(parents=True)
+        for name in ("node.exe", "cua.exe", "cua-repl.mjs"):
+            (self.new / "app" / name).write_text("")
+        self.spawns, self.queries, self.up = [], [], set()
+        self.ports = iter([6666, 7777])
+        self.resolve = lambda: str(self.new)
+        monkeypatch.setattr(heal_mod, "resolve_install_location", self._query)
+        real = launch.ensure_ws_daemon
+        _nt_attach(monkeypatch, tty=tty, ensure=lambda codex, pf, **k: real(
+            codex, pf, popen=self._popen, live=lambda p: p in self.up, sleep=lambda s: None,
+            alloc=lambda: next(self.ports), **k))
+        monkeypatch.setattr(launch.subprocess, "call", lambda argv, **kw: self._record(argv) or 0)
+        monkeypatch.setattr(launch, "load_sibling", lambda name: SimpleNamespace(codex_home=lambda: home))
+
+    def _query(self):
+        self.queries.append(1)
+        return self.resolve()
+
+    def write_config(self, package):
+        app = package / "app"
+        self.config.write_text("".join(
+            f"[mcp_servers.{repl}]\ncommand = {json.dumps(str(app / exe))}\nargs = {json.dumps(args)}\n"
+            for repl, exe, args in (("node_repl", "node.exe", []),
+                                    ("cua_repl", "cua.exe", [str(app / "cua-repl.mjs")]))), encoding="utf-8")
+
+    def _record(self, argv):
+        import tomllib
+
+        healed = None
+        if self.config.is_file():
+            servers = tomllib.loads(self.config.read_text(encoding="utf-8"))["mcp_servers"]
+            paths = [servers["node_repl"]["command"], servers["cua_repl"]["command"], *servers["cua_repl"]["args"]]
+            healed = all(os.path.exists(p) for p in paths)
+        self.spawns.append((argv, healed))
+
+    def _popen(self, argv, **kw):
+        self._record(argv)
+        self.up.add(int(argv[-1].rsplit(":", 1)[1]))
+
+    def live_server(self, *packages, port=5555):
+        """A live app-server for this directory; `packages` is its start record, none for an older launcher's."""
+        port_file = launch.ws_port_file(self.home, os.getcwd())
+        port_file.parent.mkdir(parents=True, exist_ok=True)
+        port_file.write_text(str(port))
+        if packages:
+            launch.package_record_file(port_file).write_text("\n".join([str(port), *packages]))
+        self.up.add(port)
+
+    def launch(self):
+        assert launch.main(["-m", "x"]) == 0
+        return self.spawns[-1][0][2]
+
+
+@_WINDOWS_PATHS
+@pytest.mark.parametrize("tty", [True, False])
+def test_windows_stale_package_paths_are_healed_before_the_first_spawn(monkeypatch, tmp_path, tty):
+    codex = _Codex(monkeypatch, tmp_path, tty=tty)
+    codex.write_config(codex.old)
+    codex.launch()
+    assert [healed for _, healed in codex.spawns] == [True] * (2 if tty else 1)
+    assert (codex.spawns[0][0][1] == "app-server") == tty
+
+
+@_WINDOWS_PATHS
+def test_windows_current_config_never_queries_the_install_location(monkeypatch, tmp_path):
+    codex = _Codex(monkeypatch, tmp_path)
+    codex.write_config(codex.new)
+    codex.launch()
+    assert codex.queries == []
+
+
+@_WINDOWS_PATHS
+@pytest.mark.parametrize("failure", ["none", "raises", "import"])
+def test_windows_heal_failure_still_launches_codex(monkeypatch, capsys, tmp_path, failure):
+    codex = _Codex(monkeypatch, tmp_path, tty=False)
+    codex.write_config(codex.old)
+
+    def raises():
+        raise RuntimeError("no appx")
+
+    codex.resolve = raises if failure == "raises" else lambda: None
+    if failure == "import":
+        monkeypatch.setitem(sys.modules, "coordinator_core.install.codex_windowsapps_heal", None)
+    codex.launch()
+    assert [healed for _, healed in codex.spawns] == [False]
+    assert "unimatrix-codex-launch: " in capsys.readouterr().err
+
+
+@_WINDOWS_PATHS
+def test_windows_stale_plugin_cache_mcp_json_is_healed(monkeypatch, tmp_path):
+    codex = _Codex(monkeypatch, tmp_path, tty=False)
+    mcp = tmp_path / "plugins" / "cache" / "bundled" / "cua" / "1.0" / ".mcp.json"
+    mcp.parent.mkdir(parents=True)
+    mcp.write_text(json.dumps({"mcpServers": {"cua_repl": {"command": str(codex.old / "app" / "cua.exe")}}}))
+    codex.launch()
+    command = json.loads(mcp.read_text())["mcpServers"]["cua_repl"]["command"]
+    assert os.path.exists(command) and NEW_PACKAGE in command
+
+
+@_WINDOWS_PATHS
+@pytest.mark.parametrize("named, record", [
+    (OLD_PACKAGE, (OLD_PACKAGE,)),  # this launch heals the config
+    (NEW_PACKAGE, (OLD_PACKAGE,)),  # something else already rewrote it
+    (NEW_PACKAGE, ()),  # started by the older launcher: version unknown
+])
+def test_windows_server_from_before_the_update_is_replaced_and_left_running(monkeypatch, tmp_path, named, record):
+    codex = _Codex(monkeypatch, tmp_path)
+    codex.write_config(tmp_path / "WindowsApps" / named)
+    codex.live_server(*record)
+    assert codex.launch() == "ws://127.0.0.1:6666"
+    assert 5555 in codex.up and [healed for _, healed in codex.spawns] == [True, True]
+    assert codex.launch() == "ws://127.0.0.1:6666"
+
+
+@_WINDOWS_PATHS
+def test_windows_server_started_under_the_current_package_is_reused(monkeypatch, tmp_path):
+    codex = _Codex(monkeypatch, tmp_path)
+    codex.write_config(codex.new)
+    codex.live_server(NEW_PACKAGE)
+    assert codex.launch() == "ws://127.0.0.1:5555"
+    assert len(codex.spawns) == 1
+
+
+def test_a_record_written_for_another_port_does_not_vouch_for_the_live_server(tmp_path):
+    pf = tmp_path / "ws-port"
+    pf.write_text("5555")
+    launch.package_record_file(pf).write_text(f"4444\n{NEW_PACKAGE}")
+    up = {5555}
+    assert launch.ensure_ws_daemon("codex", pf, popen=lambda *a, **k: up.add(7777), live=lambda p: p in up,
+                                   sleep=lambda s: None, alloc=lambda: 7777,
+                                   packages=frozenset({NEW_PACKAGE})) == (7777, True)
+    assert launch.package_record_file(pf).read_text() == f"7777\n{NEW_PACKAGE}"
+
+
+def test_a_held_lock_does_not_hand_out_a_server_from_before_the_update(tmp_path):
+    (tmp_path / "ws-port.lock").write_text("")
+    (tmp_path / "ws-port").write_text("5555")
+    with pytest.raises(RuntimeError, match="holds"):
+        launch.ensure_ws_daemon("codex", tmp_path / "ws-port", popen=lambda *a, **k: pytest.fail("no start"),
+                                live=lambda p: True, sleep=lambda s: None, ready_seconds=0,
+                                packages=frozenset({NEW_PACKAGE}))
+
+
+def test_a_reaped_port_file_takes_its_package_record_with_it(tmp_path):
+    dead = tmp_path / "ws-port-dead"
+    dead.write_text("2222")
+    launch.package_record_file(dead).write_text(f"2222\n{OLD_PACKAGE}")
+    launch.reap_dead_port_files(tmp_path, tmp_path / "ws-port-mine", live=lambda p: False)
+    assert not list(tmp_path.iterdir())
+
+
+def test_off_windows_launch_never_heals(monkeypatch):
+    starts, execed = _private_posix(monkeypatch)
+    monkeypatch.setattr(launch, "_heal_windowsapps", lambda: pytest.fail("Windows only"))
+    launch.main(["resume", "--last"])
+    assert len(execed) == 1

@@ -167,7 +167,7 @@ def test_method_not_found_never_reads_as_an_allow(tmp_path: Path):
     assert "permissionDecision" not in hso
     assert body["suppressOutput"] is False
     assert "did not run" in body["hookSpecificOutput"]["additionalContext"]
-    assert "-32601" in body["systemMessage"]
+    assert "-32601" in body["hookSpecificOutput"]["additionalContext"]
 
 
 def _no_result_dispatch(msg, *, caller=None, isolated=False):

@@ -8,7 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core.ops.workflow_fire import completion, fire
+from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
+from coordinator_core.ops.workflow_fire import completion, fire, headless
 from coordinator_core.ops.workflow_fire.tests.test_fire import (  # noqa: F401
     _CLEAN_ENVELOPE, _chained_child, _exited_record, _stage_run, repo,
 )
@@ -16,6 +17,7 @@ from coordinator_core.ops.workflow_fire.tests.test_fire import (  # noqa: F401
 pytestmark = [pytest.mark.spawns_process, pytest.mark.complete]
 
 CHILD = "warp-2026-12-13-research-20261213T040000-aaaaaa"
+OWNER = "11111111-1111-4111-8111-111111111111"
 BUILD_HANDOFF = {
     "from_sizing": "state/sizings/2026-12/x.yaml", "session_id": "sess-1", "target_root": "TARGET",
     "chain_parent": "run-top",
@@ -32,6 +34,7 @@ def _record(repo, run_id, digest):
     stage_dir = Path(repo) / "state" / "warp" / run_id
     stage_dir.mkdir(parents=True, exist_ok=True)
     (stage_dir / "run-stage.json").write_text(json.dumps({"stage": "sizing"}), encoding="utf-8")
+    ledger.bind_verified_route(repo, run_id, {"version": 1, "session_id": OWNER, "provider": "claude"})
     return _exited_record(repo, log_text=_envelope(digest), run_id=run_id, repo_root=str(repo))
 
 
@@ -65,7 +68,8 @@ def _wire(repo, monkeypatch, emit=None):
         return {"fire_id": "c" * 32}
 
     monkeypatch.setattr("coordinator_core.ops.dispatch_emit.op._dispatch_emit", emit)
-    monkeypatch.setattr(fire, "fire_workflow", _launcher)
+    monkeypatch.setattr(headless, "start", _launcher)
+    monkeypatch.setattr("coordinator_core.warm.live_runs.run_owner_holds", lambda root, name: False)
     return emit, fired
 
 
@@ -136,7 +140,7 @@ def test_a_fire_failure_after_the_emit_is_stamped_with_the_script_kept_for_a_han
     def _boom(*_a, **_k):
         raise fire.ChildSpawnFailedError("no claude")
 
-    monkeypatch.setattr(fire, "fire_workflow", _boom)
+    monkeypatch.setattr(headless, "start", _boom)
     record = fire._refresh_record_state(_record(repo, "run-top", WITNESS))
     chained = completion.start_if_due(_persist(repo, record), record)["chained"]
     assert chained["started"] is False and chained["start_error"] == "ChildSpawnFailedError"

@@ -53,7 +53,14 @@ def _sizing_rel(base: Path) -> Optional[str]:
     return None
 
 
-def _plan_rel(root: Path, manifest: dict, sizing_rel: Optional[str]) -> Optional[str]:
+def _plan_rel(root: Path, manifest: dict, sizing_rel: Optional[str], record: Optional[Path] = None) -> Optional[str]:
+    """The run's plan; with its `record` dir, a bound plan wins over the manifest and the sizing."""
+    if record is not None:
+        from coordinator_core.ops.dispatch_emit.plan_bind_contract import bound_plan
+
+        bound = bound_plan(root, record.name)
+        if bound:
+            return bound.plan_path
     for key in ("plan_rel", "plan_path"):
         v = manifest.get(key)
         if isinstance(v, str) and v:
@@ -79,7 +86,7 @@ def _plan_row_writes(root: Path, base: Path, manifest: dict, sizing_rel: Optiona
     credits = {**run_credit.read_chain(root, base.name), **run_credit.read([base])}
     if sizing_rel:
         credits = {**run_credit.credits_for_sizing(root, sizing_rel), **credits}
-    plan_rel = _plan_rel(root, manifest, sizing_rel)
+    plan_rel = _plan_rel(root, manifest, sizing_rel, base)
     if not (credits or with_em) or not plan_rel:
         return [], []
     from coordinator_core.frontmatter.body_blocks import LocateStatus
@@ -125,7 +132,7 @@ def _split_peer_held(root: Path, ordered: list, own_session: str, run_id: str) -
     base = record_dir(root, run_id) if run_id else None
     manifest = _json_object(base / "manifest.json") if base else None
     if base is not None and manifest is not None:
-        plan_rel = _plan_rel(root, manifest, _sizing_rel(base))
+        plan_rel = _plan_rel(root, manifest, _sizing_rel(base), base)
         try:
             from coordinator_core.ops.dispatch_emit.ask_fanout_contract import recorded_run_base
             from coordinator_core.ops.dispatch_emit.halted_run import halted_run_base

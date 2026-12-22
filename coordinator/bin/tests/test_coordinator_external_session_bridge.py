@@ -213,6 +213,29 @@ def test_bridge_imports_no_coordinator_core_module(engine, tmp_path):
     assert [name for name in imported if name.startswith("coordinator_core")] == []
 
 
+def test_post_tool_use_on_the_hook_server_sends_the_title_refresh(engine, tmp_path):
+    root, token = engine
+    server = FakeServer(root, token, {"jsonrpc": "2.0", "id": 1, "result": {"accepted": True}})
+    event = {"hook_event_name": "PostToolUse", "session_id": "s-1", "tool_name": "shell", "cwd": str(tmp_path)}
+    message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+               "params": {"name": "hook", "arguments": {"event": event}}}
+    proc = subprocess.Popen(
+        [sys.executable, str(BRIDGE.with_name("unimatrix-codex-hook-mcp.py")), "--engine-root", str(root)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=tmp_path,
+        env={**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path)})
+    try:
+        proc.stdin.write(json.dumps(message) + "\n")
+        proc.stdin.flush()
+        answer = json.loads(proc.stdout.readline())
+        server.thread.join(10)
+    finally:
+        proc.communicate(timeout=30)
+    assert answer["result"]["content"][0]["text"] == "{}"
+    assert server.request["method"] == "codex_status.refresh"
+    assert server.request["params"] == {"event": "PostToolUse", "session_id": "s-1", "cwd": str(tmp_path)}
+    assert server.request["_engine_token"] == token
+
+
 def _message(proc) -> str:
     return json.loads(proc.stdout)["systemMessage"]
 

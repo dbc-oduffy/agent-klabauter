@@ -759,8 +759,8 @@ def _home_dir() -> Optional[str]:
 def named_without_plugin_walk(agent_type: str) -> bool:
     """True when the policy map, the coordinator agents or the harness built-ins name `agent_type`.
 
-    These sources answer from caches; `resolve_roster()` also walks every installed plugin tree
-    (about 13 ms, 180 file operations). False is not a verdict: an unnamed type, an unresolved
+    These sources answer from caches; `resolve_roster()` also walks every installed plugin tree.
+    False is not a verdict: an unnamed type, an unresolved
     content root or an unreadable source all mean "ask `resolve_roster()`", which stays the only
     fail-closed answer. Both peer-repo sources are read even when the first names the type, so
     either one being unreadable still reaches that answer.
@@ -831,6 +831,10 @@ def resolve_roster(
             f"plugins={sorted(plugin_roster)!r}."
         )
     return roster, None
+
+
+#: The plugin-walking resolver itself; a caller's replacement of `resolve_roster` is not this object.
+PLUGIN_WALKING_RESOLVER = resolve_roster
 
 
 def _declared_pin_value(raw: Any, order: Dict[str, int]) -> Optional[str]:

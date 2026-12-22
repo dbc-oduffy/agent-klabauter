@@ -26,6 +26,7 @@ import re
 from dataclasses import dataclass
 from typing import Iterable, Mapping
 
+from coordinator_core.ops.dispatch_emit.invoke_form import bind_settings_home
 from coordinator_core.ops.dispatch_emit.js_helper_prune import declared_names
 
 #: Directory under the record dir that holds phase children.
@@ -126,7 +127,7 @@ def build_manifest(
     children: list[dict[str, object]] = []
     files: dict[str, str] = {}
     for g in groups:
-        text = child_js(g)
+        text = bind_settings_home(child_js(g))
         if len(text.encode("utf-8")) > ASK_CHILD_CEILING_BYTES:
             raise ValueError(f"phase child {g.name!r} exceeds {ASK_CHILD_CEILING_BYTES} bytes; split the group")
         sha = hashlib.sha256(text.encode("utf-8")).hexdigest()

@@ -68,6 +68,7 @@ from coordinator_core.ops.dispatch_emit.land_run_halt import (
     held_rows_split,
     marker_kind,
     not_landed_reply,
+    restore_halted_reports,
     unexecuted_withholds,
 )
 from coordinator_core.ops.dispatch_emit.halted_record_request import (  # noqa: F401 -- re-exported
@@ -1392,6 +1393,7 @@ def _land(
     if not (isinstance(session_id, str) and _UUID_RE.fullmatch(session_id)):
         session_id = None
 
+    set_aside_refused = restore_halted_reports(worktree_root, run_id, params.get("script_path"), record_dir_rel)
     parsed_request = _run_request(worktree_root, params.get("script_path"))
     finished = done_chunks(worktree_root, params, parsed_request)
     finished += family_done_chunks(
@@ -1764,7 +1766,9 @@ def _land(
     finding_details: dict = {}
     finished_ids = [c.id for c in finished]
     passed = review_passed_chunks(halted, tcheck, finished_ids)
-    unexecuted = unexecuted_withholds(worktree_root, params.get("script_path"), halted, record_dir_rel, inband)
+    unexecuted = unexecuted_withholds(
+        worktree_root, params.get("script_path"), halted, record_dir_rel, inband, set_aside_refused
+    )
     # A chunk lands whole: one of its declared paths already withheld keeps the rest record-only.
     split = {owner[p] for p in owner if p in withheld}
     matched: set = set()

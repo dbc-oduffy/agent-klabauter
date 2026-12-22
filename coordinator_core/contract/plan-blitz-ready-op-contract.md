@@ -25,6 +25,10 @@ refusal (`error`, `owed_em_ids`, `owed_plan`), never the manifest. A producer sh
 `readyOpReply` property schema in place of `{}`, so StructuredOutput enforces the reply shape on the
 relaying agent. A producer that predates this ignores it.
 
+A `manifest_handle` reply may also carry `set_aside_reports`: a list of `{row, verdict, archive, detail}`
+naming each set-aside row report the stage refused (`changed`, `missing` or `unrecorded`). The params of a
+review-only script's stage carry `review_only: true`.
+
 ## 3. When the op runs
 
 Only when all hold for a plan: the readiness-op reply is honoured, `verdict === 'ready'`, and
