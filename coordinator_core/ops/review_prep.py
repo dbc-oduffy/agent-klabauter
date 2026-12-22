@@ -1337,7 +1337,7 @@ def _compute(
                         got = {"error": f"no committed delta in {base}..{head} for any declared path"}
                         break
                 if own_hunk_bytes and not got.get("error"):
-                    _narrow_frozen_diff(repo_root, base, Path(got["diff_path"]), own_hunk_bytes, peer_bases)
+                    _narrow_frozen_diff(repo_root, base, Path(got["diff_path"]), own_hunk_bytes, peer_bases, run_id)
         except ValueError as exc:
             got = {"error": str(exc), "cause": getattr(exc, "cause", None)}
         frozen_whole.append(got)
@@ -2334,13 +2334,40 @@ def _own_section(path: str, old: bytes, new: bytes) -> str:
     return f"diff --git a/{path} b/{path}\n" + "".join(body) if body else ""
 
 
+def _work_entry_pairs(repo_root: Path, run_id: str, paths: Sequence[str]) -> Dict[str, tuple]:
+    """``{path: (entry, post)}`` for each of ``paths`` held by the run's source-only result; empty without one.
+    Raises ``SourceOnlyUnreadable``."""
+    from coordinator_core.ops._path_guard import safe_id
+
+    if not run_id or not safe_id(run_id):
+        return {}
+    from coordinator_core.ops.dispatch_emit.source_only_contract import entry_and_post
+
+    found = {p: entry_and_post(repo_root, run_id, p.removeprefix(":(literal)")) for p in paths}
+    return {p: pair for p, pair in found.items() if pair is not None}
+
+
+def _work_entry_section(path: str, entry: Optional[bytes], post: Optional[bytes]) -> str:
+    """One stanza of ``path`` from its work-entry bytes to its finished bytes; None means an absent file."""
+    old, new = (b"" if b is None else b.replace(b"\r\n", b"\n") for b in (entry, post))
+    section = _own_section(path, old, new)
+    if entry is None:
+        section = section.replace(f"--- a/{path}\n", "new file mode 100644\n--- /dev/null\n", 1)
+    elif post is None:
+        section = section.replace(f"--- a/{path}\n", f"deleted file mode 100644\n--- a/{path}\n", 1)
+        section = section.replace(f"+++ b/{path}\n", "+++ /dev/null\n", 1)
+    return section
+
+
 def _narrow_frozen_diff(
-    repo_root: Path, base: str, diff_path: Path, own: Mapping[str, bytes], path_bases: Optional[Mapping[str, str]] = None
+    repo_root: Path, base: str, diff_path: Path, own: Mapping[str, bytes], path_bases: Optional[Mapping[str, str]] = None,
+    run_id: str = "",
 ) -> None:
     """Rewrite the frozen worktree diff at ``diff_path`` so each path of ``own`` carries its base -> its
     own-hunk view, never a peer's hunks beside it. A path's base is its ``path_bases`` entry (the peer
     commit the freeze diffed from) else ``base``. A path of ``own`` with no section in the diff (its tree
-    bytes equal base) gets one appended, base -> its own bytes. Raises ValueError when a base blob is
+    bytes equal base) gets one appended, base -> its own bytes. A path held by ``run_id``'s source-only result
+    carries work-entry -> finished bytes instead, never its base. Raises ValueError when a base blob is
     unreadable: a diff that still holds the foreign hunks is never served."""
     from coordinator_core.git.git_dir import resolve_git_common_dir
     from coordinator_core.git.git_objects import read_object
@@ -2350,12 +2377,17 @@ def _narrow_frozen_diff(
     text = diff_path.read_bytes().decode("utf-8")
     out = []
     seen = set()
+    pairs = _work_entry_pairs(repo_root, run_id, list(own))
+    names = {p: p.removeprefix(":(literal)") if p in pairs else p for p in own}
     for part in re.split(r"(?m)^(?=diff --git )", text):
-        hit = next((p for p in own if part.startswith(f"diff --git a/{p} b/{p}\n")), None)
+        hit = next((p for p, n in names.items() if part.startswith(f"diff --git a/{n} b/{n}\n")), None)
         if hit is None:
             out.append(part)
             continue
         seen.add(hit)
+        if hit in pairs:
+            out.append(_work_entry_section(names[hit], *pairs[hit]))
+            continue
         from_base = (path_bases or {}).get(hit) or base
         sha = _blob_at_commit(common, from_base, hit)
         stored = read_object(common, sha) if isinstance(sha, str) else None
@@ -2364,6 +2396,13 @@ def _narrow_frozen_diff(
         out.append(_own_section(hit, stored[1], own[hit]))
     for path in own:
         if path in seen:
+            continue
+        if path in pairs:
+            section = _work_entry_section(names[path], *pairs[path])
+            if section:
+                if out and not out[-1].endswith("\n"):
+                    out[-1] += "\n"
+                out.append(section)
             continue
         sha = _blob_at_commit(common, (path_bases or {}).get(path) or base, path)
         stored = read_object(common, sha) if isinstance(sha, str) else None
@@ -3571,9 +3610,17 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
             held = {p: r for p, r in held.items() if p not in foreign_withheld}
         if live_runs is None and not head:
             halted_foreign = [str(p) for p in paths if str(p) in held]
+    try:
+        entry_pairs = _work_entry_pairs(repo_root, run_id or bind_run_id or "", [str(p) for p in paths])
+    except ValueError as exc:
+        return _fail(f"review.prep refused: {exc}")
+    # A source-only path is measured from work entry, so no base-relative attribution applies to it.
+    halted_foreign = [p for p in halted_foreign if p not in entry_pairs]
     if run_id and not head:
         with review_prep_legs.leg("handler.peer_hunks"):
-            evidence = _peer_evidence(repo_root, run_id, [str(p) for p in paths if str(p) not in halted_foreign])
+            evidence = _peer_evidence(
+                repo_root, run_id, [str(p) for p in paths if str(p) not in {*halted_foreign, *entry_pairs}]
+            )
             attributed = [str(p) for p in paths if str(p) in halted_foreign or str(p) in evidence]
             if attributed:
                 own_edit_recover.recover(repo_root, run_id, [p.removeprefix(":(literal)") for p in attributed])
@@ -3621,15 +3668,18 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
             undeclared = [p for p in undeclared if p not in gone]
             held = {p: r for p, r in held.items() if p not in gone}
         with review_prep_legs.leg("handler.pre_stage"):
-            pre_views = _pre_stage_views(repo_root, run_id, [str(p) for p in paths], skip=[*views, *halted_foreign])
+            pre_views = _pre_stage_views(
+                repo_root, run_id, [str(p) for p in paths], skip=[*views, *halted_foreign, *entry_pairs]
+            )
         own_hunk_bytes.update(pre_views)
         shared_hunks.extend({"path": p, "owner": "pre-stage", "outcome": "pre-stage"} for p in sorted(pre_views))
         with review_prep_legs.leg("handler.pre_stage"):
             own_deltas = _derived_own_deltas(
                 repo_root, run_id, base,
-                [str(p) for p in paths if str(p) not in {*views, *pre_views, *halted_foreign, *held_by_peer}],
+                [str(p) for p in paths if str(p) not in {*views, *pre_views, *halted_foreign, *held_by_peer, *entry_pairs}],
             )
         own_hunk_bytes.update(own_deltas.images)
+    own_hunk_bytes.update({p: post or b"" for p, (_entry, post) in entry_pairs.items()})
     if live_runs is None and run_id:
         live_runs = holders_from_held(held) or None
     from coordinator_core.ops.review_freeze_diff import diff_targets_batch

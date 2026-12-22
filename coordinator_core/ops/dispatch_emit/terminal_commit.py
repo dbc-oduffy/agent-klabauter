@@ -355,6 +355,8 @@ from coordinator_core.ops.dispatch_emit.terminal_commit_refusals import (  # noq
     _NOT_RUN_TEXT,
     REFUSED_TESTS_NOT_RUN,
     _tests_not_run_refusal,
+    load_source_only,
+    _source_only_images,
     _declared_reconcile,
     _review_floor_note,
     _staged_outside_slices_provenance,
@@ -1719,8 +1721,20 @@ def _land_run_observations(params: dict, root: Path, reply: dict) -> dict:
     return reply
 
 
+def _has_source_only_record(params: dict, repo_root: Optional[Path]) -> bool:
+    """True when the call's run holds a source-only record, readable or not."""
+    run_id = params.get("run_id")
+    if repo_root is None or not isinstance(run_id, str) or not run_id:
+        return False
+    from coordinator_core.lifecycle import main_worktree_root
+    from coordinator_core.ops.dispatch_emit import source_only_contract as soc
+
+    return soc.read_record(main_worktree_root(repo_root), run_id).state != soc.RECORD_ABSENT
+
+
 def _handler_body(params: dict, repo_root: Optional[Path] = None) -> dict:
-    if _routes_to_land_run(params):
+    # A source-only run lands on this path only: it holds the run's checks.
+    if _routes_to_land_run(params) and not _has_source_only_record(params, repo_root):
         from coordinator_core.ops.dispatch_emit import run_landing
 
         reply = run_landing.land_run(params, repo_root)
@@ -2457,6 +2471,7 @@ def _terminal_commit_inner(
     staged_rows: tuple = ()
     staged_run_id = ""
     request: Optional[CommitRequest] = None
+    source_only = None
     try:
         manifest_rel = parse_manifest_marker(script_text)
         if manifest_rel is not None:
@@ -2489,6 +2504,9 @@ def _terminal_commit_inner(
             manifest_declared = tuple(manifest.review_declared_paths)
             staged_rows = tuple(manifest.rows)
             staged_run_id = PurePosixPath(manifest.run_dir).name
+            refusal, source_only = load_source_only(worktree_root, staged_run_id, guarded_script)
+            if refusal is not None:
+                return refusal
             from coordinator_core.ops.dispatch_emit.in_run_widen import record_widens
 
             record_widens(ask_run_dir, params.get("widened"), replay=True)
@@ -2511,6 +2529,11 @@ def _terminal_commit_inner(
         request = _anchor_request(worktree_root, params, inline_review)
     if request is None:
         return {"committed": False, "nothing_to_commit": True}
+    named_run_id = params.get("run_id")
+    if source_only is None and isinstance(named_run_id, str) and named_run_id != staged_run_id:
+        refusal, source_only = load_source_only(worktree_root, named_run_id, guarded_script)
+        if refusal is not None:
+            return refusal
     set_aside_refused = restore_unlaunched_reports(worktree_root, staged_run_id, request, staged_rows)
     # A declared directory (`docs/plans`) is a scope, not a file: git's pathspec staging refuses it.
     stage("terminal_commit.declared_dirs")
@@ -2620,7 +2643,7 @@ def _terminal_commit_inner(
         )
     stage("terminal_commit.review_floor")
     floor_code = review_floor.floor_code_paths(request, inline_review, prep_from_disk)
-    not_run = _tests_not_run_refusal(worktree_root, params, request, inline_review)
+    not_run = _tests_not_run_refusal(worktree_root, params, request, inline_review, source_only)
     if not_run is not None:
         return not_run
     # DR-475: the review floor is a trailer note, never a refusal. An empty-diff landing it flags
@@ -2637,14 +2660,17 @@ def _terminal_commit_inner(
             requirements_ledger.owed_rows(manifest.owed),
             _read_rel(worktree_root, request.plan_path) if request.plan_path else None,
             inline_review, params.get(TERMINAL_RESUME_LEDGER_PARAM), request.plan_path,
-            sidecar_root=worktree_root,
+            sidecar_root=worktree_root, source_only=source_only is not None,
         )
-        if unmet is None and no_op_ledger is not None:
+        if unmet is None and (no_op_ledger is not None or source_only is not None):
             if not rows_untouched:
                 no_op.update(_stamp_noop_done(
                     worktree_root, repo_root, request.plan_path, session_id,
                     [c for c in request.chunks if c.id not in incomplete_chunks],
                 ))
+            if source_only is not None:
+                no_op["owed_to_em"] = source_only.owed()
+                no_op["landed"] = f"already at {str(no_op.get('sha'))}; {source_only.owed_line()}"
             return no_op
         if no_change is not None:
             return unmet if unmet is not None else no_change
@@ -2682,7 +2708,7 @@ def _terminal_commit_inner(
             inline_review,
             params.get(TERMINAL_RESUME_LEDGER_PARAM), request.plan_path,
             recovery_withheld=recovery_withheld,
-            code_paths=floor_code, sidecar_root=worktree_root,
+            code_paths=floor_code, sidecar_root=worktree_root, source_only=source_only is not None,
         )
         if unmet is not None:
             if not (unmet.get("already_landed") and unmet.get("committed")):
@@ -4037,6 +4063,10 @@ def _terminal_commit_inner(
 
         adopted = _adopted_paths(worktree_root, str(sibling_run_id))
         foreign_held = {p: h for p, h in foreign_held.items() if p not in adopted}
+    if source_only is not None:
+        # Unattributed lines present at work entry stay out of the own image, so they hold nothing.
+        fence = set(source_only.record["fence"])
+        foreign_held = {p: h for p, h in foreign_held.items() if not (p in fence and h == "unknown")}
     if foreign_held:
         all_paths = [p for p in all_paths if p not in foreign_held]
         deleted_paths = [p for p in deleted_paths if p not in foreign_held]
@@ -4333,6 +4363,16 @@ def _terminal_commit_inner(
         _remove(worktree_root, receipt_paths)
         return _pack_read_stall_reply(stall)
     kept_supplied = {**measured_supplied, **kept_supplied}
+    own_images: dict = {}
+    if source_only is not None:
+        own_images, refusal = _source_only_images(
+            worktree_root, _run_id_of(params, ask_run_dir, script_path_raw), all_paths, source_only,
+        )
+        if refusal is not None:
+            _unstamp_landed()
+            _remove(worktree_root, receipt_paths)
+            return refusal
+        kept_supplied = {p: b for p, b in kept_supplied.items() if p not in own_images}
     land_unbased: list = []
     if kept_supplied:
         # The run's own blob lands, not the worktree bytes a peer also edited: the gate's co-declared
@@ -4378,6 +4418,13 @@ def _terminal_commit_inner(
             commit_params["expected_content_sha256"] = {
                 p: h for p, h in commit_params["expected_content_sha256"].items() if p not in kept_supplied
             }
+    if own_images:
+        # Already rebased onto HEAD: merging them from the run base would read the row's edits as conflicts.
+        commit_params["supplied_blobs"] = {**commit_params.get("supplied_blobs", {}), **own_images}
+        if "expected_content_sha256" in commit_params:
+            commit_params["expected_content_sha256"] = {
+                p: h for p, h in commit_params["expected_content_sha256"].items() if p not in own_images
+            }
     gate_withheld = sorted({
         *(art_landable.withheld if art_landable is not None else ()),
         *sibling_withheld, *held_paths, *proc_wh, *wh_map,
@@ -4390,9 +4437,9 @@ def _terminal_commit_inner(
             residue_py=residue_py, residue_known=snapshot is not None,
             merge_open=merge_plan is not None,
             own_declared=sorted(declared_writes), session_id=session_id,
-            carried_paths=[p for p in carried if p not in kept_supplied], minted_before=own_seniority,
-            landing_blobs=kept_supplied,
-            withheld=gate_withheld,
+            carried_paths=[p for p in carried if p not in kept_supplied and p not in own_images],
+            minted_before=own_seniority, landing_blobs={**kept_supplied, **own_images},
+            withheld=gate_withheld, source=source_only,
         )
 
     integrity_extra = _gate()
@@ -4429,7 +4476,9 @@ def _terminal_commit_inner(
 
     closure_withheld: dict = {}
     if integrity_extra.get("supplied_blobs"):
-        settled_supplied = integrity_extra.pop("supplied_blobs")
+        settled_supplied = {
+            p: b for p, b in integrity_extra.pop("supplied_blobs").items() if p not in own_images
+        }
         from coordinator_core.ops.dispatch_emit.hunk_provenance import is_no_baseline_detail
 
         no_baseline = sorted(
@@ -4761,7 +4810,9 @@ def _terminal_commit_inner(
 
         land_intent.mark(land_intent.PHASE_COMMITTED, str(reply["sha"]))
         reply["landed"] = landed_reply_line(
-            str(reply["sha"]), manifest if ask_run_dir is not None else None, params.get("targeted_tests"),
+            # A source-only landing names no target as verifying it.
+            str(reply["sha"]), manifest if ask_run_dir is not None and source_only is None else None,
+            params.get("targeted_tests"),
             landed_deliverables(
                 worktree_root, ledger, _run_id_of(params, ask_run_dir, script_path_raw), all_paths,
             ) if ask_run_dir is not None else (),
@@ -4796,9 +4847,15 @@ def _terminal_commit_inner(
                 ],
                 snapshot=snapshot,
             )
-        from coordinator_core.ops.dispatch_emit import tripwire_rerun
+        if source_only is None:
+            from coordinator_core.ops.dispatch_emit import tripwire_rerun
 
-        tripwire_rerun.launch(worktree_root, ask_run_dir, str(reply["sha"]), params.get("targeted_tests"))
+            tripwire_rerun.launch(worktree_root, ask_run_dir, str(reply["sha"]), params.get("targeted_tests"))
+        else:
+            reply["owed_to_em"] = source_only.owed()
+            reply["targeted_tests_check"] = "owed"
+            reply["exact_tests"] = source_only.result["exact_tests"]
+            reply["landed"] = f"{reply['landed']}; {source_only.owed_line()}"
     if not reply.get("committed"):
         _remove(worktree_root, receipt_paths)
         receipt_paths = []

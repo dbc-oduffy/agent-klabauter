@@ -2548,6 +2548,17 @@ def run_agent(
     """
     options = {} if options is None else options
     started = time.monotonic()
+    from coordinator_core.ops.workflow_fire.rag_tools import RAG_DENY_RULES, repo_mcp_file_with_rag, repo_opts_out
+
+    withheld = repo_opts_out(repo_root)
+    if withheld and mcp_isolation is not None:
+        raise AgentFailed("this repo withholds example-retrieval-repo from workers; an mcp_isolation run cannot serve it")
+    if withheld and backend == "agy" and (found := repo_mcp_file_with_rag(repo_root)):
+        raise AgentFailed(f"this repo withholds example-retrieval-repo from workers, but {found} declares it")
+    # external-constraint: muse has no per-run MCP switch, and grok's --deny under bypassPermissions is unproven.
+    if withheld and backend in ("grok", "muse"):
+        raise AgentFailed(f"this repo withholds example-retrieval-repo from workers and {backend} cannot be held to that; "
+                          "use another backend")
     if mcp_isolation is not None and backend in _FAMILY_BACKENDS:
         raise AgentFailed(f"mcp_isolation is not supported on the {backend} backend")
     if not isinstance(prompt, str) or not isinstance(options, dict):
@@ -2785,7 +2796,7 @@ def run_agent(
             else:
                 argv += isolation_tail
                 _await_codex_mcp(run_mcp_isolation, argv, mcp_isolation["example_retrieval_repo_url"])
-        elif options.get("agentType") == _PLANNER_AGENT_TYPE and (
+        elif not withheld and options.get("agentType") == _PLANNER_AGENT_TYPE and (
                 _gate_reask or read_only or "COORDINATOR_CODEX_WORKER_POLICY_FILE" in os.environ):
             from coordinator_core.install.host_install_codex import expected_url
             from coordinator_core.ops.workflow_fire import run_mcp_isolation
@@ -2824,6 +2835,9 @@ def run_agent(
         argv += _sidecar_write_allow(options, prompt, repo_root)
         argv += _read_only_tools(options)
         argv += _permission_mode_argv(options, env)
+        if withheld:
+            # Strict mode with no config loads no MCP server, so no other server name can carry it.
+            argv += [*(a for rule in RAG_DENY_RULES for a in ("--disallowedTools", rule)), "--strict-mcp-config"]
         if mcp_isolation is not None:
             from coordinator_core.ops.workflow_fire import run_mcp_isolation
 
@@ -2841,6 +2855,8 @@ def run_agent(
         argv = _family_argv(backend, artifact_dir, options.get("agentType"), family_model, family_effort,
                             family_tier)
         env.update(reduction_env(backend, profile_for(options.get("agentType"))))
+        if withheld and backend == "mistral":
+            env["VIBE_ENABLE_MCP"] = "false"
         if backend == "mistral":
             # invariant: the depth is selected once, from the same tier resolution that picked the
             # model, so every turn of the run resends a byte-identical trimmed start context.
@@ -2872,8 +2888,11 @@ def run_agent(
                 env,
                 repo_root=repo_root,
                 profile=agy_profile,
-                omit_mcp=agy_omits_mcp(agy_profile, has_example_retrieval_repo=(repo_root / ".project-rag").exists()),
+                omit_mcp=withheld or agy_omits_mcp(agy_profile, has_example_retrieval_repo=(repo_root / ".project-rag").exists()),
             )
+            if withheld and not agy_home_ctx.omitted_mcp:
+                raise AgentFailed("this repo withholds example-retrieval-repo from workers; agy kept its MCP config: "
+                                  f"{agy_home_ctx.reason}")
         _record_execution(usage_owner_session_id or parent_session_id or os.environ.get('COORDINATOR_SESSION_ID') or os.environ.get('CODEX_THREAD_ID'),
                           fire_id, request_id, 'started')
         attempt = -1

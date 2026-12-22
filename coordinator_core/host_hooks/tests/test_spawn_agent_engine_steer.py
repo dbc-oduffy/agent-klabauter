@@ -71,7 +71,7 @@ def test_hostless_spawn_is_not_steered():
 @pytest.mark.parametrize("host,tool", [("agy", "invoke_subagent"), ("grok", "spawn_subagent"), ("claude", "Agent"),
                                        ("muse", "spawn_subagent"), ("codex", "Task")])
 def test_every_host_native_spawn_name_draws_the_engine_steer(host, tool):
-    assert tool in tool_policy._NATIVE_SPAWN_TOOLS
+    assert tool in tool_policy.NATIVE_SPAWN_TOOLS
     assert "engine_ask.submit" in tool_policy.evaluate(_call(host, tool))["additionalContext"]
 
 

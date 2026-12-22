@@ -27,7 +27,7 @@
   "compiler": "clang",
   "compiler_version": "clang version 22.1.8 (https://github.com/llvm/llvm-project ca7933e47d3a3451d81e72ac174dcb5aa28b59d1)",
   "door_c_sha256": "5b8d7ea8d6ff638fb5071f5d61b86e4fdf7e2d5ece104241a2f085ea4da0aacd",
-  "engine_stamp": "sha:2e3085644feb7549d12db8230fc551bfc28b3bbc",
+  "engine_stamp": "sha:b2483cb58f28e34f75032afeece81413074e2fc8",
   "image_sha256": "5de91105ab9a52c38eb3fb0576bf1088b44661f3c7096e8b35a520f894d591ee",
   "python_bin": "~/AppData/Local/Programs/Python/Python312/python.exe",
   "rendered_source_sha256": "5b8d7ea8d6ff638fb5071f5d61b86e4fdf7e2d5ece104241a2f085ea4da0aacd",

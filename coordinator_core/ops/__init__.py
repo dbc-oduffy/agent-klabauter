@@ -207,6 +207,7 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.ops.dispatch_emit.ask_stage", 'registers "dispatch.ask_stage"'),
     ("coordinator_core.ops.dispatch_emit.stage_preview_op", 'registers "dispatch.stage_preview"'),
     ("coordinator_core.ops.dispatch_emit.stage_selected_rows_op", 'registers "dispatch.stage_selected_rows"'),
+    ("coordinator_core.ops.dispatch_emit.execute_selected_rows_op", 'registers "dispatch.execute_selected_rows"'),
     ("coordinator_core.ops.dispatch_emit.distinct_plan_preflight_op", 'registers "dispatch.preflight_distinct_plan"'),
     ("coordinator_core.ops.dispatch_emit.distinct_plan_bind_op", 'registers "dispatch.bind_distinct_plan"'),
     ("coordinator_core.ops.dispatch_emit.stage_bound_plan_op", 'registers "dispatch.stage_bound_plan"'),

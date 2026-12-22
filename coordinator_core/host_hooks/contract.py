@@ -12,6 +12,10 @@ from coordinator_core.install.host_registry import REGISTRY
 #: invariant: not `host_registry.FOREIGN` (engine hosts only); muse is foreign without being an engine host.
 HOSTS = tuple(s.id for s in REGISTRY if s.foreign)
 HOST_CODEX, HOST_AGY, HOST_GROK, HOST_MUSE, HOST_MISTRAL = "codex", "agy", "grok", "muse", "mistral"
+#: invariant: vibe's native child spawn is `agents.spawn` (mistral-vibe 3.1.5, `task` retired); muse's name is unverified, so the host family keys the steer.
+NATIVE_SPAWN_TOOLS = frozenset({
+    "spawn_agent", "spawn_subagent", "Agent", "agents.spawn", "invoke_subagent", "Task", "Subagent",
+})
 assert {HOST_CODEX, HOST_AGY, HOST_GROK, HOST_MUSE, HOST_MISTRAL} <= set(HOSTS), "HOST_* constants must be registry foreign ids"
 
 # A verdict is the engine's decision for one event: {"decision": "allow"|"deny"|"ask", "reason": str}.

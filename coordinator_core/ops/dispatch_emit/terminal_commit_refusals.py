@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Callable, Mapping, Sequence, Optional
 from coordinator_core.git.run import run_git
@@ -524,8 +526,127 @@ def _fresh_retest_covers_declared_tests(worktree_root: Path, run_id: Optional[st
     )
 
 
+REFUSED_SOURCE_ONLY = "source-only-binding"
+OWED_TO_EM_REASON = "tests owed to the EM"
+
+
+@dataclass
+class SourceOnly:
+    """A landing's source-only run: its record, its result (None before a drain) and the invariant
+    tests the landing found owed."""
+
+    record: dict
+    result: Optional[dict]
+    invariant_tests: list = field(default_factory=list)
+
+    def owed(self) -> dict:
+        """``{rows, tests}`` the EM still owes."""
+        tests = list(self.record["owed"].get("tests") or ())
+        named = {t.get("target") for t in tests}
+        tests += [
+            {"target": n, "reason": "repo-wide invariant test"} for n in self.invariant_tests if n not in named
+        ]
+        return {"rows": list(self.record["owed"].get("rows") or ()), "tests": tests}
+
+    def owed_line(self) -> str:
+        owed = self.owed()
+        rows = ", ".join(str(r.get("id")) for r in owed["rows"]) or "none"
+        tests = ", ".join(str(t.get("target")) for t in owed["tests"]) or "none"
+        return f"owed to the EM: rows {rows}; tests {tests}"
+
+
+def load_source_only(
+    worktree_root: Path, run_id: Optional[str], script: Path
+) -> tuple[Optional[dict], Optional[SourceOnly]]:
+    """``(refusal, source_only)`` for a landing of ``script``: ``(None, None)`` when the run has no
+    source-only record; a refusal when the record, the script, the stage or the result does not hold."""
+    from coordinator_core.ops.dispatch_emit import source_only_contract as soc
+
+    if not run_id:
+        return None, None
+
+    def _refused(why: str) -> tuple:
+        return _error(f"source-only run {run_id}: {why}", refused=REFUSED_SOURCE_ONLY), None
+
+    read = soc.read_record(worktree_root, run_id)
+    if read.state == soc.RECORD_ABSENT:
+        return None, None
+    if read.state != soc.RECORD_VALID:
+        return _refused(read.reason)
+    record = read.record
+    try:
+        script_sha = hashlib.sha256(script.read_bytes()).hexdigest()
+    except OSError as exc:
+        return _refused(f"the landing script is unreadable ({type(exc).__name__})")
+    if script_sha != record["script_sha256"]:
+        return _refused("the landing script differs from the recorded script sha256")
+    binding = soc.verify_binding(
+        worktree_root, run_id, record["receipt_sha256"], record["manifest_sha256"],
+        check_spine=False, check_entry=False,
+    )
+    if binding.refusal:
+        return _refused(binding.refusal)
+    try:
+        result = soc.read_result(worktree_root, run_id)
+    except soc.SourceOnlyUnreadable as exc:
+        return _refused(str(exc))
+    return None, SourceOnly(record, result)
+
+
+def _owed_tests_problem(tests: object, source: SourceOnly) -> Optional[str]:
+    """Why a source-only run's ``inline_review.tests`` is not the honest ``owed`` claim, else None."""
+    result = source.result
+    if result is None or not all("reviewed_blob" in v for v in result["paths"].values()):
+        return "the run has no sealed source-only result: it was not drained and reviewed"
+    if not isinstance(tests, dict) or tests.get("status") != "owed" or tests.get("owed_to") != "em":
+        return "inline_review.tests of a source-only run must read status owed, owed_to em"
+    extra = sorted(set(tests) - {"status", "owed_to", "rows", "tests", "measured"})
+    if extra:
+        return f"inline_review.tests claims a result for owed tests: {', '.join(extra)}"
+    owed = source.record["owed"]
+    if tests.get("rows") != owed.get("rows") or tests.get("tests") != owed.get("tests"):
+        return "inline_review.tests rows and tests differ from the recorded owed list"
+    measured = result.get("exact_tests")
+    if measured is not None and any(v["reviewed_blob"] != v["post_blob"] for v in result["paths"].values()):
+        measured = {**measured, "before_review_edits": True}
+    if tests.get("measured") != measured:
+        return "inline_review.tests.measured differs from the run's recorded exact test result"
+    return None
+
+
+def _source_only_images(
+    worktree_root: Path, run_id: str, paths: Sequence[str], source: SourceOnly
+) -> tuple[dict, Optional[dict]]:
+    """``(blobs, refusal)``: ``{path: blob}`` of the own image (``derive_own_delta``) of each fenced
+    path in ``paths``; a refusal when one has none."""
+    from coordinator_core.ops.dispatch_emit import kept_work, write_baseline
+    from coordinator_core.ops.dispatch_emit.own_delta_live import derive_own_delta
+
+    fence = {_norm_rel(p) for p in source.record["fence"]}
+    fenced = [p for p in paths if _norm_rel(p) in fence]
+    common = write_baseline.common_dir_for(worktree_root)
+    held = (source.result or {}).get("paths") or {}
+    deltas = derive_own_delta(worktree_root, run_id, fenced)
+    blobs: dict = {}
+    for path in fenced:
+        rel = _norm_rel(path)
+        delta = deltas.get(rel)
+        image = delta.image if delta is not None and rel in held else None
+        why = "not in the source-only result" if rel not in held else (delta.reason if delta else "")
+        if image is not None:
+            write_baseline.persist_raw(common, image)
+            blobs[path] = kept_work.blob_sha(image)
+            continue
+        return {}, _error(
+            f"landing refused {REFUSED_SOURCE_ONLY}: {path} has no own image: {why}",
+            refused=REFUSED_SOURCE_ONLY,
+        )
+    return blobs, None
+
+
 def _tests_not_run_refusal(
-    worktree_root: Path, params: dict, request: CommitRequest, inline_review: dict
+    worktree_root: Path, params: dict, request: CommitRequest, inline_review: dict,
+    source: Optional[SourceOnly] = None,
 ) -> Optional[dict]:
     """The ``review-owed`` refusal (any arm) when a ``REQUIRES_CHANGES`` reviewer's findings are not
     all in the landed tree or no ledger resolves a standing verdict
@@ -553,10 +674,18 @@ def _tests_not_run_refusal(
             f"{owed}; apply them or dispose each (rejected/suspended) in the reviewer's ledger, then re-fire",
             refused=REFUSED_REVIEW_OWED,
         )
+    tests = inline_review.get("tests") if isinstance(inline_review.get("tests"), dict) else {}
+    if source is not None:
+        problem = _owed_tests_problem(inline_review.get("tests"), source)
+        return None if problem is None else _error(problem, refused=REFUSED_TESTS_NOT_RUN)
+    if tests.get("status") == "owed":
+        return _error(
+            "inline_review.tests.status is owed but the run has no source-only record",
+            refused=REFUSED_TESTS_NOT_RUN,
+        )
     declared = [p for c in request.chunks for p in (*c.paths, *c.prefixes) if p]
     if not any(_TEST_PATH.search(p) for p in declared):
         return None
-    tests = inline_review.get("tests") if isinstance(inline_review.get("tests"), dict) else {}
     if tests.get("status") == "not_run" and not _fresh_retest_covers_declared_tests(
         worktree_root, run_id, [p for p in declared if _TEST_PATH.search(p)]
     ):
@@ -786,6 +915,7 @@ def _landing_integrity_gate(
     carried_paths: Optional[Sequence[str]] = None, minted_before: Optional[tuple] = None,
     landed_text: Optional[Callable[[str], Optional[str]]] = None,
     withheld: Sequence[str] = (), landing_blobs: Optional[Mapping[str, str]] = None,
+    source: Optional[SourceOnly] = None,
 ) -> dict:
     """Pre-commit integrity findings over the product landing set (unparseable ``.py``, a landing
     ``.py`` importing a name only a ``withheld`` path binds (``import-closure-untracked``), an
@@ -820,7 +950,13 @@ def _landing_integrity_gate(
             pass
     paths = [p for p in all_paths if p not in skip]
     findings = li.unparseable_py(worktree_root, paths)
-    findings += _selected_rows_fence_findings(worktree_root, run_id, list(all_paths), plan)
+    fenced_check = list(all_paths)
+    if source is not None and run_id:
+        from coordinator_core.ops.dispatch_emit.run_artifacts import outcome_rel
+
+        # The landing's own tracked summary of the run is written by this op, not by a row.
+        fenced_check = [p for p in fenced_check if p != outcome_rel(run_id)]
+    findings += _selected_rows_fence_findings(worktree_root, run_id, fenced_check, plan)
     if landed_text is None:
         landed_text = li.committed_image_text(worktree_root, li.landing_py_bytes(worktree_root, paths, landing_blobs))
     findings += li.withheld_closure_findings(
@@ -901,7 +1037,12 @@ def _landing_integrity_gate(
             findings.append(landing_targeted_tests.Finding(held_path, peer_hunk_gate.OUT_OF_ASK_HUNKS, f"{stem}: {line}"))
     # Trap: ``inline_review.tests.status`` is already baseline-aware (a baseline-cleared run folds
     # to ``pass``), so a carried ``fail`` here is run-caused or a failed row verification.
-    tested, tcheck = li.landing_test_gate(worktree_root, params, run_id, paths)
+    if source is None:
+        tested, tcheck = li.landing_test_gate(worktree_root, params, run_id, paths)
+    else:
+        # A source-only landing measures and starts nothing: the invariant tests are owed.
+        tested, tcheck = li.GateFindings(), "owed"
+        source.invariant_tests = list(li.landing_invariant_nodes(worktree_root, paths, run_id))
     findings += tested
     extra["targeted_tests_check"] = tcheck
     if getattr(tested, "foreign_evidence", None):

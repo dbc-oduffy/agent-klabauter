@@ -9,13 +9,10 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from coordinator_core.host_hooks.contract import NATIVE_SPAWN_TOOLS
 from coordinator_core.host_hooks.codex_tools import patch_events
 
 
-#: invariant: vibe's native child spawn is `agents.spawn` (mistral-vibe 3.1.5, `task` retired); muse's name is unverified, so the host family keys the steer.
-_NATIVE_SPAWN_TOOLS = frozenset({
-    "spawn_agent", "spawn_subagent", "Agent", "agents.spawn", "invoke_subagent", "Task", "Subagent",
-})
 _STEERED_HOSTS = frozenset({"claude", "codex", "agy", "grok", "mistral", "muse"})
 _BRIEF_KEYS = ("message", "prompt", "Prompt", "task", "brief")
 
@@ -87,7 +84,7 @@ def evaluate(payload: dict[str, Any], *, policy_file: str | None = None,
     if tool in {"Write", "Edit", "MultiEdit", "NotebookEdit"}:
         from coordinator_core.write_guards.engine import evaluate as write_evaluate
         return _merge([write_evaluate(payload, cwd=payload.get("cwd"), aggregate=True)], [])
-    if tool in _NATIVE_SPAWN_TOOLS:
+    if tool in NATIVE_SPAWN_TOOLS:
         from coordinator_core.hooks.guard_brief_prescribed_method import evaluate_method_lint
         args = payload.get("tool_input") or {}
         # Native message is a brief; native agent_type is a Codex profile, not

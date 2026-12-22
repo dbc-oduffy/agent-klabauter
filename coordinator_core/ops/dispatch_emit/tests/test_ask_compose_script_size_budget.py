@@ -209,6 +209,16 @@ def test_composed_script_fits_the_byte_ceiling(shape, tmp_path, monkeypatch, _pr
     assert size <= _BUDGET, _breakdown(tmp_path, shape, assets, monkeypatch)
 
 
+@pytest.mark.parametrize("shape", ["bare_relayed", "raw", "refire", "launcher_child"])
+def test_a_delivered_script_keeps_no_settings_home_expansion(shape, tmp_path, monkeypatch, _production_inputs):
+    """The hoister shares launcher text between literals; a cut inside the expansion would hide it from delivery's binding."""
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+    _write_sizing(tmp_path)
+    composed = _compose(tmp_path, shape, staged_out={}, **_STUB_BLITZ, **_STUB_ROADMAP)
+    assert "COORDINATOR_SETTINGS_HOME:-" in composed
+    assert "COORDINATOR_SETTINGS_HOME:-" not in deliver_script(composed)
+
+
 def test_bare_relayed_script_weight_over_stage_prompt_baseline_is_pinned(tmp_path, monkeypatch, _production_inputs):
     base = _base_bytes(tmp_path, "bare_relayed", monkeypatch)
     assert base <= _BASE_MARGIN, (

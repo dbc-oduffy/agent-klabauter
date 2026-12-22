@@ -148,6 +148,7 @@ import re
 import os
 import subprocess
 import time
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Set, Tuple
@@ -169,7 +170,9 @@ from coordinator_core.git.index_write import (
 )
 from coordinator_core.ipc import register_op
 from coordinator_core.ops import review_reverify_probe as probe_io
-from coordinator_core.ops._path_guard import contained_path
+from coordinator_core.ops._path_guard import contained_path, safe_id
+from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+from coordinator_core.ops.dispatch_emit.ask_stage_receipt import MANIFEST_NAME
 from coordinator_core.ops.dispatch_emit.ledger_test_freshness import TESTS_RAN_AT_KEY
 from coordinator_core.ops.dispatch_emit.red_attribution import names_own_path_in_output
 from coordinator_core.ops.dispatch_emit.requirements_ledger import LedgerRefused
@@ -1536,6 +1539,96 @@ _FULL_SHA_RE = re.compile(r"[0-9a-f]{40}")
 
 _LAND_SCAN_BUDGET_S = 0.3
 
+_RUN_PREP_PREFIX_RE = re.compile(r"manifest-(.+)-[0-9a-f]{12}-prep")
+
+
+@dataclass(frozen=True)
+class _WorkEntry:
+    """A source-only run's work entry: the paths its result holds (None when the result is unreadable), HEAD at
+    the stage, each path's entry text, and ``cause`` when the entry cannot be read."""
+
+    paths: Optional[List[str]]
+    head_sha: str = ""
+    texts: Dict[str, str] = field(default_factory=dict)
+    cause: str = ""
+
+
+def _source_only_run_id(exact_run_id: str, run_key: str, slice_prefix: str) -> str:
+    run_id = exact_run_id or run_key
+    if not run_id:
+        found = _RUN_PREP_PREFIX_RE.fullmatch(slice_prefix)
+        run_id = found.group(1) if found else ""
+    return run_id if safe_id(run_id) else ""
+
+
+def _work_entry(repo_root: Path, run_id: str) -> Optional[_WorkEntry]:
+    """None when the run has no source-only result."""
+    if not run_id:
+        return None
+    from coordinator_core.ops.dispatch_emit import source_only_contract as soc
+
+    try:
+        result = soc.read_result(repo_root, run_id)
+    except soc.SourceOnlyUnreadable as exc:
+        return _WorkEntry(None, cause=str(exc))
+    if result is None:
+        return None
+    paths = sorted(result["paths"])
+    record = soc.read_record(repo_root, run_id)
+    if record.state != soc.RECORD_VALID:
+        return _WorkEntry(paths, cause=record.reason or f"no {soc.RECORD_NAME}")
+    try:
+        raw = (record_dir(repo_root, run_id) / MANIFEST_NAME).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != record.record["manifest_sha256"]:
+            return _WorkEntry(paths, cause=f"{MANIFEST_NAME} differs from the source-only record")
+        head_sha = json.loads(raw.decode("utf-8")).get("head_sha")
+        if not isinstance(head_sha, str) or not _FULL_SHA_RE.fullmatch(head_sha):
+            return _WorkEntry(paths, cause=f"{MANIFEST_NAME} records no head_sha")
+        texts: Dict[str, str] = {}
+        for path in paths:
+            entry, _post = soc.entry_and_post(repo_root, run_id, path)
+            texts[path] = (entry or b"").decode("utf-8", errors="replace").replace("\r\n", "\n")
+    except (OSError, ValueError, AttributeError) as exc:
+        return _WorkEntry(paths, cause=f"the work entry is unreadable: {exc}")
+    return _WorkEntry(paths, head_sha, texts)
+
+
+def _entry_keys(path: str, entry_text: str, texts: List[str]) -> Set[str]:
+    """``_comment_key`` of each comment and line of ``entry_text``; ``texts`` seeds the windows of an oversize file."""
+    keys = {_comment_key(line) for line in entry_text.split("\n")}
+    if path.endswith(".py") and len(entry_text) > OVERSIZE_CHARS:
+        firsts = [t.split("\n", 1)[0].strip() for t in texts]
+        lexed = windowed_added_comments(path, entry_text, lambda ln: any(f in ln for f in firsts)) or []
+    else:
+        lexed = added_comments(path, "", entry_text)
+    return keys | {_comment_key(c.text) for c in lexed}
+
+
+def _land_findings_from_entry(
+    repo_root: Path,
+    base: str,
+    work: _WorkEntry,
+    notes: List[str],
+    degraded: List[str],
+    paths: List[str],
+) -> Tuple[List[dict], List[dict]]:
+    """``_land_findings`` with the result's paths measured from work entry and the other ``paths`` from ``base``.
+    An unreadable entry is noted and raises nothing for the result's paths, or for any path when they are unknown."""
+    if work.cause:
+        notes.append(f"comment scan from work entry failed: {work.cause}")
+    if work.paths is None:
+        return [], []
+    outside = sorted(set(paths) - set(work.paths))
+    comments, provenance = _land_findings(repo_root, base, notes, degraded, outside)
+    if work.cause:
+        return comments, provenance
+    held_comments, held_provenance = _land_findings(repo_root, base, notes, degraded, work.paths, entry=work)
+    merged = {row["commit"]: row for row in provenance}
+    for row in held_provenance:
+        prior = merged.get(row["commit"])
+        merged[row["commit"]] = {**row, "paths": sorted({*row["paths"], *prior["paths"]})} if prior else row
+    return comments + held_comments, list(merged.values())
+
 
 def _land_findings(
     repo_root: Path,
@@ -1543,13 +1636,19 @@ def _land_findings(
     notes: Optional[List[str]] = None,
     degraded: Optional[List[str]] = None,
     paths: Optional[List[str]] = None,
+    *,
+    entry: Optional[_WorkEntry] = None,
 ) -> Tuple[List[dict], List[dict]]:
-    """Major ``(comment rows, provenance rows)`` for ``base..HEAD`` over ``paths``; ``notes`` gets a failed scan, ``degraded`` (else ``notes``) a budget overrun."""
+    """Major ``(comment rows, provenance rows)`` for ``base..HEAD`` over ``paths``; ``notes`` gets a failed scan, ``degraded`` (else ``notes``) a budget overrun.
+    With ``entry`` the range starts at its ``head_sha`` and each file's before text is its entry text."""
+    if entry is not None:
+        base = entry.head_sha
     if not _FULL_SHA_RE.fullmatch(base):
         return [], []
     sink: List[bytes] = []
     folded: List[Optional[set]] = []
     heads: Dict[str, str] = {}
+    failed: List[str] = []
 
     def runner(args: List[str], cwd: Path, stdin: Optional[bytes]) -> Optional[bytes]:
         if args[:2] == ["cat-file", "--batch"] and sink and stdin is not None:
@@ -1563,8 +1662,12 @@ def _land_findings(
                     if blob is not None:
                         heads[spec.split(":", 1)[1]] = blob
                 folded.append(governed_by.unresolved_from_batch(out, stdin.count(b"\n"), shas))
+            else:
+                failed.append(args[0])
             return out
         out = authorship.default_runner(args, cwd, stdin)
+        if out is None:
+            failed.append(args[0])
         if out and args[:1] == ["log"]:
             sink.append(out)
         return out
@@ -1581,6 +1684,8 @@ def _land_findings(
         if time.thread_time() - started > _LAND_SCAN_BUDGET_S:
             skipped.append(path)
             return []
+        if entry is not None:
+            before = entry.texts.get(path, "")
 
         def on_agent_lines(text: str) -> bool:
             norm = [n for n in (authorship._norm(ln) for ln in text.split("\n")) if n]
@@ -1592,6 +1697,9 @@ def _land_findings(
             if hits is None:
                 skipped.append(path)
                 return []
+            if entry is not None and hits:
+                known = _entry_keys(path, before, [c.text for c in hits])
+                hits = [c for c in hits if _comment_key(c.text) not in known]
             return hits
         return added_comments(path, before, after, keep=on_agent_lines)
 
@@ -1603,12 +1711,23 @@ def _land_findings(
         if notes is not None:
             notes.append(f"comment scan failed: {type(exc).__name__}")
         return [], []
+    if entry is not None and failed:
+        if notes is not None:
+            notes.append(f"comment scan from work entry failed: git {failed[0]}")
+        return [], []
     overrun = degraded if degraded is not None else notes
     if skipped and overrun is not None:
         overrun.append(f"comment scan incomplete: {len(skipped)} file(s) over the {_LAND_SCAN_BUDGET_S}s budget not lexed")
     log_text = sink[0].decode("utf-8", errors="replace") if sink else ""
     provenance = governed_by.provenance_findings(repo_root, log_text, folded[0] if folded else None) if sink else []
-    return _present_comments(repo_root, found, heads), provenance
+    rows = _present_comments(repo_root, found, heads)
+    if entry is not None:
+        known_by_path = {
+            p: _entry_keys(p, entry.texts.get(p, ""), [r["text"] for r in rows if r["path"] == p])
+            for p in {r["path"] for r in rows}
+        }
+        rows = [r for r in rows if _comment_key(r["text"]) not in known_by_path[r["path"]]]
+    return rows, provenance
 
 
 def _comment_key(text: str) -> str:
@@ -1885,9 +2004,14 @@ def review_reverify(
             scan_error = f"tripwire scan unavailable: {exc}"
         scan_notes: List[str] = []
         scan_degraded: List[str] = []
-        land_comments, land_provenance = _land_findings(
-            repo_root, base, scan_notes, scan_degraded, sorted({*edited, *created})
-        )
+        scanned = sorted({*edited, *created})
+        work = _work_entry(repo_root, _source_only_run_id(exact_run_id, run_key, slice_prefix))
+        if work is None:
+            land_comments, land_provenance = _land_findings(repo_root, base, scan_notes, scan_degraded, scanned)
+        else:
+            land_comments, land_provenance = _land_findings_from_entry(
+                repo_root, base, work, scan_notes, scan_degraded, scanned
+            )
         scan_error = "; ".join(filter(None, [scan_error, *scan_notes])) or None
         out = {
             "edited": edited,

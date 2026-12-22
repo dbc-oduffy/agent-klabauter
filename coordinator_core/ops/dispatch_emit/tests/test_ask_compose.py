@@ -1013,20 +1013,49 @@ def test_chain_check_resolves_relative_and_differently_formed_emit_paths(root, p
     [
         (_WIN_ROOT, "scratch/warp/../../evil.mjs"),
         (_WIN_ROOT, "../scratch/warp/r1/s.mjs"),
-        (_WIN_ROOT, "scratch/other/r1/s.mjs"),
-        (_WIN_ROOT, "Y:/proj/scratch/warp/r1/s.mjs"),  # abs-path-ok: fake drive
-        (_WIN_ROOT, "/tmp/scratch/warp/r1/s.mjs"),
-        (_WIN_ROOT, "Z:\\\\proj\\\\scratch\\\\other\\\\r1\\\\s.mjs"),  # abs-path-ok: fake root fixture
         (_WIN_ROOT, "Z://proj//scratch//warp//..//x.mjs"),  # abs-path-ok: fake root fixture
-        (_WIN_ROOT, ""),
-        (_POSIX_ROOT, "/etc/scratch/warp/r1/s.mjs"),
         (_POSIX_ROOT, "/home/u/proj/scratch/warp/../x.mjs"),
+        (_POSIX_ROOT, "state/warp/../r1"),
     ],
 )
-def test_chain_check_still_refuses_outside_warp_and_parent_segment_paths(root, path):
+def test_chain_check_still_refuses_parent_segment_paths(root, path):
     chain_path, why = _run_chain_check(root, {"path": path, "run_id": "r1"})
     assert chain_path is None
     assert why.startswith("emit path is not under ")
+
+
+@pytest.mark.spawns_process
+@pytest.mark.parametrize(
+    "root,path,expected_root",
+    [
+        (_POSIX_ROOT, "state/warp/r1", _POSIX_ROOT),
+        (_POSIX_ROOT, "/home/u/proj/state/warp/r1", _POSIX_ROOT),
+        (_POSIX_ROOT, "/etc/scratch/warp/r1/s.mjs", _POSIX_ROOT),
+        (_POSIX_ROOT, "scratch/warp/r1", _POSIX_ROOT),
+        (_POSIX_ROOT, "", _POSIX_ROOT),
+        (_WIN_ROOT, "state\\warp\\r1", _Wl),
+        (_WIN_ROOT, f"{_W}/state/warp/r1/", _Wl),
+    ],
+)
+def test_chain_check_uses_the_run_ids_own_script_for_a_non_script_path(root, path, expected_root):
+    assert _run_chain_check(root, {"path": path, "run_id": "r1"}) == [
+        f"{expected_root}/scratch/warp/r1.workflow.mjs",
+        None,
+    ]
+
+
+@pytest.mark.spawns_process
+@pytest.mark.parametrize("run_id", ["parent", "Parent", "", "../x", "a/b", "r1.staged-plan"])
+def test_chain_check_refuses_a_non_script_path_without_a_usable_run_id(run_id):
+    chain_path, why = _run_chain_check(_POSIX_ROOT, {"path": "state/warp/r1", "run_id": run_id})
+    assert chain_path is None
+    assert why.startswith("emit path is not under ")
+
+
+@pytest.mark.spawns_process
+def test_chain_check_refuses_an_errored_reply_with_a_record_directory():
+    reply = {"path": "state/warp/r1", "run_id": "r1", "error": "denied"}
+    assert _run_chain_check(_POSIX_ROOT, reply) == [None, "emit failed: denied"]
 
 
 def test_chain_start_throw_abandons_the_minted_child_run():

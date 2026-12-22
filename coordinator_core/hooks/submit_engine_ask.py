@@ -1615,6 +1615,21 @@ def _direct_start(root: Path, run_id: str, deadline: float) -> Optional[dict]:
     ), [run_id])
 
 
+def _resent_start(root: Path, run_id: str, script: str, fire_args: Optional[dict]) -> tuple:
+    """`(script_path, args)` that starts an already minted run: the reader-holding script with `fire_args`, else
+    the stage-loop start script with them built in (args None), its run token escrowed for a headless host."""
+    from coordinator_core.ops.dispatch_emit import minted_run, run_token
+
+    rel = Path(script).resolve().relative_to(root.resolve()).as_posix()
+    reader = minted_run.reader_script_rel(root, run_id, rel)
+    if reader is not None:
+        return (script if reader == rel else str(root / reader)), fire_args
+    token = (fire_args or {}).get("runToken")
+    if token:
+        run_token.escrow(root, run_id, token)
+    return str(write_direct_start_script(root, run_id, rel, fire_args)), None
+
+
 def _release_start(root: Path, ids: Sequence[str]) -> Optional[dict]:
     """Inside `held.releasing`: the allow onto the lone minted run's own script and fire_args, else None (no wrapper
     script is written: the drain fires the run itself)."""
@@ -5603,6 +5618,15 @@ def _evaluate(
 
     run_id = result.get("run_id") or Path(script).name
     call_id = payload.get("tool_use_id")
+    fire_args = result.get("fire_args")
+    if result.get("deduped") and not released:
+        try:
+            script, fire_args = _resent_start(root, str(run_id), str(script), fire_args)
+        except (OSError, ValueError) as exc:
+            return _refuse(
+                f"Run {run_id} is already minted but its stage-loop start script could not be written: {_cause(exc)}. "
+                f"Start it with {_MINTED_OP} {{run_id, action: start}}."
+            )
     try:
         _write_or_detach(
             "warp_live.record_submission",
@@ -5637,8 +5661,8 @@ def _evaluate(
             marked = f" Not marked superseded: {exc}"
 
     new_input: dict = {"scriptPath": str(script)}
-    if result.get("fire_args"):
-        new_input["args"] = result["fire_args"]
+    if fire_args:
+        new_input["args"] = fire_args
     inherited = result.get("revisions_inherited")
     carries = (
         " Carries revisions: "

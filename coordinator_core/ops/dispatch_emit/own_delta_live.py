@@ -1,7 +1,8 @@
 """A run's own image of a path, derived at use from its journaled writes plus the live tree.
 
 ``derive_own_delta`` answers "what bytes are this run's own change to this path now" for the paths a caller
-names from the run's own records. Rules, first match decides: (1) a path absent from the run's base tree
+names from the run's own records. A path held by the run's source-only result is measured from its work-entry
+bytes and no other rule applies. Otherwise, rules, first match decides: (1) a path absent from the run's base tree
 (its record dir's base sha, resumed chain included) and present in the worktree is a new file whose whole LF
 worktree image is the run's own, whichever leg wrote it; (2) journaled edits replay onto HEAD, the worktree's
 bytes winning for the blocks those edits touched (for a path the caller declares, also for every block outside
@@ -28,6 +29,7 @@ SOURCE_JOURNAL = "journal"
 SOURCE_BASELINE = "baseline"
 SOURCE_RECORDED = "recorded"
 SOURCE_FLOOR = "declared-floor"
+SOURCE_ENTRY = "work-entry"
 _BASELINE_EQUALS_HEAD = "the baseline equals HEAD"
 
 
@@ -453,6 +455,42 @@ def _recorded_base_lf(run: _Run, path: str, head_raw: Optional[bytes]) -> Option
     return _image_form(run.root, path, raw, head_raw) if raw is not None else None
 
 
+def _work_entry_image(
+    run: _Run, path: str, entry: Optional[bytes], post: Optional[bytes], head_raw: Optional[bytes]
+) -> OwnDelta:
+    """The image of a path held by a source-only result: its work-entry -> finished delta rebased onto HEAD.
+    A file absent at work entry keeps the ``new-file`` source."""
+    from coordinator_core.ops.dispatch_emit import recorded_base
+    from coordinator_core.ops.dispatch_emit.grind_landing_select import _image_form
+
+    def none(reason: str) -> OwnDelta:
+        return OwnDelta(path, None, SOURCE_ENTRY, reason)
+
+    try:
+        worktree: Optional[bytes] = (run.root / path).read_bytes()
+    except FileNotFoundError:
+        worktree = None
+    if worktree != post:
+        return none("the worktree no longer holds the bytes the row finished with")
+    if post is None:
+        return none("the row deleted the path")
+    post_lf = _image_form(run.root, path, post, head_raw)
+    head_lf = _image_form(run.root, path, head_raw, head_raw) if head_raw is not None else b""
+    if post_lf is None or head_lf is None:
+        return none("an image has no LF form")
+    if entry is None:
+        if head_raw is not None and head_lf != post_lf:
+            return none("the row created the file, but HEAD now holds a different file there")
+        return OwnDelta(path, post_lf, SOURCE_NEW_FILE)
+    entry_lf = _image_form(run.root, path, entry, head_raw)
+    if entry_lf is None:
+        return none("the work-entry bytes have no LF form")
+    image = recorded_base.rebase_onto_head(entry_lf, post_lf, head_lf)
+    if image is None:
+        return none("the row's delta since work entry collides with HEAD")
+    return OwnDelta(path, image, SOURCE_ENTRY)
+
+
 def _derive_one(run: _Run, path: str, declared: bool = False) -> OwnDelta:
     from coordinator_core.ops.dispatch_emit.grind_landing_select import _image_form
 
@@ -460,6 +498,13 @@ def _derive_one(run: _Run, path: str, declared: bool = False) -> OwnDelta:
     head_raw = run.head.head_bytes(path) if in_head else None
     if in_head and head_raw is None:
         return OwnDelta(path, None, SOURCE_RECORDED, "HEAD's blob is unreadable")
+    if run.rdir is not None:
+        from coordinator_core.ops.dispatch_emit.source_only_contract import entry_and_post
+
+        # Must precede the new-file rule: the run base predates files committed before work entry.
+        pair = entry_and_post(run.root, run.run_id, path)
+        if pair is not None:
+            return _work_entry_image(run, path, pair[0], pair[1], head_raw)
     try:
         worktree = (run.root / path).read_bytes()
     except OSError:

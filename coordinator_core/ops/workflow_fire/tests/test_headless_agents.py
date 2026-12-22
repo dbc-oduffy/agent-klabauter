@@ -525,7 +525,8 @@ def test_claude_worker_without_a_server_entry_is_refused_before_any_spawn(
 
 
 def test_claude_worker_grant_is_read_only_rag_tools_and_nothing_wider() -> None:
-    assert all(t.startswith("mcp__project-rag__project_") for t in headless_agents.CLAUDE_WORKER_RAG_TOOLS)
+    odd = [t for t in headless_agents.CLAUDE_WORKER_RAG_TOOLS if not t.startswith("mcp__project-rag__project_")]
+    assert odd == ["mcp__project-rag__engine_domain_status"]
     assert not any(w in t for t in headless_agents.CLAUDE_WORKER_RAG_TOOLS for w in ("write", "edit", "reindex", "Bash"))
 
 

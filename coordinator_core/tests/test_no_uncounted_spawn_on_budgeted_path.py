@@ -825,10 +825,13 @@ _BUDGETED_ENTRYPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
         "coordinator_core/ops/dispatch_emit/reemit.py",
         ("_handler",),
     ),
-    # Enrolled 2026-10-28: empty reachable spawn set (env/path probes only).
-    "install.content_root_resolve": (
-        "coordinator_core/ops/content_root_resolve.py",
-        ("_content_root_resolve",),
+    "codex.worker_root_readback": (
+        "coordinator_core/ops/codex_worker_root_readback.py",
+        ("_handler",),
+    ),
+    "research.rerun_emit": (
+        "coordinator_core/ops/research_rerun_emit_op.py",
+        ("_handler",),
     ),
     "hooks.sessionstart_async_dispatch": (
         "coordinator_core/hooks/sessionstart_async_dispatch.py",
@@ -8249,6 +8252,8 @@ def _measure_static_spawn_counts(op_names, entrypoints) -> dict[str, int]:
 #: transcribed here without this file's own re-derivation, which is what these two entries are.
 #: Both pinned at their freshly measured 1.
 _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
+    "install.content_root_resolve": 1,
+    "bug_blitz.submit": 22,
     # Added 2026-12-14: measured reach-only static ceilings, `run_git` for checkpoint_candidate and
     # `run_git` plus `_git_lines` for provenance.verify.
     "dispatch.checkpoint_candidate": 1,
@@ -8883,6 +8888,8 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # `halted_run.reconcile_terminal_fire_stage`; stage_selected_rows reaches six sites; checkout_inventory one.
     "dispatch.run_terminality": 1,
     "dispatch.stage_selected_rows": 8,
+    # Measured reach-only static ceiling; its one child is the detached test leg.
+    "dispatch.execute_selected_rows": 0,
     "fleet.checkout_inventory": 1,
     # Enrolled 2026-11-16: plan-checkpoint close, pinned at its measured reachable count.
     "dispatch.close_plan_checkpoints": 1,

@@ -816,11 +816,12 @@ MIN_SUBSTRING = 20
 _SUBSTRING_ROUNDS = 1
 #: Net bytes a stretch must save before it becomes a const.
 _SUBSTRING_MIN_SAVING = 10
-#: An escape whose interior a splice must never fall in.
-_ESCAPE_SPAN = re.compile(r"\\(?:u\{[^}]*\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.)", re.S)
+_SETTINGS_EXPANSION = r"\$\{COORDINATOR_SETTINGS_HOME:-(?:[^{}]|\{[^{}]*\})*\}"
+#: An escape, or a settings-home expansion (delivery replaces it whole), whose interior a splice must never fall in.
+_ESCAPE_SPAN = re.compile(rf"\\(?:u\{{[^}}]*\}}|u[0-9a-fA-F]{{4}}|x[0-9a-fA-F]{{2}}|.)|{_SETTINGS_EXPANSION}", re.S)
 _MARK_OPEN, _MARK_CLOSE, _LIT_SEP = "\x01", "\x02", "\x00"
 _MARKERS = re.compile("[\x00-\x02]")
-_WORD_START = re.compile(r"(?<![A-Za-z0-9_])(?=[A-Za-z0-9_])|(?<=[\x00-\x02])")
+_WORD_START = re.compile(r"(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]|\$\{COORDINATOR_SETTINGS_HOME:-)|(?<=[\x00-\x02])")
 _MARKED = re.compile("\x01(\\d+)\x02")
 
 

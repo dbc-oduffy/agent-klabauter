@@ -509,6 +509,7 @@ OP_MODULE_MAP: Dict[str, str] = {
     "dispatch.ask_stage":                      "coordinator_core.ops.dispatch_emit.ask_stage",
     "dispatch.stage_preview":                  "coordinator_core.ops.dispatch_emit.stage_preview_op",
     "dispatch.stage_selected_rows":            "coordinator_core.ops.dispatch_emit.stage_selected_rows_op",
+    "dispatch.execute_selected_rows":          "coordinator_core.ops.dispatch_emit.execute_selected_rows_op",
     "dispatch.preflight_distinct_plan":        "coordinator_core.ops.dispatch_emit.distinct_plan_preflight_op",
     "dispatch.bind_distinct_plan":             "coordinator_core.ops.dispatch_emit.distinct_plan_bind_op",
     "dispatch.stage_bound_plan":               "coordinator_core.ops.dispatch_emit.stage_bound_plan_op",

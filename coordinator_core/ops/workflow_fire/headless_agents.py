@@ -33,25 +33,13 @@ from coordinator_core.codex_runner.review import _unattended_env
 from coordinator_core.bash_guards import _heavy_command_class as capacity
 from coordinator_core.group_em import admission_post, slot_grant, slot_wait
 from coordinator_core.ops.dispatch_emit import repo_gate_env
+from coordinator_core.ops.workflow_fire.rag_tools import CLAUDE_WORKER_RAG_TOOLS, RAG_DENY_RULES, repo_opts_out
 from coordinator_core.ops.workflow_fire.receipt import carry_fire_token
 from coordinator_core.ops.workflow_fire.worker_mcp_config import WorkerMcpConfigRefused, servers_for
 from coordinator_core.ops.workflow_fire.worker_preamble import with_worker_preamble
 from coordinator_core.ops.workflow_fire.worker_scope import resolve_worker_scope
 
 DEFAULT_AGENT_PEAK_GIB = 1.0
-
-# external-constraint: `claude -p` refuses an MCP tool absent from --allowedTools; codex takes no such grant.
-CLAUDE_WORKER_RAG_TOOLS: tuple[str, ...] = tuple(
-    f"mcp__project-rag__{name}" for name in (
-        "project_symbol", "project_semantic_search", "project_file", "project_code_outline",
-        "project_referencers", "project_trace", "project_symbol_callers", "project_symbol_references",
-        "project_symbol_source", "project_symbol_brief", "project_dependencies",
-        "project_subsystem_profile", "project_staleness_check",
-        "project_engine_document_symbols", "project_engine_examples", "project_engine_list_modules",
-        "project_engine_symbol_graph", "project_engine_type_hierarchy", "project_cpp_symbol",
-        "project_rag_blended_query", "project_rag_instructions", "project_lsp_definition", "project_lsp_hover",
-    )
-)
 
 
 # external-constraint: PowerShell's permission check refuses a compound command unless every part is granted,
@@ -889,9 +877,11 @@ def run_agent(
         for key in ("USER", "LOGNAME"):
             if key not in env and os.environ.get(key):
                 env[key] = os.environ[key]
-        if options.get("mcpServers") == []:
+        withheld = repo_opts_out(repo_root)
+        if withheld or options.get("mcpServers") == []:
             # An explicit empty set: no example-retrieval-repo grant, and strict mode with no config loads no server.
-            argv = [executable, "-p", *_CLAUDE_STREAM, "--strict-mcp-config"]
+            argv = [executable, "-p", *_CLAUDE_STREAM,
+                    *(("--disallowedTools", *RAG_DENY_RULES) if withheld else ()), "--strict-mcp-config"]
         else:
             try:
                 mcp_config = servers_for(CLAUDE_WORKER_RAG_TOOLS, artifact_dir)
@@ -921,6 +911,9 @@ def run_agent(
         if options.get("model"):
             argv += ["--model", str(options["model"])]
     elif backend == "muse":
+        if repo_opts_out(repo_root):
+            raise AgentFailed("this repo withholds example-retrieval-repo from workers and muse has no switch for it; "
+                              "use another backend")
         # Lazy import: codex_runner.workflow imports helpers from this module, so a top-level
         # import would be circular. Reuse its muse argv/model/effort builders, never copy them.
         from coordinator_core.codex_runner import workflow as _workflow

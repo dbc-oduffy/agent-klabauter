@@ -2620,6 +2620,9 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # dispatch.stage_selected_rows — MUTATING like dispatch.ask_stage: stages only the named rows of an approved plan under the run's
     # record dir and stamps the write fence into its manifest (ops/dispatch_emit/stage_selected_rows_op.py).
     "dispatch.stage_selected_rows": OpClass.MUTATING,
+    # dispatch.execute_selected_rows — MUTATING: writes the source-only scripts and records under the run's record dir
+    # (ops/dispatch_emit/execute_selected_rows_op.py).
+    "dispatch.execute_selected_rows": OpClass.MUTATING,
     # dispatch.preflight_distinct_plan — COMPUTE_ONLY: reports on a sha-pinned off-tree draft and writes nothing in the repo
     # (ops/dispatch_emit/distinct_plan_preflight_op.py).
     "dispatch.preflight_distinct_plan": OpClass.COMPUTE_ONLY,

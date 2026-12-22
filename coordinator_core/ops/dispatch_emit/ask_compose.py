@@ -12784,12 +12784,15 @@ def _chain_check_body_lines() -> list[str]:
         "      const _msys = /^\\/([A-Za-z])\\/(.*)$/.exec(_cp);",
         "      if (_msys && /^[A-Za-z]:\\//.test(_root)) { _cp = _msys[1] + ':/' + _msys[2]; }",
         "      else if (_cp !== '' && _cp[0] !== '/' && !/^[A-Za-z]:\\//.test(_cp)) { _cp = _root + '/' + _cp.replace(/^(\\.\\/)+/, ''); }",
+        f"      const _crs = {_lit(RUN_SCRIPT_SUFFIX)}; const _isId = (_i) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(_i) && _i.toLowerCase() !== _runId.toLowerCase();",
+        "      const _up = _cp.split('/').indexOf('..') !== -1; const _in = () => _cp.slice(0, _warp.length).toLowerCase() === _warp.toLowerCase();",
+        "      const _rid = String(_ce?.run_id ?? '');",
+        "      if (!_up && !(_in() && _cp.endsWith('.mjs')) && _isId(_rid) && _rid.indexOf('.staged-') === -1) { _cp = _warp + _rid + _crs; }",
         "      if (typeof _ce?.error === 'string' && _ce.error !== '') { _why = 'emit failed: ' + _ce.error; }",
-        "      else if (_cp.split('/').indexOf('..') !== -1 || _cp.slice(0, _warp.length).toLowerCase() !== _warp.toLowerCase()) "
-        "{ _why = 'emit path is not under ' + _warp; }",
-        f"      else {{ const _cb = _cp.split('/').pop(); const _crs = {_lit(RUN_SCRIPT_SUFFIX)};",
+        "      else if (_up || !_in()) { _why = 'emit path is not under ' + _warp; }",
+        "      else { const _cb = _cp.split('/').pop();",
         "        const _cid = (_cb.endsWith(_crs) && _cb.indexOf('.staged-') === -1) ? _cb.slice(0, _cb.length - _crs.length) : '';",
-        "        if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(_cid) || _cid === _runId) { _why = 'emit reply run_id is not a run id'; }",
+        "        if (!_isId(_cid)) { _why = 'emit reply run_id is not a run id'; }",
         "        else { _chainPath = _cp; _chainRunId = _cid; } }",
     ]
 

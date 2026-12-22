@@ -798,7 +798,7 @@ def _ledger_gate(
     plan_text: Optional[str] = None, inline_review: Optional[dict] = None,
     resume_ledger: object = None, plan_rel: Optional[str] = None,
     recovery_withheld: Optional[Sequence[str]] = None, code_paths: Sequence[str] = (),
-    sidecar_root: Optional[Path] = None,
+    sidecar_root: Optional[Path] = None, source_only: bool = False,
 ) -> tuple[Optional[dict], object, list]:
     """(refusal or None, ledger, open) for a ledger-bearing ask run: the refusal when ``verdict``
     does not pass ``requirements_ledger.judge`` against the live register rows, an engine-routed
@@ -831,6 +831,22 @@ def _ledger_gate(
     held_refusal = held_revision_refusal(worktree_root, ledger, run_dir)
     if held_refusal is not None:
         return held_refusal, ledger, []
+    if source_only:
+        # A source-only run closes no requirement: its tests are still owed.
+        if not isinstance(verdict, dict):
+            return None, ledger, [
+                *({"id": i.id, "reason": "tests owed to the EM"} for i in ledger.items),
+                *ledger.withheld,
+            ]
+        claimed = [
+            str(i.get("id")) for i in verdict.get("items") or []
+            if isinstance(i, dict) and i.get("status") in ("met", "post_commit")
+        ]
+        if claimed:
+            return _error(
+                f"a source-only run closes no requirement, yet item(s) are sent as met: {', '.join(claimed)}",
+                refused="tests-not-run",
+            ), ledger, []
     manifest_gated = [*(gated or ()), *_parked_row_ids(worktree_root, run_dir)]
     gated = [*manifest_gated, *recovery_reasons]
     if not isinstance(verdict, dict):

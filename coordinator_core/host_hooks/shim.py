@@ -19,6 +19,7 @@ from typing import Any, Dict, Mapping, Optional
 
 from coordinator_core.host_hooks import step_trace
 from coordinator_core.host_hooks.contract import (
+    NATIVE_SPAWN_TOOLS,
     HOST_AGY,
     HOST_CODEX,
     HOST_GROK,
@@ -434,9 +435,7 @@ def _nag_text(host: str, event: HostEvent, engine_event: Mapping[str, Any]) -> s
             env["COORDINATOR_AGENT_PROVIDER"] = host
         from coordinator_core.session import op_dispatch_nag
 
-        from coordinator_core.host_hooks.tool_policy import _NATIVE_SPAWN_TOOLS
-
-        if event.tool_name in _NATIVE_SPAWN_TOOLS or event.tool_name in ("subagent_spawn", "workflow"):
+        if event.tool_name in NATIVE_SPAWN_TOOLS or event.tool_name in ("subagent_spawn", "workflow"):
             nag = op_dispatch_nag.advisory_for_assignment(event.cwd, event.session_id, env) or ""
         else:
             nag = op_dispatch_nag.advisory_for_dispatch(event.cwd, event.session_id, env) or ""

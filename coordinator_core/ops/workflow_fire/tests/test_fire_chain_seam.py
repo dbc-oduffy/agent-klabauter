@@ -10,6 +10,7 @@ import sys
 import pytest
 
 from coordinator_core.ops.workflow_fire import fire
+from coordinator_core.ops.workflow_fire.rag_tools import CLAUDE_WORKER_RAG_TOOLS
 from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -20,6 +21,7 @@ _PINNED_ARGV = [
     fire.render_prompt("/s/wf.js"),
     "--allowedTools",
     "Workflow", "Read", "Write", "Edit", "Bash", "PowerShell", "Grep", "Glob", "ToolSearch",
+    *CLAUDE_WORKER_RAG_TOOLS,
     "--plugin-dir",
     "/plug",
     "--model",

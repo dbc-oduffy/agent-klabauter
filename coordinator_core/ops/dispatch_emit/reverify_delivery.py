@@ -674,6 +674,55 @@ def _register_evidence(plan_path: str, repo_root: Optional[Path]):
     return plan_judge_evidence(plan_path, Path(repo_root) if repo_root is not None else Path.cwd())
 
 
+def _source_only_work(repo_root: Path, record: dict) -> str:
+    """Brief text naming the row's work as work-entry -> finished blobs, for a record whose run has a
+    source-only result; "" otherwise. The run id is read from the record, its prep and the records it
+    supersedes. Raises ``ReverifyRefused`` when the result is unreadable."""
+    from coordinator_core.ops._path_guard import safe_id
+    from coordinator_core.ops.dispatch_emit import source_only_contract as soc
+
+    seen: set = set()
+    node: Optional[dict] = record
+    while node is not None:
+        prep = prep_of(repo_root, node) or {}
+        for run_id in (node.get("run_id"), node.get("run_key"), prep.get("run_id")):
+            if not isinstance(run_id, str) or not safe_id(run_id):
+                continue
+            try:
+                result = soc.read_result(repo_root, run_id)
+            except soc.SourceOnlyUnreadable as exc:
+                raise ReverifyRefused(f"reverify-delivery: {exc}") from exc
+            if result is not None:
+                return _row_work_clause(result)
+        rel = node.get("supersedes")
+        if not isinstance(rel, str) or rel in seen:
+            break
+        seen.add(rel)
+        node = _frontmatter(repo_root / rel)
+    return ""
+
+
+def _row_work_clause(result: dict) -> str:
+    lines = []
+    for path, held in sorted(result["paths"].items()):
+        entry = held["entry_blob"]
+        post = held["reviewed_blob"] if "reviewed_blob" in held else held["post_blob"]
+        if entry == post:
+            continue
+        if entry is None:
+            lines.append(f"- {path}: created by the row, `git cat-file -p {post}`")
+        elif post is None:
+            lines.append(f"- {path}: deleted by the row, was `git cat-file -p {entry}`")
+        else:
+            lines.append(f"- {path}: `git diff {entry} {post}`")
+    return (
+        "This run recorded its work from work entry. The row's work is only these entry-to-finished changes:\n"
+        + ("\n".join(lines) or "- (no file changed)")
+        + "\nEarlier lines in the base..HEAD range, or already in a file at work entry, are not the row's: "
+        "never credit them to it or charge it with them.\n"
+    )
+
+
 def compose_reverify_script(
     *,
     fragment: dict,
@@ -729,6 +778,10 @@ def compose_reverify_script(
     lead += _commit_credit_note(repo_root, plan_path, base)
     evidence_note, recorded_run = _evidence_credit(repo_root, plan_path, base)
     lead += evidence_note
+    row_work = (
+        _source_only_work(Path(repo_root), _frontmatter(Path(repo_root) / run_record_rel) or {}) if repo_root else ""
+    )
+    lead += row_work
     owned = _em_owned_rows(plan_path, repo_root)
     lead += em_owned_clause(owned).lstrip() + (chr(10) if owned else "")
     evidence_path = _row_evidence_path(plan_path, repo_root)
@@ -773,7 +826,8 @@ def compose_reverify_script(
         run_base_sha=base,
         falsifier=None,
         criterion=criterion,
-        prompt_head=_JUDGE_NOW_HEAD.format(head_sha=head_sha) + _JUDGED_FILES_PROMPT + owner_repo_clause(engine_rows, {}),
+        prompt_head=_JUDGE_NOW_HEAD.format(head_sha=head_sha) + _JUDGED_FILES_PROMPT + owner_repo_clause(engine_rows, {})
+        + row_work,
         ledger_schema=_JUDGED_FILES_SCHEMA,
         host_degraded=host_degraded,
         evidence_path=evidence_path,

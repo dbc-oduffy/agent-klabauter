@@ -53,7 +53,7 @@ def test_write_file_and_edit_map_with_their_edit_args() -> None:
 def test_unknown_tool_keeps_its_namespaced_name_so_the_spawn_steer_still_matches() -> None:
     ev = MistralAdapter().adapt_event(_payload("agents.spawn", {"message": "m"}))
     assert (ev.tool_name, ev.tool_input) == ("agents.spawn", {"message": "m"})
-    assert ev.tool_name in tool_policy._NATIVE_SPAWN_TOOLS
+    assert ev.tool_name in tool_policy.NATIVE_SPAWN_TOOLS
 
 
 def test_child_session_is_marked_a_subagent_and_a_parent_is_not() -> None:

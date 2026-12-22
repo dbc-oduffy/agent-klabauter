@@ -207,7 +207,8 @@ def test_m_pick_chains_into_the_sizing_script_without_a_refire_halt(tmp_path, mo
     "emit, why",
     [
         ({"path": "", "run_id": "", "error": "denied"}, "emit failed: denied"),
-        ({"path": "REPO/elsewhere/x.mjs", "run_id": "run-2"}, "emit path is not under"),
+        ({"path": "REPO/elsewhere/x.mjs", "run_id": "run-1"}, "emit path is not under"),
+        ({"path": "REPO/elsewhere/x.mjs", "run_id": "../x"}, "emit path is not under"),
         ({"path": "REPO/scratch/warp/../x.mjs", "run_id": "run-2"}, "emit path is not under"),
     ],
 )
@@ -222,6 +223,19 @@ def test_m_pick_halts_naming_the_sizing_refire_only_when_the_chain_cannot_start(
     assert "chained_from" not in out["result"]
     assert out["seen"]["workflows"] == []
     assert out["seen"]["labels"] == ["size", "chain-emit"]
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+@pytest.mark.parametrize("record_dir", ["state/warp/warp-child", "REPO/state/warp/warp-child"])
+def test_m_pick_chains_the_childs_own_script_when_the_reply_names_its_record_directory(
+    tmp_path, monkeypatch, capsys, record_dir
+):
+    scout, decision, verdict, _rel = _fixture(tmp_path, monkeypatch, capsys, "M", "ceo", [])
+    emit = {"path": record_dir, "run_id": "warp-child"}
+    out = _run_script(_script(), _chain_stub(scout, decision, verdict, emit))
+    assert "halted_by" not in out["result"]
+    assert out["seen"]["workflows"] == [_CHILD_RESOLVED]
 
 
 @pytest.mark.spawns_process

@@ -454,6 +454,23 @@ def _reconcile_superseded(rd: Path, marker: dict, fire_id: str) -> None:
 _SUPERSEDED_PREFIX = "superseded by fire "
 
 
+def _source_only_drained(repo_root: Path, run_id: str, record: dict) -> bool:
+    """True when *record* fired the run's source-only source script and the run holds a readable result."""
+    from coordinator_core.ops.dispatch_emit import source_only_contract as contract
+
+    fired = record.get("script_path")
+    held = contract.read_record(repo_root, run_id).record
+    if held is None or not isinstance(fired, str) or not fired:
+        return False
+    source = held.get("source_script_path") or (None if "source_script_sha256" in held else held["script_path"])
+    if not isinstance(source, str) or (Path(repo_root) / fired).resolve() != (Path(repo_root) / source).resolve():
+        return False
+    try:
+        return contract.read_result(repo_root, run_id) is not None
+    except contract.SourceOnlyUnreadable:
+        return False
+
+
 def _skip_reason(repo_root: Path, run_id: str, record: Optional[dict] = None, check_live: bool = True) -> Optional[str]:
     """Why a fire's run owes no halt record, else None (a pure query; the caller reconciles a superseded marker): no record dir, already ended or closed out, parked or in a stage wait, still live, chained to a live or minted-unfired child run, or landed by a clean sibling fire (*record* names the failed fire)."""
     from coordinator_core.ops.dispatch_emit import minted_run, stage_wait
@@ -463,6 +480,8 @@ def _skip_reason(repo_root: Path, run_id: str, record: Optional[dict] = None, ch
     rd = record_dir(repo_root, run_id)
     if not rd.is_dir():
         return "no record dir"
+    if record is not None and _source_only_drained(repo_root, run_id, record):
+        return "source-only drained, landing owed"
     marker = halted_run._read(rd) or {}
     status = marker.get("status")
     if record is not None and (status is None or (status == halted_run.STATUS_HALTED and marker.get("halted") == HALT_RUN_FAILED)):

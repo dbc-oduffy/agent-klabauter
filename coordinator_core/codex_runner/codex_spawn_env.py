@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import sys
+import tomllib
 import uuid
 from collections.abc import Iterator, Mapping
 from dataclasses import asdict, dataclass, replace
@@ -517,12 +518,17 @@ def _isolate_codex_home(
     if not worker and not sandboxed and _home_writable(real):
         return
     home = writable_root / "scratch" / "codex-home"
-    _seed_home(real, home)
+    from coordinator_core.ops.workflow_fire.rag_tools import repo_mcp_file_with_rag, repo_opts_out
+
+    drop_rag = worker and repo_opts_out(repo_root)
+    if drop_rag and (found := repo_mcp_file_with_rag(repo_root)):
+        raise SandboxSetupRefused(f"this repo withholds example-retrieval-repo from workers, but {found} declares it")
+    _seed_home(real, home, drop_rag=drop_rag)
     launch_home = home
     projection = None
     if worker:
         projection = project_core_skills(home, environ, plugin_root, child_env=env, repo_root=repo_root)
-        projection, launch_home = _place_launch_skills(home, real, projection)
+        projection, launch_home = _place_launch_skills(home, real, projection, drop_rag=drop_rag)
         _record_projection(env, launch_home, projection)
     env[_key(env, "CODEX_HOME") or "CODEX_HOME"] = str(launch_home)
     return projection
@@ -548,11 +554,30 @@ def _split_mcp_tables(text: str) -> tuple[str, str]:
     return "".join(rest), "".join(mcp)
 
 
-def _seed_home(real: Path, home: Path) -> None:
+def _without_rag_servers(text: str) -> str:
+    """Config text without its example-retrieval-repo server tables. A server left in another spelling raises ValueError."""
+    kept: list[str] = []
+    dropping = False
+    for line in text.splitlines(keepends=True):
+        m = _TABLE_HEADER.match(line.rstrip("\r\n"))
+        if m:
+            name = re.sub(r"[ \t\"']", "", m.group(1)).replace("_", "-")
+            dropping = name == "mcp-servers.project-rag" or name.startswith("mcp-servers.project-rag.")
+        if not dropping:
+            kept.append(line)
+    out = "".join(kept)
+    if any(str(name).replace("_", "-") == "project-rag" for name in tomllib.loads(out).get("mcp_servers", {})):
+        raise ValueError("codex config.toml declares example-retrieval-repo outside a [mcp_servers.project-rag] table")
+    return out
+
+
+def _seed_home(real: Path, home: Path, *, drop_rag: bool = False) -> None:
     """Create `home` and seed it from the real codex home: auth, config (hook trust re-keyed), hooks, model catalogue.
 
     The real config's `[mcp_servers.*]` tables stay authoritative in the isolated config even when the mtime gate
-    skipped the full copy."""
+    skipped the full copy. With `drop_rag` no config written here ever holds the example-retrieval-repo server; a config
+    that cannot be cleared of it raises SandboxSetupRefused."""
+    keep = _without_rag_servers if drop_rag else (lambda text: text)
     home.mkdir(parents=True, exist_ok=True)
     (home / "AGENTS.md").unlink(missing_ok=True)
     # Trap: hooks.json carries codex's only guard (PreToolUse host-guard). Without it, or with its trust
@@ -565,7 +590,7 @@ def _seed_home(real: Path, home: Path) -> None:
                 try:
                     if name == "config.toml":
                         part.write_text(
-                            rekey_hook_trust(src.read_text(encoding="utf-8"), real / "hooks.json", home / "hooks.json"),
+                            keep(rekey_hook_trust(src.read_text(encoding="utf-8"), real / "hooks.json", home / "hooks.json")),
                             encoding="utf-8",
                             newline="",
                         )
@@ -577,6 +602,8 @@ def _seed_home(real: Path, home: Path) -> None:
                     part.unlink(missing_ok=True)
         except (OSError, UnicodeError):
             continue
+        except ValueError as exc:
+            raise SandboxSetupRefused(f"this repo withholds example-retrieval-repo from workers: {exc}") from exc
     # Trap: a home seeded before re-keying existed keeps a config copy no older than the real one, so the
     # copy step skips it and its trust stays on the real path; re-key the existing copy in place too.
     cfg = home / "config.toml"
@@ -588,13 +615,22 @@ def _seed_home(real: Path, home: Path) -> None:
     except (OSError, UnicodeError):
         pass
     try:
-        real_mcp = _split_mcp_tables((real / "config.toml").read_text(encoding="utf-8"))[1]
+        real_mcp = _split_mcp_tables(keep((real / "config.toml").read_text(encoding="utf-8")))[1]
         rest, iso_mcp = _split_mcp_tables(cfg.read_text(encoding="utf-8"))
         if real_mcp != iso_mcp:
             merged = (rest.rstrip("\n") + "\n\n" if rest.strip() else "") + real_mcp
             cfg.write_text(merged, encoding="utf-8", newline="")
     except (OSError, UnicodeError):
         pass
+    except ValueError as exc:
+        raise SandboxSetupRefused(f"this repo withholds example-retrieval-repo from workers: {exc}") from exc
+    if drop_rag and cfg.is_file():
+        try:
+            clean = keep(cfg.read_text(encoding="utf-8")) == cfg.read_text(encoding="utf-8")
+        except (OSError, ValueError) as exc:
+            raise SandboxSetupRefused(f"this repo withholds example-retrieval-repo from workers: {exc}") from exc
+        if not clean:
+            raise SandboxSetupRefused(f"this repo withholds example-retrieval-repo from workers: {cfg} still declares it")
     try:
         (home / REAL_HOME_MARKER).write_text(str(real), encoding="utf-8")
     except OSError:
@@ -608,10 +644,10 @@ def _visible_entries(skills: Path) -> list[str]:
         return []
 
 
-def _private_home(base: Path, real: Path, launch_id: str) -> Path:
+def _private_home(base: Path, real: Path, launch_id: str, *, drop_rag: bool = False) -> Path:
     """`<base>/launches/<launch_id>`: a home of this launch alone, seeded like `base` and holding no skills."""
     home = base / LAUNCH_HOMES_DIRNAME / (launch_id or uuid.uuid4().hex)
-    _seed_home(real, home)
+    _seed_home(real, home, drop_rag=drop_rag)
     shutil.rmtree(home / WORKER_SKILLS_DIRNAME, ignore_errors=True)
     return home
 
@@ -665,7 +701,9 @@ def _expose_shared(skills: Path, gen: Path, names: tuple[str, ...], seed: object
             time.sleep(0.02)
 
 
-def _place_launch_skills(base: Path, real: Path, projection: SkillsProjection) -> tuple[SkillsProjection, Path]:
+def _place_launch_skills(
+    base: Path, real: Path, projection: SkillsProjection, *, drop_rag: bool = False,
+) -> tuple[SkillsProjection, Path]:
     """Give this launch a coherent `skills/` and return (projection to record, CODEX_HOME for the launch).
 
     A projected generation is exposed as real copies in `base` when they match or are absent, else in a private home of this
@@ -677,7 +715,7 @@ def _place_launch_skills(base: Path, real: Path, projection: SkillsProjection) -
             gen, names = Path(projection.gen_dir), tuple(projection.skills)
             if _expose_shared(base / WORKER_SKILLS_DIRNAME, gen, names, _seeder()):
                 return projection, base
-            home = _private_home(base, real, projection.launch_id)
+            home = _private_home(base, real, projection.launch_id, drop_rag=drop_rag)
             (home / WORKER_SKILLS_DIRNAME).mkdir(parents=True, exist_ok=True)
             _copy_generation(gen, home / WORKER_SKILLS_DIRNAME, names)
             return projection, home
@@ -685,7 +723,7 @@ def _place_launch_skills(base: Path, real: Path, projection: SkillsProjection) -
             projection = replace(projection, status=UNAVAILABLE, reason="projection-failed", detail=f"worker skills exposure failed: {exc}", skills=(), gen_dir="")
     if not _visible_entries(base / WORKER_SKILLS_DIRNAME):
         return projection, base
-    return projection, _private_home(base, real, projection.launch_id)
+    return projection, _private_home(base, real, projection.launch_id, drop_rag=drop_rag)
 
 
 def writeback_codex_auth(env: Mapping[str, str], environ: Mapping[str, str] | None = None) -> bool:

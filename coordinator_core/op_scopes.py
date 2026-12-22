@@ -973,6 +973,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "dispatch.stage_preview":                   "common_dir",
     # dispatch.stage_selected_rows — keyed like dispatch.ask_stage: stages under the caller's own worktree.
     "dispatch.stage_selected_rows":             "common_dir",
+    "dispatch.execute_selected_rows":           "common_dir",
     # distinct-plan preflight, bind and bound stage — keyed like dispatch.stage_selected_rows: the caller's own worktree run record.
     "dispatch.preflight_distinct_plan":         "common_dir",
     "dispatch.bind_distinct_plan":              "common_dir",
