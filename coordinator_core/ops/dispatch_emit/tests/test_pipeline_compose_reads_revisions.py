@@ -117,6 +117,56 @@ def test_recompose_keeps_the_existing_revisions_file(tmp_path: Path) -> None:
     assert target.read_text(encoding="utf-8") == "later revision\n"
 
 
+def test_carried_revisions_keep_their_original_id_and_halted_run(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit.pipeline_run import append_revision, revision_entries
+
+    _prior_run(tmp_path, halted=True, revisions=None)
+    append_revision(tmp_path, _PRIOR, "first ask", "em", "verbatim")
+    append_revision(tmp_path, _PRIOR, "second ask", "em", "note")
+    _refire(tmp_path)
+    append_revision(tmp_path, _NEW, "native after carry", "em", "note")
+
+    entries = revision_entries(tmp_path, _NEW)
+
+    assert [(e["id"], e["run"], e["note"]) for e in entries] == [
+        ("revision-1", _PRIOR, "first ask"),
+        ("revision-2", _PRIOR, "second ask"),
+        ("revision-3", _NEW, "native after carry"),
+    ]
+    assert [e["at"] for e in entries[:2]] == [e["at"] for e in revision_entries(tmp_path, _PRIOR)]
+
+
+def test_a_block_carried_twice_takes_the_innermost_run_and_id(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit.pipeline_run import revision_entries
+
+    target = tmp_path / revisions_rel(_NEW)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        f"## carried from {_PRIOR}: carried from pipeline-research-20261130T000000-cccccc: revision-2: "
+        "2026-12-01T10:00:00Z from em (verbatim)\n\ndeep\n\n"
+        f"## carried from {_PRIOR}: 2026-12-01T10:00:00Z from em (verbatim)\n\nlegacy\n\n",
+        encoding="utf-8",
+    )
+
+    assert [(e["id"], e["run"]) for e in revision_entries(tmp_path, _NEW)] == [
+        ("revision-2", "pipeline-research-20261130T000000-cccccc"),
+        ("revision-2", _NEW),
+    ]
+
+
+def test_requirement_notes_returns_the_halted_run_revisions_once(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit.op import _requirement_notes
+    from coordinator_core.ops.dispatch_emit.pipeline_run import append_revision
+
+    _prior_run(tmp_path, halted=True, revisions=None)
+    append_revision(tmp_path, _PRIOR, "keep cell A", "em", "verbatim")
+    _refire(tmp_path)
+
+    notes = [(n["id"], n["run"], n["note"]) for n in _requirement_notes(tmp_path, _SIZING)]
+
+    assert notes == [("revision-1", _PRIOR, "keep cell A")]
+
+
 def test_finished_instruction_rides_the_last_stage_only() -> None:
     from coordinator_core.ops.dispatch_emit.pipeline_run import finished_rel
 

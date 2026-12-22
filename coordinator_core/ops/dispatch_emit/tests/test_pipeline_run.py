@@ -149,3 +149,108 @@ def test_append_creates_dir_and_appends_blocks(tmp_path: Path) -> None:
     assert text.count("## ") == 2
     assert text.index("first note") < text.index("second note")
     assert "from em-1 (revision)" in text and "from em-2 (revision)" in text
+
+
+_SZ = "state/sizings/2026-12/9ac7ac.yaml"
+_HELD = "pipeline-research-20261220T074800-d4f8a9"
+_STALE = "pipeline-research-20261220T080000-3f6417"
+_UNBOUND = "pipeline-repo-20261221T224421-a70fcb"
+_NOTE_A = "## revision-1: 2026-12-20T07:48:27Z from em (verbatim)\n\nkeep scope A\n\n"
+_NOTE_B = "## revision-2: 2026-12-20T07:48:31Z from em (note)\n\nkeep scope B\n\n"
+
+
+def _hold(root: Path, run_id: str) -> None:
+    import json
+
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+    rec = root / RECORD_DIR_ROOT / run_id
+    rec.mkdir(parents=True, exist_ok=True)
+    (rec / "held.json").write_text(json.dumps({"holder_session": "s1", "held_at": "2026-12-20T07:50:00Z"}), encoding="utf-8")
+
+
+def _revs(root: Path, run_id: str, text: str) -> None:
+    path = root / pr.revisions_rel(run_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _fixture(root: Path) -> None:
+    _emit_for(root, _HELD, _SZ, 1000)
+    _hold(root, _HELD)
+    _revs(root, _HELD, _NOTE_A + _NOTE_B)
+    _emit_for(root, _STALE, _SZ, 2000)
+    _emit_for(root, _UNBOUND, "state/sizings/other.yaml", 3000)
+    _revs(root, _UNBOUND, _NOTE_A + _NOTE_B)
+
+
+def test_carry_sources_holds_held_and_halted_never_live_or_unbound(tmp_path: Path) -> None:
+    _fixture(tmp_path)
+    assert pr.newest_run_for_sizing(tmp_path, _SZ) == _STALE
+    assert pr.carry_sources(tmp_path, _SZ) == [_HELD]
+    halted = "pipeline-research-20261220T090000-bbbbbb"
+    _emit_for(tmp_path, halted, _SZ, 1500)
+    pr.mark_halted(tmp_path, halted, "belt")
+    assert pr.carry_sources(tmp_path, _SZ) == [_HELD, halted]
+    assert pr.carry_sources(tmp_path, "state/sizings/2026-12/9ac7ac-sibling.yaml") == []
+
+
+def test_held_run_behind_a_newer_live_run_carries_original_ids(tmp_path: Path) -> None:
+    _fixture(tmp_path)
+    new = "pipeline-research-20261222T000000-new001"
+    _emit_for(tmp_path, new, _SZ, 4000)
+    pr.carry_halted_revisions(str(tmp_path), _SZ, new)
+    assert [(e["run"], e["id"]) for e in pr.revision_entries(tmp_path, new)] == [
+        (_HELD, "revision-1"), (_HELD, "revision-2")
+    ]
+    assert [e["note"] for e in pr.revision_entries(tmp_path, new)] == ["keep scope A", "keep scope B"]
+
+
+def test_re_held_run_counts_and_zero_blocks_write_nothing(tmp_path: Path) -> None:
+    _emit_for(tmp_path, _HELD, _SZ, 1000)
+    _hold(tmp_path, _HELD)
+    _hold(tmp_path, _HELD)
+    assert pr.carry_sources(tmp_path, _SZ) == [_HELD]
+    pr.carry_halted_revisions(str(tmp_path), _SZ, "pipeline-research-20261222T000000-new001")
+    assert not (tmp_path / pr.revisions_rel("pipeline-research-20261222T000000-new001")).exists()
+
+
+def test_same_text_under_two_runs_stays_two_blocks_and_one_id_dedupes(tmp_path: Path) -> None:
+    other = "pipeline-research-20261220T090000-bbbbbb"
+    _emit_for(tmp_path, _HELD, _SZ, 1000)
+    _hold(tmp_path, _HELD)
+    _revs(tmp_path, _HELD, _NOTE_A)
+    _emit_for(tmp_path, other, _SZ, 1500)
+    pr.mark_halted(tmp_path, other, "belt")
+    _revs(tmp_path, other, _NOTE_A)
+    mid = "pipeline-research-20261221T000000-mid001"
+    _emit_for(tmp_path, mid, _SZ, 1800)
+    pr.mark_halted(tmp_path, mid, "belt")
+    pr.carry_halted_revisions(str(tmp_path), _SZ, mid)
+    new = "pipeline-research-20261222T000000-new001"
+    _emit_for(tmp_path, new, _SZ, 4000)
+    pr.carry_halted_revisions(str(tmp_path), _SZ, new)
+    assert [(e["run"], e["id"]) for e in pr.revision_entries(tmp_path, new)] == [
+        (_HELD, "revision-1"), (other, "revision-1")
+    ]
+    assert (tmp_path / pr.revisions_rel(new)).read_text(encoding="utf-8").count("## carried from") == 2
+    before = (tmp_path / pr.revisions_rel(new)).read_text(encoding="utf-8")
+    pr.carry_halted_revisions(str(tmp_path), _SZ, new)
+    assert (tmp_path / pr.revisions_rel(new)).read_text(encoding="utf-8") == before
+
+
+def test_sizings_sharing_a_suffix_bind_by_full_path(tmp_path: Path) -> None:
+    ours = "state/sizings/2026-12/2026-12-20-goalnet-independent-evidence-audit-adf6d9.yaml"
+    sibling = "state/sizings/2026-12/2026-12-20-goalnet-midterm-evidence-audit-adf6d9.yaml"
+    mine, theirs = "pipeline-research-20261220T011024-ead2b3", "pipeline-research-20261220T021139-0eebf0"
+    for run, sizing, mtime in ((mine, ours, 1000), (theirs, sibling, 2000)):
+        _emit_for(tmp_path, run, sizing, mtime)
+        _hold(tmp_path, run)
+    _revs(tmp_path, theirs, _NOTE_A)
+    assert pr.carry_sources(tmp_path, ours) == [mine]
+    assert pr.carry_sources(tmp_path, sibling) == [theirs]
+    assert pr.newest_run_for_sizing(tmp_path, ours) == mine
+    new = "pipeline-research-20261222T000000-new001"
+    _emit_for(tmp_path, new, ours, 4000)
+    pr.carry_halted_revisions(str(tmp_path), ours, new)
+    assert not (tmp_path / pr.revisions_rel(new)).exists()

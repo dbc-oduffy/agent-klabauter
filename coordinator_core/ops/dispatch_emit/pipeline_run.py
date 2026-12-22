@@ -19,7 +19,7 @@ from coordinator_core.session.declared_writes import declare_write
 __all__ = [
     "REVISIONS_MARKER", "FINISHED_REL", "HALTED_REL", "emitted_pipeline_run", "run_name", "revisions_rel", "finished_rel",
     "halted_rel", "mark_halted", "newest_run_for_sizing", "pipeline_run_state", "reads_revisions", "append_revision", "asks_peer_relay", "executing_run",
-    "stage_mailboxes", "mail_revision", "carry_halted_revisions", "revision_entries","research_finished", "closed_research_run",
+    "stage_mailboxes", "mail_revision", "carry_halted_revisions", "carry_sources", "revision_entries","research_finished", "closed_research_run",
     "LEDGER_GATE_NAME",
 ]
 
@@ -124,6 +124,11 @@ def asks_peer_relay(text: str) -> bool:
     return _PEER_RELAY.search(str(text)) is not None
 
 
+def _sizing_binding(sizing_rel: str) -> "re.Pattern[str]":
+    """The `sizing` param of an emitted script's `research.close`, quoted or bare-keyed (the delivered script compacts its keys)."""
+    return re.compile(r'(?<![\w$])"?sizing"?\s*:\s*' + re.escape(json.dumps(sizing_rel)))
+
+
 def newest_run_for_sizing(root: Path, sizing_rel: str) -> Optional[str]:
     """The newest research ``pipeline-`` run id whose emitted script closes against ``sizing_rel``, in any state, else None.
 
@@ -131,7 +136,7 @@ def newest_run_for_sizing(root: Path, sizing_rel: str) -> Optional[str]:
     path alone; newest script wins.
     """
     base = Path(root) / RUN_DIR_ROOT
-    needle = f'"sizing": {json.dumps(sizing_rel)}'
+    needle = _sizing_binding(sizing_rel)
     try:
         scripts = sorted(
             base.glob(f"{RUN_ID_PREFIX}research-*{_SCRIPT_SUFFIX}"), key=lambda p: p.stat().st_mtime, reverse=True
@@ -143,7 +148,7 @@ def newest_run_for_sizing(root: Path, sizing_rel: str) -> Optional[str]:
         if pipeline_run_state(root, run_id) == "unknown":
             continue
         try:
-            if needle in script.read_text(encoding="utf-8"):
+            if needle.search(script.read_text(encoding="utf-8")):
                 return run_id
         except OSError:
             continue
@@ -175,7 +180,7 @@ def closed_research_run(root: Path, sizing_rel: str) -> Optional[str]:
 
     try:
         base = Path(root) / RUN_DIR_ROOT
-        needle = f'"sizing": {json.dumps(sizing_rel)}'
+        needle = _sizing_binding(sizing_rel)
         entries = wrd.listing(base)
         if entries is None:
             return None
@@ -189,7 +194,7 @@ def closed_research_run(root: Path, sizing_rel: str) -> Optional[str]:
         script = base / listed.name
         run_id = listed.name[: -len(_SCRIPT_SUFFIX)]
         try:
-            if needle not in script.read_text(encoding="utf-8") or not research_finished(root, run_id):
+            if not needle.search(script.read_text(encoding="utf-8")) or not research_finished(root, run_id):
                 continue
             if locate_trail(Path(root), run_id) is not None:
                 return run_id
@@ -198,31 +203,93 @@ def closed_research_run(root: Path, sizing_rel: str) -> Optional[str]:
     return None
 
 
-def carry_halted_revisions(repo_root: str | None, sizing_rel: str, name: str) -> None:
-    """Copy the sizing's newest halted run's revisions into the new run's file, each heading prefixed `carried from <run_id>`.
+def carry_sources(root: Path, sizing_rel: str) -> list[str]:
+    """Research ``pipeline-`` run ids bound to ``sizing_rel`` whose revisions a re-emit carries, oldest first.
 
-    Trap: an existing target file is never overwritten, so a recompose does not re-carry.
+    A source is a bound run (its script's ``research.close`` names ``sizing_rel``; an unbound or
+    ``pipeline-repo-*`` run never is) that is ``halted`` or held (``held.json`` present in its record dir,
+    in any readable state). Trap: held is the file, never the marker state; a stale ``live`` run is no
+    source unless held. Scans the newest ``EXECUTING_SCAN_CAP`` scripts.
+    """
+    from coordinator_core.ops.dispatch_emit import run_hold
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+    base = Path(root) / RUN_DIR_ROOT
+    needle = _sizing_binding(sizing_rel)
+    try:
+        scripts = sorted(
+            ((p.stat().st_mtime, p) for p in base.glob(f"{RUN_ID_PREFIX}research-*{_SCRIPT_SUFFIX}")),
+            key=lambda item: (item[0], item[1].name), reverse=True,
+        )
+    except OSError:
+        return []
+    found: list[str] = []
+    for _mtime, script in scripts[:EXECUTING_SCAN_CAP]:
+        run_id = script.name[: -len(_SCRIPT_SUFFIX)]
+        state = pipeline_run_state(root, run_id)
+        if state == "unknown":
+            continue
+        try:
+            if not needle.search(script.read_text(encoding="utf-8")):
+                continue
+        except OSError:
+            continue
+        if state == "halted" or run_hold.read_hold_state(Path(root) / RECORD_DIR_ROOT / run_id).kind != run_hold.ABSENT:
+            found.append(run_id)
+    found.reverse()
+    return found
+
+
+def _revision_blocks(root: Path, run_id: str) -> list[tuple[tuple[str, str], str]]:
+    """The run's revision blocks as `((original run, id), block text)`, file order; the identity is `revision_entries`'s.
+
+    Blocks `revision_entries` drops (an empty body) are dropped here too.
+    """
+    try:
+        text = (Path(root) / revisions_rel(run_id)).read_text(encoding="utf-8")
+    except OSError:
+        return []
+    heads = list(REVISION_HEADING_RE.finditer(text))
+    out: list[tuple[tuple[str, str], str]] = []
+    for n, head in enumerate(heads, 1):
+        end = heads[n].start() if n < len(heads) else len(text)
+        if not text[head.end():end].strip():
+            continue
+        carried = _CARRIED_ID_RE.match(head.group(0))
+        key = (carried.group(1), f"revision-{carried.group(2)}") if carried else (run_id, f"revision-{n}")
+        out.append((key, text[head.start():end].strip("\n")))
+    return out
+
+
+def carry_halted_revisions(repo_root: str | None, sizing_rel: str, name: str) -> None:
+    """Copy every `carry_sources` run's revisions into the new run's file, each heading prefixed `carried from <run_id>`.
+
+    Blocks keep their original ids and runs, oldest source first, one per `(original run, id)` (never by text:
+    the same text under two runs stays two blocks). Zero blocks write nothing.
+
+    Trap: an existing target file is never overwritten, so a recompose does not re-carry. The file is
+    assembled from every source and written once.
     """
     if not repo_root or not sizing_rel:
         return
     root = Path(repo_root)
-    prior = newest_run_for_sizing(root, sizing_rel)
-    if prior is None or prior == name or pipeline_run_state(root, prior) != "halted":
-        return
-    source = root / revisions_rel(prior)
     target = root / revisions_rel(name)
-    try:
-        text = source.read_text(encoding="utf-8").strip("\n")
-    except OSError:
+    if target.exists():
         return
-    if not text or target.exists():
+    seen: set[tuple[str, str]] = set()
+    blocks: list[str] = []
+    for prior in carry_sources(root, sizing_rel):
+        if prior == name:
+            continue
+        for key, block in _revision_blocks(root, prior):
+            if key in seen:
+                continue
+            seen.add(key)
+            blocks.append(re.sub(r"^## ", f"## carried from {prior}: ", block, count=1))
+    if not blocks:
         return
-    prefix = f"carried from {prior}"
-    carried = re.sub(r"(?m)^## ", f"## {prefix}: ", text)
-    if not carried.startswith("## "):
-        carried = f"## {prefix}\n\n{carried}"
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(carried + "\n\n", encoding="utf-8")
+    target.write_text("\n\n".join(blocks) + "\n\n", encoding="utf-8")
     declare_write(target)
 
 
@@ -238,7 +305,7 @@ def executing_run(root: Path, sizing_rel: str) -> Optional[str]:
     return None
 
 
-#: invariant: one match per revision block; its ordinal is the revision's id (`<run_id>:revision-<n>`), so a verbatim and its note, stamped the same second, stay two.
+#: invariant: one match per revision block; a native block's ordinal is its id (`<run_id>:revision-<n>`), so a verbatim and its note, stamped the same second, stay two; a carried block keeps its original `revision-<n>` and halted run (`_CARRIED_ID_RE`).
 REVISION_HEADING_RE = re.compile(r"(?m)^## (?:.+?: )?\S+ from .+ \(.+\)$")
 
 
@@ -264,13 +331,17 @@ def append_revision(
 
 
 _REVISION_STAMP_RE = re.compile(r"(\d{4}-\d\d-\d\dT[\d:]+Z) from ")
+#: A carried heading `## carried from <run>: [carried from <run>: ...]revision-<n>: ...`: the innermost run and its `<n>`.
+_CARRIED_ID_RE = re.compile(r"^## (?:carried from \S+: )*?carried from (\S+): revision-(\d+): ")
 
 
 def revision_entries(root: Path, run_id: str) -> list[dict]:
     """The run's revisions file as `carried_notes`-shaped entries `{id: "revision-<n>", note, at, run, retracted: None}`, file order.
 
-    `<n>` is the heading's place in the file, the same ordinal `append_revision` names; a carried block
-    keeps its place. A missing or unreadable file gives `[]`; an escaped `\\## ` in a body reads back as `## `.
+    A native block's `<n>` is its place in the file, the same ordinal `append_revision` names, and its `run` is
+    `run_id`. A block carried by `carry_halted_revisions` keeps the original `<n>` and the halted run it came
+    from (the innermost, when carried twice); a carried heading with no `revision-<n>` falls back to its place
+    and `run_id`. A missing or unreadable file gives `[]`; an escaped `\\## ` in a body reads back as `## `.
     """
     try:
         text = (Path(root) / revisions_rel(run_id)).read_text(encoding="utf-8")
@@ -282,8 +353,12 @@ def revision_entries(root: Path, run_id: str) -> list[dict]:
         end = heads[n].start() if n < len(heads) else len(text)
         body = re.sub(r"(?m)^\\## ", "## ", text[head.end():end]).strip()
         stamp = _REVISION_STAMP_RE.search(head.group(0))
+        carried = _CARRIED_ID_RE.match(head.group(0))
         if body:
-            out.append({"id": f"revision-{n}", "note": body, "at": stamp.group(1) if stamp else "", "run": run_id, "retracted": None})
+            out.append({
+                "id": f"revision-{carried.group(2) if carried else n}", "note": body, "at": stamp.group(1) if stamp else "",
+                "run": carried.group(1) if carried else run_id, "retracted": None,
+            })
     return out
 
 

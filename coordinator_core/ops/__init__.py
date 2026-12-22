@@ -754,6 +754,7 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ),
     ("coordinator_core.ops.research_archive_workdir", 'registers "research.archive_workdir"'),
     ("coordinator_core.ops.research_close", 'registers "research.close"'),
+    ("coordinator_core.ops.research_rerun_emit_op", 'registers "research.rerun_emit"'),
     ("coordinator_core.ops.research_reground", 'registers "research.reground"'),
     ("coordinator_core.ops.research_shape", 'registers "research.shape"'),
     ("coordinator_core.ops.requirement_register_stall", 'registers "requirement_register.stall_report"'),

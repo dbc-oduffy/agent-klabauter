@@ -2067,9 +2067,14 @@ def _cadence_rerun_emit(root: Path, segments: list, params: dict) -> Optional[di
 
     A one-segment chain with no subjects re-emits as the pipeline route. A multi-segment chain re-emits as the
     research route into the same scratch dir (its labels are `<segment>/<label>`); a local-only chain, a chain with
-    subjects or any other shape returns None and the close keeps its prose next_action.
+    subjects or any other shape returns None and the close keeps its prose next_action. A one-segment chain
+    emitted `from_sizing` (not local-only) re-emits as that research route too, so the re-emit keeps the sizing
+    and rebuilds `research.close`; its labels stay unprefixed.
     """
-    if len(segments) != 1:
+    sized_single = (
+        len(segments) == 1 and bool(params.get("from_sizing")) and not params.get("local_only")
+    )
+    if len(segments) != 1 or sized_single:
         if any(inputs.subjects for _, inputs, _ in segments) or params.get("local_only"):
             return None
         scratch = Path(segments[0][1].scratch_dir)
@@ -2102,8 +2107,8 @@ def _requirement_notes(root: Path, sizing_rel: str) -> list[dict]:
     """`carried_notes`-shaped revisions a research brief for `sizing_rel` must carry, retractions folded, oldest first.
 
     The notes of the sizing's run (`_run_of_sizing`), those of every other run bound to the sizing (an ask
-    run's note is not lost once a research pipeline run exists), and the revisions file of the sizing's newest
-    pipeline run (a revision sent to a halted run lives only there). A text held twice is kept once by
+    run's note is not lost once a research pipeline run exists), and the revisions file of every
+    `carry_sources` run plus the sizing's newest pipeline run (a revision sent to a halted or held run lives only there). A text held twice is kept once by
     `recorded_requirements`. Pure reads."""
     from coordinator_core.ops.dispatch_emit import halted_run, pipeline_run
     from coordinator_core.ops.dispatch_emit import requirements_ledger as _ledger
@@ -2115,9 +2120,17 @@ def _requirement_notes(root: Path, sizing_rel: str) -> list[dict]:
     for rid in halted_run.bound_runs(root, sizing_rel):
         if rid != own:
             entries += _ledger.carried_notes(root, rid)
-    newest = pipeline_run.newest_run_for_sizing(root, normalize_sizing_rel(root, sizing_rel))
-    if newest is not None:
-        entries += pipeline_run.revision_entries(root, newest)
+    bound = normalize_sizing_rel(root, sizing_rel)
+    run_ids = pipeline_run.carry_sources(root, bound)
+    newest = pipeline_run.newest_run_for_sizing(root, bound)
+    if newest is not None and newest not in run_ids:
+        run_ids.append(newest)
+    seen: set[tuple[str, str]] = set()
+    for rid in run_ids:
+        for entry in pipeline_run.revision_entries(root, rid):
+            if (entry["run"], entry["id"]) not in seen:
+                seen.add((entry["run"], entry["id"]))
+                entries.append(entry)
     return _ledger.fold_retractions(entries)
 
 

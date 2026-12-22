@@ -2135,7 +2135,9 @@ def _close_sync(worktree: Path, params: dict) -> dict:
         halt = {
             "exit_code": 0, "committed": False, "halted": halted_by.get("halted"),
             "halted_by": halted_by, "rag_use": rag_verdict,
-            "next_action": _halt_next_action(run_id, halted_by, params.get("rerun_emit")),
+            "next_action": _halt_next_action(
+                run_id, halted_by, params.get("rerun_emit"), segment_dirs=gate_segment_dirs
+            ),
         }
         if halted_segments is not None:
             halt["halted_segments"] = halted_segments
@@ -2163,11 +2165,14 @@ def _close_sync(worktree: Path, params: dict) -> dict:
     return result
 
 
-def _halt_next_action(run_id: str, halted_by: dict, rerun_emit: object = None) -> "str | dict":
+def _halt_next_action(
+    run_id: str, halted_by: dict, rerun_emit: object = None, segment_dirs: "Optional[list]" = None
+) -> "str | dict":
     """The halt's ``next_action``: a ``dispatch.emit`` call with ``labels`` for a cadence halt carrying ``rerun_emit`` (original pipeline-route params), else prose.
 
     Only fan-out agent labels (``pipeline_compose.rerun_label_shape_ok``) are named; a cadence halt whose agents are all
     single-call stages gets the close-against-the-existing-synthesis recovery, never a rerun of the research.
+    ``segment_dirs=[]`` (a close nesting no segment) makes a research replay's segment-less agents the root segment's, so their labels stay unprefixed.
     """
     from coordinator_core.ops.dispatch_emit.pipeline_compose import rerun_label_shape_ok
 
@@ -2182,6 +2187,8 @@ def _halt_next_action(run_id: str, halted_by: dict, rerun_emit: object = None) -
             if not (isinstance(a, dict) and a.get("label")):
                 continue
             segment = a.get("segment")
+            if chained and not isinstance(segment, str) and segment_dirs == []:
+                segment = ""  # no nested segment dir: the agent belongs to the root segment
             if chained and not isinstance(segment, str):
                 return f"re-run stage {run_id} with example-retrieval-repo ({halted})"
             if rerun_label_shape_ok(a["label"]):

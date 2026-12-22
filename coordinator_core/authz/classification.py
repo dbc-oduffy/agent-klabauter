@@ -5423,6 +5423,10 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # grounding.stale-<n>.md and writes reground-<n>.md, a grounding-only workflow script and its receipt.
     "research.reground": OpClass.MUTATING,
 
+    # research.rerun_emit — COMPUTE_ONLY: ops/research_rerun_emit_op.py reads a run's marker, hold file,
+    # receipt and fire journal and returns the dispatch.emit call; it writes nothing.
+    "research.rerun_emit": OpClass.COMPUTE_ONLY,
+
     # research.shape — COMPUTE_ONLY: ops/research_shape.py maps a caller-passed
     # research block to tier/pipelines; no I/O.
     "research.shape": OpClass.COMPUTE_ONLY,

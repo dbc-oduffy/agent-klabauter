@@ -262,3 +262,36 @@ def test_an_agent_whose_segment_is_unknown_keeps_the_prose_next_action_on_a_chai
 
     assert "segment" not in halted_by["agents"][0] and "segment" not in halted_by["agents"][1]
     assert isinstance(_halt_next_action("run-1", halted_by, {"research": True, "target_root": "r"}), str)
+
+
+def test_a_sized_single_segment_replays_as_the_research_route_with_unprefixed_labels(repo):
+    from dataclasses import replace
+
+    from coordinator_core.ops.dispatch_emit.pipeline_manifest import PipelineInputs, load_manifest, validate
+    from coordinator_core.ops.research_close import _halt_next_action
+
+    manifest = load_manifest(op_module.content_root_for(repo), "batch-read")
+    inputs = PipelineInputs(
+        brief="brief.md", subjects=(), scratch_dir="scratch/run", flags={},
+        lists={"batches": ["b1", "b2", "b3", "b4"]}, validator=None,
+    )
+    one = [(manifest, inputs, validate(manifest, inputs))]
+    params = {"from_sizing": "state/sizings/s.yaml", "topic_slug": "t", "fanout_group": "split"}
+    rerun_emit = op_module._cadence_rerun_emit(repo, one, params)
+    assert rerun_emit == {
+        "from_sizing": "state/sizings/s.yaml", "topic_slug": "t", "fanout_group": "split",
+        "target_root": repo.as_posix(), "scratch_dir": (repo / "scratch/run").as_posix(),
+    }
+    assert "pipeline" not in rerun_emit
+
+    halted_by = {"halted": rag_use.HALT_PROJECT_RAG_CADENCE, "agents": [{"label": "readers:2"}, {"label": "readers:4"}]}
+    next_action = _halt_next_action("run-1", halted_by, rerun_emit, [])
+    assert next_action["op"] == "dispatch.emit"
+    assert next_action["params"]["labels"] == ["readers:2", "readers:4"]
+    assert next_action["params"]["from_sizing"] == "state/sizings/s.yaml"
+    # Other side of each decision: unknown or nested segment_dirs keep the prose; unsized and local-only keep the pipeline shape.
+    assert isinstance(_halt_next_action("run-1", halted_by, rerun_emit), str)
+    assert isinstance(_halt_next_action("run-1", halted_by, rerun_emit, ["second"]), str)
+    assert op_module._cadence_rerun_emit(repo, one, {})["pipeline"] == "batch-read"
+    assert op_module._cadence_rerun_emit(repo, one, {**params, "local_only": True})["pipeline"] == "batch-read"
+    assert op_module._cadence_rerun_emit(repo, [(manifest, replace(inputs, subjects=("x",)), None)], params) is None
