@@ -62,10 +62,10 @@ from coordinator_core.agent_pipe.model_tiers import (
     MUSE_EFFORTS, ZAI_GLM_REASONING_LEVELS, ModelSlotBlocked, agent_tiers, effort_for_role, resolve,
 )
 from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV, carry_fire_token
-from coordinator_core.ops.workflow_fire.headless_agents import (AgentPolicyDenied, fill_omitted_nullable,
+from coordinator_core.ops.workflow_fire.headless_agents import (AgentPolicyDenied, em_permission_mode, fill_omitted_nullable,
                                                                policy_denial, unwrap_rpc_envelope, _first_json_value, clamp_max_length,
                                                                _persona_source, _routed_agent_type, _claude_envelope,
-                                                               _CLAUDE_STREAM)
+                                                               _CLAUDE_STREAM, _EM_PERMISSION_MODES)
 from coordinator_core.ops.workflow_fire.worker_preamble import with_worker_preamble
 from coordinator_core._settings_home import settings_home, settings_home_basename, settings_home_child_env
 from coordinator_core.locked_write import LockTimeout, held_lock
@@ -210,6 +210,7 @@ def _environment() -> dict[str, str]:
     env['COORDINATOR_DOOR_ENGINE_ROOT'] = env['COORDINATOR_ENGINE_ROOT']
     # Native tools/hooks need these Windows and coordinator runtime locations.
     for key in ("TEMP", "TMP", "COMSPEC", "PATHEXT", "SYSTEMROOT", "MACHINE_LOCAL_REGISTRY_DIR",
+                "COORDINATOR_PERMISSION_MODE",
                 *USER_PROFILE_ENV, *CREDENTIAL_CONTEXT_ENV, *CREDENTIAL_CONTEXT_ENV_WINDOWS):
         if source.get(key):
             env[key] = source[key]
@@ -1847,6 +1848,22 @@ def _read_only_declared(options: dict) -> bool:
     return True
 
 
+def _permission_mode_argv(options: dict, env: dict[str, str]) -> list[str]:
+    """`--permission-mode` argv carrying the EM's approval default (`em_permission_mode`) to a Claude child.
+
+    With no default, a child whose own allow rules cover its work (`read_only` or one `op_id`) launches on the
+    CLI default; any other child is refused, because a headless worker cannot answer an approval prompt.
+    """
+    mode = em_permission_mode(env)
+    if mode:
+        return ["--permission-mode", mode]
+    if _read_only_declared(options) or options.get("op_id") is not None:
+        return []
+    raise AgentFailed(
+        "headless claude worker has no approval grant: set COORDINATOR_PERMISSION_MODE "
+        f"to one of {', '.join(_EM_PERMISSION_MODES)} or use the native Workflow route")
+
+
 def _read_only_tools(options: dict) -> list[str]:
     """`--allowedTools`/`--disallowedTools` argv for a Claude child declared `read_only`; none when undeclared.
 
@@ -2806,6 +2823,7 @@ def run_agent(
         argv += _operation_allow(options, prompt)
         argv += _sidecar_write_allow(options, prompt, repo_root)
         argv += _read_only_tools(options)
+        argv += _permission_mode_argv(options, env)
         if mcp_isolation is not None:
             from coordinator_core.ops.workflow_fire import run_mcp_isolation
 

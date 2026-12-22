@@ -28,6 +28,11 @@ from coordinator_core.codex_runner import workflow
 
 
 @pytest.fixture(autouse=True)
+def _approval_grant(monkeypatch):
+    monkeypatch.setenv("COORDINATOR_PERMISSION_MODE", "auto")
+
+
+@pytest.fixture(autouse=True)
 def scratch_usage_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv('COORDINATOR_SETTINGS_HOME', str(tmp_path / 'settings'))
     monkeypatch.setenv('COORDINATOR_LOCK_ROOT', str(tmp_path / 'locks'))

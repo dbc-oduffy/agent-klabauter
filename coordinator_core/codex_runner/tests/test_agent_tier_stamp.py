@@ -10,6 +10,11 @@ from coordinator_core.agent_pipe.model_tiers import resolve
 from coordinator_core.codex_runner import workflow
 
 
+@pytest.fixture(autouse=True)
+def _approval_grant(monkeypatch):
+    monkeypatch.setenv("COORDINATOR_PERMISSION_MODE", "auto")
+
+
 def _save(tmp_path, backend, options, stdout=""):
     (tmp_path / "stdout.jsonl").write_text(stdout, encoding="utf-8")
     return workflow._save_process(tmp_path, SimpleNamespace(pid=1, returncode=0), backend, options, None)

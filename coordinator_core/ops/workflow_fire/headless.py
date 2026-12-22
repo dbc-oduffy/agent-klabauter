@@ -947,7 +947,7 @@ def _direct_start_receipt(repo: Path, path: Path, record: dict) -> dict:
     run_id = record.get('run_id')
     launcher = Path(record['script_path']).resolve(strict=True)
     if not (isinstance(run_id, str) and safe_id(run_id)
-            and re.fullmatch(r'defer-[0-9a-f]{12}\.workflow\.mjs', launcher.name)
+            and re.fullmatch(rf'(?:defer|{re.escape(run_id)}\.start)-[0-9a-f]{{12}}\.workflow\.mjs', launcher.name)
             and launcher.parent == (repo / RUN_DIR_ROOT).resolve()):
         raise ValueError('no unstarted host-emitted root')
     rel = f'{RUN_DIR_ROOT}/{run_id}.workflow.mjs'

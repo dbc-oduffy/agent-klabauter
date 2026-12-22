@@ -23,6 +23,7 @@ def rig(tmp_path, monkeypatch):
     for name in ("COORDINATOR_CODEX_WORKER_POLICY_FILE", "COORDINATOR_PROVIDER_EVIDENCE_DIR",
                  "COORDINATOR_LOOPBACK_FIXTURE_URL", "PROJECT_RAG_HTTP_HOST", "PROJECT_RAG_HTTP_PORT"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("COORDINATOR_PERMISSION_MODE", "auto")
     repo = tmp_path / "repo"
     repo.mkdir()
     seen: dict = {}

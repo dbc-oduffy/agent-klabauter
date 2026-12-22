@@ -133,7 +133,7 @@ def test_commit_prompt_carries_a_path_command_and_an_uncopied_params_block(monke
     assert script.count("function _terminalCommitParamsLine(") == 1
     assert "function _terminalCommitParamsBlock(" not in script
     assert "BEGIN TERMINAL-COMMIT PARAMS" not in prompt and "the block below is their source" not in prompt
-    assert "the command reads them. The trailing hook line is not for you." in prompt
+    assert "so do not look for it first. The trailing hook line is not for you." in prompt
     assert prompt.index(command) < prompt.index("_terminalCommitParamsLine({")
 
 

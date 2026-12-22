@@ -2617,13 +2617,15 @@ def _takeover_recorded_to(repo_root: Path, run_id: str, owner: Optional[str], se
 def recover_verified_route(repo_root: Path, run_id: str, authenticated: Optional[dict]) -> dict:
     """Recover an issued run from verified lineage or the authenticated legacy owner."""
     route = route_from_lineage(repo_root, run_id)
-    if route is None and authenticated is not None:
-        owner = recorded_route_owner(repo_root, run_id)
-        if owner == authenticated.get("session_id"):
+    if authenticated is not None and (route is None or route["provider"] == authenticated.get("provider")):
+        caller = authenticated.get("session_id")
+        owner = recorded_route_owner(repo_root, run_id, route)
+        if route is None and owner == caller:
             route = authenticated
-        elif owner is None or _takeover_recorded_to(repo_root, run_id, owner, authenticated.get("session_id")):
+        elif owner is None or (owner != caller and _takeover_recorded_to(repo_root, run_id, owner, caller)):
             # invariant: a takeover row, or a run whose records name no owner (evicted run dir), only nominates the
-            # caller; take_over_verified_route re-checks owner and driver liveness
+            # caller; take_over_verified_route re-checks owner and driver liveness. A stale route naming the owner the
+            # row hands over from is replaced the same way, within one provider
             route = take_over_verified_route(repo_root, run_id, authenticated)
     if route is None or (authenticated is not None and any(
         route[key] != authenticated.get(key) for key in ("session_id", "provider")

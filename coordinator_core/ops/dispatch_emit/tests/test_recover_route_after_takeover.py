@@ -48,6 +48,41 @@ def test_foreign_caller_stays_refused(run):
 
 
 @pytest.fixture
+def routed(run):
+    """The run's record already carries the dead owner's verified route."""
+    ledger.bind_verified_route(run, RUN, _route(DEAD))
+    return run
+
+
+def _bound(root):
+    return ledger.verified_route(ledger.read_run(ledger.run_dir(root, RUN)))
+
+
+def test_recorded_takeover_replaces_the_dead_owners_stale_route(routed):
+    _log_takeover(routed, DEAD, TAKER)
+    assert ledger.recover_verified_route(routed, RUN, _route(TAKER)) == _route(TAKER)
+    assert _bound(routed) == _route(TAKER)
+    assert ledger.read_run(ledger.run_dir(routed, RUN))["previous_em_route"] == _route(DEAD)
+    assert ledger.recover_verified_route(routed, RUN, _route(TAKER)) == _route(TAKER)
+
+
+@pytest.mark.parametrize("case", ["no-row", "stranger", "provider", "live-owner", "live-fire"])
+def test_a_stale_route_is_kept_when_the_takeover_does_not_hold(routed, monkeypatch, case):
+    if case != "no-row":
+        _log_takeover(routed, DEAD, TAKER)
+    if case == "live-owner":
+        monkeypatch.setattr("coordinator_core.session.liveness.session_live", lambda s: True)
+    if case == "live-fire":
+        monkeypatch.setattr("coordinator_core.ops.dispatch_emit.halted_run.fire_live", lambda *a: True)
+    caller = _route("stranger" if case == "stranger" else TAKER)
+    if case == "provider":
+        caller["provider"] = "codex"
+    with pytest.raises(ledger.RoutingUnresolved):
+        ledger.recover_verified_route(routed, RUN, caller)
+    assert _bound(routed) == _route(DEAD)
+
+
+@pytest.fixture
 def ownerless(tmp_path, monkeypatch):
     """A halted run whose local records were evicted: only its tracked record dir is left, naming no session."""
     d = record_dir(tmp_path, RUN)

@@ -14888,6 +14888,10 @@ def _fragment_is_content(script: str, name: str, decl_at: int, uses: dict[str, l
     return True
 
 
+#: The first character of text that continues the sentence, path or list before it.
+_CONTINUATION_START = re.compile(r"\s*[a-z/.,;:)\]}'\"]")
+
+
 def _stage_fragment_decls(script: str, stager: Stager) -> str:
     """``script`` with each hoisted prose fragment (`const _PFn = '<text>';`) cut to a record-file pointer read at load.
 
@@ -14912,6 +14916,9 @@ def _stage_fragment_decls(script: str, stager: Stager) -> str:
             continue
         text = _decode_literal(m.group(2)[1:-1])
         if text is None or _RESIDUAL_POINTER_MARK in text or _route_pref.SCOUT_BLOCK_HEADING in text:
+            continue
+        # trap: a pointer in place of text that continues an operand cuts a path or sentence in half (#107).
+        if _CONTINUATION_START.match(text):
             continue
         window = _residual_window(text, False, False)
         if window is None or len(text[window[0] : window[1]].encode("utf-8")) < _FRAGMENT_STAGE_MIN_BYTES:
@@ -15603,7 +15610,7 @@ def _commit_stage_call(
         f"prefix, no edit to it. `{LAND_RUN_OP}` derives the paths from the run's commit "
         "request, so no `paths` array is owed.\n\n",
         f"coordinator-invoke {LAND_RUN_OP} --params-file {params_file.as_posix()} --repo {Path(repo_root).as_posix()}",
-        f"\n\nThe params are written to {params_file.as_posix()}; the command reads them. The trailing hook line is not for you.\n\n",
+        "\n\nRunning the command writes its --params-file. The file may not exist before then, so do not look for it first. The trailing hook line is not for you.\n\n",
         "js:_terminalCommitParamsLine({ ..._nextAction.params, " + _TARGETED_TESTS_JS + " "
         f"script_path: _nextAction.params.script_path ?? {_lit(script_path or '')}, "
         f"{_CONSUMED_RETURNS_PARAM}: _consumedReturns, "
@@ -15657,7 +15664,7 @@ def _halt_record_commit_fn(
         "phase: commit\n\nThis run halted. Run exactly this one command as its own Bash call: no "
         "`cd &&`, no wrapper, no env prefix, no edit to it.\n\n",
         f"coordinator-invoke {LAND_RUN_OP} --params-file {params_file.as_posix()} --repo {Path(repo_root).as_posix()}",
-        f"\n\nThe params are written to {params_file.as_posix()}; the command reads them. The trailing hook line is not for you.\n\n",
+        "\n\nRunning the command writes its --params-file. The file may not exist before then, so do not look for it first. The trailing hook line is not for you.\n\n",
         f"js:_terminalCommitParamsLine({{ script_path: {_lit(script_path or '')}, run_id: _runId, "
         f"run_token: _RUN_TOKEN, {HALTED_RECORD_PARAM}: _halted, {_CONSUMED_RETURNS_PARAM}: _consumedReturns, "
         f"...(Object.keys(_recoveryRecordDoc).length ? {{ {RECOVERY_RECORD_PARAM}: _recoveryRecordDoc }} : {{}}), "

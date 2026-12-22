@@ -153,8 +153,8 @@ def test_warm_no_pin_anywhere_uses_registry(tmp_path, monkeypatch):
         assert headless._worker_engine_root() == registry
 
 
-@pytest.fixture
-def direct_start(tmp_path, monkeypatch):
+@pytest.fixture(params=['defer', 'verified-route'])
+def direct_start(tmp_path, monkeypatch, request):
     from coordinator_core.hooks.submit_engine_ask import write_direct_start_script
     from coordinator_core.ops.dispatch_emit import run_token
 
@@ -171,8 +171,16 @@ def direct_start(tmp_path, monkeypatch):
     monkeypatch.setattr(run_token, 'admits', lambda repo, run, token, path: (
         repo == tmp_path.resolve() and run == run_id and token == 'fixture-token'
         and Path(path) == script.resolve()))
+    if request.param == 'verified-route':
+        from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
+
+        run_file = ledger.run_dir(tmp_path, run_id) / ledger.RUN_FILE
+        run_file.parent.mkdir(parents=True)
+        run_file.write_text(json.dumps({'run_id': run_id, ledger.VERIFIED_EM_ROUTE: {
+            'version': 1, 'session_id': caller, 'provider': 'codex'}}), encoding='utf-8')
     launcher = write_direct_start_script(tmp_path, run_id, rel,
                                          {'repoRoot': tmp_path.as_posix(), 'runToken': 'fixture-token'})
+    assert launcher.name.startswith(f'{run_id}.start-' if request.param == 'verified-route' else 'defer-')
     record = {'fire_id': 'fire', 'repo_root': str(tmp_path), 'run_id': run_id, 'caller_session_id': caller,
               'script_path': str(launcher), 'script_sha256': hashlib.sha256(launcher.read_bytes()).hexdigest()}
     return record, script, receipt, sha
@@ -210,6 +218,16 @@ def test_host_root_receipt(direct_start, monkeypatch, mode, issue):
         assert len(committed) == 1
         from coordinator_core.ops.workflow_fire.receipt import read_host_fire
         assert read_host_fire(Path(record['repo_root']), script)['fire_id'] == record['fire_id']
+
+
+def test_a_launcher_named_for_another_run_is_refused(direct_start):
+    record, script, _, _ = direct_start
+    launcher = Path(record['script_path'])
+    other = launcher.with_name('ask-20261214T114235-999999.start-0123456789ab.workflow.mjs')
+    other.write_bytes(launcher.read_bytes())
+    record['script_path'] = str(other)
+    with pytest.raises(ValueError, match='no unstarted'):
+        headless._start_host_root(record, None, str(script), lambda **k: pytest.fail('checkpointed'))
 
 
 def test_direct_start_launcher_runs_the_root_once(direct_start, tmp_path, monkeypatch):

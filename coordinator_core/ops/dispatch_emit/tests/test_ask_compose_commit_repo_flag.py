@@ -44,7 +44,7 @@ def test_commit_prompts_hold_one_invoke_and_no_quoted_json_argument():
     for text in (call, fn):
         assert text.count("coordinator-invoke dispatch.") == 1
         assert "'{" not in text
-        assert "the command reads them. The trailing hook line is not for you." in text
+        assert "so do not look for it first. The trailing hook line is not for you." in text
         assert "already written to" not in text and "block below" not in text
 
 

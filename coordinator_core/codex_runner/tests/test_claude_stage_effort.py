@@ -12,6 +12,11 @@ from coordinator_core.agent_pipe.model_tiers import resolve
 from coordinator_core.codex_runner import workflow
 
 
+@pytest.fixture(autouse=True)
+def _approval_grant(monkeypatch):
+    monkeypatch.setenv("COORDINATOR_PERMISSION_MODE", "auto")
+
+
 @pytest.fixture
 def stub(monkeypatch):
     seen = []

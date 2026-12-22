@@ -81,6 +81,16 @@ def test_a_fragment_used_only_as_a_concatenation_operand_stages_and_the_reader_m
     assert out.count("const _readStagedPrompt=") == 1
 
 
+def test_a_fragment_that_continues_a_path_or_sentence_never_stages():
+    for text in (
+        "/scratch/warp/run-1/terminal-commit-params.json; the command reads them and then replies to you. ",
+        "commit, sha_reply and sha_memo are the only acts this stage may name in its reply to the run. ",
+    ):
+        script = f"const _PF1 = '{text}';\n{_READER}const a = 'written to ' + root + _PF1 + 'y';\n"
+        out, sink = _fragments(script)
+        assert out == script and sink == {}, text
+
+
 def test_a_fragment_a_comparison_or_alias_reads_never_stages():
     for use in (
         "const b = (m === _PF1);\n",

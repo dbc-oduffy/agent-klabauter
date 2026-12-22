@@ -421,6 +421,39 @@ def _git_checkout_pins(root) -> "dict[str, str] | None":
     return pins
 
 
+_HASH_BATCH = 200
+
+
+def _canonical_files(root, pins, files) -> "dict[str, bytes]":
+    """`files` with CRLF bytes replaced by their LF form where git itself cleans that path to its index blob.
+
+    For pins read from a git checkout only: a text-normalised checkout holds CRLF for an LF blob. A path is converted
+    only when its LF bytes hash to the pin and `git hash-object` (attributes and core.autocrlf applied) agrees, so
+    `-text` paths and changed content keep their raw bytes. One git spawn per _HASH_BATCH converted paths, none when
+    every raw hash matches."""
+    lf = {}
+    for key, data in files.items():
+        if key in pins and b"\r\n" in data and _blob_sha1(data) != pins[key]:
+            canonical = data.replace(b"\r\n", b"\n")
+            if _blob_sha1(canonical) == pins[key]:
+                lf[key] = canonical
+    run_git = _engine_run_git() if lf else None
+    if run_git is None:
+        return files
+    strip = len(Path(root).name) + 1
+    keys = list(lf)
+    shas = []
+    # trap: `--stdin-paths` reads names relative to the work tree top, not to -C; argv names follow -C.
+    for at in range(0, len(keys), _HASH_BATCH):
+        names = [key[strip:] for key in keys[at:at + _HASH_BATCH]]
+        done = run_git(["-C", str(root), "hash-object", "--", *names], timeout=30)
+        got = done.stdout.split() if done.returncode == 0 else []
+        if len(got) != len(names):
+            return files
+        shas.extend(got)
+    return {**files, **{key: lf[key] for key, sha in zip(keys, shas) if sha == pins[key]}}
+
+
 class Selection(NamedTuple):
     """The verified core-skill selection: `names` in list order, `root` the real source skills dir, `source` and
     `manifest_arg` as the caller gave them, `hashes` the sorted (`<name>/<rel>` or the list file, blob sha) pairs, `contents`
@@ -441,15 +474,16 @@ def _selection_pin(hashes) -> str:
     return hashlib.sha1("".join(f"{rel}\t{sha}\n" for rel, sha in sorted(hashes)).encode("utf-8")).hexdigest()
 
 
-def _load_pins(root, manifest_path) -> "tuple[dict[str, str], Path]":
+def _load_pins(root, manifest_path) -> "tuple[dict[str, str], Path, bool]":
+    """The pins, the manifest path, and True when the pins came from the git index instead of a manifest."""
     manifest = Path(manifest_path) if manifest_path else root.parent / MANIFEST_RELPATH
     try:
-        return json.loads(manifest.read_text(encoding="utf-8"))["paths"], manifest
+        return json.loads(manifest.read_text(encoding="utf-8"))["paths"], manifest, False
     except FileNotFoundError as exc:
         pins = _git_checkout_pins(root) if root.is_dir() else None
         if pins is None:
             raise CoreSkillsRefused("unverifiable", f"no manifest {manifest} and no git checkout to pin from: {exc}") from exc
-        return pins, manifest
+        return pins, manifest, True
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise CoreSkillsRefused("manifest-missing", f"{manifest}: {exc}") from exc
 
@@ -462,11 +496,12 @@ def verify_core_skill_pins(skills_root, manifest_path=None, required=()) -> Sele
     a pinned file gone from disk, a file with no pin, a file whose blob hash differs from its pin, or (`stale`) a
     `required` name the list lacks. No file is written.
     A manifest file that is absent (not malformed) inside a git work tree pins from the tracked blobs instead,
-    one git spawn; with no manifest and no git work tree the source is `unverifiable` (a list alone proves nothing),
+    comparing text-normalised files in their LF form (`_canonical_files`); with no manifest and no git work
+    tree the source is `unverifiable` (a list alone proves nothing),
     distinct from a malformed manifest (manifest-missing) or a failed pin.
     """
     root = Path(skills_root)
-    pins, manifest = _load_pins(root, manifest_path)
+    pins, manifest, from_git = _load_pins(root, manifest_path)
     names = _core_skill_names(root)
     if names is None:
         raise CoreSkillsRefused("list-missing", str(root / CORE_SKILLS_LIST))
@@ -481,6 +516,8 @@ def verify_core_skill_pins(skills_root, manifest_path=None, required=()) -> Sele
         if not os.path.lexists(root / name / "SKILL.md"):
             raise CoreSkillsRefused("source-missing", str(root / name / "SKILL.md"))
         expected.update(_pinned_files(root, name))
+    if from_git:
+        expected = _canonical_files(root, pins, expected)
     for key, data in expected.items():
         if key not in pins:
             raise CoreSkillsRefused("unpinned", f"{key} has no pin in {manifest}")
@@ -513,15 +550,17 @@ def _assert_no_drift(selection) -> None:
     try:
         if os.path.realpath(root) != selection.root:
             drift("source root")
-        pins, _manifest = _load_pins(root, selection.manifest_arg)
+        pins, _manifest, from_git = _load_pins(root, selection.manifest_arg)
         names = _core_skill_names(root)
         if names is None or tuple(names) != selection.names:
             drift("core skills list")
-        now = {CORE_SKILLS_LIST: _blob_sha1((root / CORE_SKILLS_LIST).read_bytes())}
         strip = len(root.name) + 1
+        files = {f"{root.name}/{CORE_SKILLS_LIST}": (root / CORE_SKILLS_LIST).read_bytes()}
         for name in names:
-            for key, data in _pinned_files(root, name).items():
-                now[key[strip:]] = _blob_sha1(data)
+            files.update(_pinned_files(root, name))
+        if from_git:
+            files = _canonical_files(root, pins, files)
+        now = {key[strip:]: _blob_sha1(data) for key, data in files.items()}
     except CoreSkillsRefused as exc:
         if exc.reason == "drift":
             raise

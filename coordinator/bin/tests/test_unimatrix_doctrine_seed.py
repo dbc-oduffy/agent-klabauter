@@ -1147,6 +1147,57 @@ def test_git_checkout_pin_still_refuses_an_edit_after_commit_and_an_untracked_fi
     assert info.value.reason == "hash-mismatch"
 
 
+def _crlf(path: Path) -> None:
+    path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+
+
+_CRLF_RELS = ("codex-core-skills.txt", "alpha/SKILL.md", "alpha/residue/r.md")
+
+
+@pytest.mark.parametrize("how", ["autocrlf", "attribute"])
+def test_text_normalised_crlf_checkout_projects_the_index_bytes(tmp_path: Path, how: str) -> None:
+    plugin = _git_checkout_plugin(tmp_path)
+    if how == "autocrlf":
+        subprocess.run(["git", "-C", str(tmp_path), "config", "core.autocrlf", "true"], check=True)
+    else:
+        subprocess.run(["git", "-C", str(tmp_path), "config", "core.autocrlf", "false"], check=True)
+        (tmp_path / ".gitattributes").write_text("* text eol=crlf\n", encoding="utf-8", newline="")
+    lf_pin = ds.verify_core_skill_pins(plugin / "skills").pin
+    for rel in _CRLF_RELS:
+        _crlf(plugin / "skills" / rel)
+    selection = ds.verify_core_skill_pins(plugin / "skills")
+    assert selection.pin == lf_pin
+    gen = ds.apply_core_selection(tmp_path / "dest", selection)
+    assert (gen / "alpha" / "SKILL.md").read_bytes() == b"alpha\n"
+    (plugin / "skills" / "alpha" / "SKILL.md").write_bytes(b"edited\r\n")
+    with pytest.raises(ds.CoreSkillsRefused) as info:
+        ds.apply_core_selection(tmp_path / "dest2", selection)
+    assert info.value.reason == "drift"
+    with pytest.raises(ds.CoreSkillsRefused) as info:
+        ds.verify_core_skill_pins(plugin / "skills")
+    assert info.value.reason == "hash-mismatch"
+
+
+def test_crlf_bytes_git_would_not_normalise_are_a_mismatch(tmp_path: Path) -> None:
+    plugin = _git_checkout_plugin(tmp_path)
+    subprocess.run(["git", "-C", str(tmp_path), "config", "core.autocrlf", "true"], check=True)
+    (tmp_path / ".gitattributes").write_text("* -text\n", encoding="utf-8", newline="")
+    _crlf(plugin / "skills" / "alpha" / "SKILL.md")
+    with pytest.raises(ds.CoreSkillsRefused) as info:
+        ds.verify_core_skill_pins(plugin / "skills")
+    assert info.value.reason == "hash-mismatch"
+
+
+def test_published_manifest_compares_raw_bytes_inside_a_text_normalised_checkout(tmp_path: Path) -> None:
+    plugin = _git_checkout_plugin(tmp_path)
+    subprocess.run(["git", "-C", str(tmp_path), "config", "core.autocrlf", "true"], check=True)
+    _repin(plugin)
+    _crlf(plugin / "skills" / "alpha" / "SKILL.md")
+    with pytest.raises(ds.CoreSkillsRefused) as info:
+        ds.verify_core_skill_pins(plugin / "skills")
+    assert info.value.reason == "hash-mismatch"
+
+
 def test_list_only_source_is_unverifiable(tmp_path: Path) -> None:
     plugin = _pinned_plugin(tmp_path / "p")
     (plugin / ".coordinator" / "expected-manifest.json").unlink()
