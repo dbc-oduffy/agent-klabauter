@@ -138,7 +138,7 @@ def _no_root(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: "")
     monkeypatch.setattr(cse, "installed_plugin_root", lambda: "")
     monkeypatch.setattr(
-        cse, "resolve_content_root_spawn_free", lambda *, environ=None: (environ or {}).get("MACHINE_LOCAL_REPOS_CONTENT_ROOT")
+        cse, "resolve_content_root_spawn_free", lambda *, environ=None, repo_root=None: (environ or {}).get("MACHINE_LOCAL_REPOS_CONTENT_ROOT")
     )
 
 

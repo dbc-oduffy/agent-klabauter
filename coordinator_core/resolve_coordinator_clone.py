@@ -103,7 +103,7 @@ from typing import List, Optional
 from coordinator_core._content_root_primitive import content_root_for as _content_root_for
 from coordinator_core._agent_klabauter_root import _machine_local_get
 from coordinator_core.content_root import read_content_root as _read_content_root
-from coordinator_core.install.plugin_root_trust import judge_plugin_root
+from coordinator_core.install.plugin_root_trust import _is_cache_root, judge_plugin_root, registry_install_root
 from coordinator_core.machine_resolver import registry_get
 
 
@@ -149,34 +149,46 @@ def _registry_live_path() -> Optional[str]:
     return _machine_local_get("plugin.mirrors.coordinator-claude.live_path")
 
 
+_CACHE_MARKETS = ("agent-coordinator", "coordinator-claude")
+
+
 def _newest_cache_dir() -> Optional[str]:
     claude_home = _claude_home_dir()
     if not claude_home:
         return None
-    cache_parent = Path(claude_home, "plugins", "cache", "coordinator-claude", "coordinator")
-    if not cache_parent.is_dir():
-        return None
-
     best: Optional[Path] = None
     best_key = (-1, -1, -1)
-    for child in cache_parent.iterdir():
-        if not child.is_dir():
+    for market in _CACHE_MARKETS:
+        cache_parent = Path(claude_home, "plugins", "cache", market, "coordinator")
+        if not cache_parent.is_dir():
             continue
-        parts = child.name.split(".")
-        nums: List[int] = []
-        for part in (parts + ["0", "0", "0"])[:3]:
-            digits = ""
-            for ch in part:
-                if ch.isdigit():
-                    digits += ch
-                else:
-                    break
-            nums.append(int(digits) if digits else 0)
-        key = (nums[0], nums[1], nums[2])
-        if key > best_key:
-            best_key = key
-            best = child
+        for child in cache_parent.iterdir():
+            if not child.is_dir():
+                continue
+            parts = child.name.split(".")
+            nums: List[int] = []
+            for part in (parts + ["0", "0", "0"])[:3]:
+                digits = ""
+                for ch in part:
+                    if ch.isdigit():
+                        digits += ch
+                    else:
+                        break
+                nums.append(int(digits) if digits else 0)
+            key = (nums[0], nums[1], nums[2])
+            if key > best_key:
+                best_key = key
+                best = child
     return str(best) if best is not None else None
+
+
+def _configured_content_checkout(content_root: Optional[str]) -> Optional[str]:
+    """The payload directory inside the registry-configured `repos.content_root` checkout, else None. Only a dev
+    checkout counts (it carries `.coordinator-dev-repo`); a root under `plugins/cache` is no checkout. File reads only."""
+    if not content_root or _is_cache_root(content_root) or not os.path.isfile(os.path.join(content_root, ".coordinator-dev-repo")):
+        return None
+    found = _content_root_for(content_root)
+    return str(found) if found is not None and not _is_cache_root(str(found)) and found.is_dir() else None
 
 
 def _flat_evidences_coordinator_tree(flat: Optional[str]) -> bool:
@@ -329,18 +341,33 @@ def resolve_clone_root() -> str:
     )
 
 
-def resolve_content_root() -> str:
+def _caller_repo_root(repo_root: "Path | str | None" = None) -> str:
+    """`repo_root` as given, else the nearest ancestor of the process cwd holding `.git`, else the cwd: the repo the
+    bare resolver resolves for, matched against project/local registry records. File reads only."""
+    if repo_root:
+        return str(repo_root)
+    cwd = Path.cwd()
+    for candidate in (cwd, *cwd.parents):
+        if (candidate / ".git").exists():
+            return str(candidate)
+    return str(cwd)
+
+
+def resolve_content_root(repo_root: object = None) -> str:
     """The path `resolve_content_root_explained` returns; see it for the ladder and the trust judging."""
-    return resolve_content_root_explained()[0]
+    return resolve_content_root_explained(repo_root)[0]
 
 
 _NO_CACHE_NOTE = (
-    "no cache found under plugins/cache/coordinator-claude/coordinator (the content ladder scans only the "
-    "coordinator-claude market, so a cache under another market such as agent-coordinator is never seen)"
+    "no cache found under plugins/cache/agent-coordinator/coordinator or "
+    "plugins/cache/coordinator-claude/coordinator (the content ladder scans only those two markets)"
 )
 
 
-def resolve_content_root_explained() -> tuple[str, str, str, tuple[str, ...]]:
+_REGISTRY_INSTALL_WHY = "registry installPath (validated, scope-applicable, newest)"
+
+
+def resolve_content_root_explained(repo_root: object = None) -> tuple[str, str, str, tuple[str, ...]]:
     """(path, inner_rung, why, rejected) for the highest-precedence readable payload directory. Mirrors
     `_rcc_resolve_content`:
 
@@ -350,18 +377,24 @@ def resolve_content_root_explained() -> tuple[str, str, str, tuple[str, ...]]:
     dev / passthrough mode, in order:
       1. CLAUDE_PLUGIN_ROOT (must exist, else fail loud; a root `judge_plugin_root` rejects is skipped)
       2. COORDINATOR_ROOT (must exist, else fail loud)
-      3. registry live_path (dev-loop clone wins over cache)
-      4. newest versioned cache (skipped when the judge rejects it)
-      5. Content-root pointer -> the coordinator content root inside it, either
+      3. registry live_path (dev-loop clone wins over cache), then the registry repos.content_root checkout's payload
+         directory: a configured checkout outranks every plugins/cache candidate below
+      4. registry installPath (`registry_install_root`: scope-applicable, on disk, judge-trusted, newest)
+      5. newest versioned cache (skipped when the judge rejects it)
+      6. Content-root pointer -> the coordinator content root inside it, either
          layout (`<root>/coordinator`, else `<root>` itself when it carries the
          `.claude-plugin/plugin.json` manifest marker)
-      6. flat layout, gated on `.claude-plugin/plugin.json` manifest marker
-      7. Fail loud
+      7. flat layout, gated on `.claude-plugin/plugin.json` manifest marker
+      8. Fail loud
+
+    `repo_root` is the repo resolved for (default: the caller's repo, see `_caller_repo_root`); only registry records
+    applicable to it count.
 
     `inner_rung` names the rung that won, `why` says why, and `rejected` lists every skipped candidate as
     `<rung>|<root>|rejected:<reason>`.
     """
     mode = _resolve_source_mode("content")
+    repo = _caller_repo_root(repo_root)
 
     claude_home = _claude_home_dir()
     flat = os.path.join(claude_home, "plugins", "coordinator-claude") if claude_home else None
@@ -369,7 +402,7 @@ def resolve_content_root_explained() -> tuple[str, str, str, tuple[str, ...]]:
     no_cache = ""
 
     def trusted(rung: str, root: str) -> bool:
-        ok, reason = judge_plugin_root(root, claude_dir=claude_home)
+        ok, reason = judge_plugin_root(root, claude_dir=claude_home, repo_root=repo)
         if not ok:
             rejected.append(f"{rung}|{root}|rejected:{reason}")
         return ok
@@ -383,6 +416,9 @@ def resolve_content_root_explained() -> tuple[str, str, str, tuple[str, ...]]:
         return newest if trusted(rung, newest) else None
 
     if mode == "oss":
+        installed = registry_install_root(claude_dir=claude_home, repo_root=repo)
+        if installed:
+            return installed, "registry_install", _REGISTRY_INSTALL_WHY, tuple(rejected)
         newest = cache("newest_cache")
         if newest:
             return newest, "newest_cache", "OSS mode: newest versioned cache", tuple(rejected)
@@ -418,6 +454,14 @@ def resolve_content_root_explained() -> tuple[str, str, str, tuple[str, ...]]:
     if live and os.path.isdir(live):
         return live, "registry_live_path", "registry live_path (dev-loop clone wins over any cache)", tuple(rejected)
 
+    configured = _configured_content_checkout(_registry_content_root())
+    if configured:
+        return configured, "registry_content_root", "registry repos.content_root checkout (wins over any cache)", tuple(rejected)
+
+    installed = registry_install_root(claude_dir=claude_home, repo_root=repo)
+    if installed:
+        return installed, "registry_install", _REGISTRY_INSTALL_WHY, tuple(rejected)
+
     newest = cache("newest_cache")
     if newest:
         return newest, "newest_cache", "newest versioned cache the registry trusts", tuple(rejected)
@@ -449,14 +493,16 @@ def _registry_live_path_spawn_free(environ=None) -> Optional[str]:
     return registry_get("plugin.mirrors.coordinator-claude.live_path", environ=environ)
 
 
-def resolve_content_root_spawn_free(*, environ=None) -> Optional[str]:
+def resolve_content_root_spawn_free(*, environ=None, repo_root: object = None) -> Optional[str]:
     """`resolve_content_root`'s ladder through in-process rungs only; None where it would
     raise or need the `machine-local` CLI. Trap: deliberately shares no code path with
     `_machine_local_get` -- a hot-path caller's static reachability must stay spawn-free.
 
     `environ` (default: process `os.environ`) is the mapping the root and source-mode variables
-    (CLAUDE_PLUGIN_ROOT, COORDINATOR_ROOT, COORDINATOR_SOURCE_MODE, MACHINE_LOCAL_*) are read from."""
+    (CLAUDE_PLUGIN_ROOT, COORDINATOR_ROOT, COORDINATOR_SOURCE_MODE, MACHINE_LOCAL_*) are read from.
+    `repo_root` is the repo resolved for (default: the caller's repo); only registry records applicable to it count."""
     env = os.environ if environ is None else environ
+    repo = _caller_repo_root(repo_root)
     claude_home = _claude_home_dir()
     flat = os.path.join(claude_home, "plugins", "coordinator-claude") if claude_home else None
     oss_present = bool(flat) and os.path.isfile(os.path.join(flat, ".claude-plugin", "plugin.json"))
@@ -470,7 +516,7 @@ def resolve_content_root_spawn_free(*, environ=None) -> Optional[str]:
     if mode_env and mode_env not in ("dev", "oss"):
         return None
     if mode_env == "oss":
-        newest = _newest_cache_dir()
+        newest = registry_install_root(claude_dir=claude_home, environ=env, repo_root=repo) or _newest_cache_dir()
         if newest:
             return newest
         return flat if oss_present else None
@@ -492,7 +538,7 @@ def resolve_content_root_spawn_free(*, environ=None) -> Optional[str]:
             if candidate_resolved and oss_present:
                 return None
             if oss_present:
-                newest = _newest_cache_dir()
+                newest = registry_install_root(claude_dir=claude_home, environ=env, repo_root=repo) or _newest_cache_dir()
                 if newest:
                     return newest
                 return flat
@@ -501,7 +547,10 @@ def resolve_content_root_spawn_free(*, environ=None) -> Optional[str]:
 
     if live and os.path.isdir(live):
         return live
-    newest = _newest_cache_dir()
+    configured = _configured_content_checkout(_registry_content_root_spawn_free(environ))
+    if configured:
+        return configured
+    newest = registry_install_root(claude_dir=claude_home, environ=env, repo_root=repo) or _newest_cache_dir()
     if newest:
         return newest
     content_root = _read_content_root()

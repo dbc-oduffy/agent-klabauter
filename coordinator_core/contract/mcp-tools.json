@@ -987,7 +987,7 @@
       "name": "code_intel__workstate_index"
     },
     {
-      "description": "JSON-RPC \"codex.worker_root_readback\": optional param `pinned_root` (a fire's pinned content root).\n\nReturns {\"ok\": bool, \"root\": str, \"rung\": str, \"status\": str, \"reason\": str, \"detail\": str, \"candidates\": [{\"rung\", \"root\",\n\"outcome\", \"reason\"}] (each rejected candidate with its reason), \"trail\": [str], \"pinned_root\": str,\n\"child_claude_plugin_root\": str|None}: the root the launch's `_select_root` ladder picks on the composed codex child\nenv and the CLAUDE_PLUGIN_ROOT it would set. A refusal returns the launch's SkillsProjection status and reason with\n`ok` False. Writes nothing and spawns nothing; seeder pin verification is not run.",
+      "description": "JSON-RPC \"codex.worker_root_readback\": optional param `pinned_root` (a fire's pinned content root).\n\nThe resolved repo (`--repo`, else the cwd) is the repo_root the registry records are matched against.\n\nReturns {\"ok\": bool, \"root\": str, \"rung\": str, \"status\": str, \"reason\": str, \"detail\": str, \"candidates\": [{\"rung\", \"root\",\n\"outcome\", \"reason\"}] (each rejected or deferred candidate with its reason; a `plugins/cache` breadcrumb is `deferred`\nwhile a configured checkout is selected), \"trail\": [str], \"pinned_root\": str,\n\"child_claude_plugin_root\": str|None}: the root the launch's `_select_root` ladder picks on the composed codex child\nenv and the CLAUDE_PLUGIN_ROOT it would set. A refusal returns the launch's SkillsProjection status and reason with\n`ok` False. Writes nothing and spawns nothing; seeder pin verification is not run.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

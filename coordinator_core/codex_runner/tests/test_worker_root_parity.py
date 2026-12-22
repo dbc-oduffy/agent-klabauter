@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -217,9 +218,62 @@ def _parity(box: Box, result: dict[str, Any], bare_root: str) -> bool:
     )
 
 
+class NoCheckoutBox(Box):
+    """A machine with no DoE checkout and no registry.toml entries: a breadcrumb naming the 0.1.13 cache while the
+    user-scope registry installs 0.1.14 under agent-coordinator."""
+
+    def __init__(self, tmp: Path) -> None:
+        super().__init__(tmp)
+        shutil.rmtree(self.checkout_tree)
+        (self.registry / "registry.toml").write_text("", encoding="utf-8")
+        cache = self.claude / "plugins" / "cache" / "agent-coordinator" / "coordinator"
+        self.stale = self.new
+        self.installed = _plugin_root(cache / "0.1.14")
+        registry = {
+            "plugins": {
+                "coordinator@agent-coordinator": [{"scope": "user", "version": "0.1.14", "installPath": str(self.installed)}]
+            }
+        }
+        (self.claude / "plugins" / "installed_plugins.json").write_text(json.dumps(registry), encoding="utf-8")
+        (self.claude / ".coordinator-plugin-root").write_bytes(str(self.stale).encode() + b"\r\n")
+        self.source_mode = "oss"
+        self.pinned_tree = tmp / "pinned-checkout"
+        self.pinned = _plugin_root(self.pinned_tree / "coordinator")
+        (self.pinned_tree / ".coordinator-dev-repo").write_text("", encoding="utf-8")
+
+
+    def env(self, **extra: str) -> dict[str, str]:
+        """No checkout means no dev marker, so the source mode is the OSS one a marketplace install resolves to."""
+        return super().env(COORDINATOR_SOURCE_MODE=self.source_mode, **extra)
+
+
+class FreshBreadcrumbBox(Box):
+    """A configured checkout plus a fresh, trusted 0.1.14 cache that both the breadcrumb and the registry name."""
+
+    def __init__(self, tmp: Path) -> None:
+        super().__init__(tmp)
+        cache = self.claude / "plugins" / "cache" / "agent-coordinator" / "coordinator"
+        self.fresh = _plugin_root(cache / "0.1.14")
+        registry = {
+            "plugins": {"coordinator@agent-coordinator": [{"scope": "user", "version": "0.1.14", "installPath": str(self.fresh)}]}
+        }
+        (self.claude / "plugins" / "installed_plugins.json").write_text(json.dumps(registry), encoding="utf-8")
+        (self.claude / ".coordinator-plugin-root").write_bytes(str(self.fresh).encode() + b"\r\n")
+
+
+@pytest.fixture
+def fresh(tmp_path: Path) -> FreshBreadcrumbBox:
+    return FreshBreadcrumbBox(tmp_path)
+
+
 @pytest.fixture
 def box(tmp_path: Path) -> Box:
     return Box(tmp_path)
+
+
+@pytest.fixture
+def nobox(tmp_path: Path) -> NoCheckoutBox:
+    return NoCheckoutBox(tmp_path)
 
 
 def test_case_a_stale_breadcrumb_with_newer_registry_projects_the_bare_resolvers_root(box: Box) -> None:
@@ -234,8 +288,8 @@ def test_case_a_stale_breadcrumb_with_newer_registry_projects_the_bare_resolvers
     assert not _same(launch["child_claude_plugin_root"], box.old)
     assert _parity(box, result, bare["content_root"])
     assert launch["manifest_hash"] == box.gate(box.checkout) != box.gate(box.old)
-    rejected = [c for c in launch["candidates"] if c.startswith("live_root|") and "rejected:older-than-installed" in c]
-    assert rejected and str(box.old) in rejected[0]
+    deferred = [c for c in launch["candidates"] if c.startswith("live_root|") and "|deferred:" in c]
+    assert deferred and str(box.old) in deferred[0]
     assert result["record"]["candidates"] == launch["candidates"]
     assert launch["rung"] != "live_root"
 
@@ -249,8 +303,8 @@ def test_case_a_readback_names_the_launch_root_rung_and_why_in_a_cold_and_a_warm
     for back in (cold, warm, result["readback_with_ambient"]):
         assert back["ok"] is True and _same(back["root"], launch["root"]) and back["rung"] == launch["rung"]
         assert _same(back["child_claude_plugin_root"], launch["child_claude_plugin_root"])
-        stale = [c for c in back["candidates"] if c["rung"] == "live_root" and c["outcome"] == "rejected"]
-        assert stale and stale[0]["reason"].startswith("older-than-installed")
+        stale = [c for c in back["candidates"] if c["rung"] == "live_root" and c["outcome"] == "deferred"]
+        assert stale and "configured checkout" in stale[0]["reason"]
     assert cold["trail"] == warm["trail"]
 
 
@@ -295,15 +349,15 @@ def test_case_c_bare_resolvers_agree_before_any_projection(box: Box) -> None:
     assert not box.run.exists() or not any(box.run.iterdir())
 
 
-def test_a_resolver_that_alone_is_right_fails_the_parity_assertion(box: Box) -> None:
-    """Negative control: with the projection's judge bypassed, the child takes the 0.1.10 cache while the bare
-    resolver still names the checkout, and `_parity` reports the split."""
-    result = box.scenario(bypass_judge=True)
-    bare = box.bare()
-    assert _same(bare["content_root"], box.checkout)
-    assert _same(result["launch"]["child_claude_plugin_root"], box.old)
-    assert result["launch"]["manifest_hash"] == box.gate(box.old) != box.gate(box.checkout)
-    assert not _parity(box, result, bare["content_root"])
+def test_a_resolver_that_alone_is_right_fails_the_parity_assertion(nobox: NoCheckoutBox) -> None:
+    """Negative control: with the projection's judge bypassed, the child takes the stale 0.1.13 breadcrumb cache while
+    the bare resolver still names the installed 0.1.14 cache, and `_parity` reports the split."""
+    result = nobox.scenario(bypass_judge=True)
+    bare = nobox.bare()
+    assert _same(bare["content_root"], nobox.installed)
+    assert _same(result["launch"]["child_claude_plugin_root"], nobox.stale)
+    assert not _same(result["launch"]["child_claude_plugin_root"], bare["content_root"])
+    assert not _parity(nobox, result, bare["content_root"])
 
 
 def test_the_session_start_writer_never_perpetuates_the_stale_projected_root(box: Box, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -331,3 +385,47 @@ def test_the_session_start_writer_never_perpetuates_the_stale_projected_root(box
     hook._handler({})
     assert breadcrumb.read_bytes() == (box.new.as_posix() + "\n").encode()
     assert opened and opened[-1].get("newline") == "\n"
+
+
+def test_case_d_no_checkout_stale_breadcrumb_with_registry_install_resolves_the_installed_cache(nobox: NoCheckoutBox) -> None:
+    result = nobox.scenario()
+    bare = nobox.bare()
+    launch = result["launch"]
+    assert launch["status"] == "projected" and launch["rung"] == "registry_install"
+    assert _same(launch["child_claude_plugin_root"], nobox.installed)
+    assert _same(bare["content_root"], nobox.installed) and bare["inner_rung"] == "registry_install"
+    assert _same(bare["op"]["path"], nobox.installed)
+    assert _parity(nobox, result, bare["content_root"])
+    for back in (result["readback_cold"], result["readback_warm"], result["readback_with_ambient"]):
+        assert back["ok"] is True and back["rung"] == "registry_install"
+        assert _same(back["root"], nobox.installed) and _same(back["child_claude_plugin_root"], nobox.installed)
+    assert result["readback_cold"]["trail"] == result["readback_warm"]["trail"]
+    rejected = [c for c in launch["candidates"] if c.startswith("live_root|") and "rejected:older-than-installed" in c]
+    assert rejected and str(nobox.stale) in rejected[0]
+
+
+def test_case_d2_an_explicit_pin_keeps_the_plugin_root_rung_over_the_registry_install(nobox: NoCheckoutBox) -> None:
+    result = nobox.scenario(pin=nobox.pinned)
+    launch = result["launch"]
+    assert launch["status"] == "projected" and launch["rung"] == "plugin_root"
+    assert _same(launch["child_claude_plugin_root"], nobox.pinned)
+    for back in (result["readback_cold"], result["readback_warm"], result["readback_with_ambient"]):
+        assert back["rung"] == "plugin_root" and _same(back["child_claude_plugin_root"], nobox.pinned)
+
+
+def test_case_e_fresh_trusted_breadcrumb_defers_to_the_configured_checkout_in_launch_readback_and_bare(fresh: FreshBreadcrumbBox) -> None:
+    result = fresh.scenario()
+    bare = fresh.bare()
+    launch = result["launch"]
+    assert _same(bare["content_root"], fresh.checkout)
+    assert _same(bare["op"]["path"], fresh.checkout)
+    assert _same(fresh.shell_resolver(), fresh.checkout)
+    assert launch["status"] == "projected" and launch["rung"] == "content_root"
+    assert _same(launch["child_claude_plugin_root"], fresh.checkout)
+    assert _parity(fresh, result, bare["content_root"])
+    for back in (result["readback_cold"], result["readback_warm"], result["readback_with_ambient"]):
+        assert back["ok"] is True and back["rung"] == "content_root"
+        assert _same(back["root"], fresh.checkout) and _same(back["child_claude_plugin_root"], fresh.checkout)
+        deferred = [c for c in back["candidates"] if c["rung"] == "live_root" and c["outcome"] == "deferred"]
+        assert deferred and _same(deferred[0]["root"], fresh.fresh) and deferred[0]["reason"]
+    assert any(c.startswith("live_root|") and "|deferred:" in c for c in launch["candidates"])

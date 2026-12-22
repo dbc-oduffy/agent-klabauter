@@ -40,3 +40,19 @@ def test_no_cache_falls_back_to_own_root(tmp_path: Path) -> None:
     env = {"HOME": str(tmp_path)}
     assert resolve_plugin_root("/clone", env=env) == "/clone"
     assert is_trusted("/clone", env=env) is False
+
+
+def test_agent_coordinator_only_cache_is_found(tmp_path: Path) -> None:
+    base = tmp_path / ".claude" / "plugins" / "cache" / "agent-coordinator" / "coordinator"
+    (base / "0.1.14").mkdir(parents=True)
+    assert installed_cache_plugin_root({"HOME": str(tmp_path)}) == str(base / "0.1.14")
+
+
+def test_newest_cache_is_the_max_across_both_markets(tmp_path: Path) -> None:
+    ac = tmp_path / ".claude" / "plugins" / "cache" / "agent-coordinator" / "coordinator"
+    (ac / "0.1.14").mkdir(parents=True)
+    cc = _cache(tmp_path, "0.1.9")
+    env = {"HOME": str(tmp_path)}
+    assert installed_cache_plugin_root(env) == str(ac / "0.1.14")
+    (cc / "0.1.30").mkdir()
+    assert installed_cache_plugin_root(env) == str(cc / "0.1.30")

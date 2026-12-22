@@ -271,7 +271,7 @@ def _private_source_sha() -> str:
     return value
 
 
-def _fire_content_root() -> str:
+def _fire_content_root(repo_root: 'Path | str | None' = None) -> str:
     """The plugin content root the firing caller pinned (CLAUDE_PLUGIN_ROOT, else COORDINATOR_ROOT, the bare resolver's order), or "" when it
     pinned none. A root that is not an absolute existing directory, or that `judge_plugin_root` distrusts (a stale
     marketplace cache), is never pinned: such a fire keeps the judged projection ladder."""
@@ -281,7 +281,7 @@ def _fire_content_root() -> str:
     caller = effective_caller_env()
     for key in ('CLAUDE_PLUGIN_ROOT', 'COORDINATOR_ROOT'):
         value = (caller.get(key) or '').strip()
-        if value and Path(value).is_absolute() and Path(value).is_dir() and judge_plugin_root(value)[0]:
+        if value and Path(value).is_absolute() and Path(value).is_dir() and judge_plugin_root(value, repo_root=repo_root)[0]:
             return value
     return ''
 
@@ -467,7 +467,7 @@ def start(script_path: str, *, cwd: str | None = None, notify_to: str | None = N
         return record
     artifacts = registry / 'headless' / identifier
     record.update(engine_root=str(worker_root))
-    content_root = _fire_content_root()
+    content_root = _fire_content_root(repo)
     if content_root:
         record.update(content_root=content_root)
     record.update(backend_family=backend, preflight=probe.get('status', 'ok'))

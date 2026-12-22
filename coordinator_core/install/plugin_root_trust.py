@@ -68,12 +68,53 @@ def _registry_entries(claude: Path) -> list[dict]:
     return found
 
 
+def _entry_applicable(entry: dict, repo_root: str) -> bool:
+    scope = entry.get("scope") or "user"
+    if scope == "user":
+        return True
+    if scope in ("project", "local") and repo_root and isinstance(entry.get("projectPath"), str):
+        return _norm(entry["projectPath"]) == _norm(repo_root)
+    return False
+
+
+def registry_install_root(
+    *, claude_dir: Path | str | None = None, environ: Mapping[str, str] | None = None,
+    repo_root: Path | str | None = None,
+) -> str:
+    """The registry installPath of the highest-version applicable coordinator entry, or "" when none qualifies.
+    Applicable: user scope (or no scope), or project/local scope whose projectPath equals `repo_root` (None admits
+    no project/local entry; never the process cwd). The path must exist as a directory and pass `judge_plugin_root`.
+    Never the last record; an unparseable version sorts lowest. Never raises."""
+    try:
+        env = os.environ if environ is None else environ
+        claude = _claude_dir(claude_dir, env)
+        repo = _clean(repo_root) if repo_root is not None else ""
+        best: tuple[tuple[int, ...], str] | None = None
+        for entry in _registry_entries(claude):
+            path = entry.get("installPath")
+            if not isinstance(path, str) or not _clean(path) or not _entry_applicable(entry, repo):
+                continue
+            path = _clean(path)
+            if not os.path.isdir(path) or not judge_plugin_root(path, claude_dir=claude, environ=env, repo_root=repo)[0]:
+                continue
+            ver = _ver_tuple(entry.get("version")) if entry.get("version") else None
+            key = ver if ver is not None else ()
+            if best is None or key > best[0]:
+                best = (key, path)
+        return best[1] if best else ""
+    except Exception:  # noqa: BLE001 - a selector fault must never refuse a launch
+        return ""
+
+
 def judge_plugin_root(
-    root: object, *, claude_dir: Path | str | None = None, environ: Mapping[str, str] | None = None
+    root: object, *, claude_dir: Path | str | None = None, environ: Mapping[str, str] | None = None,
+    repo_root: Path | str | None = None,
 ) -> tuple[bool, str]:
     """(trusted, reason) for `root`. A non-cache root is trusted. A `plugins/cache` root is rejected when the
     registry records a newer coordinator version (`older-than-installed`) or no recorded installPath names it
     (`not-in-registry`); a cache equal to the installed version, or one with no registry record at all, is trusted.
+    Only entries applicable to `repo_root` count (user scope, or project/local whose projectPath equals it; None
+    admits user scope only), so an inapplicable newer record never disqualifies a cache.
     Never raises: a fault returns (True, "judge-error:<exc>")."""
     try:
         text = _clean(root)
@@ -82,7 +123,8 @@ def judge_plugin_root(
         if not _is_cache_root(text):
             return True, "non-cache-root"
         env = os.environ if environ is None else environ
-        entries = _registry_entries(_claude_dir(claude_dir, env))
+        repo = _clean(repo_root) if repo_root is not None else ""
+        entries = [e for e in _registry_entries(_claude_dir(claude_dir, env)) if _entry_applicable(e, repo)]
         if not entries:
             return True, "cache-root-no-registry-record"
         install_paths = {_norm(str(e["installPath"])) for e in entries if isinstance(e.get("installPath"), str)}

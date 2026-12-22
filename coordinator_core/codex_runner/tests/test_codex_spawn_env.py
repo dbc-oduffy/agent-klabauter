@@ -338,7 +338,7 @@ def _stale_breadcrumb_box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, br
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))
     monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: str(roots["new"]))
     monkeypatch.setattr(cse, "installed_plugin_root", lambda: "")
-    monkeypatch.setattr(cse, "resolve_content_root_spawn_free", lambda *, environ=None: None)
+    monkeypatch.setattr(cse, "resolve_content_root_spawn_free", lambda *, environ=None, repo_root=None: None)
     monkeypatch.setattr(cse, "check_pwsh_launchable", lambda env: None)
     return roots
 
@@ -397,3 +397,217 @@ def test_pin_against_a_trusted_differing_child_root_is_root_split(tmp_path: Path
     for child in (roots["new"], other):
         chosen = cse.select_plugin_root({"CLAUDE_PLUGIN_ROOT": str(child)}, roots["checkout"])
         assert not isinstance(chosen, tuple) and chosen.status == cse.ROOT_SPLIT
+
+
+def _ordered_ladder_stubs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, live_cache: bool = False) -> dict[str, Path]:
+    """Every ladder rung stubbed to one tmp root; the live root is a `plugins/cache` root when `live_cache`."""
+    from coordinator_core.codex_runner import codex_spawn_env as cse
+
+    seed = _stale_manifest_root(tmp_path / "seed")
+    import shutil
+
+    roots = {name: tmp_path / name for name in ("live", "content", "registry", "cache", "plugin")}
+    if live_cache:
+        roots["live"] = tmp_path / "home" / ".claude" / "plugins" / "cache" / "agent-coordinator" / "coordinator" / "0.1.14"
+    for root in roots.values():
+        shutil.copytree(seed, root)
+    monkeypatch.setattr(cse, "judge_plugin_root", lambda root, **kw: (True, ""))
+    monkeypatch.setattr(cse, "live_plugin_root", lambda: str(roots["live"]))
+    monkeypatch.setattr(cse, "resolve_content_root_spawn_free", lambda *, environ=None, repo_root=None: str(roots["content"]))
+    monkeypatch.setattr(cse, "registry_install_root", lambda **kw: str(roots["registry"]))
+    monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: str(roots["cache"]))
+    monkeypatch.setattr(cse, "installed_plugin_root", lambda: str(roots["plugin"]))
+    monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
+    return roots
+
+
+def test_ladder_lookup_order_is_content_live_cache_registry_cache_plugin_for_a_cache_breadcrumb(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.codex_runner import codex_spawn_env as cse
+
+    _ordered_ladder_stubs(tmp_path, monkeypatch, live_cache=True)
+    rungs = [rung for _root, rung in cse._ladder_candidates({})]
+    assert rungs == ["content_root", "live_root", "registry_install", "installed_cache", "installed_plugin"]
+
+
+def test_ladder_keeps_a_checkout_breadcrumb_first(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.codex_runner import codex_spawn_env as cse
+
+    _ordered_ladder_stubs(tmp_path, monkeypatch)
+    rungs = [rung for _root, rung in cse._ladder_candidates({})]
+    assert rungs == ["live_root", "content_root", "registry_install", "installed_cache", "installed_plugin"]
+
+
+def test_a_checkout_breadcrumb_is_taken_before_the_content_root_lookup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.codex_runner import codex_spawn_env as cse
+
+    roots = _ordered_ladder_stubs(tmp_path, monkeypatch)
+
+    def _boom(*_a, **_k):
+        raise AssertionError("content_root looked up before a checkout breadcrumb was taken")
+
+    monkeypatch.setattr(cse, "resolve_content_root_spawn_free", _boom)
+    assert next(cse._ladder_candidates({})) == (str(roots["live"]), "live_root")
+
+
+def _checkout_and_breadcrumb_box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, breadcrumb: str, checkout: bool) -> dict[str, Path]:
+    """The stale-breadcrumb box (registry installs 0.1.13) plus HOME and USERPROFILE on the tmp home, with the content
+    ladder yielding the configured checkout when `checkout`, else nothing."""
+    from coordinator_core.codex_runner import codex_spawn_env as cse
+
+    roots = _stale_breadcrumb_box(tmp_path, monkeypatch, breadcrumb=breadcrumb)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
+    content = str(roots["checkout"]) if checkout else None
+    monkeypatch.setattr(cse, "resolve_content_root_spawn_free", lambda *, environ=None, repo_root=None: content)
+    return roots
+
+
+def test_fresh_trusted_cache_breadcrumb_defers_to_a_configured_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.codex_runner import codex_spawn_env as cse
+
+    roots = _checkout_and_breadcrumb_box(tmp_path, monkeypatch, breadcrumb="0.1.13", checkout=True)
+    root, rung, trail = cse.select_plugin_root({})
+    assert (rung, os.path.normcase(root)) == ("content_root", os.path.normcase(str(roots["checkout"])))
+    deferred = [t for t in trail if "|deferred:" in t]
+    assert len(deferred) == 1 and deferred[0].startswith(f"live_root|{roots['new']}|deferred:")
+    assert "configured checkout" in deferred[0]
+    assert trail[-1] == f"content_root|{roots['checkout']}|selected"
+
+
+def test_cache_breadcrumb_is_still_selected_when_no_checkout_is_configured(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.codex_runner import codex_spawn_env as cse
+
+    roots = _checkout_and_breadcrumb_box(tmp_path, monkeypatch, breadcrumb="0.1.13", checkout=False)
+    root, rung, trail = cse.select_plugin_root({})
+    assert (rung, os.path.normcase(root)) == ("live_root", os.path.normcase(str(roots["new"])))
+    assert not any("deferred" in t for t in trail)
+
+
+def test_case_d_stale_breadcrumb_without_a_checkout_selects_the_registry_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.codex_runner import codex_spawn_env as cse
+
+    roots = _checkout_and_breadcrumb_box(tmp_path, monkeypatch, breadcrumb="0.1.10", checkout=False)
+    root, rung, trail = cse.select_plugin_root({})
+    assert (rung, os.path.normcase(root)) == ("installed_cache", os.path.normcase(str(roots["new"])))
+    assert any(t.startswith(f"live_root|{roots['old']}|rejected:older-than-installed") for t in trail)
+
+
+def test_a_breadcrumb_naming_a_checkout_wins_over_the_content_root_rung(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.codex_runner import codex_spawn_env as cse
+
+    import shutil
+
+    roots = _checkout_and_breadcrumb_box(tmp_path, monkeypatch, breadcrumb="0.1.13", checkout=True)
+    other = tmp_path / "breadcrumb-checkout"
+    shutil.copytree(roots["checkout"], other)
+    monkeypatch.setattr(cse, "live_plugin_root", lambda: str(other))
+    root, rung, trail = cse.select_plugin_root({})
+    assert (rung, os.path.normcase(root)) == ("live_root", os.path.normcase(str(other)))
+    assert not any("deferred" in t for t in trail)
+
+
+def test_an_explicit_pin_and_child_root_ignore_the_deferral(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.codex_runner import codex_spawn_env as cse
+
+    roots = _checkout_and_breadcrumb_box(tmp_path, monkeypatch, breadcrumb="0.1.13", checkout=True)
+    assert cse.select_plugin_root({}, roots["new"])[:2] == (str(roots["new"]), "plugin_root")
+    assert cse.select_plugin_root({"CLAUDE_PLUGIN_ROOT": str(roots["new"])})[:2] == (str(roots["new"]), "CLAUDE_PLUGIN_ROOT")
+
+
+def test_a_pinned_root_never_reaches_the_ladder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.codex_runner import codex_spawn_env as cse
+
+    roots = _ordered_ladder_stubs(tmp_path, monkeypatch)
+
+    def _boom(*_a, **_k):
+        raise AssertionError("ladder consulted despite a pinned root")
+
+    for name in ("live_plugin_root", "resolve_content_root_spawn_free", "registry_install_root", "installed_cache_plugin_root"):
+        monkeypatch.setattr(cse, name, _boom)
+    assert [c for c in cse._root_candidates({"CLAUDE_PLUGIN_ROOT": str(roots["live"])})] == [(str(roots["live"]), "CLAUDE_PLUGIN_ROOT")]
+    assert [c for c in cse._root_candidates({}, roots["cache"])] == [(str(roots["cache"]), "plugin_root")]
+
+
+def test_a_cache_never_reaches_the_content_root_rung_and_registry_install_picks_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.codex_runner import codex_spawn_env as cse
+
+    roots = _stale_breadcrumb_box(tmp_path, monkeypatch)
+    monkeypatch.setattr(cse, "live_plugin_root", lambda: "")
+    monkeypatch.setattr(cse, "resolve_content_root_spawn_free", lambda *, environ=None, repo_root=None: str(roots["new"]))
+    child_env = {"CLAUDE_CONFIG_DIR": str(tmp_path / "claude")}
+    root, rung, trail = cse.select_plugin_root(child_env)
+    assert (rung, os.path.normcase(root)) == ("registry_install", os.path.normcase(str(roots["new"])))
+    assert not any(t.startswith("content_root|") for t in trail)
+
+
+def _scoped_registry_box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entries) -> dict[str, Path]:
+    """A claude home whose registry holds `entries(roots)` and whose every other ladder rung is stubbed empty."""
+    import json
+    import shutil
+
+    from coordinator_core.codex_runner import codex_spawn_env as cse
+
+    seed = _stale_manifest_root(tmp_path / "seed")
+    claude = tmp_path / "claude"
+    cache = claude / "plugins" / "cache" / "agent-coordinator" / "coordinator"
+    roots = {"user": cache / "0.1.10", "proj": cache / "0.1.12", "newer": cache / "0.1.20", "repo": tmp_path / "repo", "claude": claude}
+    for name in ("user", "proj", "newer"):
+        shutil.copytree(seed, roots[name])
+    roots["repo"].mkdir()
+    (claude / "plugins").mkdir(parents=True, exist_ok=True)
+    (claude / "plugins" / "installed_plugins.json").write_text(
+        json.dumps({"plugins": {"coordinator@agent-coordinator": entries(roots)}}), encoding="utf-8")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))
+    monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
+    monkeypatch.setattr(cse, "live_plugin_root", lambda: "")
+    monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: "")
+    monkeypatch.setattr(cse, "installed_plugin_root", lambda: "")
+    monkeypatch.setattr(cse, "resolve_content_root_spawn_free", lambda *, environ=None, repo_root=None: None)
+    monkeypatch.setattr(cse, "check_pwsh_launchable", lambda env: None)
+    return roots
+
+
+def _user_and_project(roots: dict[str, Path]) -> list[dict]:
+    user = {"scope": "user", "version": "0.1.10", "installPath": str(roots["user"])}
+    proj = {"scope": "project", "version": "0.1.12", "installPath": str(roots["proj"]), "projectPath": str(roots["repo"])}
+    return [user, proj]
+
+
+def _user_and_foreign_newer(roots: dict[str, Path]) -> list[dict]:
+    user = {"scope": "user", "version": "0.1.10", "installPath": str(roots["user"])}
+    foreign = {"scope": "project", "version": "0.1.20", "installPath": str(roots["newer"]), "projectPath": str(roots["repo"].parent / "elsewhere")}
+    return [user, foreign]
+
+
+def test_matching_project_record_wins_through_select_plugin_root_and_the_launch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.codex_runner import codex_spawn_env as cse
+
+    roots = _scoped_registry_box(tmp_path, monkeypatch, _user_and_project)
+    child = {"CLAUDE_CONFIG_DIR": str(roots["claude"])}
+    root, rung, _trail = cse.select_plugin_root(child, None, roots["repo"])
+    assert (rung, os.path.normcase(root)) == ("registry_install", os.path.normcase(str(roots["proj"])))
+    root, rung, _trail = cse.select_plugin_root(child)
+    assert (rung, os.path.normcase(root)) == ("registry_install", os.path.normcase(str(roots["user"])))
+
+    real = tmp_path / "real-codex"
+    real.mkdir()
+    env: dict[str, str] = dict(child)
+    _, projection = cse.shape_codex_child_launch(env, writable_root=roots["repo"], environ={"CODEX_HOME": str(real)})
+    assert projection.status == "projected" and projection.rung == "registry_install"
+    assert os.path.normcase(projection.root) == os.path.normcase(str(roots["proj"]))
+    assert os.path.normcase(env["CLAUDE_PLUGIN_ROOT"]) == os.path.normcase(str(roots["proj"]))
+
+
+def test_project_record_for_another_repo_is_not_selected_and_does_not_age_the_user_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.codex_runner import codex_spawn_env as cse
+
+    roots = _scoped_registry_box(tmp_path, monkeypatch, _user_and_foreign_newer)
+    child = {"CLAUDE_CONFIG_DIR": str(roots["claude"])}
+    root, rung, trail = cse.select_plugin_root(child, None, roots["repo"])
+    assert (rung, os.path.normcase(root)) == ("registry_install", os.path.normcase(str(roots["user"])))
+    assert not any("older-than-installed" in t for t in trail)
+    assert not any(os.path.normcase(str(roots["newer"])) in os.path.normcase(t) and t.endswith("selected") for t in trail)
+    assert cse.judge_plugin_root(str(roots["user"]), repo_root=roots["repo"])[0] is True

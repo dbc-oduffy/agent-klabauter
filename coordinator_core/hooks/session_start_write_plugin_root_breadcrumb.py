@@ -109,7 +109,7 @@ def _handler(params: dict, repo_root=None) -> dict:
             return no_advisory()
         from coordinator_core.install.plugin_root_trust import judge_plugin_root
 
-        trusted, _reason = judge_plugin_root(root)
+        trusted, _reason = judge_plugin_root(root, repo_root=repo_root)
         if not trusted:
             return no_advisory()
         try:

@@ -24,7 +24,7 @@ from coordinator_core.codex_runner.sandbox_preflight import (
     is_windowsapps_path,
 )
 from coordinator_core.content_root import installed_plugin_root
-from coordinator_core.install.plugin_root_trust import judge_plugin_root
+from coordinator_core.install.plugin_root_trust import _is_cache_root, judge_plugin_root, registry_install_root
 from coordinator_core.resolve_coordinator_clone import resolve_content_root_spawn_free
 from coordinator_core.trusted_root_guard import installed_cache_plugin_root
 
@@ -95,13 +95,15 @@ def _has_core_list(root: str) -> bool:
     return bool(root) and os.path.isfile(os.path.join(root, "skills", "codex-core-skills.txt"))
 
 
-def _resolve_plugin_root(environ: Mapping[str, str], plugin_root: Path | None = None) -> tuple[str, str]:
+def _resolve_plugin_root(
+    environ: Mapping[str, str], plugin_root: Path | None = None, repo_root: Path | str | None = None
+) -> tuple[str, str]:
     """Return (root, rung) of the first plugin root candidate, or ("", "") when none resolves; unvalidated.
 
     `environ` is the composed CHILD env: its CLAUDE_PLUGIN_ROOT is the launcher-bound root. No rung reads the process
     os.environ. Candidates come from `_root_candidates`.
     """
-    return next(iter(_root_candidates(environ, plugin_root)), ("", ""))
+    return next(iter(_root_candidates(environ, plugin_root, repo_root=repo_root)), ("", ""))
 
 
 def _norm_root(path: str) -> str:
@@ -143,22 +145,45 @@ def live_plugin_root() -> str:
     return str(tree / "coordinator") if tree else ""
 
 
-def _ladder_candidates(child_env: Mapping[str, str], trail: list[str] | None = None) -> Iterator[tuple[str, str]]:
+def _ladder_candidates(
+    child_env: Mapping[str, str], trail: list[str] | None = None, repo_root: Path | str | None = None
+) -> Iterator[tuple[str, str]]:
     """Lazily yield the ladder's (root, rung) candidates: a rung is looked up only when the consumer asks for the next
     one, so a fault in an unreached rung never touches an earlier verified candidate. A faulting rung is skipped and
-    noted in `trail`, as is a root `judge_plugin_root` rejects (`<rung>|<root>|rejected:<reason>`)."""
+    noted in `trail`, as is a root `judge_plugin_root` rejects (`<rung>|<root>|rejected:<reason>`). `repo_root` is the
+    repo the launch resolves for: it scopes the registry rung and the judge to that repo's applicable records.
+
+    A `live_root` that is a `plugins/cache` root is held back until the `content_root` rung has been tried: a configured
+    checkout it yields wins, and the trail records `live_root|<root>|deferred:<reason>`; a rung that yields none releases
+    the cache breadcrumb right after it, still under the `live_root` rung and judged like any other candidate. A
+    `live_root` naming a checkout keeps the first place."""
 
     seen: set[str] = set()
+    deferred: list[str] = []
+    noted = False
 
     def lookups() -> Iterator[tuple[str, object]]:
         yield "live_root", lambda: [live_plugin_root()]
+        # invariant: a cache never reaches the content_root rung; it enters only through registry_install / installed_cache
+        yield "content_root", lambda: [r for r in _nested(resolve_content_root_spawn_free(environ=child_env, repo_root=repo_root)) if not _is_cache_root(r)]
+        yield "registry_install", lambda: [registry_install_root(environ=dict(child_env), repo_root=repo_root)]
         yield "installed_cache", lambda: [installed_cache_plugin_root(dict(child_env))]
         # invariant: installed_plugin_root() reads the process CLAUDE_PLUGIN_ROOT, so it is not a child-env rung while one is set
         yield "installed_plugin", lambda: [] if os.environ.get("CLAUDE_PLUGIN_ROOT") else [installed_plugin_root()]
-        yield "content_root", lambda: _nested(resolve_content_root_spawn_free(environ=child_env))
 
     def _nested(base: object) -> list[str]:
         return [os.path.join(base, "coordinator"), base] if base else []
+
+    def admit(rung: str, roots: list[str]) -> Iterator[tuple[str, str]]:
+        for root in roots:
+            if _norm_root(root) not in seen:
+                seen.add(_norm_root(root))
+                trusted, why = judge_plugin_root(root, repo_root=repo_root)
+                if not trusted:
+                    if trail is not None:
+                        trail.append(f"{rung}|{root}|rejected:{why}")
+                    continue
+                yield root, rung
 
     for rung, look in lookups():
         try:
@@ -167,26 +192,32 @@ def _ladder_candidates(child_env: Mapping[str, str], trail: list[str] | None = N
             if trail is not None:
                 trail.append(f"{rung}||error:{exc}")
             continue
-        for root in roots:
-            if _norm_root(root) not in seen:
-                seen.add(_norm_root(root))
-                trusted, why = judge_plugin_root(root)
-                if not trusted:
-                    if trail is not None:
-                        trail.append(f"{rung}|{root}|rejected:{why}")
-                    continue
-                yield root, rung
+        if rung == "live_root":
+            deferred = [r for r in roots if _is_cache_root(r)]
+            roots = [r for r in roots if not _is_cache_root(r)]
+        for root, found in admit(rung, roots):
+            if deferred and rung == "content_root" and trail is not None and not noted:
+                noted = True
+                trail.extend(f"live_root|{d}|deferred:cache breadcrumb behind configured checkout {root}" for d in deferred)
+            yield root, found
+        if rung == "content_root":
+            held, deferred = deferred, []
+            yield from admit("live_root", held)
 
 
-def _root_candidates(child_env: Mapping[str, str], plugin_root: Path | None = None, trail: list[str] | None = None) -> Iterator[tuple[str, str]]:
+def _root_candidates(
+    child_env: Mapping[str, str], plugin_root: Path | None = None, trail: list[str] | None = None,
+    repo_root: Path | str | None = None,
+) -> Iterator[tuple[str, str]]:
     """Ordered (root, rung) candidates: the explicit `plugin_root`, the child env CLAUDE_PLUGIN_ROOT, else the lazy ladder
-    (the installer's live root on a DoE box, newest installed cache, installed plugin, content root; the content root as
-    `<root>/coordinator` then `<root>`, counting only with `<root>/skills/codex-core-skills.txt`), every rung read from `child_env`."""
+    (the installer's live root on a DoE box unless it is a cache, the non-cache content root, a cache live root, the
+    registry installPath, newest installed cache, installed plugin; the content root as `<root>/coordinator` then `<root>`, counting only with
+    `<root>/skills/codex-core-skills.txt`), every rung read from `child_env`."""
     explicit = [(str(plugin_root), "plugin_root")] if plugin_root else []
     child_root = next((v for k, v in child_env.items() if k.upper() == "CLAUDE_PLUGIN_ROOT" and v), "")
     if child_root:
         explicit.append((child_root, "CLAUDE_PLUGIN_ROOT"))
-    return iter(explicit) if explicit else _ladder_candidates(child_env, trail)
+    return iter(explicit) if explicit else _ladder_candidates(child_env, trail, repo_root)
 
 
 def _git_blob(data: bytes) -> str:
@@ -197,6 +228,7 @@ def _select_root(
     child_env: Mapping[str, str],
     plugin_root: Path | None,
     ident: dict[str, str],
+    repo_root: Path | str | None = None,
 ) -> tuple[str, str, tuple[str, ...]] | SkillsProjection:
     """The first candidate root as (root, rung, candidate trail), else the SkillsProjection to record.
     An explicit or child-env bound root never falls through to the ladder; no skill list or version is compared.
@@ -205,7 +237,7 @@ def _select_root(
     child_root = next((v for k, v in child_env.items() if k.upper() == "CLAUDE_PLUGIN_ROOT" and v), "")
     trail: list[str] = []
     if plugin_root and child_root and _norm_root(str(plugin_root)) != _norm_root(child_root):
-        trusted, why = judge_plugin_root(child_root)
+        trusted, why = judge_plugin_root(child_root, repo_root=repo_root)
         if trusted:
             return SkillsProjection(
                 ROOT_SPLIT,
@@ -217,25 +249,26 @@ def _select_root(
             )
         trail.append(f"CLAUDE_PLUGIN_ROOT|{child_root}|rejected:{why}")
         child_env = {k: v for k, v in child_env.items() if k.upper() != "CLAUDE_PLUGIN_ROOT"}
-    for root, rung in _root_candidates(child_env, plugin_root, trail):
+    for root, rung in _root_candidates(child_env, plugin_root, trail, repo_root):
         trail.append(f"{rung}|{root}|selected")
         return root, rung, tuple(trail)
     return SkillsProjection(
         UNAVAILABLE,
         "plugin-root-missing",
-        "no explicit root, child env CLAUDE_PLUGIN_ROOT, installed plugin cache, installed coordinator-claude plugin, or content root",
+        "no explicit root, child env CLAUDE_PLUGIN_ROOT, content root, registry installPath, installed plugin cache, or installed coordinator-claude plugin",
         candidates=tuple(trail),
         **ident,
     )
 
 
 def select_plugin_root(
-    child_env: Mapping[str, str], plugin_root: Path | None = None
+    child_env: Mapping[str, str], plugin_root: Path | None = None, repo_root: Path | str | None = None
 ) -> tuple[str, str, tuple[str, ...]] | SkillsProjection:
-    """The root a worker launched with this composed child env and explicit `plugin_root` would project, as `_select_root`
-    returns it: (root, rung, trail) or the SkillsProjection refusal. Pure: no skill seeding and no record write. Call it
+    """The root a worker launched with this composed child env, explicit `plugin_root` and `repo_root` would project, as
+    `_select_root` returns it: (root, rung, trail) or the SkillsProjection refusal. `repo_root` is the repo the launch
+    runs in (its `writable_root`). Pure: no skill seeding and no record write. Call it
     on the final composed child env before `project_core_skills` or `_record_projection` has any side effect."""
-    return _select_root(child_env, plugin_root, {"launch_id": "", "generation": ""})
+    return _select_root(child_env, plugin_root, {"launch_id": "", "generation": ""}, repo_root)
 
 
 def project_core_skills(
@@ -244,6 +277,7 @@ def project_core_skills(
     plugin_root: Path | None = None,
     *,
     child_env: Mapping[str, str] | None = None,
+    repo_root: Path | str | None = None,
 ) -> SkillsProjection:
     """Materialise the seeder's core skill generation under `<home>/skill-generations`, from whatever skills the resolved
     plugin root holds; the returned `gen_dir` is what `_isolate_codex_home` copies into the launch's `skills/`.
@@ -254,7 +288,7 @@ def project_core_skills(
     """
     ident = {"launch_id": uuid.uuid4().hex, "generation": ""}
     try:
-        chosen = _select_root(child_env if child_env is not None else environ, plugin_root, ident)
+        chosen = _select_root(child_env if child_env is not None else environ, plugin_root, ident, repo_root)
     except Exception as exc:  # noqa: BLE001 - a registry or resolver fault must not refuse a launch
         return SkillsProjection(UNAVAILABLE, "plugin-root-missing", f"plugin root resolution failed: {exc}", **ident)
     if isinstance(chosen, SkillsProjection):
@@ -411,7 +445,7 @@ def shape_codex_child_launch(
         # with no marker is read as a human EM and handed EM doctrine. An explicit non-em role wins.
         if env.get("COORDINATOR_AGENT_ROLE") in (None, "", "em"):
             env["COORDINATOR_AGENT_ROLE"] = "worker"
-        projection = _isolate_codex_home(env, worker_home_root or Path(writable_root), os.environ if environ is None else environ, worker=True, plugin_root=plugin_root)
+        projection = _isolate_codex_home(env, worker_home_root or Path(writable_root), os.environ if environ is None else environ, worker=True, plugin_root=plugin_root, repo_root=writable_root)
     check_pwsh_launchable(env)
     return env, projection
 
@@ -465,6 +499,7 @@ def _isolate_codex_home(
     *,
     worker: bool = False,
     plugin_root: Path | None = None,
+    repo_root: Path | str | None = None,
 ) -> SkillsProjection | None:
     """Point the child's CODEX_HOME at `<writable_root>/scratch/codex-home`, seeded with auth, config, hooks.
 
@@ -486,7 +521,7 @@ def _isolate_codex_home(
     launch_home = home
     projection = None
     if worker:
-        projection = project_core_skills(home, environ, plugin_root, child_env=env)
+        projection = project_core_skills(home, environ, plugin_root, child_env=env, repo_root=repo_root)
         projection, launch_home = _place_launch_skills(home, real, projection)
         _record_projection(env, launch_home, projection)
     env[_key(env, "CODEX_HOME") or "CODEX_HOME"] = str(launch_home)

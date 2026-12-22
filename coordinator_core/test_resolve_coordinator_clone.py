@@ -475,3 +475,157 @@ def test_family_advisory_failure_does_not_replace_the_resolved_answer(
     assert home == str(sh)
     assert advisory.startswith("advisory: family check failed:")
     assert "stat exploded" in advisory
+
+
+def _market_cache(home: Path, market: str, *versions: str) -> Path:
+    base = home / ".claude" / "plugins" / "cache" / market / "coordinator"
+    for v in versions:
+        (base / v).mkdir(parents=True)
+    return base
+
+
+def _register(home: Path, market: str, version: str, install_path: Path) -> None:
+    import json
+
+    registry = {"plugins": {f"coordinator@{market}": [{"scope": "user", "version": version, "installPath": str(install_path)}]}}
+    (home / ".claude" / "plugins" / "installed_plugins.json").write_text(json.dumps(registry), encoding="utf-8")
+
+
+def test_newest_cache_finds_an_agent_coordinator_only_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("CLAUDE_HOME", str(tmp_path))
+    base = _market_cache(tmp_path, "agent-coordinator", "0.1.13", "0.1.14")
+    assert rcc._newest_cache_dir() == str(base / "0.1.14")
+
+
+def test_newest_cache_is_the_max_across_both_markets(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("CLAUDE_HOME", str(tmp_path))
+    _market_cache(tmp_path, "agent-coordinator", "0.1.14")
+    other = _market_cache(tmp_path, "coordinator-claude", "0.1.20")
+    assert rcc._newest_cache_dir() == str(other / "0.1.20")
+
+
+def test_registry_install_beats_a_newer_unregistered_cache(isolated_home, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COORDINATOR_SOURCE_MODE", "dev")
+    monkeypatch.setattr(rcc, "_read_content_root", lambda: None)
+    registered = _market_cache(isolated_home, "agent-coordinator", "0.1.14")
+    _market_cache(isolated_home, "coordinator-claude", "0.1.20")
+    _register(isolated_home, "agent-coordinator", "0.1.14", registered / "0.1.14")
+    path, rung, _why, _rejected = rcc.resolve_content_root_explained()
+    assert (path, rung) == (str(registered / "0.1.14"), "registry_install")
+    assert rcc.resolve_content_root_spawn_free() == str(registered / "0.1.14")
+
+
+def test_registry_live_path_beats_registry_install(isolated_home, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("COORDINATOR_SOURCE_MODE", "dev")
+    live = tmp_path / "live-clone"
+    live.mkdir()
+    registered = _market_cache(isolated_home, "agent-coordinator", "0.1.14")
+    _register(isolated_home, "agent-coordinator", "0.1.14", registered / "0.1.14")
+    monkeypatch.setattr(rcc, "_registry_live_path", lambda: str(live))
+    path, rung, _why, _rejected = rcc.resolve_content_root_explained()
+    assert (path, rung) == (str(live), "registry_live_path")
+
+
+def _scoped_registry(home: Path, tmp_path: Path, *, foreign_newer: bool) -> dict[str, Path]:
+    """User cache 0.1.10 plus either a project record for `repo` (0.1.12) or a newer record (0.1.20) for another repo."""
+    import json
+
+    market = _market_cache(home, "agent-coordinator", "0.1.10", "0.1.12", "0.1.20")
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    other = tmp_path / "elsewhere"
+    user = {"scope": "user", "version": "0.1.10", "installPath": str(market / "0.1.10")}
+    if foreign_newer:
+        scoped = {"scope": "project", "version": "0.1.20", "installPath": str(market / "0.1.20"), "projectPath": str(other)}
+    else:
+        scoped = {"scope": "project", "version": "0.1.12", "installPath": str(market / "0.1.12"), "projectPath": str(repo)}
+    (home / ".claude" / "plugins" / "installed_plugins.json").write_text(
+        json.dumps({"plugins": {"coordinator@agent-coordinator": [user, scoped]}}), encoding="utf-8")
+    return {"repo": repo, "user": market / "0.1.10", "proj": market / "0.1.12", "newer": market / "0.1.20"}
+
+
+@pytest.mark.parametrize("mode", ["dev", "oss"])
+def test_matching_project_record_wins_through_both_bare_resolvers(isolated_home, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str) -> None:
+    monkeypatch.setenv("COORDINATOR_SOURCE_MODE", mode)
+    monkeypatch.setenv("USERPROFILE", str(isolated_home))
+    monkeypatch.setattr(rcc, "_read_content_root", lambda: None)
+    paths = _scoped_registry(isolated_home, tmp_path, foreign_newer=False)
+    norm = os.path.normcase
+    path, rung, _why, _rejected = rcc.resolve_content_root_explained(paths["repo"])
+    assert (norm(path), rung) == (norm(str(paths["proj"])), "registry_install")
+    assert norm(rcc.resolve_content_root_spawn_free(repo_root=paths["repo"])) == norm(str(paths["proj"]))
+    other = tmp_path / "unrelated"
+    other.mkdir()
+    assert norm(rcc.resolve_content_root_explained(other)[0]) != norm(str(paths["proj"]))
+    monkeypatch.chdir(paths["repo"])
+    assert norm(rcc.resolve_content_root()) == norm(str(paths["proj"]))
+    assert norm(rcc.resolve_content_root_spawn_free()) == norm(str(paths["proj"]))
+
+
+@pytest.mark.parametrize("mode", ["dev", "oss"])
+def test_nonmatching_newer_project_record_neither_wins_nor_ages_the_user_cache(isolated_home, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str) -> None:
+    monkeypatch.setenv("COORDINATOR_SOURCE_MODE", mode)
+    monkeypatch.setenv("USERPROFILE", str(isolated_home))
+    monkeypatch.setattr(rcc, "_read_content_root", lambda: None)
+    paths = _scoped_registry(isolated_home, tmp_path, foreign_newer=True)
+    norm = os.path.normcase
+    path, rung, _why, rejected = rcc.resolve_content_root_explained(paths["repo"])
+    assert (norm(path), rung) == (norm(str(paths["user"])), "registry_install")
+    assert not any("older-than-installed" in r for r in rejected)
+    assert norm(rcc.resolve_content_root_spawn_free(repo_root=paths["repo"])) == norm(str(paths["user"]))
+
+
+def _configured_box(isolated_home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, marked: bool = True, configured: bool = True) -> dict[str, Path]:
+    """A registry-installed 0.1.14 cache plus a registry `repos.content_root` DoE tree (payload under `coordinator/`)."""
+    monkeypatch.setenv("COORDINATOR_SOURCE_MODE", "dev")
+    monkeypatch.setenv("HOME", str(isolated_home))
+    monkeypatch.setenv("USERPROFILE", str(isolated_home))
+    market = _market_cache(isolated_home, "agent-coordinator", "0.1.14")
+    _register(isolated_home, "agent-coordinator", "0.1.14", market / "0.1.14")
+    tree = tmp_path / "DoE-claude"
+    (tree / "coordinator").mkdir(parents=True)
+    if marked:
+        (tree / ".coordinator-dev-repo").write_text("", encoding="utf-8")
+    root = str(tree) if configured else None
+    monkeypatch.setattr(rcc, "_read_content_root", lambda: None)
+    monkeypatch.setattr(rcc, "_registry_content_root", lambda: root)
+    monkeypatch.setattr(rcc, "_registry_content_root_spawn_free", lambda environ=None: root)
+    monkeypatch.setattr(rcc, "_registry_live_path_spawn_free", lambda environ=None: None)
+    return {"cache": market / "0.1.14", "checkout": tree / "coordinator", "tree": tree}
+
+
+def test_configured_content_root_checkout_beats_a_registered_cache_in_both_bare_resolvers(isolated_home, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    paths = _configured_box(isolated_home, monkeypatch, tmp_path)
+    norm = os.path.normcase
+    path, rung, why, _rejected = rcc.resolve_content_root_explained(tmp_path)
+    assert (norm(path), rung) == (norm(str(paths["checkout"])), "registry_content_root") and "cache" in why
+    assert norm(rcc.resolve_content_root_spawn_free(repo_root=tmp_path)) == norm(str(paths["checkout"]))
+
+
+def test_case_d_without_a_configured_checkout_both_bare_resolvers_return_the_registered_cache(isolated_home, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    paths = _configured_box(isolated_home, monkeypatch, tmp_path, configured=False)
+    norm = os.path.normcase
+    path, rung, _why, _rejected = rcc.resolve_content_root_explained(tmp_path)
+    assert (norm(path), rung) == (norm(str(paths["cache"])), "registry_install")
+    assert norm(rcc.resolve_content_root_spawn_free(repo_root=tmp_path)) == norm(str(paths["cache"]))
+
+
+def test_an_unmarked_or_cache_rooted_content_root_does_not_outrank_the_registered_cache(isolated_home, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    paths = _configured_box(isolated_home, monkeypatch, tmp_path, marked=False)
+    norm = os.path.normcase
+    assert norm(rcc.resolve_content_root_explained(tmp_path)[0]) == norm(str(paths["cache"]))
+    assert norm(rcc.resolve_content_root_spawn_free(repo_root=tmp_path)) == norm(str(paths["cache"]))
+    assert rcc._configured_content_checkout(str(paths["cache"].parent)) is None
+    (paths["cache"] / ".coordinator-dev-repo").write_text("", encoding="utf-8")
+    (paths["cache"] / "coordinator").mkdir()
+    assert rcc._configured_content_checkout(str(paths["cache"])) is None
+
+
+def test_registry_live_path_still_outranks_the_configured_content_root(isolated_home, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _configured_box(isolated_home, monkeypatch, tmp_path)
+    live = tmp_path / "live-clone"
+    live.mkdir()
+    monkeypatch.setattr(rcc, "_registry_live_path", lambda: str(live))
+    monkeypatch.setattr(rcc, "_registry_live_path_spawn_free", lambda environ=None: str(live))
+    assert rcc.resolve_content_root_explained(tmp_path)[:2] == (str(live), "registry_live_path")
+    assert rcc.resolve_content_root_spawn_free(repo_root=tmp_path) == str(live)

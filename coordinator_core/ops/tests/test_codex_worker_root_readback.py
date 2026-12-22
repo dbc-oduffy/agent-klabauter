@@ -41,7 +41,7 @@ def _patched_box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **kw: str) -> 
     monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
     monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: str(roots["new"]))
     monkeypatch.setattr(cse, "installed_plugin_root", lambda: "")
-    monkeypatch.setattr(cse, "resolve_content_root_spawn_free", lambda *, environ=None: None)
+    monkeypatch.setattr(cse, "resolve_content_root_spawn_free", lambda *, environ=None, repo_root=None: None)
     monkeypatch.setattr(cse, "check_pwsh_launchable", lambda env: None)
     return roots
 
@@ -73,6 +73,28 @@ def test_crlf_breadcrumb_naming_the_installed_cache_is_read_stripped(tmp_path: P
     out = rb._handler({})
     assert out["rung"] == "live_root" and out["root"] == str(roots["new"]) and "\r" not in out["root"]
     assert out["child_claude_plugin_root"] == str(roots["new"])
+
+
+def test_fresh_cache_breadcrumb_defers_to_a_configured_checkout_and_reports_why(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    roots = _patched_box(tmp_path, monkeypatch, breadcrumb="new")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setattr(cse, "resolve_content_root_spawn_free", lambda *, environ=None, repo_root=None: str(roots["checkout"]))
+    before = _snapshot(tmp_path)
+    out = rb._handler({})
+    assert out["ok"] is True and out["rung"] == "content_root"
+    assert _same(out["root"], roots["checkout"]) and _same(out["child_claude_plugin_root"], roots["checkout"])
+    deferred = [c for c in out["candidates"] if c["outcome"] == "deferred"]
+    assert len(deferred) == 1 and deferred[0]["rung"] == "live_root" and deferred[0]["root"] == str(roots["new"])
+    assert "configured checkout" in deferred[0]["reason"]
+    assert _snapshot(tmp_path) == before
+
+
+def test_fresh_cache_breadcrumb_without_a_checkout_is_still_the_readback_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    roots = _patched_box(tmp_path, monkeypatch, breadcrumb="new")
+    out = rb._handler({})
+    assert out["rung"] == "live_root" and _same(out["root"], roots["new"])
+    assert not any(c["outcome"] == "deferred" for c in out["candidates"])
 
 
 def test_pin_wins_over_a_stale_ambient_root_the_same_as_a_launch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -128,6 +150,62 @@ def test_a_resolver_fault_is_the_plugin_root_missing_refusal(tmp_path: Path, mon
     monkeypatch.setattr(cse, "select_plugin_root", boom)
     out = rb.readback(child_env={})
     assert out["ok"] is False and out["reason"] == "plugin-root-missing" and "resolution failed" in out["detail"]
+
+
+def _scoped_box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, foreign_newer: bool) -> dict[str, Path]:
+    """User cache 0.1.10 plus a project record for `repo` (0.1.12), or a newer record (0.1.20) for another repo."""
+    claude = tmp_path / "claude"
+    cache = claude / "plugins" / "cache" / "agent-coordinator" / "coordinator"
+    roots = {"user": _plugin_root(cache / "0.1.10"), "proj": _plugin_root(cache / "0.1.12"), "newer": _plugin_root(cache / "0.1.20"),
+             "repo": tmp_path / "repo", "claude": claude}
+    roots["repo"].mkdir()
+    user = {"scope": "user", "version": "0.1.10", "installPath": str(roots["user"])}
+    if foreign_newer:
+        scoped = {"scope": "project", "version": "0.1.20", "installPath": str(roots["newer"]), "projectPath": str(tmp_path / "elsewhere")}
+    else:
+        scoped = {"scope": "project", "version": "0.1.12", "installPath": str(roots["proj"]), "projectPath": str(roots["repo"])}
+    (claude / "plugins").mkdir(parents=True, exist_ok=True)
+    (claude / "plugins" / "installed_plugins.json").write_text(json.dumps({"plugins": {"coordinator@agent-coordinator": [user, scoped]}}), encoding="utf-8")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))
+    monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
+    monkeypatch.setattr(cse, "live_plugin_root", lambda: "")
+    monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: "")
+    monkeypatch.setattr(cse, "installed_plugin_root", lambda: "")
+    monkeypatch.setattr(cse, "resolve_content_root_spawn_free", lambda *, environ=None, repo_root=None: None)
+    monkeypatch.setattr(cse, "check_pwsh_launchable", lambda env: None)
+    return roots
+
+
+def test_matching_project_record_wins_through_the_handler_the_same_as_the_launch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.workflow_fire import headless_agents as ha
+
+    roots = _scoped_box(tmp_path, monkeypatch, foreign_newer=False)
+    monkeypatch.setattr(ha, "_environment", lambda: {"CLAUDE_CONFIG_DIR": str(roots["claude"])})
+    out = rb._handler({}, roots["repo"])
+    assert out["ok"] is True and out["rung"] == "registry_install" and _same(out["root"], roots["proj"])
+
+    real = tmp_path / "real-codex"
+    real.mkdir()
+    env = ha.compose_launch_env("codex")
+    _, projection = cse.shape_codex_child_launch(env, writable_root=roots["repo"], environ={"CODEX_HOME": str(real)})
+    assert (projection.rung, os.path.normcase(projection.root)) == (out["rung"], os.path.normcase(out["root"]))
+
+    monkeypatch.chdir(roots["repo"])
+    assert _same(rb._handler({})["root"], roots["proj"])
+    assert _same(rb._handler({}, tmp_path)["root"], roots["user"])
+
+
+def test_nonmatching_newer_project_record_is_neither_selected_nor_ages_the_user_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.workflow_fire import headless_agents as ha
+
+    roots = _scoped_box(tmp_path, monkeypatch, foreign_newer=True)
+    monkeypatch.setattr(ha, "_environment", lambda: {"CLAUDE_CONFIG_DIR": str(roots["claude"])})
+    out = rb._handler({}, roots["repo"])
+    assert out["ok"] is True and out["rung"] == "registry_install" and _same(out["root"], roots["user"])
+    assert not any(c["outcome"] == "rejected" for c in out["candidates"])
+    assert not any(_same(c["root"], roots["newer"]) for c in out["candidates"])
 
 
 _COLD = """

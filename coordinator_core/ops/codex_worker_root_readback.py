@@ -37,12 +37,17 @@ def _structured(trail: tuple[str, ...]) -> list[dict[str, str]]:
     return out
 
 
-def readback(pinned_root: Optional[str] = None, child_env: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
+def readback(
+    pinned_root: Optional[str] = None, child_env: Optional[Mapping[str, str]] = None,
+    repo_root: Optional[Path | str] = None,
+) -> dict[str, Any]:
     """Return {ok, root, rung, status, reason, detail, candidates, trail, pinned_root, child_claude_plugin_root}.
 
     `ok` is True when a launch would project this root; `child_claude_plugin_root` is then the CLAUDE_PLUGIN_ROOT
     `_record_projection` sets, else None (the launch removes the key). A refusal carries the launch's SkillsProjection
-    `status` and `reason`. `child_env` defaults to the composed codex launch env."""
+    `status` and `reason`. `child_env` defaults to the composed codex launch env. `repo_root` is the repo the launch
+    runs in (its `writable_root`): registry records are applied to it as the launch applies them; None admits only
+    user-scope records."""
     from coordinator_core.codex_runner.codex_spawn_env import SkillsProjection, select_plugin_root
 
     if child_env is None:
@@ -51,7 +56,7 @@ def readback(pinned_root: Optional[str] = None, child_env: Optional[Mapping[str,
         child_env = compose_launch_env("codex")
     pin = Path(pinned_root) if pinned_root else None
     try:
-        chosen = select_plugin_root(child_env, pin)
+        chosen = select_plugin_root(child_env, pin, repo_root)
     except Exception as exc:  # noqa: BLE001 - a resolver fault is the launch's plugin-root-missing refusal
         chosen = SkillsProjection("unavailable", "plugin-root-missing", f"plugin root resolution failed: {exc}")
     base: dict[str, Any] = {"pinned_root": str(pin) if pin else ""}
@@ -72,12 +77,17 @@ def readback(pinned_root: Optional[str] = None, child_env: Optional[Mapping[str,
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "codex.worker_root_readback": optional param `pinned_root` (a fire's pinned content root).
 
+    The resolved repo (`--repo`, else the cwd) is the repo_root the registry records are matched against.
+
     Returns {"ok": bool, "root": str, "rung": str, "status": str, "reason": str, "detail": str, "candidates": [{"rung", "root",
-    "outcome", "reason"}] (each rejected candidate with its reason), "trail": [str], "pinned_root": str,
+    "outcome", "reason"}] (each rejected or deferred candidate with its reason; a `plugins/cache` breadcrumb is `deferred`
+    while a configured checkout is selected), "trail": [str], "pinned_root": str,
     "child_claude_plugin_root": str|None}: the root the launch's `_select_root` ladder picks on the composed codex child
     env and the CLAUDE_PLUGIN_ROOT it would set. A refusal returns the launch's SkillsProjection status and reason with
     `ok` False. Writes nothing and spawns nothing; seeder pin verification is not run.
     """
-    del repo_root
     pinned = (params or {}).get("pinned_root")
-    return readback(pinned if isinstance(pinned, str) and pinned.strip() else None)
+    return readback(
+        pinned if isinstance(pinned, str) and pinned.strip() else None,
+        repo_root=repo_root if repo_root is not None else Path.cwd(),
+    )

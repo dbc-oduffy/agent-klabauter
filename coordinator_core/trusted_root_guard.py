@@ -564,14 +564,19 @@ def installed_cache_plugin_root(env: dict | None = None) -> str:
     home = _home_from_env(env)
     if not home:
         return ""
-    base = os.path.join(home, ".claude", "plugins", "cache", "coordinator-claude", "coordinator")
-    try:
-        versions = [d for d in os.listdir(base) if os.path.isdir(os.path.join(base, d))]
-    except OSError:
-        return ""
-    if not versions:
-        return ""
-    return os.path.join(base, max(versions, key=_version_key))
+    best_path = ""
+    best_key: tuple | None = None
+    for market in ("agent-coordinator", "coordinator-claude"):
+        base = os.path.join(home, ".claude", "plugins", "cache", market, "coordinator")
+        try:
+            versions = [d for d in os.listdir(base) if os.path.isdir(os.path.join(base, d))]
+        except OSError:
+            continue
+        for d in versions:
+            key = _version_key(d)
+            if best_key is None or key > best_key:
+                best_key, best_path = key, os.path.join(base, d)
+    return best_path
 
 
 def resolve_plugin_root(own_root: str, *, env: dict | None = None) -> str:

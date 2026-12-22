@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core.install.plugin_root_trust import judge_plugin_root
+from coordinator_core.install.plugin_root_trust import judge_plugin_root, registry_install_root
 
 
 def _registry(claude: Path, entries: dict) -> None:
@@ -127,3 +127,85 @@ def test_registry_home_is_the_breadcrumb_writers_home(tmp_path, monkeypatch, hom
     assert hook._breadcrumb_path().parent == claude
     ok, reason = judge_plugin_root(old)
     assert not ok and reason.startswith("older-than-installed")
+
+
+def _scoped(path: Path, version: str, scope: str, project: str | None = None) -> dict:
+    e = {"scope": scope, "installPath": str(path), "version": version}
+    if project is not None:
+        e["projectPath"] = project
+    return e
+
+
+def test_registry_install_root_highest_version_beats_later_lower_record(tmp_path):
+    new, old = _cache(tmp_path, "0.1.14"), _cache(tmp_path, "0.1.9")
+    _registry(tmp_path, {"coordinator@agent-coordinator": [_entry(new, "0.1.14"), _entry(old, "0.1.9")]})
+    assert registry_install_root(claude_dir=tmp_path) == str(new)
+
+
+def test_registry_install_root_skips_missing_on_disk(tmp_path):
+    good, gone = tmp_path / "good", tmp_path / "gone"
+    good.mkdir()
+    _registry(tmp_path, {"coordinator@agent-coordinator": [_entry(good, "0.1.10"), _entry(gone, "0.1.14")]})
+    assert registry_install_root(claude_dir=tmp_path) == str(good)
+
+
+def test_registry_install_root_skips_judge_rejected(tmp_path):
+    # the cache named by the registry entry is judged older than another entry's version
+    cache = _cache(tmp_path, "0.1.10")
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    _registry(tmp_path, {"coordinator@agent-coordinator": [_entry(cache, "0.1.10"), _entry(other, "0.1.14")]})
+    assert registry_install_root(claude_dir=tmp_path) == str(other)
+
+
+def test_registry_install_root_project_and_local_need_matching_project_path(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    foreign, mine, local = tmp_path / "foreign", tmp_path / "mine", tmp_path / "local"
+    for d in (foreign, mine, local):
+        d.mkdir()
+    _registry(tmp_path, {"coordinator@agent-coordinator": [
+        _scoped(foreign, "0.1.20", "project", str(tmp_path / "other")),
+        _scoped(mine, "0.1.12", "project", str(repo)),
+        _scoped(local, "0.1.13", "local", str(repo)),
+    ]})
+    assert registry_install_root(claude_dir=tmp_path) == ""
+    assert registry_install_root(claude_dir=tmp_path, repo_root=repo) == str(local)
+    assert registry_install_root(claude_dir=tmp_path, repo_root=tmp_path / "nowhere") == ""
+
+
+def test_registry_install_root_no_registry_returns_empty(tmp_path):
+    assert registry_install_root(claude_dir=tmp_path) == ""
+
+
+def test_registry_install_root_unparseable_version_sorts_lowest(tmp_path):
+    odd, ok = tmp_path / "odd", tmp_path / "ok"
+    odd.mkdir()
+    ok.mkdir()
+    _registry(tmp_path, {"coordinator@agent-coordinator": [_entry(ok, "0.1.1"), _entry(odd, "weird")]})
+    assert registry_install_root(claude_dir=tmp_path) == str(ok)
+
+
+def test_judge_ignores_an_inapplicable_newer_project_record(tmp_path):
+    repo, other = tmp_path / "repo", tmp_path / "other"
+    user_cache, newer = _cache(tmp_path, "0.1.10"), _cache(tmp_path, "0.1.20")
+    _registry(tmp_path, {"coordinator@agent-coordinator": [
+        _entry(user_cache, "0.1.10"), _scoped(newer, "0.1.20", "project", str(other))]})
+    assert judge_plugin_root(user_cache, claude_dir=tmp_path, repo_root=repo) == (True, "cache-matches-registry")
+    assert judge_plugin_root(user_cache, claude_dir=tmp_path)[0] is True
+    ok, reason = judge_plugin_root(newer, claude_dir=tmp_path, repo_root=repo)
+    assert not ok and reason.startswith("not-in-registry")
+    assert judge_plugin_root(newer, claude_dir=tmp_path, repo_root=other)[0] is True
+    ok, reason = judge_plugin_root(user_cache, claude_dir=tmp_path, repo_root=other)
+    assert not ok and reason.startswith("older-than-installed")
+
+
+def test_judge_matching_project_record_counts_for_its_repo(tmp_path):
+    repo = tmp_path / "repo"
+    user_cache, mine = _cache(tmp_path, "0.1.10"), _cache(tmp_path, "0.1.12")
+    _registry(tmp_path, {"coordinator@agent-coordinator": [
+        _entry(user_cache, "0.1.10"), _scoped(mine, "0.1.12", "local", str(repo))]})
+    assert judge_plugin_root(mine, claude_dir=tmp_path, repo_root=repo)[0] is True
+    ok, reason = judge_plugin_root(user_cache, claude_dir=tmp_path, repo_root=repo)
+    assert not ok and reason.startswith("older-than-installed")
+    assert judge_plugin_root(user_cache, claude_dir=tmp_path, repo_root=None)[0] is True

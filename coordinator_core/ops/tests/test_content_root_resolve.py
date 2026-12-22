@@ -80,6 +80,7 @@ def _stale_cache_box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[st
     for name in ("CLAUDE_PLUGIN_ROOT", "COORDINATOR_ROOT", "CLAUDE_CONFIG_DIR"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr("coordinator_core.resolve_coordinator_clone._registry_live_path", lambda: None)
+    monkeypatch.setattr("coordinator_core.resolve_coordinator_clone._registry_content_root", lambda: None)
     monkeypatch.setattr("coordinator_core.resolve_coordinator_clone._read_content_root", lambda: None)
     return roots
 
@@ -88,7 +89,7 @@ def test_stale_claude_plugin_root_is_skipped_with_its_reason_not_refused(monkeyp
     roots = _stale_cache_box(tmp_path, monkeypatch)
     monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(roots["old"]))
     out = crr.resolve_plugin_content_root_explained()
-    assert (out["path"], out["rung"], out["inner_rung"]) == (str(roots["new"]), "content-ladder", "newest_cache")
+    assert (out["path"], out["rung"], out["inner_rung"]) == (str(roots["new"]), "content-ladder", "registry_install")
     assert out["rejected"] and out["rejected"][0].startswith(f"CLAUDE_PLUGIN_ROOT|{roots['old']}|rejected:older-than-installed")
 
 
@@ -97,6 +98,19 @@ def test_a_configured_checkout_beats_a_trusted_cache(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr("coordinator_core.resolve_coordinator_clone._registry_live_path", lambda: str(roots["checkout"]))
     out = crr.resolve_plugin_content_root_explained()
     assert (out["path"], out["inner_rung"]) == (str(roots["checkout"]), "registry_live_path")
+
+
+def test_a_configured_content_root_checkout_beats_a_trusted_cache_and_case_d_keeps_the_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    roots = _stale_cache_box(tmp_path, monkeypatch)
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    case_d = crr.resolve_plugin_content_root_explained()
+    assert (case_d["path"], case_d["inner_rung"]) == (str(roots["new"]), "registry_install")
+    (roots["checkout"] / "coordinator").mkdir()
+    (roots["checkout"] / ".coordinator-dev-repo").write_text("", encoding="utf-8")
+    monkeypatch.setattr("coordinator_core.resolve_coordinator_clone._registry_content_root", lambda: str(roots["checkout"]))
+    out = crr.resolve_plugin_content_root_explained()
+    assert (out["path"], out["rung"], out["inner_rung"]) == (str(roots["checkout"] / "coordinator"), "content-ladder", "registry_content_root")
 
 
 def test_a_valid_non_cache_claude_plugin_root_still_wins(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
