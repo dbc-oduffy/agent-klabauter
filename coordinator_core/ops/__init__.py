@@ -635,6 +635,7 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.ops.dispatch_emit.op", 'registers "dispatch.emit"'),
     ("coordinator_core.ops.dispatch_test_leg", 'registers "dispatch.test_leg"'),
     ("coordinator_core.ops.engine_ask_submit", 'registers "engine_ask.submit"'),
+    ("coordinator_core.ops.bug_blitz_submit", 'registers "bug_blitz.submit"'),
     (
         "coordinator_core.ops.workflow_fire.op",
         'registers "workflow.fire", "workflow.fire_status"',

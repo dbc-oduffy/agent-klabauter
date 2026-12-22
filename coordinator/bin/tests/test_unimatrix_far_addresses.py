@@ -125,6 +125,15 @@ def test_route_verified_lan_carries_the_verified_endpoint():
     assert (r.peer, r.alias, r.relay_key, r.hostkey) == ("b", "u@b", "k", "SHA256:pin")
 
 
+def test_route_without_pin_requirement_still_needs_a_passing_strict_verify():
+    cfg = _cfg(**{"unimatrix.hostkey.b": ""})
+    r = fa.select_route("b", "u", "u@b", cfg, connect=lambda a: True, verify=_ok_on(B), require_pin=False)
+    assert (r.transport, r.endpoint, r.verification) == (fa.LAN, B, fa.VERIFIED)
+    refused = fa.select_route("b", "u", "u@b", cfg, connect=lambda a: True, max_tried=3, require_pin=False,
+                              verify=lambda t: (fa.NOT_THIS_BOX, ""))
+    assert (refused.transport, refused.verification, refused.fallback_reason) == (None, fa.UNAVAILABLE, fa.NOT_THIS_BOX)
+
+
 def test_route_unpinned_peer_never_takes_lan_even_when_tcp_and_verify_answer():
     probes = []
     r = fa.select_route("b", "u", "u@b", _cfg(**{"unimatrix.hostkey.b": ""}), connect=lambda a: probes.append(a) or True,

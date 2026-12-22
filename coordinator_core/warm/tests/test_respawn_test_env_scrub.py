@@ -105,10 +105,29 @@ def test_process_entry_scrubs_test_vars_and_settings_home_resolves(module, monke
         monkeypatch.setenv(key, os.environ[key])  # recorded, so teardown restores it
     monkeypatch.setenv(FORBID, "1")
     monkeypatch.setenv("COORDINATOR_PYTEST_X", "1")
+    monkeypatch.setattr(module, "scrub_spawner_identity", lambda: None)
     monkeypatch.setattr(module, "main", lambda: 0)
     assert module._process_entry() == 0
     assert not [k for k in os.environ if client.is_test_env_key(k)]
     _settings_home.settings_home()
+
+
+@pytest.mark.parametrize("module", [server, supervisor], ids=["server", "supervisor"])
+def test_process_entry_drops_the_spawning_sessions_identity(module, monkeypatch):
+    """A server spawned by an install kept that session's CLAUDE_PID; once the session ended, the
+    heavy-command guard denied every other session's tests as unanchored."""
+    from coordinator_core.bash_guards import guard_heavy_command_admission as guard
+
+    names = ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID")
+    for name in names:
+        monkeypatch.setenv(name, "6849")
+    monkeypatch.setattr(module, "scrub_test_env", lambda: None)
+    seen = []
+    monkeypatch.setattr(
+        module, "main", lambda: seen.append(([n for n in names if n in os.environ], guard._pid_and_source({})[1])) or 0
+    )
+    assert module._process_entry() == 0
+    assert seen == [([], "guard-process")]
 
 
 class _FakeFh:

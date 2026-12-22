@@ -15,6 +15,7 @@ def _isolate_redirect_state(monkeypatch):
     monkeypatch.setattr(fc, "_REDIRECT", None)
     monkeypatch.setattr(fc, "_INDEX_GUARD", {})
     monkeypatch.setattr(tempfile, "tempdir", None)
+    monkeypatch.setattr(fc, "_short_run_temp_base", lambda: None)
     for key in fc._TEMP_ENV:
         monkeypatch.setenv(key, os.environ.get(key, ""))
 
@@ -443,6 +444,67 @@ def test_controller_configure_redirects_every_temp_variable(tmp_path, monkeypatc
     for key in ("TEMP", "TMP", "TMPDIR"):
         assert os.environ[key] == str(root)
     assert tempfile.tempdir == str(root)
+
+
+_SUN_PATH_LIMIT = 104
+_LONGEST_MAC_REPO_NAME = "x" * 64
+_MAC_BASE_TMPDIR = "/var/folders/fy/3lwy3jlx3yxf2d5fz8xd0hqr0000gn/T"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="short run-temp root is POSIX-only")
+def test_posix_redirect_keeps_sun_path_room_for_the_longest_repo_name(tmp_path, monkeypatch):
+    import tempfile
+
+    monkeypatch.setattr(fc, "_short_run_temp_base", lambda: Path("/tmp"))
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: _MAC_BASE_TMPDIR)
+    redirect = fc._redirect_temp(tmp_path / _LONGEST_MAC_REPO_NAME)
+    try:
+        assert redirect.root.parent.parent == Path("/tmp")
+        assert _LONGEST_MAC_REPO_NAME not in str(redirect.root)
+        assert fc._SHORT_RUN_TEMP_RE.fullmatch(redirect.root.parent.name)
+        assert _SUN_PATH_LIMIT - 1 - len(str(redirect.root)) >= 40, redirect.root
+        assert fc._is_run_temp_dir(redirect.root)
+    finally:
+        import shutil
+
+        shutil.rmtree(redirect.root.parent, ignore_errors=True)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="short run-temp root is POSIX-only")
+def test_short_redirect_root_is_swept_when_dead_and_audited(tmp_path, monkeypatch):
+    monkeypatch.setattr(fc, "_short_run_temp_base", lambda: tmp_path / "short")
+    (tmp_path / "short").mkdir()
+    _, _, redirect = _redirected(monkeypatch, tmp_path)
+    parent = redirect.root.parent
+    assert parent.parent == tmp_path / "short"
+    dead = parent / "999999999-abcdef"
+    dead.mkdir()
+    fc._sweep_dead_runs(parent)
+    assert not dead.exists() and redirect.root.is_dir()
+    (redirect.root / "leaked.txt").write_text("x")
+    sess = _Sess(_Cfg(tmp_path / "myrepo"))
+    sess.exitstatus = 0
+    fc.pytest_sessionfinish(sess, 0)
+    assert sess.exitstatus == 1
+    assert not redirect.root.exists()
+
+
+def test_short_redirect_refuses_a_parent_owned_by_someone_else(tmp_path, monkeypatch):
+    base = tmp_path / "short"
+    base.mkdir()
+    monkeypatch.setattr(fc, "_short_run_temp_base", lambda: base)
+    monkeypatch.setattr(os, "getuid", lambda: os.stat(base).st_uid + 1, raising=False)
+    parent = fc._run_temp_parent(tmp_path / "myrepo")
+    assert parent.name == "run-temp"
+
+
+def test_short_base_yields_when_the_layout_moves_tmp_to_disk(monkeypatch):
+    from coordinator_core import temp_layout
+
+    monkeypatch.undo()
+    monkeypatch.setattr(temp_layout, "_disk_backed_parent", lambda base: Path("/var/tmp"))
+    if os.name == "posix":
+        assert fc._short_run_temp_base() is None
 
 
 def test_worker_configure_creates_no_redirect(tmp_path, monkeypatch):

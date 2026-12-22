@@ -55,8 +55,8 @@ def test_halts_unless_emits_the_early_return_carrying_the_remedy(tmp_path):
     gate = _segment(tmp_path, "pre", [_stage("gate", halts_unless="ok", schema=GATE_SCHEMA)])
     nxt = _segment(tmp_path, "main", [_stage("work")])
     script = _compose([gate, nxt])
-    check = script.index("pre['gate']['ok'] === false")
-    ret = script.index("decision_required: pre['gate'].remedy || []", check)
+    check = script.index("if (!pre['gate'] || typeof pre['gate'] !== 'object' || pre['gate']['ok'] !== true)")
+    ret = script.index("decision_required: (Array.isArray(pre['gate']?.remedy) && pre['gate'].remedy.length > 0 ? pre['gate'].remedy", check)
     assert "halted: 'pre.gate'" in script[check:ret + 80]
     assert ret < script.index("main/work.md")
     assert len(agent_graph(script)) == 2

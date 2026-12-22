@@ -541,6 +541,24 @@ def _with_minted_name(exported, memo):
     return {**exported, "name": minted, "nameSource": "derived"} if minted and minted != exported.get("name") else exported
 
 
+def relayed_from_third_box(d) -> bool:
+    """True for a reply-inbox row whose recorded origin box is neither the polling peer nor this box.
+
+    contract: a row with no recorded origin (`unimatrixBox`) or a roster poll with no `--peer` proves
+    nothing and stays exported."""
+    origin, peer = d.get("unimatrixBox"), _PEER.get("box")
+    if not isinstance(origin, str) or not origin or not peer:
+        return False
+
+    def ident(box) -> str:
+        try:
+            return _core_module("protocol").box_id(box)
+        except Exception:  # noqa: BLE001 - the forced command can run with no engine
+            return fold_box_id(box)
+
+    return ident(origin) not in (ident(peer), ident(local_box()))
+
+
 def roster(mirrors=False) -> None:
     """Print one JSON row per exportable local session. `mirrors` (read-only diagnosis) also lists the
     mirror rows, unmodified, that the export skips."""
@@ -557,6 +575,8 @@ def roster(mirrors=False) -> None:
             continue
         if d.get("macSocketPath") or (d.get("unimatrixMirror") and not reply_inbox):
             continue  # never re-export a far session we are only mirroring, whichever OS made the entry
+        if reply_inbox and relayed_from_third_box(d):
+            continue
         if codex_export_refused(d, codex_cache):
             continue
         exported = {**d, **helpers.session_identity(d)}

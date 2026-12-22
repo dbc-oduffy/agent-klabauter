@@ -2781,6 +2781,55 @@ def test_lan_route_with_no_address_list_spawns_no_verify_and_a_failure_reads_as_
     assert env.al.lan_route(env.roster, "kim@machine-a", str(env.key), far=far, read_key=boom) is None
 
 
+def listed_address_env(env, monkeypatch, status, addresses="10.77.0.2"):
+    """A box whose own name and probe chain fail but whose machine-local list names a tunnel address, with no pinned fingerprint."""
+    far = env.al._far()
+    verified = []
+
+    def make_verify(box, key=None, **kw):
+        def verify(target):
+            verified.append((box, key, target))
+            return status(far, target)
+        return verify
+    monkeypatch.setattr(far, "make_verify", make_verify)
+    monkeypatch.setattr(far, "tcp_connect", lambda *a, **k: True)
+    monkeypatch.setattr(env.al, "machine_local_value",
+                        lambda roster, name, run=None: addresses if name == "unimatrix.addresses.machine-a" else "")
+    add_key(env)
+    return verified
+
+
+def test_alias_probe_failure_takes_a_listed_tunnel_address_that_passes_strict_verify(env, monkeypatch):
+    verified = listed_address_env(env, monkeypatch, lambda far, t: (far.OK, ""))
+    sp, probe_fn = Spawner(), stale_ip_probe(set())
+    env.al.run(roster=env.roster, boxes=["machine-a"], spawn=sp, probe_fn=probe_fn, stable_fn=lambda a: None,
+               lan_fn=lambda *a: None)
+    assert [(b, k, t.split("@")[-1]) for b, k, t in verified] == [("machine-a", str(env.key), "10.77.0.2")]
+    assert probe_fn.seen == ["machine-a"]  # the recorded name was tried first and failed
+    assert remotes(sp) == {"machine-a"} and len(sp.cmds) == 2
+    assert "verified route via listed address" in (env.sdir / "autolink.log").read_text()
+
+
+def test_alias_probe_failure_refuses_a_listed_address_whose_host_key_does_not_verify(env, monkeypatch):
+    verified = listed_address_env(env, monkeypatch, lambda far, t: (far.NOT_THIS_BOX, ""))
+    sp = Spawner()
+    env.al.run(roster=env.roster, boxes=["machine-a"], spawn=sp, probe_fn=stale_ip_probe(set()), stable_fn=lambda a: None,
+               lan_fn=lambda *a: None)
+    assert len(verified) == 1 and sp.cmds == []
+    assert "machine-a unreachable" in (env.sdir / "autolink.log").read_text()
+
+
+def test_listed_address_route_reaches_an_address_past_the_lan_try_limit_and_never_bypasses_verify(env):
+    far = env.al._far()
+    kw, verified = far_args(far, "192.0.2.1, 192.0.2.2, 10.77.0.2",
+                            lambda t: (far.OK, "") if t.endswith("10.77.0.2") else (far.NOT_THIS_BOX, ""), hostkey="")
+    assert env.al.lan_route(env.roster, "kim@machine-a", str(env.key), **kw) is None and verified == []
+    route = env.al.listed_address_route(env.roster, "kim@machine-a", str(env.key), **kw)
+    assert route.endpoint == "kim@10.77.0.2" and verified == ["kim@192.0.2.1", "kim@192.0.2.2", "kim@10.77.0.2"]
+    kw, _ = far_args(far, "10.77.0.2", lambda t: (far.NOT_THIS_BOX, ""), hostkey="")
+    assert env.al.listed_address_route(env.roster, "kim@machine-a", str(env.key), **kw) is None
+
+
 def keyless_pass(env, now):
     sp = Spawner()
     summary = env.al.link_pass(roster=env.roster, boxes=["machine-a"], spawn=sp, probe_fn=boom, now=now)

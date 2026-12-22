@@ -71,6 +71,18 @@ def _live(row, now) -> bool:
     return bool(sender_role._fresh(row, now) or pushed)
 
 
+def _relayed_mirror(row) -> bool:
+    """A pushed mirror whose registered name carries another box's label than its pusher's: a third box relaying
+    a session it only mirrors. Mirrors the router's rule of the same name."""
+    registered = row.get("unimatrixMirrorName")
+    if row.get("unimatrixMirror") is not True or not isinstance(registered, str) or "." not in registered:
+        return False
+    pusher = str(row.get(protocol.BOX_FIELD) or row.get("unimatrixClient") or "")
+    pusher = pusher[:-len(".local")] if pusher.lower().endswith(".local") else pusher
+    pusher = re.sub(r"[^A-Za-z0-9_-]+", "-", pusher).strip("-").lower()
+    return bool(pusher) and registered.rpartition(".")[2].lower() != pusher
+
+
 def _seen(row) -> float:
     """Epoch seconds of the newest liveness stamp on a row; 0 when it carries none."""
     stamps = []
@@ -107,6 +119,9 @@ def _roster(rows, now) -> list:
             best[key] = (evidence, row)
     attested = [item for item in best.values() if item[0] == "attested"]
     chosen = attested or list(best.values())
+    # A mirror a third box relays back is no candidate beside a direct live row.
+    if any(not _relayed_mirror(row) for _, row in chosen):
+        chosen = [item for item in chosen if not _relayed_mirror(item[1])]
     found = [_candidate(row, evidence) for evidence, row in chosen]
     return sorted(found, key=lambda c: (c["box"], c["name"], c["session_id"]))
 

@@ -814,7 +814,7 @@ class Started(list):
 
 
 def link_peer(roster, alias, key, say, spawn=detached, probe_fn=probe, stable_fn=None, now=None, liveness=None,
-              pull_fn=None, mdns_fn=None, alias_fn=None, hosts=None, lan_fn=None) -> Started:
+              pull_fn=None, mdns_fn=None, alias_fn=None, hosts=None, lan_fn=None, addr_fn=None) -> Started:
     """Start whichever of the peer's two supervisors is not live; the roles started, empty when none. Never raises for a down peer.
 
     A host-key-verified LAN route (`lan_route`) is tried first and, when found, replaces the off-LAN probe;
@@ -874,6 +874,12 @@ def link_peer(roster, alias, key, say, spawn=detached, probe_fn=probe, stable_fn
                 first_note = note
                 remote, why, note, key = ssh_alias_fallback(roster, alias, key, why, probe_fn, alias_fn, mdns_fn=mdns_fn)
                 note = "; ".join(n for n in (first_note, note) if n) or None
+            if why:
+                listed = (addr_fn or listed_address_route)(roster, alias, key)
+                if listed is not None:
+                    remote, why, stable_address = alias, None, True
+                    note = None
+                    say(f"far box {alias}: verified route via listed address {listed.endpoint} (link decision only; supervisors dial {alias})")
             if why:
                 remote, why = stable_fallback(roster, alias, key, why, probe_fn, stable_fn)
                 stable_address = not why
@@ -961,7 +967,8 @@ def _far() -> object:
     return _FAR[0]
 
 
-def lan_route(roster, alias, key, far=None, read_key=None, connect=None, verify=None) -> object | None:
+def lan_route(roster, alias, key, far=None, read_key=None, connect=None, verify=None, require_pin=True,
+              max_tried=None) -> object | None:
     """The `Route` of the first host-key-verified LAN address of `alias`'s peer, else None. Never raises.
 
     The peer is the `unimatrix.addresses.<box>` list owner; no list costs one reader spawn and nothing else.
@@ -981,12 +988,20 @@ def lan_route(roster, alias, key, far=None, read_key=None, connect=None, verify=
             return None
         user = user or roster.ssh_fields(alias).get("user") or None
         route = far.select_route(peer, user, alias, read_key=memo, connect=connect or far.tcp_connect,
-                                 verify=verify or far.make_verify(peer, key), relay_key=key)
+                                 verify=verify or far.make_verify(peer, key), relay_key=key, require_pin=require_pin,
+                                 max_tried=max_tried or far.MAX_TRIED)
     except Exception:  # noqa: BLE001 -- a LAN lookup failure falls back to the recorded route
         return None
     if route.transport != far.LAN or route.verification != far.VERIFIED or not route.endpoint:
         return None
     return route._replace(endpoint=far.target_for(user, route.endpoint))
+
+
+def listed_address_route(roster, alias, key, **kw) -> object | None:
+    """The `Route` of the first listed `unimatrix.addresses.<box>` entry (a tunnel address included) that passes
+    the strict `HostKeyAlias=<box>` ssh verify, else None. No pinned fingerprint is required: the verify is the check."""
+    far = kw.get("far") or _far()
+    return lan_route(roster, alias, key, require_pin=False, max_tried=far.MAX_ADDRESSES, **kw)
 
 
 def ssh_identity_file(roster, alias, run=subprocess.run):

@@ -251,6 +251,9 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # engine_ask.submit — MUTATING: the envelope-free submit for non-Claude callers; runs the
     # same gates as hooks.submit_engine_ask and emits the run through dispatch.emit.
     "engine_ask.submit": OpClass.MUTATING,
+    # bug_blitz.submit — MUTATING: the envelope-free bug-blitz submit for non-Claude callers; runs
+    # hooks.submit_bug_blitz.evaluate (mints TF rows, emits the grind) and fires through workflow.fire.
+    "bug_blitz.submit": OpClass.MUTATING,
     "apm.consult": OpClass.MUTATING,
     # hooks.submit_bug_blitz — MUTATING: mints TF backlog rows, emits the bug grind through
     # dispatch.emit (script, receipt, run token) and writes the run's decisions.json.

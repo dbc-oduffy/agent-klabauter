@@ -103,7 +103,7 @@ from coordinator_core.warm import (
     skew,
     telemetry,
 )
-from coordinator_core.warm.client import scrub_test_env
+from coordinator_core.warm.client import scrub_spawner_identity, scrub_test_env
 from coordinator_core.warm.http_listener import (
     ENGINE_TOKEN_HEADER,
     _collect_response,
@@ -1607,9 +1607,10 @@ def main() -> int:
 
 
 def _process_entry() -> int:
-    """Spawned-process entry: drop every inherited test-only variable, then boot. Kept out
+    """Spawned-process entry: drop inherited test-only variables and spawner identity, then boot. Kept out
     of `main()` so an in-process call from a test never rewrites the test's environment."""
     scrub_test_env()
+    scrub_spawner_identity()
     return main()
 
 

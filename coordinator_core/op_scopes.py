@@ -54,6 +54,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "ceremony.hand_land":                   "show_top",
     "workflow.fire":                         "common_dir",
     "engine_ask.submit":                     "common_dir",
+    "bug_blitz.submit":                      "common_dir",
     "workflow.fire_status":                  "common_dir",
     "workflow.fire_wait":                    "common_dir",
     "workflow.session_runs":                 "common_dir",

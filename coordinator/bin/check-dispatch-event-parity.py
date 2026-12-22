@@ -241,11 +241,26 @@ def _run_side(argv: list[str], payload: dict, side: str) -> tuple[object, str]:
     return normalise(_mask(stdout, cwd, session_id)), stderr
 
 
-def recorded_divergence(divergences: tuple, event: str, tool_name: str, production: object, native: object) -> object | None:
+def _without_deny(production: object) -> object:
+    """`production` with the hook deny (decision and reason) removed; `{}` when nothing else is left."""
+    if not isinstance(production, dict) or not isinstance(production.get("hookSpecificOutput"), dict):
+        return production
+    kept = {k: v for k, v in production["hookSpecificOutput"].items()
+            if k not in ("permissionDecision", "permissionDecisionReason")}
+    if set(kept) <= {"hookEventName"}:
+        return {}
+    return {**production, "hookSpecificOutput": kept}
+
+
+def recorded_divergence(
+    divergences: tuple, event: str, tool_name: str, production: object, native: object, which=shutil.which,
+) -> object | None:
     """The RECORDED_DIVERGENCES row that explains this diff, or None.
 
     A row explains it only when the production answer holds its marker and the native answer is the
-    expected one: it holds `native_marker`, or is `{}` when `native_marker` is None.
+    expected one: it holds `native_marker`, or is `{}` when `native_marker` is None. Where the row's
+    `rewrite_needs` executable is not on PATH (`which` returns None) the door skips its rewrite, and the
+    production answer minus its deny is the expected native answer instead.
     """
     production_text = json.dumps(production, ensure_ascii=False)
     native_text = json.dumps(native, ensure_ascii=False)
@@ -257,6 +272,8 @@ def recorded_divergence(divergences: tuple, event: str, tool_name: str, producti
         if row.native_marker is None and native == {}:
             return row
         if row.native_marker is not None and row.native_marker in native_text:
+            return row
+        if row.rewrite_needs is not None and which(row.rewrite_needs) is None and native == _without_deny(production):
             return row
     return None
 

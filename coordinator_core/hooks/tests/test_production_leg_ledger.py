@@ -134,6 +134,11 @@ def test_recorded_divergences_name_a_ledger_leg_a_marker_and_a_reason():
     assert legs["guard-loop-arming-cadence"].native_marker is None
 
 
+def test_only_the_bash_launch_guard_row_names_a_rewrite_dependency():
+    needs = {(row.leg, row.tool_regex): row.rewrite_needs for row in RECORDED_DIVERGENCES if row.rewrite_needs}
+    assert needs == {("guard-runaway-spawn", "Bash"): "nice"}
+
+
 def test_recorded_divergence_refuses_a_placeholder_reason():
     with pytest.raises(ValueError):
         RecordedDivergence("l", "PreToolUse", "Write", "m", None, "Not ported yet.")

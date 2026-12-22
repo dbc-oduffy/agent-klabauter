@@ -438,6 +438,29 @@ def test_the_separately_registered_launch_guard_deny_is_recorded_against_the_pri
     assert mod.recorded_divergence(rows, "PreToolUse", tool, deny, {}) is None
 
 
+_ADVISORY = "Advisory: payload behind an interpreter the guard could not read."
+_WIN_DENY = {"hookSpecificOutput": {
+    "hookEventName": "PreToolUse", "permissionDecision": "deny",
+    "permissionDecisionReason": "[guard] box-degrading runaway spawn: current-launch thread caps missing",
+    "additionalContext": _ADVISORY}}
+_WIN_NATIVE = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": _ADVISORY}}
+
+
+def test_a_windows_bash_py_diff_with_no_nice_on_path_is_recorded_against_the_launch_guard(mod):
+    rows = mod.load_recorded_divergences()
+    no_nice, has_nice = (lambda name: None), (lambda name: "/usr/bin/" + name)
+    row = mod.recorded_divergence(rows, "PreToolUse", "Bash", _WIN_DENY, _WIN_NATIVE, which=no_nice)
+    assert row is not None and row.leg == _SPAWN
+    assert mod.recorded_divergence(rows, "PreToolUse", "Bash", _WIN_DENY, _WIN_NATIVE, which=has_nice) is None
+    other = {"hookSpecificOutput": {**_WIN_NATIVE["hookSpecificOutput"], "additionalContext": "something else"}}
+    assert mod.recorded_divergence(rows, "PreToolUse", "Bash", _WIN_DENY, other, which=no_nice) is None
+    lowered = {"hookSpecificOutput": {**_WIN_NATIVE["hookSpecificOutput"], "updatedInput": {"command": "x"}}}
+    assert mod.recorded_divergence(rows, "PreToolUse", "Bash", _WIN_DENY, lowered, which=no_nice) is None
+    bare_deny = {"hookSpecificOutput": {k: v for k, v in _WIN_DENY["hookSpecificOutput"].items() if k != "additionalContext"}}
+    assert mod.recorded_divergence(rows, "PreToolUse", "Bash", bare_deny, {}, which=no_nice).leg == _SPAWN
+    assert mod.recorded_divergence(rows, "PreToolUse", "PowerShell", _WIN_DENY, _WIN_NATIVE, which=no_nice) is None
+
+
 def test_a_case_labelled_run_that_was_skipped_exits_one(mod, monkeypatch, plugin, settings, tmp_path, capsys):
     rc, out = _rules(mod, monkeypatch, plugin, settings, tmp_path, capsys, [_row(expect="run")], {_SPAWN: "silent"})
     assert rc == 1

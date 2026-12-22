@@ -1150,9 +1150,18 @@ def _halt_lines(
         )
     lines: list[str] = []
     if stage.halts_unless is not None:
+        field = _js_string_literal(stage.halts_unless)
+        head = _js_string_literal(f"stage {stage.id}: gate ")
+        tail = _js_string_literal(f"; the stage must return {stage.halts_unless}: true, nothing downstream ran")
+        case = (
+            f"(!{ref} || typeof {ref} !== 'object' ? 'returned no result' : "
+            f"{ref}[{field}] === undefined ? 'returned no {stage.halts_unless} field' : "
+            f"{ref}[{field}] === false ? 'reported {stage.halts_unless}: false' : "
+            f"'returned a non-boolean {stage.halts_unless}')"
+        )
         lines += block(
-            f"{ref} && {ref}[{_js_string_literal(stage.halts_unless)}] === false",
-            f"{ref}.remedy || []",
+            f"!{ref} || typeof {ref} !== 'object' || {ref}[{field}] !== true",
+            f"(Array.isArray({ref}?.remedy) && {ref}.remedy.length > 0 ? {ref}.remedy : [{head} + {case} + {tail}])",
         )
     if stage.halts_unless_nonempty is not None:
         field = _js_string_literal(stage.halts_unless_nonempty)

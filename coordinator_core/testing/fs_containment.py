@@ -14,9 +14,11 @@ An explicit ``--basetemp`` and an xdist worker never delete.
 At configure the same controller removes unmarked ``<pid>-<hex>`` siblings whose pid is dead.
 
 Redirect: the controller points TMP/TEMP/TMPDIR and ``tempfile.tempdir`` at
-``<gettempdir()>/coordinator/<repo>/run-temp/<pid>-<hex>/`` (workers inherit it;
-a configure already inside one does not nest). The controller notes the test
-during which each top-level entry appeared; entries made by xdist workers or
+``<run-temp parent>/<pid>-<hex>/`` (workers inherit it; a configure already inside
+one does not nest). On POSIX the parent is ``/tmp/cc-<uid>-<8 hex of the repo name>`` so a
+Unix socket under the redirected Temp fits ``sun_path``; elsewhere, or when /tmp is a
+tmpfs that the layout moves to disk, it is ``<gettempdir()>/coordinator/<repo>/run-temp``.
+The controller notes the test during which each top-level entry appeared; entries made by xdist workers or
 subprocesses outside a test report without a name. At session finish anything
 but ``coordinator`` left in it is reported and turns a passing exit status into
 1, except a tool first-run cache (``.dotnet``) or pytest's own ``pytest-of-<user>``
@@ -40,7 +42,9 @@ Register via ``pytest_plugins`` / ``-p``, never by re-exporting hook names.
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -136,9 +140,50 @@ class _Redirect:
         self.saved_tempdir = saved_tempdir
 
 
+_SHORT_RUN_TEMP_RE = re.compile(r"cc-\d+-[0-9a-f]{8}")
+
+
+def _short_run_temp_base() -> "Path | None":
+    """The short POSIX base for the run-temp parent, or None to keep the long layout."""
+    if os.name != "posix":
+        return None
+    base = Path("/tmp")
+    if not base.is_dir() or not os.access(base, os.W_OK):
+        return None
+    try:
+        from coordinator_core import temp_layout
+
+        if temp_layout._disk_backed_parent(base) != base:
+            return None
+    except Exception:  # noqa: BLE001 -- this file loads by path; the layout module may be absent
+        pass
+    return base
+
+
+def _run_temp_parent(rootpath: Path) -> Path:
+    """Directory holding the per-run redirect roots: short on POSIX, the managed layout elsewhere."""
+    base = _short_run_temp_base()
+    if base is not None:
+        uid = os.getuid()
+        tag = hashlib.sha1(rootpath.name.encode("utf-8")).hexdigest()[:8]
+        parent = base / f"cc-{uid}-{tag}"
+        try:
+            parent.mkdir(mode=0o700, exist_ok=True)
+            st = parent.lstat()
+            if parent.is_dir() and not parent.is_symlink() and st.st_uid == uid:
+                return parent
+        except OSError:
+            pass
+    return _pytest_root(rootpath).parent / _RUN_TEMP_DIRNAME
+
+
+def _is_run_temp_dir(path: Path) -> bool:
+    """True when `path` is a per-run redirect root (either layout)."""
+    return path.parent.name == _RUN_TEMP_DIRNAME or _SHORT_RUN_TEMP_RE.fullmatch(path.parent.name) is not None
+
+
 def _redirect_temp(rootpath: Path) -> _Redirect:
-    # Same disk-vs-tmpfs choice as the basetemp, so a test's tempfile writes leave RAM too.
-    run_temp = _pytest_root(rootpath).parent / _RUN_TEMP_DIRNAME
+    run_temp = _run_temp_parent(rootpath)
     root = run_temp / f"{os.getpid()}-{os.urandom(3).hex()}"
     root.mkdir(parents=True, exist_ok=True)
     # A killed run skips its teardown; its dir is reaped here once its pid is dead.
@@ -189,6 +234,11 @@ def _end_redirect(session: pytest.Session, exitstatus) -> None:
             os.environ[key] = value
     tempfile.tempdir = redirect.saved_tempdir
     _rmtree(redirect.root)
+    if _SHORT_RUN_TEMP_RE.fullmatch(redirect.root.parent.name):
+        try:
+            redirect.root.parent.rmdir()
+        except OSError:
+            pass
 
 
 def _enclosing_git_root(path: Path) -> "Path | None":
@@ -373,7 +423,7 @@ def pytest_configure(config: pytest.Config) -> None:
         _sweep_dead_runs(basetemp.parent)
         config.option.basetemp = str(basetemp)
         _MINTED = basetemp
-    nested = Path(tempfile.gettempdir()).parent.name == _RUN_TEMP_DIRNAME
+    nested = _is_run_temp_dir(Path(tempfile.gettempdir()))
     if controller and not nested:
         _REDIRECT = _redirect_temp(config.rootpath)
     # Captured here, before any fixture sandboxes HOME/USERPROFILE: a later

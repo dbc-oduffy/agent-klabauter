@@ -93,11 +93,14 @@ def test_boot_crash_surfaces_under_devnull_stdio(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
+    # trap: an inherited engine root differs from the fake clone, so main() returns before the crash.
+    env = {k: v for k, v in os.environ.items() if k != "COORDINATOR_ENGINE_ROOT"}
     proc = subprocess.run(
         [sys.executable, str(worker)],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        env=env,
         timeout=20,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

@@ -528,6 +528,17 @@
       "timeout_s": 30.0
     },
     {
+      "description": "Submit one bug blitz through the hook's gates and fire it headless unless `fire` is false.\n\ncoordinator_core.ops.bug_blitz_submit -- JSON-RPC \"bug_blitz.submit\": the bug-blitz door for a caller with\nno Workflow tool (Codex, Grok).\n\nWire params: the skill args `targets`, `appetite`, `limit`, `budget_tokens`, `rulings`, plus `fire` (bool,\ndefault true: hand the run to `workflow.fire` with `expected=<sha256>`; false mints without starting) and\noptional `session_id`, `cwd`, `agent_id`. The authenticated EM session supplies the session; an explicit\n`session_id` must match it. Unresolved identity returns `bad-request` with `routing_status: routing-unresolved`.\nAny other param returns `bad-request`. A caller carrying `agent_id` is refused by the hook's own gate.\n\nThe op builds the synthetic Workflow payload the PreToolUse hook parses and calls\n`hooks.submit_bug_blitz.evaluate`, so hook and op share one submission path.\n\nReply, never empty: `{run_id, script_path, sha256, fire_args, reason}` (plus `fire` when `fire` is not false)\nor `{refused, reason}`. A fire that is refused or raises after a successful submit keeps the run handle and adds\n`fire_error` naming the cause.\n\nSpec backlink: docs/plans/2026-12/2026-12-21-hnd-bug-blitz-op-b67696.md § C1",
+      "module": "coordinator_core.ops.bug_blitz_submit",
+      "name": "bug_blitz.submit",
+      "op_class": "mutating",
+      "params_schema": {
+        "type": "object"
+      },
+      "summary": "Submit one bug blitz through the hook's gates and fire it headless unless `fire` is false.",
+      "timeout_s": 30.0
+    },
+    {
       "description": "JSON-RPC 'bug_sweep.verify_fix_files_changed' handler — sync.\n\nParams: phase2_fix_now_path (str, required). repo_root is the\nipc-injected per-request worktree top (scope show_top) — the diff must\nanswer for the CALLER's worktree; None (direct/unkeyed invocation) falls\nback to the process CWD, the fence's own behavior.",
       "module": "coordinator_core.ops.verify_fix_files_changed",
       "name": "bug_sweep.verify_fix_files_changed",

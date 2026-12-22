@@ -558,6 +558,7 @@ OP_MODULE_MAP: Dict[str, str] = {
     "workflow.pending_revisions":             "coordinator_core.ops.dispatch_emit.revise_absorb",
     "plan.claim_register_rows":               "coordinator_core.ops.dispatch_emit.revise_absorb",
     "engine_ask.submit":                      "coordinator_core.ops.engine_ask_submit",
+    "bug_blitz.submit":                       "coordinator_core.ops.bug_blitz_submit",
     "ceremony.pickup":                        "coordinator_core.ops.session_ceremonies",
     "ceremony.handoff":                       "coordinator_core.ops.session_ceremonies",
     "ceremony.workday_start":                 "coordinator_core.ops.session_ceremonies",

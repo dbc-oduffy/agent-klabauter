@@ -248,6 +248,7 @@ from coordinator_core.warm.client import (
     _machine_local_timeout_response,
     _op_may_mutate,
     _replay_op_name,
+    scrub_spawner_identity,
     scrub_test_env,
 )
 from coordinator_core.warm import dispatch_ack
@@ -10009,12 +10010,14 @@ def _prewarm_emit_chain() -> None:
 
 
 def _process_entry() -> int:
-    """Spawned-process entry: drop every inherited test-only variable, then boot. Kept out
+    """Spawned-process entry: drop inherited test-only variables and spawner identity, then boot. Kept out
     of `main()` so an in-process call from a test never rewrites the test's environment."""
     global _boot_stage
     try:
         _boot_stage = "scrub-test-env"
         scrub_test_env()
+        _boot_stage = "scrub-spawner-identity"
+        scrub_spawner_identity()
         _boot_stage = "windowless-install"
         from coordinator_core.spawn_policy import windowless  # noqa: PLC0415 -- console-less root: every child spawns hidden
 

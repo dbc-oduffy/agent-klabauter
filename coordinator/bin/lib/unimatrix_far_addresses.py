@@ -175,15 +175,18 @@ class Route(NamedTuple):
     fallback_reason: str | None = None
 
 
-def select_route(peer, user, alias, read_key, *, connect, verify, fallback=None, relay_key=None, max_tried=MAX_TRIED) -> Route:
+def select_route(peer, user, alias, read_key, *, connect, verify, fallback=None, relay_key=None, max_tried=MAX_TRIED,
+                 require_pin=True) -> Route:
     """The best authenticated route to `peer`: a verified LAN address, else `fallback`, else unavailable.
 
     A TCP `connect` is only a prefilter; LAN needs a pinned host key (`unimatrix.hostkey.<peer>`) and a passing
-    strict `verify`. A peer with no pinned key never takes LAN. At most `max_tried` listed addresses are
+    strict `verify`. A peer with no pinned key never takes LAN, unless `require_pin` is False: the caller then
+    relies on `verify` alone, which is still the strict `HostKeyAlias=<peer>` known_hosts check, so an address
+    another machine holds is never chosen. At most `max_tried` listed addresses are
     verified, so one selection spawns at most `max_tried` ssh probes. Never raises on missing configuration:
     the reason lands in `fallback_reason`."""
     hostkey = pinned_hostkey(peer, read_key)
-    if not hostkey:
+    if not hostkey and require_pin:
         reason = NO_PINNED_HOSTKEY
     else:
         addresses = box_addresses(peer, read_key)[:max_tried]

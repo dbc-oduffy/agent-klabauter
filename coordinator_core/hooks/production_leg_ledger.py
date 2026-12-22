@@ -60,7 +60,9 @@ class RecordedDivergence:
 
     A saved payload diff is recorded only when the production answer contains `marker` and the
     native answer is the expected one: it contains `native_marker`, or is `{}` when `native_marker`
-    is None. `tool_regex` is matched in full against the payload's tool name.
+    is None. `tool_regex` is matched in full against the payload's tool name. `rewrite_needs` names
+    an executable the door's rewrite requires: where it is not on PATH the door skips the rewrite,
+    and the expected native answer is then the production answer minus its deny.
     """
 
     leg: str
@@ -69,6 +71,7 @@ class RecordedDivergence:
     marker: str
     native_marker: Optional[str]
     reason: str
+    rewrite_needs: Optional[str] = None
 
     def __post_init__(self) -> None:
         if not self.reason.strip() or any(p in self.reason.lower() for p in _BANNED_REASON_PHRASES):
@@ -98,8 +101,9 @@ RECORDED_DIVERGENCES: Tuple[RecordedDivergence, ...] = (
                 "The launch guard stays registered beside the door as its own script, so its deny still "
                 "reaches the session; the door answers only its own priority rewrite of the same command."
             ),
+            rewrite_needs=needs,
         )
-        for tool, lowered in (("Bash", "nice -n 10"), ("PowerShell", "BelowNormal"))
+        for tool, lowered, needs in (("Bash", "nice -n 10", "nice"), ("PowerShell", "BelowNormal", None))
     ),
     RecordedDivergence(
         leg="guard-loop-arming-cadence",

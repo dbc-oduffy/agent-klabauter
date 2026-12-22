@@ -207,9 +207,40 @@ def _record_terminal(repo_root: Path, run_id: str, stage: str) -> bool:
     """
     from coordinator_core import warp_live
 
-    if warp_live._holds_ended_marker(repo_root, run_id):
+    if warp_live._holds_ended_marker(repo_root, run_id) or _ended_marker_in_a_home(repo_root, run_id):
         return True
     return stage == "minted" and _never_started(repo_root, run_id)
+
+
+def _ended_marker_in_a_home(repo_root: Path, run_id: str) -> bool:
+    """True when an ended `halted.json` sits in either record home of the run, `state/warp` or `scratch/warp`.
+
+    `warp_live._holds_ended_marker` reads the one dir `record_dir` selects; a halt that wrote its marker
+    to the other home (the run's briefs in scratch, its stage record in state) would otherwise go unseen."""
+    from coordinator_core import warp_live
+
+    if run_id != Path(run_id).name:
+        return False
+    homes = (record_homes.home_dir(str(repo_root), "warp"), str(Path(repo_root) / warp_live.RUN_DIR_ROOT))
+    for base in homes:
+        marker = warp_live._read_json(Path(base) / run_id / warp_live._HALTED_FILE)
+        if marker and marker.get("status") in warp_live._ENDED_STATUSES:
+            return True
+    return False
+
+
+def _owner_session_provably_dead(session_id: object) -> bool:
+    """True only when the session registry holds a binding for `session_id` whose host process is gone.
+
+    An absent, unsafe or unreadable record, or a session another host owns, is not proof: False."""
+    if not isinstance(session_id, str) or not session_id or session_id != Path(session_id).name:
+        return False
+    from coordinator_core.session import host_session_registry
+
+    try:
+        return bool(host_session_registry.host_gone(session_id))
+    except Exception:  # noqa: BLE001 - an unreadable registry is unknown, never dead
+        return False
 
 
 def run_is_live(
@@ -476,7 +507,9 @@ def find_session_driven_runs(
     A run counts when it holds a run token (minted at emit, spent at its terminal commit), its stage is
     not terminal, no ended `halted.json` marker and no later warp run of its sizing supersedes it, and its
     owner is not shown dead: stage activity inside `window`, or an executing signal (recorded fire pid,
-    heartbeat or fresh transcript) for a long stage that stamps nothing. The session registry is never read. A run halted at an EM row, parked, landed or
+    heartbeat or fresh transcript) for a long stage that stamps nothing. A `halted.json` in either record
+    home (`state/warp`, `scratch/warp`) ends it. The session registry is read only for a run that reaches the
+    fresh-activity branch with no owner signal, and only a `host_gone` verdict excludes it. A run halted at an EM row, parked, landed or
     finished holds no token or reads terminal, so it never counts. Records only: one token listing per
     repo, then reads for the token-holding runs alone. Sorted by repo, run_id.
     """
@@ -527,6 +560,8 @@ def find_session_driven_runs(
                 state, basis = _recorded_owner_state(Path(root), run_id) or ("unknown", "no-signal")
                 ts = _parse_ts(data.get("last_activity_at"))
                 if ts is not None and ts >= cutoff and state == "unknown":
+                    if _owner_session_provably_dead(data.get("session_id")):
+                        continue
                     basis = "fresh-activity"
                 elif not (state == "live" and basis in _ACTIVE_BASES):
                     continue

@@ -748,6 +748,17 @@ def scrub_test_env(environ: Any = None) -> None:
         del env[key]
 
 
+def scrub_spawner_identity(environ: Any = None) -> None:
+    """Delete the spawning session's identity from `environ` (default `os.environ`) in place.
+    invariant: a warm process belongs to no session; a dispatch that borrows no identity reads
+    its boot environment, and would answer every caller as the session that spawned it."""
+    from coordinator_core.warm.env_forwarding import FORWARDING_SET, OVERRIDE
+
+    env = os.environ if environ is None else environ
+    for name in [e.name for e in FORWARDING_SET if e.mode == OVERRIDE] + ["CLAUDE_PID"]:
+        env.pop(name, None)
+
+
 def process_is_test_marked() -> bool:
     """True when this process runs inside pytest or descends from a test-marked one."""
     return "PYTEST_CURRENT_TEST" in os.environ or any(
