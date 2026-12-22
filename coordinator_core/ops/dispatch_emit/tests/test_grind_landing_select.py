@@ -337,6 +337,60 @@ def test_refused_checkin_crlf_image_lands_the_lf_form(tmp_path: Path, monkeypatc
     assert _blob_text(root, s.supplied_blobs[PS1]) == PS1_EDIT.encode()
 
 
+CRLF_REL = "c.txt"
+CRLF_BASE = "".join(f"l{i} = {i}\r\n" for i in range(1, 6)).encode()
+CRLF_EDIT = CRLF_BASE.replace(b"l2 = 2\r\n", b"l2 = 'x'\r\n")
+
+
+def _crlf_repo(tmp_path: Path, attributes: bytes | None = None) -> Path:
+    root = _repo(tmp_path)
+    _git(root, "config", "core.autocrlf", "false")
+    paths = [CRLF_REL]
+    if attributes is not None:
+        (root / ".gitattributes").write_bytes(attributes)
+        paths.append(".gitattributes")
+    (root / CRLF_REL).write_bytes(CRLF_BASE)
+    _git(root, "add", *paths)
+    _git(root, "commit", "-q", "-m", "crlf")
+    return root
+
+
+def test_image_form_crlf_head_without_attributes_returns_the_bytes(tmp_path: Path) -> None:
+    root = _crlf_repo(tmp_path)
+    assert sel._image_form(root, CRLF_REL, CRLF_EDIT, CRLF_BASE) == CRLF_EDIT
+    assert sel._image_form(root, CRLF_REL, CRLF_BASE, CRLF_BASE) == CRLF_BASE
+
+
+def test_image_form_crlf_head_lone_cr_stays_refused(tmp_path: Path) -> None:
+    root = _crlf_repo(tmp_path)
+    assert sel._image_form(root, CRLF_REL, CRLF_EDIT + b"x\rend\r\n", CRLF_BASE) is None
+
+
+def test_image_form_crlf_head_under_a_text_pin_stays_refused(tmp_path: Path) -> None:
+    root = _crlf_repo(tmp_path, b"*.txt text eol=crlf\n")
+    assert sel._image_form(root, CRLF_REL, CRLF_EDIT, CRLF_BASE) is None
+
+
+def test_image_form_crlf_head_under_a_clean_filter_stays_refused(tmp_path: Path) -> None:
+    root = _crlf_repo(tmp_path, b"*.txt filter=lfs\n")
+    assert sel._image_form(root, CRLF_REL, CRLF_EDIT, CRLF_BASE) is None
+
+
+def test_crlf_head_images_land_their_own_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _crlf_repo(tmp_path)
+    _no_peers(monkeypatch)
+    f = root / contract.row_images_rel(RUN, ROW) / contract.IMAGE_RECORD_FILE
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(
+        json.dumps({"pre": {CRLF_REL: _blob(root, CRLF_BASE)}, "post": {CRLF_REL: _blob(root, CRLF_EDIT)}}),
+        encoding="utf-8",
+    )
+    (root / CRLF_REL).write_bytes(CRLF_EDIT)
+    s = sel.select(root, RUN, {CRLF_REL: [ROW]})
+    assert s.dropped == {}
+    assert s.landed_text(CRLF_REL) == CRLF_EDIT.decode()
+
+
 def test_non_string_image_value_drops_fail_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _repo(tmp_path)
     _no_peers(monkeypatch)

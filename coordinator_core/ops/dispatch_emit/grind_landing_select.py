@@ -80,12 +80,16 @@ def _checkin(root: Path, path: str, raw: bytes) -> Optional[bytes]:
 def _image_form(root: Path, path: str, raw: bytes, head_bytes: Optional[bytes]) -> Optional[bytes]:
     """Checkin form of a recorded image. A CRLF image under a text pin is the row's own worktree bytes on a
     CRLF box; git's checkin turns each CRLF into LF, so that is the form returned, unless the blob carries a
-    lone CR, a clean filter applies, or HEAD already stores CR for the path (git keeps those as they are)."""
+    lone CR, a clean filter applies, or HEAD already stores CR for the path (git keeps those as they are).
+    With no text/eol attribute on the path (and core.autocrlf not true, else ``_checkin`` already answered)
+    git stores a CRLF blob verbatim, so a CRLF HEAD returns the image's own bytes."""
     out = _checkin(root, path, raw)
     if out is not None or checkin_attrs.clean_filter_may_apply(root, path) is not None:
         return out
-    if raw.count(b"\r") != raw.count(b"\r\n") or (head_bytes is not None and b"\r" in head_bytes):
+    if raw.count(b"\r") != raw.count(b"\r\n"):
         return None
+    if head_bytes is not None and b"\r" in head_bytes:
+        return raw if checkin_attrs.checkin_disposition(root, path) == checkin_attrs.UNSET else None
     return raw.replace(b"\r\n", b"\n")
 
 
