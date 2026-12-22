@@ -107,6 +107,11 @@ def _handler(params: dict, repo_root=None) -> dict:
             return no_advisory()
         if root is None:
             return no_advisory()
+        from coordinator_core.install.plugin_root_trust import judge_plugin_root
+
+        trusted, _reason = judge_plugin_root(root)
+        if not trusted:
+            return no_advisory()
         try:
             if target.read_text(encoding="utf-8").strip() == root:
                 return no_advisory()

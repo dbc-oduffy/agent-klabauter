@@ -1558,3 +1558,110 @@ def test_headless_source_emit_under_workflow_agent_worker_flag_stays_refused(tmp
     env = {"COORDINATOR_AGENT_ROLE": "workflow-agent", WORKER_MARKER_ENV: "1"}
     got = _workflow_agent_emit(tmp_path, monkeypatch, (True, "own run"), env)
     assert "engine-fire-refused" in got["error"]
+
+
+def _plugin_root_seen_by_shape(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, module, **kwargs) -> object:
+    """The `plugin_root` a codex run_agent hands shape_codex_child, with the launch stopped right there."""
+    seen: list[object] = []
+    monkeypatch.setattr(module, "preflight_auth", lambda **_k: None)
+    monkeypatch.setattr(module, "resolve_codex", lambda **_k: "codex")
+
+    def fake_shape(env, **k):
+        seen.append(k.get("plugin_root", "absent"))
+        raise module.SandboxSetupRefused("stop after shape")
+
+    monkeypatch.setattr(module, "shape_codex_child", fake_shape)
+    with pytest.raises(module.AgentFailed):
+        module.run_agent("x", {}, repo_root=tmp_path, artifact_dir=tmp_path / "agent", backend="codex", **kwargs)
+    return seen[0]
+
+
+@pytest.mark.parametrize("module", [headless_agents, agents], ids=["headless_agents", "codex_runner.workflow"])
+def test_fire_content_root_reaches_shape_codex_child_as_plugin_root(tmp_path, monkeypatch, module) -> None:
+    pinned = tmp_path / "checkout" / "coordinator"
+    assert _plugin_root_seen_by_shape(tmp_path, monkeypatch, module, content_root=str(pinned)) == pinned
+    assert _plugin_root_seen_by_shape(tmp_path, monkeypatch, module) is None
+
+
+def _stale_cache_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    home = tmp_path / "home"
+    cache = home / ".claude" / "plugins" / "cache" / "agent-coordinator" / "coordinator"
+    old, new = cache / "0.1.10", cache / "0.1.13"
+    old.mkdir(parents=True)
+    new.mkdir(parents=True)
+    (home / ".claude" / "plugins" / "installed_plugins.json").write_text(
+        json.dumps({"plugins": {"coordinator@agent-coordinator": [{"installPath": str(new), "version": "0.1.13"}]}}),
+        encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_HOME", str(home))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    return old, new
+
+
+def _caller(monkeypatch: pytest.MonkeyPatch, env: dict) -> None:
+    from coordinator_core.session import caller_env
+
+    monkeypatch.setattr(caller_env, "effective_caller_env", lambda: env)
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_execute_hands_every_worker_the_fire_records_content_root(tmp_path, stored) -> None:
+    import hashlib
+    import shutil
+
+    from coordinator_core.ops.workflow_fire import headless
+
+    if not shutil.which("node"):
+        pytest.skip("node unavailable")
+    source = tmp_path / "run.mjs"
+    source.write_text("export const meta={};\nawait parallel([()=>agent('a',{label:'x'}),()=>agent('b',{label:'y'})]); return {};\n",
+                      encoding="utf-8")
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir()
+    (artifacts / "start").touch()
+    record = {"fire_id": "t", "script_path": str(source), "script_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+              "repo_root": str(tmp_path), "artifact_dir": str(artifacts), "backend": "codex",
+              "journal_path": str(artifacts / "journal.jsonl"), "timeout_s": 10}
+    if stored:
+        record["content_root"] = str(tmp_path / "checkout")
+    record_path = tmp_path / "record.json"
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+    calls: list[dict] = []
+
+    def worker(prompt, options, **kwargs):
+        calls.append(kwargs)
+        return "ok"
+
+    assert headless.execute(record_path, agent_runner=worker)["exit_code"] == 0
+    assert len(calls) == 2
+    if stored:
+        assert all(k.get("content_root") == str(tmp_path / "checkout") for k in calls)
+    else:
+        assert all("content_root" not in k for k in calls)
+
+
+def test_fire_content_root_pins_the_callers_checkout_and_skips_a_stale_cache(tmp_path, monkeypatch) -> None:
+    from coordinator_core.ops.workflow_fire import headless
+
+    old, new = _stale_cache_home(tmp_path, monkeypatch)
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    _caller(monkeypatch, {"COORDINATOR_ROOT": str(checkout), "CLAUDE_PLUGIN_ROOT": str(old)})
+    assert headless._fire_content_root() == str(checkout)
+    _caller(monkeypatch, {"CLAUDE_PLUGIN_ROOT": str(old)})
+    assert headless._fire_content_root() == ""
+    _caller(monkeypatch, {"CLAUDE_PLUGIN_ROOT": str(new)})
+    assert headless._fire_content_root() == str(new)
+    _caller(monkeypatch, {})
+    assert headless._fire_content_root() == ""
+
+
+def test_fire_content_root_prefers_plugin_root_over_coordinator_root_like_the_bare_resolver(tmp_path, monkeypatch) -> None:
+    from coordinator_core.ops.workflow_fire import headless
+
+    _old, new = _stale_cache_home(tmp_path, monkeypatch)
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    _caller(monkeypatch, {"COORDINATOR_ROOT": str(checkout), "CLAUDE_PLUGIN_ROOT": str(new)})
+    assert headless._fire_content_root() == str(new)
+    _caller(monkeypatch, {"COORDINATOR_ROOT": str(checkout)})
+    assert headless._fire_content_root() == str(checkout)

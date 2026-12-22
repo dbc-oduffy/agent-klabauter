@@ -271,6 +271,21 @@ def _private_source_sha() -> str:
     return value
 
 
+def _fire_content_root() -> str:
+    """The plugin content root the firing caller pinned (CLAUDE_PLUGIN_ROOT, else COORDINATOR_ROOT, the bare resolver's order), or "" when it
+    pinned none. A root that is not an absolute existing directory, or that `judge_plugin_root` distrusts (a stale
+    marketplace cache), is never pinned: such a fire keeps the judged projection ladder."""
+    from coordinator_core.install.plugin_root_trust import judge_plugin_root
+    from coordinator_core.session.caller_env import effective_caller_env
+
+    caller = effective_caller_env()
+    for key in ('CLAUDE_PLUGIN_ROOT', 'COORDINATOR_ROOT'):
+        value = (caller.get(key) or '').strip()
+        if value and Path(value).is_absolute() and Path(value).is_dir() and judge_plugin_root(value)[0]:
+            return value
+    return ''
+
+
 class HeadlessEngineRootUnavailable(RuntimeError):
     """No published stamped engine root exists for a headless worker to run from."""
 
@@ -452,6 +467,9 @@ def start(script_path: str, *, cwd: str | None = None, notify_to: str | None = N
         return record
     artifacts = registry / 'headless' / identifier
     record.update(engine_root=str(worker_root))
+    content_root = _fire_content_root()
+    if content_root:
+        record.update(content_root=content_root)
     record.update(backend_family=backend, preflight=probe.get('status', 'ok'))
     record.update(backend=backend, executor='headless', timeout_s=timeout_s,
                   args=args or {}, run_id=run_id, caller_session_id=caller_session_id,
@@ -2722,7 +2740,9 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                             **({'usage_owner_session_id': record['usage_owner_session_id']}
                                if record.get('usage_owner_session_id') else {}),
                             **({'mcp_isolation': record['mcp_isolation']}
-                               if record.get('mcp_isolation') else {}), **extra)
+                               if record.get('mcp_isolation') else {}),
+                            **({'content_root': record['content_root']}
+                               if record.get('content_root') else {}), **extra)
                             leg_end = time.time()
                             if print_tailer is not None:
                                 print_tailer.stop()

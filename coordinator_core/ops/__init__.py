@@ -689,6 +689,7 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.ops.bootstrap_repo", 'registers "repo_setup.validate_target_root"'),
     ("coordinator_core.ops.ensure_python3_exe_shim", 'registers "install.detect_python3_appx_stub"'),
     ("coordinator_core.ops.content_root_resolve", 'registers "install.content_root_resolve"'),
+    ("coordinator_core.ops.codex_worker_root_readback", 'registers "codex.worker_root_readback"'),
     ("coordinator_core.ops.draft_plan_aging", 'registers "plan.list_stale_executing", "plan.list_orphaned"'),
     ("coordinator_core.ops.plan_suggest_completion_steps", 'registers "plan.suggest_completion_steps"'),
     ("coordinator_core.ops.ceremony.chunk_commits", 'registers "ceremony.chunk_commits"'),

@@ -430,6 +430,15 @@ def _environment() -> dict[str, str]:
     return env
 
 
+def compose_launch_env(backend: str) -> dict[str, str]:
+    """The child env `run_agent` hands `shape_codex_child` for `backend`, before any codex shaping: `_environment()` plus
+    the provider and role stamps. The one composition both a launch and `codex.worker_root_readback` select the root on."""
+    env = _environment()
+    env['COORDINATOR_AGENT_PROVIDER'] = backend
+    env['COORDINATOR_AGENT_ROLE'] = 'workflow-agent'
+    return env
+
+
 def _cleanup(function, *args, **kwargs) -> None:
     try:
         function(*args, **kwargs)
@@ -691,7 +700,7 @@ _REASK_REPLY_LIMIT = 20000
 
 
 def _reask_unparsable(exc, last, prompt, options, schema, repo_root, artifact_dir, backend, timeout_s,
-                      on_spawn, parent_session_id) -> Any:
+                      on_spawn, parent_session_id, content_root=None) -> Any:
     """One bounded repair re-ask for a reply that is not JSON or not schema-valid; a second failure raises, never loops."""
     try:
         text = last.read_text(encoding="utf-8")
@@ -718,7 +727,7 @@ def _reask_unparsable(exc, last, prompt, options, schema, repo_root, artifact_di
     try:
         return run_agent(repair, {k: v for k, v in options.items() if k not in ("agentType", "chunkKey")}, repo_root=repo_root,
                          artifact_dir=Path(artifact_dir) / "reply-reask", backend=backend, timeout_s=timeout_s,
-                         on_spawn=on_spawn, parent_session_id=parent_session_id, _reask=True)
+                         on_spawn=on_spawn, parent_session_id=parent_session_id, content_root=content_root, _reask=True)
     except AgentFailed as second:
         raise AgentFailed(f"{failure} (one repair re-ask also failed: {second})") from exc
 
@@ -780,9 +789,13 @@ def run_agent(
     timeout_s: float = 3600,
     on_spawn: Callable[[int], None] | None = None,
     parent_session_id: str | None = None,
+    content_root: str | None = None,
     _reask: bool = False,
 ) -> Any:
     """Return the schema-validated agent value; persist stdout/stderr and result.
+
+    `content_root` is the fire's pinned plugin content root; a codex worker projects it as `plugin_root`
+    (None keeps the judged ladder).
 
     The caller gives each parallel agent its own artifact directory. This call
     blocks only its worker thread. Failure raises AgentFailed; it never becomes
@@ -842,9 +855,7 @@ def run_agent(
     artifact_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     _owner_only(artifact_dir)
     (artifact_dir / "prompt.txt").write_text(full_prompt, encoding="utf-8")
-    env = _environment()
-    env['COORDINATOR_AGENT_PROVIDER'] = backend
-    env['COORDINATOR_AGENT_ROLE'] = 'workflow-agent'
+    env = compose_launch_env(backend)
     last = artifact_dir / "last.txt"
     # A reused directory must not let stale successful output mask a failure.
     last.unlink(missing_ok=True)
@@ -867,7 +878,8 @@ def run_agent(
         carry_fire_token(env)
         argv += ["-"]
         try:
-            shape_codex_child(env, writable_root=repo_root, projection_out=launch_projection)
+            shape_codex_child(env, writable_root=repo_root, projection_out=launch_projection,
+                              plugin_root=Path(content_root) if content_root else None)
         except SandboxSetupRefused as exc:
             raise AgentFailed(str(exc)) from exc
     elif backend == "claude":
@@ -1011,7 +1023,7 @@ def run_agent(
         if (isinstance(exc, (json.JSONDecodeError, jsonschema.ValidationError))
                 and backend == "codex" and schema is not None and not _reask):
             return _reask_unparsable(exc, last, prompt, options, schema, repo_root, artifact_dir, backend, timeout_s,
-                                     on_spawn, parent_session_id)
+                                     on_spawn, parent_session_id, content_root)
         if denial:
             raise AgentPolicyDenied(denial) from exc
         raise AgentFailed(f"{backend} returned no schema-valid result: {exc}") from exc

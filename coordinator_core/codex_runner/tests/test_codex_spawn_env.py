@@ -316,3 +316,84 @@ def test_mismatched_manifest_installed_root_projects_all_ten_skills(tmp_path: Pa
     assert receipt["status"] == "projected" and receipt["reason"] == ""
     assert sorted(receipt["skills"]) == sorted(_TEN_SKILLS)
     assert os.path.normcase(receipt["root"]) == os.path.normcase(str(root))
+
+
+def _stale_breadcrumb_box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, breadcrumb: str = "0.1.10") -> dict[str, Path]:
+    """A box whose registry installs 0.1.13 and whose breadcrumb (CRLF-terminated) names the 0.1.<breadcrumb> cache."""
+    import json
+    import shutil
+
+    from coordinator_core.codex_runner import codex_spawn_env as cse
+
+    seed = _stale_manifest_root(tmp_path / "seed")
+    claude = tmp_path / "claude"
+    cache = claude / "plugins" / "cache" / "agent-coordinator" / "coordinator"
+    roots = {"old": cache / "0.1.10", "new": cache / "0.1.13", "checkout": tmp_path / "checkout"}
+    for root in roots.values():
+        shutil.copytree(seed, root)
+    registry = {"plugins": {"coordinator@agent-coordinator": [{"version": "0.1.13", "installPath": str(roots["new"])}]}}
+    (claude / "plugins" / "installed_plugins.json").write_text(json.dumps(registry), encoding="utf-8")
+    named = roots["old"] if breadcrumb == "0.1.10" else roots["new"]
+    (claude / ".coordinator-plugin-root").write_bytes(str(named).encode() + b"\r\n")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))
+    monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: str(roots["new"]))
+    monkeypatch.setattr(cse, "installed_plugin_root", lambda: "")
+    monkeypatch.setattr(cse, "resolve_content_root_spawn_free", lambda *, environ=None: None)
+    monkeypatch.setattr(cse, "check_pwsh_launchable", lambda env: None)
+    return roots
+
+
+def test_stale_breadcrumb_is_rejected_and_the_next_trusted_rung_is_selected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.codex_runner import codex_spawn_env as cse
+
+    roots = _stale_breadcrumb_box(tmp_path, monkeypatch)
+    root, rung, trail = cse.select_plugin_root({})
+    assert (rung, os.path.normcase(root)) == ("installed_cache", os.path.normcase(str(roots["new"])))
+    rejected = [t for t in trail if t.startswith("live_root|")]
+    assert len(rejected) == 1 and rejected[0].startswith(f"live_root|{roots['old']}|rejected:older-than-installed")
+
+
+def test_launch_projection_record_and_child_root_follow_the_trusted_rung(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
+    from coordinator_core.codex_runner import codex_spawn_env as cse
+
+    roots = _stale_breadcrumb_box(tmp_path, monkeypatch)
+    real = tmp_path / "real-codex"
+    real.mkdir()
+    env: dict[str, str] = {}
+    _, projection = cse.shape_codex_child_launch(env, writable_root=tmp_path / "run", environ={"CODEX_HOME": str(real)})
+    assert projection.status == "projected" and projection.rung == "installed_cache"
+    assert os.path.normcase(env["CLAUDE_PLUGIN_ROOT"]) == os.path.normcase(str(roots["new"]))
+    record_path = next(Path(env["CODEX_HOME"]).glob("skills-projection.*.json"))
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    assert any(c.startswith(f"live_root|{roots['old']}|rejected:") for c in record["candidates"])
+
+
+def test_breadcrumb_naming_the_installed_cache_is_trusted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.codex_runner import codex_spawn_env as cse
+
+    roots = _stale_breadcrumb_box(tmp_path, monkeypatch, breadcrumb="0.1.13")
+    root, rung, trail = cse.select_plugin_root({})
+    assert (rung, os.path.normcase(root)) == ("live_root", os.path.normcase(str(roots["new"])))
+    assert not any("rejected" in t for t in trail)
+
+
+def test_pin_wins_over_a_stale_inherited_child_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.codex_runner import codex_spawn_env as cse
+
+    roots = _stale_breadcrumb_box(tmp_path, monkeypatch)
+    root, rung, trail = cse.select_plugin_root({"CLAUDE_PLUGIN_ROOT": str(roots["old"])}, roots["checkout"])
+    assert (rung, root) == ("plugin_root", str(roots["checkout"]))
+    assert trail[0].startswith(f"CLAUDE_PLUGIN_ROOT|{roots['old']}|rejected:older-than-installed")
+
+
+def test_pin_against_a_trusted_differing_child_root_is_root_split(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.codex_runner import codex_spawn_env as cse
+
+    roots = _stale_breadcrumb_box(tmp_path, monkeypatch)
+    other = tmp_path / "other-checkout"
+    other.mkdir()
+    for child in (roots["new"], other):
+        chosen = cse.select_plugin_root({"CLAUDE_PLUGIN_ROOT": str(child)}, roots["checkout"])
+        assert not isinstance(chosen, tuple) and chosen.status == cse.ROOT_SPLIT

@@ -37,6 +37,7 @@ OP_MODULE_MAP: Dict[str, str] = {
     "box_memory.admit": "coordinator_core.ops.box_memory_admit",
     "box_memory.register": "coordinator_core.ops.box_memory_admit",
     "box_memory.release": "coordinator_core.ops.box_memory_admit",
+    "codex.worker_root_readback": "coordinator_core.ops.codex_worker_root_readback",
     "codex_status.refresh": "coordinator_core.ops.codex_status",
     "codex_status.snapshot": "coordinator_core.ops.codex_status",
     "external_session.handle": "coordinator_core.ops.external_session",

@@ -134,6 +134,7 @@ def _worker(tmp_path: Path, plugin: Path | None, environ_extra=None):
 
 
 def _no_root(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(cse, "live_plugin_root", lambda: "")
     monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: "")
     monkeypatch.setattr(cse, "installed_plugin_root", lambda: "")
     monkeypatch.setattr(

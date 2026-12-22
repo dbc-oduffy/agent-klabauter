@@ -987,6 +987,20 @@
       "name": "code_intel__workstate_index"
     },
     {
+      "description": "JSON-RPC \"codex.worker_root_readback\": optional param `pinned_root` (a fire's pinned content root).\n\nReturns {\"ok\": bool, \"root\": str, \"rung\": str, \"status\": str, \"reason\": str, \"detail\": str, \"candidates\": [{\"rung\", \"root\",\n\"outcome\", \"reason\"}] (each rejected candidate with its reason), \"trail\": [str], \"pinned_root\": str,\n\"child_claude_plugin_root\": str|None}: the root the launch's `_select_root` ladder picks on the composed codex child\nenv and the CLAUDE_PLUGIN_ROOT it would set. A refusal returns the launch's SkillsProjection status and reason with\n`ok` False. Writes nothing and spawns nothing; seeder pin verification is not run.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "pinned_root": {
+            "description": "The fire's pinned plugin content root, as a launch passes it to shape_codex_child; default none.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "codex__worker_root_readback"
+    },
+    {
       "description": "Read a persisted runner outcome, or report its current process state without waiting.\n\nParams: run_id.\nReturns: the worker's RunResult dict, or {\"run_id\", \"status\": \"running\"} while the worker\nlives; a worker that died without a result reports status \"failed\".\nWorker and persona results include output when the mode produced it. This operation\nnever waits on inference and never launches or restarts a worker.",
       "inputSchema": {
         "properties": {
@@ -4203,7 +4217,7 @@
       "name": "install__clone_idempotent"
     },
     {
-      "description": "JSON-RPC \"install.content_root_resolve\" handler. Params: {} (none; `repo_root` unused,\nan own-machine probe). Returns {\"path\": str|None, \"rung\": str, \"settings_home\": str, \"argv\": [str],\n\"advisory\": str}; `path` is None only when no rung resolved, never an error; `argv` is the settings-home\nresolver invocation this in-process resolve stands in for (never spawned, present or not); `advisory` is \"\"\nunless the settings-home resolver family is incomplete. When a `resolve-coordinator-clone` launcher form\nis absent the result also carries `refusal`, one typed infrastructure refusal record (launcher paths and\ninstall remedy); a caller treats it as one infrastructure fault, never as premise failures.",
+      "description": "JSON-RPC \"install.content_root_resolve\" handler. Params: {} (none; `repo_root` unused,\nan own-machine probe). Returns {\"path\": str|None, \"rung\": str, \"inner_rung\": str (the content ladder's winning rung,\n\"\" when another rung won), \"why\": str, \"rejected\": [str] (`<rung>|<root>|rejected:<reason>` per skipped candidate), \"settings_home\": str, \"argv\": [str],\n\"advisory\": str}; `path` is None only when no rung resolved, never an error; `argv` is the settings-home\nresolver invocation this in-process resolve stands in for (never spawned, present or not); `advisory` is \"\"\nunless the settings-home resolver family is incomplete. When a `resolve-coordinator-clone` launcher form\nis absent the result also carries `refusal`, one typed infrastructure refusal record (launcher paths and\ninstall remedy); a caller treats it as one infrastructure fault, never as premise failures.",
       "inputSchema": {
         "type": "object"
       },

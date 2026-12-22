@@ -103,6 +103,7 @@ from typing import List, Optional
 from coordinator_core._content_root_primitive import content_root_for as _content_root_for
 from coordinator_core._agent_klabauter_root import _machine_local_get
 from coordinator_core.content_root import read_content_root as _read_content_root
+from coordinator_core.install.plugin_root_trust import judge_plugin_root
 from coordinator_core.machine_resolver import registry_get
 
 
@@ -329,34 +330,64 @@ def resolve_clone_root() -> str:
 
 
 def resolve_content_root() -> str:
-    """Highest-precedence readable payload directory. Mirrors
+    """The path `resolve_content_root_explained` returns; see it for the ladder and the trust judging."""
+    return resolve_content_root_explained()[0]
+
+
+_NO_CACHE_NOTE = (
+    "no cache found under plugins/cache/coordinator-claude/coordinator (the content ladder scans only the "
+    "coordinator-claude market, so a cache under another market such as agent-coordinator is never seen)"
+)
+
+
+def resolve_content_root_explained() -> tuple[str, str, str, tuple[str, ...]]:
+    """(path, inner_rung, why, rejected) for the highest-precedence readable payload directory. Mirrors
     `_rcc_resolve_content`:
 
     OSS mode: newest versioned cache, else the flat marketplace manifest ->
     fail loud otherwise, no fall-through to the dev rungs.
 
     dev / passthrough mode, in order:
-      1. CLAUDE_PLUGIN_ROOT (must exist, else fail loud)
+      1. CLAUDE_PLUGIN_ROOT (must exist, else fail loud; a root `judge_plugin_root` rejects is skipped)
       2. COORDINATOR_ROOT (must exist, else fail loud)
       3. registry live_path (dev-loop clone wins over cache)
-      4. newest versioned cache
+      4. newest versioned cache (skipped when the judge rejects it)
       5. Content-root pointer -> the coordinator content root inside it, either
          layout (`<root>/coordinator`, else `<root>` itself when it carries the
          `.claude-plugin/plugin.json` manifest marker)
       6. flat layout, gated on `.claude-plugin/plugin.json` manifest marker
       7. Fail loud
+
+    `inner_rung` names the rung that won, `why` says why, and `rejected` lists every skipped candidate as
+    `<rung>|<root>|rejected:<reason>`.
     """
     mode = _resolve_source_mode("content")
 
     claude_home = _claude_home_dir()
     flat = os.path.join(claude_home, "plugins", "coordinator-claude") if claude_home else None
+    rejected: List[str] = []
+    no_cache = ""
+
+    def trusted(rung: str, root: str) -> bool:
+        ok, reason = judge_plugin_root(root, claude_dir=claude_home)
+        if not ok:
+            rejected.append(f"{rung}|{root}|rejected:{reason}")
+        return ok
+
+    def cache(rung: str) -> Optional[str]:
+        nonlocal no_cache
+        newest = _newest_cache_dir()
+        if not newest:
+            no_cache = _NO_CACHE_NOTE
+            return None
+        return newest if trusted(rung, newest) else None
 
     if mode == "oss":
-        newest = _newest_cache_dir()
+        newest = cache("newest_cache")
         if newest:
-            return newest
+            return newest, "newest_cache", "OSS mode: newest versioned cache", tuple(rejected)
         if flat and os.path.isfile(os.path.join(flat, ".claude-plugin", "plugin.json")):
-            return flat
+            return flat, "flat_layout", "OSS mode: flat marketplace manifest", tuple(rejected)
         raise ResolveCoordinatorCloneError(
             "resolve-coordinator-clone --for-content: OSS mode selected but no readable "
             "OSS content root found (tried versioned cache, flat marketplace manifest).\n"
@@ -366,16 +397,18 @@ def resolve_content_root() -> str:
     plugin_root_env = os.environ.get("CLAUDE_PLUGIN_ROOT")
     if plugin_root_env:
         if os.path.isdir(plugin_root_env):
-            return plugin_root_env
-        raise ResolveCoordinatorCloneError(
-            f'resolve-coordinator-clone: CLAUDE_PLUGIN_ROOT is set to "{plugin_root_env}" '
-            "but it does not exist"
-        )
+            if trusted("CLAUDE_PLUGIN_ROOT", plugin_root_env):
+                return plugin_root_env, "CLAUDE_PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT names an existing trusted root", tuple(rejected)
+        else:
+            raise ResolveCoordinatorCloneError(
+                f'resolve-coordinator-clone: CLAUDE_PLUGIN_ROOT is set to "{plugin_root_env}" '
+                "but it does not exist"
+            )
 
     coordinator_root_env = os.environ.get("COORDINATOR_ROOT")
     if coordinator_root_env:
         if os.path.isdir(coordinator_root_env):
-            return coordinator_root_env
+            return coordinator_root_env, "COORDINATOR_ROOT", "COORDINATOR_ROOT names an existing root", tuple(rejected)
         raise ResolveCoordinatorCloneError(
             f'resolve-coordinator-clone: COORDINATOR_ROOT is set to "{coordinator_root_env}" '
             "but it does not exist"
@@ -383,20 +416,21 @@ def resolve_content_root() -> str:
 
     live = _registry_live_path()
     if live and os.path.isdir(live):
-        return live
+        return live, "registry_live_path", "registry live_path (dev-loop clone wins over any cache)", tuple(rejected)
 
-    newest = _newest_cache_dir()
+    newest = cache("newest_cache")
     if newest:
-        return newest
+        return newest, "newest_cache", "newest versioned cache the registry trusts", tuple(rejected)
 
     content_root = _read_content_root()
     if content_root:
         found = _content_root_for(content_root)
         if found is not None:
-            return str(found)
+            why = "content-root pointer" + (f"; {no_cache}" if no_cache else "")
+            return str(found), "content_root_pointer", why, tuple(rejected)
 
     if flat and os.path.isfile(os.path.join(flat, ".claude-plugin", "plugin.json")):
-        return flat
+        return flat, "flat_layout", "flat marketplace layout", tuple(rejected)
 
     raise ResolveCoordinatorCloneError(
         "resolve-coordinator-clone --for-content: no readable coordinator content root found.\n"

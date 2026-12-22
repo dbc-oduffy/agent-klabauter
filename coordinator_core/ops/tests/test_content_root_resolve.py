@@ -52,13 +52,65 @@ def test_registered_warm_op_returns_path_and_rung(monkeypatch: pytest.MonkeyPatc
         "coordinator_core.resolve_coordinator_clone.family_advisory", lambda: (str(tmp_path / "sh"), "")
     )
     out = asyncio.run(crr._content_root_resolve({}, None))
-    assert out == {
+    assert out.items() >= {
         "path": str(tmp_path),
         "rung": "content-ladder",
+        "inner_rung": "CLAUDE_PLUGIN_ROOT",
+        "rejected": [],
         "settings_home": str(tmp_path / "sh"),
         "argv": [str(tmp_path / "sh" / "bin" / "resolve-coordinator-clone"), "--content-root"],
         "advisory": "",
-    }
+    }.items()
+    assert out["why"]
+
+
+def _stale_cache_box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
+    """A box whose registry installs 0.1.13 under the coordinator-claude market, with a 0.1.10 cache and a live_path checkout."""
+    import json
+
+    claude = tmp_path / "home" / ".claude"
+    cache = claude / "plugins" / "cache" / "coordinator-claude" / "coordinator"
+    roots = {"old": cache / "0.1.10", "new": cache / "0.1.13", "checkout": tmp_path / "checkout"}
+    for root in roots.values():
+        root.mkdir(parents=True)
+    registry = {"plugins": {"coordinator@coordinator-claude": [{"version": "0.1.13", "installPath": str(roots["new"])}]}}
+    (claude / "plugins" / "installed_plugins.json").write_text(json.dumps(registry), encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("COORDINATOR_SOURCE_MODE", "dev")
+    for name in ("CLAUDE_PLUGIN_ROOT", "COORDINATOR_ROOT", "CLAUDE_CONFIG_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("coordinator_core.resolve_coordinator_clone._registry_live_path", lambda: None)
+    monkeypatch.setattr("coordinator_core.resolve_coordinator_clone._read_content_root", lambda: None)
+    return roots
+
+
+def test_stale_claude_plugin_root_is_skipped_with_its_reason_not_refused(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    roots = _stale_cache_box(tmp_path, monkeypatch)
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(roots["old"]))
+    out = crr.resolve_plugin_content_root_explained()
+    assert (out["path"], out["rung"], out["inner_rung"]) == (str(roots["new"]), "content-ladder", "newest_cache")
+    assert out["rejected"] and out["rejected"][0].startswith(f"CLAUDE_PLUGIN_ROOT|{roots['old']}|rejected:older-than-installed")
+
+
+def test_a_configured_checkout_beats_a_trusted_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    roots = _stale_cache_box(tmp_path, monkeypatch)
+    monkeypatch.setattr("coordinator_core.resolve_coordinator_clone._registry_live_path", lambda: str(roots["checkout"]))
+    out = crr.resolve_plugin_content_root_explained()
+    assert (out["path"], out["inner_rung"]) == (str(roots["checkout"]), "registry_live_path")
+
+
+def test_a_valid_non_cache_claude_plugin_root_still_wins(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    roots = _stale_cache_box(tmp_path, monkeypatch)
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(roots["checkout"]))
+    out = crr.resolve_plugin_content_root_explained()
+    assert (out["path"], out["inner_rung"], out["rejected"]) == (str(roots["checkout"]), "CLAUDE_PLUGIN_ROOT", [])
+
+
+def test_a_missing_claude_plugin_root_still_fails_loud_into_the_next_content_rung(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    roots = _stale_cache_box(tmp_path, monkeypatch)
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(tmp_path / "gone"))
+    out = crr.resolve_plugin_content_root_explained()
+    assert out["rung"] != "content-ladder" and out["inner_rung"] == ""
 
 
 def test_registered_warm_op_carries_the_advisory_when_the_family_is_missing(

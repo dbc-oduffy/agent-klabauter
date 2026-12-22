@@ -24,6 +24,7 @@ from coordinator_core.codex_runner.sandbox_preflight import (
     is_windowsapps_path,
 )
 from coordinator_core.content_root import installed_plugin_root
+from coordinator_core.install.plugin_root_trust import judge_plugin_root
 from coordinator_core.resolve_coordinator_clone import resolve_content_root_spawn_free
 from coordinator_core.trusted_root_guard import installed_cache_plugin_root
 
@@ -130,8 +131,10 @@ def live_plugin_root() -> str:
     """The plugin root the installer treats as live on this box, or "" when the box is not a DoE box.
 
     A DoE box's live root is the `.coordinator-plugin-root` breadcrumb, else the `coordinator/` dir of the DoE tree the
-    machine evidence names; the marketplace cache is never live there. Reads the installer's own resolvers, so the
-    projection and `coordinator_install --plan` cannot name different roots. Raises when the installer cannot load."""
+    machine evidence names; the marketplace cache is never live there. Reads the installer's own resolvers, but the
+    projection may reject what the installer still reports: `_ladder_candidates` runs this root through
+    `judge_plugin_root`, skips a breadcrumb that names a stale or unregistered cache, and records why in the trail.
+    The installer's `doctrine_root` is unchanged. Raises when the installer cannot load."""
     inst = _installer()
     doctrine = inst.doctrine_root()
     if doctrine:
@@ -143,7 +146,7 @@ def live_plugin_root() -> str:
 def _ladder_candidates(child_env: Mapping[str, str], trail: list[str] | None = None) -> Iterator[tuple[str, str]]:
     """Lazily yield the ladder's (root, rung) candidates: a rung is looked up only when the consumer asks for the next
     one, so a fault in an unreached rung never touches an earlier verified candidate. A faulting rung is skipped and
-    noted in `trail`."""
+    noted in `trail`, as is a root `judge_plugin_root` rejects (`<rung>|<root>|rejected:<reason>`)."""
 
     seen: set[str] = set()
 
@@ -167,6 +170,11 @@ def _ladder_candidates(child_env: Mapping[str, str], trail: list[str] | None = N
         for root in roots:
             if _norm_root(root) not in seen:
                 seen.add(_norm_root(root))
+                trusted, why = judge_plugin_root(root)
+                if not trusted:
+                    if trail is not None:
+                        trail.append(f"{rung}|{root}|rejected:{why}")
+                    continue
                 yield root, rung
 
 
@@ -191,18 +199,24 @@ def _select_root(
     ident: dict[str, str],
 ) -> tuple[str, str, tuple[str, ...]] | SkillsProjection:
     """The first candidate root as (root, rung, candidate trail), else the SkillsProjection to record.
-    An explicit or child-env bound root never falls through to the ladder; no skill list or version is compared."""
+    An explicit or child-env bound root never falls through to the ladder; no skill list or version is compared.
+    A differing explicit pin and child root split, unless `judge_plugin_root` rejects the child root: then the pin wins
+    and the trail records `CLAUDE_PLUGIN_ROOT|<root>|rejected:<reason>`. Pure over its arguments; writes nothing."""
     child_root = next((v for k, v in child_env.items() if k.upper() == "CLAUDE_PLUGIN_ROOT" and v), "")
-    if plugin_root and child_root and _norm_root(str(plugin_root)) != _norm_root(child_root):
-        return SkillsProjection(
-            ROOT_SPLIT,
-            "root-split",
-            f"explicit plugin root {plugin_root} differs from child env CLAUDE_PLUGIN_ROOT {child_root}",
-            str(plugin_root),
-            "plugin_root",
-            **ident,
-        )
     trail: list[str] = []
+    if plugin_root and child_root and _norm_root(str(plugin_root)) != _norm_root(child_root):
+        trusted, why = judge_plugin_root(child_root)
+        if trusted:
+            return SkillsProjection(
+                ROOT_SPLIT,
+                "root-split",
+                f"explicit plugin root {plugin_root} differs from child env CLAUDE_PLUGIN_ROOT {child_root}",
+                str(plugin_root),
+                "plugin_root",
+                **ident,
+            )
+        trail.append(f"CLAUDE_PLUGIN_ROOT|{child_root}|rejected:{why}")
+        child_env = {k: v for k, v in child_env.items() if k.upper() != "CLAUDE_PLUGIN_ROOT"}
     for root, rung in _root_candidates(child_env, plugin_root, trail):
         trail.append(f"{rung}|{root}|selected")
         return root, rung, tuple(trail)
@@ -213,6 +227,15 @@ def _select_root(
         candidates=tuple(trail),
         **ident,
     )
+
+
+def select_plugin_root(
+    child_env: Mapping[str, str], plugin_root: Path | None = None
+) -> tuple[str, str, tuple[str, ...]] | SkillsProjection:
+    """The root a worker launched with this composed child env and explicit `plugin_root` would project, as `_select_root`
+    returns it: (root, rung, trail) or the SkillsProjection refusal. Pure: no skill seeding and no record write. Call it
+    on the final composed child env before `project_core_skills` or `_record_projection` has any side effect."""
+    return _select_root(child_env, plugin_root, {"launch_id": "", "generation": ""})
 
 
 def project_core_skills(

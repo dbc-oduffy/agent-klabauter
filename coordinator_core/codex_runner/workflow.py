@@ -2514,6 +2514,7 @@ def run_agent(
     private_cli: dict | None = None,
     run_id: str | None = None,
     mcp_isolation: dict | None = None,
+    content_root: str | None = None,
     _gate_reask: bool = False,
 ) -> Any:
     """Return the schema-validated agent value; persist stdout/stderr and result.
@@ -2524,6 +2525,9 @@ def run_agent(
 
     ``mcp_isolation`` (a validated ``run_mcp_isolation`` spec) replaces the user's MCP set for this
     spawn with only the private example-retrieval-repo url on claude and codex; a family backend raises AgentFailed.
+
+    ``content_root`` is the fire's pinned plugin content root; a codex worker projects it as ``plugin_root``
+    (None keeps the judged ladder).
     """
     options = {} if options is None else options
     started = time.monotonic()
@@ -2701,7 +2705,8 @@ def run_agent(
             worker_home_root = Path(tempfile.mkdtemp(prefix="native-", dir=root))
         launch_projection: list = []
         try:
-            shape_codex_child(env, writable_root=repo_root, worker_home_root=worker_home_root, projection_out=launch_projection)
+            shape_codex_child(env, writable_root=repo_root, worker_home_root=worker_home_root, projection_out=launch_projection,
+                              plugin_root=Path(content_root) if content_root else None)
         except SandboxSetupRefused as exc:
             raise AgentFailed(str(exc)) from exc
         (artifact_dir / 'skills-projection.json').unlink(missing_ok=True)
@@ -3021,6 +3026,7 @@ def run_agent(
                             run_id=None,
                             usage_owner_session_id=usage_owner_session_id,
                             mcp_isolation=mcp_isolation,
+                            content_root=content_root,
                             _gate_reask=True,
                         )
                         jsonschema.validate(repaired, schema)
@@ -3054,6 +3060,7 @@ def run_agent(
                         run_id=None,
                         usage_owner_session_id=usage_owner_session_id,
                         mcp_isolation=mcp_isolation,
+                        content_root=content_root,
                         _gate_reask=True,
                     )
                     jsonschema.validate(reasked, schema)
@@ -3130,7 +3137,7 @@ def run_agent(
                     backend=backend, timeout_s=remaining, parent_session_id=parent_session_id,
                     request_id=f"{request_id}:gate-reask" if request_id is not None else None,
                     fire_id=fire_id, run_id=run_id, usage_owner_session_id=usage_owner_session_id,
-                    mcp_isolation=mcp_isolation, _gate_reask=True,
+                    mcp_isolation=mcp_isolation, content_root=content_root, _gate_reask=True,
                 )
                 repaired_text = (retry_dir / "last.txt").read_text(encoding="utf-8")
                 # A schema-valid prefix can still omit acceptance or manifest fields.
