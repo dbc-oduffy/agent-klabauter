@@ -37,6 +37,7 @@ def sandboxed_settings_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     home = tmp_path / "settings-home"
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
     monkeypatch.setattr(sa, "_SAMPLE_INTERVAL_S", 0.05)
+    monkeypatch.setattr(sa, "_live_free_ram_mb", lambda: FREE_RAM_MB)
     return home
 
 
@@ -276,23 +277,160 @@ def test_admit_raising_is_a_shortage_not_a_crash(monkeypatch: pytest.MonkeyPatch
         assert sa.holder_for(["res"]) is None
 
 
-def test_unmeasured_run_admits_alone_and_serializes_against_other_unmeasured_runs() -> None:
+SHARE_MB = suite_mutex.SUITE_SHARE_GIB * 1024.0
+
+
+def _slots(monkeypatch: pytest.MonkeyPatch, count: int) -> None:
+    monkeypatch.setattr(sa, "unmeasured_slot_count", lambda: count)
+
+
+def _free_ram(monkeypatch: pytest.MonkeyPatch, mb) -> None:
+    monkeypatch.setattr(sa, "_live_free_ram_mb", lambda: mb)
+
+
+def _unmeasured(owner: str, resource: str, **kw):
+    return _held(owner, [resource], job_type="suite:%s:c" % resource, **kw)
+
+
+def test_unmeasured_runs_overlap_up_to_the_slot_count(monkeypatch: pytest.MonkeyPatch) -> None:
     _stamp()
-    with _held("a", ["r1"], job_type="suite:new:c") as first:
+    _slots(monkeypatch, 2)
+    with _unmeasured("a", "r1") as first, _unmeasured("b", "r2") as second:
+        assert first.admitted and second.admitted
+        assert [r["ram_mb"] for r in capacity_admit.read_booked()] == [SHARE_MB, SHARE_MB]
+        with _unmeasured("c", "r3") as third:
+            assert not third.admitted
+            assert third.holders[0]["resource"].startswith(sa.UNMEASURED_RESOURCE)
+            assert sa.holder_for(["r3"]) is None
+    assert sa.holder_for([sa.UNMEASURED_RESOURCE, sa.UNMEASURED_RESOURCE + "#1"]) is None
+
+
+def test_second_unmeasured_run_short_on_ram_is_refused_holding_no_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stamp()
+    _slots(monkeypatch, 3)
+    _free_ram(monkeypatch, 20000.0)
+    with _unmeasured("a", "r1") as first:
         assert first.admitted
-        assert [r["run"] for r in capacity_admit.read_booked()] == ["a:r1"]
-        with _held("b", ["r2"], job_type="suite:new2:c") as second:
+        with _unmeasured("b", "r2") as second:
             assert not second.admitted
+            assert second.wait["short"][0]["resource"] == "ram"
+            assert sa.holder_for(["r2"]) is None
+            assert sa.holder_for([sa.UNMEASURED_RESOURCE + "#1"]) is None
 
 
-def test_unmeasured_run_is_refused_while_a_measured_suite_booking_is_live() -> None:
+def test_lone_unmeasured_run_below_one_share_books_half_the_free_ram(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stamp()
+    _free_ram(monkeypatch, 6000.0)
+    with _unmeasured("a", "r1") as got:
+        assert got.admitted
+        assert capacity_admit.read_booked()[0]["ram_mb"] == 3000.0
+
+
+def test_lone_run_fallback_ignores_scoped_bookings_but_not_broad_ones(
+    monkeypatch: pytest.MonkeyPatch, two_slots: int
+) -> None:
     _stamp()
     _measure()
-    with _held("a", ["r1"]) as measured:
+    _free_ram(monkeypatch, 6000.0)
+    with _held("s", ["other"], scoped=True) as scoped:
+        assert scoped.admitted
+        with _unmeasured("a", "r1") as beside_scoped:
+            assert beside_scoped.admitted
+    capacity_admit.grants_path().unlink()
+    with _held("m", ["r2"]) as broad:
+        assert broad.admitted
+        # A fresh job key: the run above recorded a peak for r1.
+        with _unmeasured("a", "r3") as beside_broad:
+            assert not beside_broad.admitted and beside_broad.wait["short"][0]["resource"] == "ram"
+
+
+def test_unreadable_free_ram_admits_only_a_lone_run_at_the_full_share(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stamp()
+    _measure()
+    _free_ram(monkeypatch, None)
+    with _unmeasured("a", "r1") as alone:
+        assert alone.admitted
+        assert capacity_admit.read_booked()[0]["ram_mb"] == SHARE_MB
+    capacity_admit.grants_path().unlink()
+    with _held("m", ["r2"]) as measured:
         assert measured.admitted
-        with _held("b", ["r2"], job_type="suite:new:c") as unmeasured:
-            assert not unmeasured.admitted
-            assert unmeasured.wait["short"][0]["reason"] == "suite_booking_live"
+        with _unmeasured("a", "r3") as beside:
+            assert not beside.admitted and beside.wait["short"][0]["reason"] == "suite_booking_live"
+
+
+@pytest.mark.parametrize(("free", "resource"), [(6000.0, "ram"), (None, "unmeasured")])
+def test_only_the_slot_zero_holder_may_run_below_its_reservation(
+    monkeypatch: pytest.MonkeyPatch, foreign_pid: int, free, resource: str
+) -> None:
+    _stamp()
+    _slots(monkeypatch, 2)
+    _free_ram(monkeypatch, free)
+    slot_zero = suite_mutex.lock_path(sa.UNMEASURED_RESOURCE)
+    assert suite_mutex.acquire("holder", "pytest", pid=foreign_pid, path=slot_zero)
+    with _unmeasured("a", "r1") as got:
+        assert not got.admitted and got.wait["short"][0]["resource"] == resource
+
+
+@pytest.mark.parametrize(("cpus", "ram_gib", "expected"), [(18, 64, 3), (8, 16, 1)])
+def test_unmeasured_slot_count_follows_the_box(
+    monkeypatch: pytest.MonkeyPatch, cpus: int, ram_gib: int, expected: int
+) -> None:
+    import psutil
+
+    monkeypatch.setattr(os, "cpu_count", lambda: cpus)
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: type("VM", (), {"total": ram_gib * 2**30})())
+    assert sa.unmeasured_slot_count() == expected
+
+
+def test_unmeasured_slot_count_fails_closed_to_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    import psutil
+
+    def boom(*a, **k):
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(os, "cpu_count", lambda: 96)
+    monkeypatch.setattr(psutil, "virtual_memory", boom)
+    assert sa.unmeasured_slot_count() == 1
+
+
+def _unmeasured_ticket(worktree: str, pid: int) -> None:
+    assert suite_mutex.take_ticket(
+        "older", pid=pid, path=sa.admission_queue_path(sa.UNMEASURED_RESOURCE),
+        extra={"kind": "unmeasured", "worktree": worktree},
+    )
+
+
+def test_an_older_waiter_is_passed_over_only_when_another_run_holds_its_checkout(
+    two_slots: int, foreign_pid: int
+) -> None:
+    _stamp()
+    _measure()
+    _unmeasured_ticket("busy-wt", os.getpid())
+    with _held("newer", ["wt"]) as startable:
+        assert not startable.admitted and startable.wait["short"][0]["resource"] == "queue"
+    path = suite_mutex.lock_path("busy-wt")
+    assert suite_mutex.acquire("waiter", "pytest", pid=os.getpid(), path=path)
+    with _held("newer", ["wt"]) as own_lock:
+        assert not own_lock.admitted
+    suite_mutex.release("waiter", path=path)
+    assert suite_mutex.acquire("holder", "pytest", pid=foreign_pid, path=path)
+    with _held("newer", ["wt"]) as held_elsewhere:
+        assert held_elsewhere.admitted
+
+
+def test_a_measured_run_passes_older_waiters_when_no_unmeasured_slot_is_free(
+    monkeypatch: pytest.MonkeyPatch, foreign_pid: int
+) -> None:
+    _stamp()
+    _measure()
+    _slots(monkeypatch, 1)
+    _unmeasured_ticket("idle-wt", os.getpid())
+    slot = suite_mutex.lock_path(sa.UNMEASURED_RESOURCE)
+    assert suite_mutex.acquire("holder", "pytest", pid=foreign_pid, path=slot)
+    with _held("newer", ["wt"]) as measured:
+        assert measured.admitted
+    with _unmeasured("late", "r9", timeout=0.3) as unmeasured:
+        assert not unmeasured.admitted and unmeasured.wait["short"][0]["resource"] == "queue"
 
 
 def test_declared_peak_admits_an_unmeasured_key_as_measured_and_books_it() -> None:
@@ -313,11 +451,11 @@ def test_declared_peak_admits_an_unmeasured_key_as_measured_and_books_it() -> No
         assert sa.holder_for([sa.UNMEASURED_RESOURCE]) is None
 
 
-def test_no_declared_peak_stays_unmeasured_and_books_zero() -> None:
+def test_no_declared_peak_stays_unmeasured_and_books_one_share() -> None:
     _stamp()
     with _held("a", ["r1"], job_type="suite:new:c", declared=None) as got:
         assert got.admitted
-        assert capacity_admit.read_booked()[0]["ram_mb"] == 0.0
+        assert capacity_admit.read_booked()[0]["ram_mb"] == SHARE_MB
         assert sa.holder_for([sa.UNMEASURED_RESOURCE]) is not None
 
 
@@ -341,10 +479,11 @@ def test_declared_peak_above_headroom_is_still_refused_and_the_resource_lock_sti
 
 
 def test_stale_sample_falls_back_to_unmeasured_admission() -> None:
-    _measure()
+    _measure(ram_mb=30000.0)
     with _held("a", ["res"]) as got:
         assert got.admitted
-        assert capacity_admit.read_booked()[0]["run"] == "a:res"
+        row = capacity_admit.read_booked()[0]
+        assert row["run"] == "a:res" and row["ram_mb"] == 30000.0
 
 
 def test_peak_is_recorded_through_job_peaks_on_release() -> None:

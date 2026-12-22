@@ -116,6 +116,7 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 _BIN_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -141,7 +142,7 @@ from coordinator_core.source_test_map import map_source_to_tests  # noqa: E402
 from coordinator_core.diff_scoped_tests import diag as diff_diag  # noqa: E402
 from coordinator_core.session import gate_budget  # noqa: E402
 from coordinator_core.session.tier_u_gate import enforce_tier_u_gate  # noqa: E402
-from coordinator_core.testing import suite_mutex, suite_run_reuse  # noqa: E402
+from coordinator_core.testing import suite_admission, suite_mutex, suite_run_reuse  # noqa: E402
 from coordinator_core.win_portability import no_console_passthrough_kwargs  # noqa: E402
 from coordinator_core.testing.suite_mutex import MUTEX_WAIT_SECS, mutex_owner  # noqa: E402
 
@@ -493,9 +494,18 @@ def run_fast(repo_root: str | None) -> tuple[str, int]:
         return "tier-u-refused", 3
 
     owner = mutex_owner("suite-mutex")
-    with suite_mutex.held(owner, "validate-fast", timeout=MUTEX_WAIT_SECS) as acquired:
-        if not acquired:
-            print(suite_mutex.timeout_refusal(MUTEX_WAIT_SECS), file=sys.stderr)
+    resources = suite_admission.resource_key(Path(repo_root or os.getcwd()))
+    with suite_admission.held(
+        owner,
+        "validate-fast",
+        resources=resources,
+        job_type=suite_admission.job_type(resources, "validate-fast"),
+        pid=os.getpid(),
+        timeout=MUTEX_WAIT_SECS,
+        scoped=True,
+    ) as admission:
+        if not admission.admitted:
+            print(suite_admission.refusal_text(admission, MUTEX_WAIT_SECS), file=sys.stderr)
             return "mutex-refused", suite_mutex.EX_TEMPFAIL
         with _exported_tier("fast"):
             cmd_exit = _run_resolved_command(scoped_cmd)

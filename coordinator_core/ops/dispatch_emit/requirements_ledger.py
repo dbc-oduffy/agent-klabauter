@@ -162,6 +162,7 @@ _PARAMS = (
     Field("verbatim", "str"),
     Field("requirement", "str"),
     Field("note", "str"),
+    Field("revision_kind", "str"),
     Field("all_of_pm_ask", "bool"),
     Field("out_of_scope", "str_list"),
     Field("withhold_paths", "list"),
@@ -2641,7 +2642,10 @@ def route_refusal(repo_root: Path, run_id: str, route: Optional[dict] = None) ->
     owner = recorded_route_owner(repo_root, run_id, route)
     if owner and session_live(owner):
         return f"Run {run_id} belongs to live EM session {owner}."
-    return f"Run {run_id} has no matching authenticated route. Start with takeover: true from a registered EM in this repo."
+    return (
+        f"Run {run_id} has no matching authenticated route. From a registered EM in this repo, call workflow.fire on it "
+        "with takeover: true; an engine-ask takeover does not rebind the route."
+    )
 
 
 def take_over_verified_route(repo_root: Path, run_id: str, authenticated: dict) -> dict:
@@ -3575,7 +3579,7 @@ def revise(
     origin: Optional[str] = None, turn: Optional[Mapping] = None, unwiden: Sequence = (),
     exit_criterion: Optional[str] = None, add_writes: Sequence = (), park_rows: Sequence = (),
     widen_row: Sequence = (), move_widened: Optional[Mapping] = None, test_targets: Sequence = (),
-    requirement: Optional[str] = None,
+    requirement: Optional[str] = None, revision_kind: Optional[str] = None,
 ) -> tuple[Ledger, Path, Optional[str]]:
     """Append the EM's revision (and/or set the flag) on an emitted run: a register row when the
     run's sizing is bound, else a queued revision `bind` folds in. `origin="pm"` with a cited `turn`
@@ -3670,7 +3674,14 @@ def revise(
     PM's words: it mints the same row, queued revision and live-row legs as `verbatim`, anchored
     `requirement@<UTC> from <sender>` (`ORIGIN_REQUIREMENT`, outside `PM_SOURCED_ORIGINS`), retractable. It
     refuses with `verbatim`, `origin` or `out_of_scope`, and with a blank sender, before any write.
+    `revision_kind` (one of `REVISION_KINDS`, else refused) declares what one `note` or `verbatim` on a research
+    pipeline run is; it is refused on any other run or beside another act, and omitted it stamps nothing.
     Returns (ledger, run dir, the new row id or None)."""
+    if revision_kind is not None:
+        from coordinator_core.ops.dispatch_emit.research_requirement_map import REVISION_KINDS
+
+        if revision_kind not in REVISION_KINDS:
+            raise LedgerRefused(f"revision_kind {revision_kind!r} is not one of {', '.join(REVISION_KINDS)}")
     as_requirement = requirement is not None
     if as_requirement:
         if not isinstance(requirement, str) or not requirement.strip():
@@ -3876,7 +3887,7 @@ def revise(
                 outcome["executing_run"] = warp
             return revise(
                 root, warp, verbatim=None if as_requirement else verbatim, requirement=requirement, note=note,
-                sender=sender, outcome=outcome, origin=origin, turn=turn,
+                sender=sender, outcome=outcome, origin=origin, turn=turn, revision_kind=revision_kind,
             )
     if (
         run is not None and isinstance(run.get("sizing_rel"), str) and (text or has_note)
@@ -3891,8 +3902,15 @@ def revise(
                 outcome["executing_run"] = executing
             return revise(
                 root, executing, verbatim=None if as_requirement else verbatim, requirement=requirement, note=note,
-                sender=sender, outcome=outcome, origin=origin, turn=turn,
+                sender=sender, outcome=outcome, origin=origin, turn=turn, revision_kind=revision_kind,
             )
+    if revision_kind is not None:
+        from coordinator_core.ops.dispatch_emit import pipeline_run
+
+        if as_requirement or not verbatim_only or bool(text) == has_note:
+            raise LedgerRefused("revision_kind declares one revision: send exactly one of note or verbatim, and no other act")
+        if run is not None or pipeline_run.emitted_pipeline_run(root, run_id) is None:
+            raise LedgerRefused(f"revision_kind is taken only on a research pipeline run, not {run_id!r}")
     if has_note and run is not None:
         _refuse_unhonourable_note(root, run, str(note))
     if unwiden_entries:
@@ -3991,10 +4009,10 @@ def revise(
             for body, kind in ((text, "verbatim"), (str(note) if has_note else "", "note")):
                 if not body:
                     continue
-                pipeline_run.append_revision(root, run_id, body, who, kind)
+                pipeline_run.append_revision(root, run_id, body, who, kind, revision_kind=revision_kind)
                 if outcome is not None:
                     outcome["pipeline_revision_appended"] = True
-                    gaps = _record_revision_gap(root, run_id, body)
+                    gaps = _record_revision_gap(root, run_id, body, revision_kind)
                     if gaps is not None:
                         outcome["unassigned_requirements"] = gaps
                 if pipeline_state == "halted":
@@ -5389,16 +5407,35 @@ def _pipeline_add_paths_fields(outcome: Mapping) -> tuple[tuple, tuple]:
 _ADD_PATHS_COVERED_REASON = "already covered by the run's write footprint: nothing to widen"
 
 
-def _record_revision_gap(root: Path, run_id: str, body: str) -> Optional[list[str]]:
+def _with_note(text: str, block: str) -> str:
+    """`text` with the one-entry `notes_block` `block` added to its notes section, made in `write_ask`'s place
+    (before coverage, not-researched and context sections) when absent."""
+    from coordinator_core.ops.dispatch_emit import research_requirement_map as rmap
+    from coordinator_core.ops.dispatch_emit.research_emit import NOTES_HEADING
+
+    lines = text.rstrip("\n").split("\n")
+    trailers = (rmap.COVERAGE_HEADING, "## Not researched", "## Context files")
+    start = lines.index(NOTES_HEADING) + 1 if NOTES_HEADING in lines else 0
+    at = next((i for i in range(start, len(lines)) if lines[i] in trailers), len(lines))
+    head, tail = "\n".join(lines[:at]).rstrip("\n"), "\n".join(lines[at:])
+    added = block.split("\n\n", 1)[1] if start else block
+    return f"{head}\n\n{added.rstrip()}\n" + (f"\n{tail}\n" if tail else "")
+
+
+def _record_revision_gap(
+    root: Path, run_id: str, body: str, revision_kind: Optional[str] = None
+) -> Optional[list[str]]:
     """Add the revision just appended to `run_id`'s revisions file to the `## Requirement coverage` section of the
     brief its members read, as a row with `gap: no question`; return the ids of every row of that section still
     carrying that gap, the new one included. None when the run's scratch dir holds no `ask.md` or `brief.md`.
 
     The row id is `<run_id>:revision-<n>`, n the revision's place in the revisions file. A revision answers no
-    emitted question until the run is re-fired with one, so its row is always unassigned."""
+    emitted question until the run is re-fired with one, so its row is always unassigned. On a notes-section run a
+    non-question revision is added to the notes section instead, and is no gap."""
     from coordinator_core.ops.dispatch_emit import pipeline_run
+    from coordinator_core.ops import research_rerun_emit_op as rerun
     from coordinator_core.ops.dispatch_emit import research_requirement_map as rmap
-    from coordinator_core.ops.dispatch_emit.research_emit import ASK_FILE, BRIEF_FILE
+    from coordinator_core.ops.dispatch_emit.research_emit import ASK_FILE, BRIEF_FILE, notes_block
 
     scratch = (Path(root) / pipeline_run.revisions_rel(run_id)).parent
     brief = next((p for p in (scratch / ASK_FILE, scratch / BRIEF_FILE) if p.is_file()), None)
@@ -5416,7 +5453,14 @@ def _record_revision_gap(root: Path, run_id: str, body: str) -> Optional[list[st
     rid = f"{run_id}:revision-{count}"
     row = {"id": rid, "origin": rmap.ORIGIN_REVISE, "revision_id": rid, "text": body}
     block = rmap.coverage_block([row], {rid: {"question": None, "owner": None}})
-    if f"- {rid} | " not in text:
+    kind = revision_kind or rmap.DEFAULT_REVISION_KIND
+    apart = kind != "question" and rerun._recorded_run(Path(root), run_id).record.get("format") == rerun.FORMAT_NOTES
+    changed = False
+    if apart:
+        if f"### {rid} (" not in text:
+            text = _with_note(text, notes_block([{"id": rid, "kind": kind, "text": body.strip()}]))
+            changed = True
+    elif f"- {rid} | " not in text:
         lines = text.rstrip("\n").split("\n")
         at = next((i for i, ln in enumerate(lines) if ln.strip() == rmap.COVERAGE_HEADING), None)
         if at is None:
@@ -5427,6 +5471,8 @@ def _record_revision_gap(root: Path, run_id: str, body: str) -> Optional[list[st
                 end -= 1
             lines[end:end] = [block.splitlines()[2]]
         text = "\n".join(lines) + "\n"
+        changed = True
+    if changed:
         try:
             brief.write_text(text, encoding="utf-8", newline="\n")
         except OSError:
@@ -5633,7 +5679,10 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     needs `from`, mints an open register row anchored `requirement@<UTC> from <sender>`, or queues it for `bind`
     on a run with no emit yet; refused with `verbatim`, `origin` or `out_of_scope`), `note` (str, free
     text that adds no row; `notes` is its alias, a str or a list of str joined by newline, and
-    sending both is refused), `from` (str, the peer session sending the revision; stamped on the
+    sending both is refused), `revision_kind` (str, "question", "note", "constraint" or "direction": what a
+    research pipeline run's revision is, stamped in its heading; goes with exactly one `note` or `verbatim`
+    and no other act; refused on any other run; omitted, the revision is unmarked and reads as a note),
+    `from` (str, the peer session sending the revision; stamped on the
     row), `all_of_pm_ask` (bool), `out_of_scope` (list of register row ids, needs
     `verbatim`: each is deferred with the verbatim as
     its ruling, carried open on the commit, and replied as `withheld`), `withhold_paths` (list of
@@ -5796,6 +5845,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
             unwiden=params.get("unwiden") or (), exit_criterion=params.get("exit_criterion"),
             add_writes=params.get("add_writes") or (), widen_row=params.get("widen_row") or (),
             move_widened=params.get("move_widened"), test_targets=params.get("test_targets") or (),
+            revision_kind=params.get("revision_kind"),
         )
     except LedgerRefused as exc:
         return {"error": str(exc), **({"code": exc.code} if exc.code else {})}

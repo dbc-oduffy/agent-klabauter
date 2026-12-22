@@ -60,6 +60,9 @@ NO_SLICES_HALT_PREFIX = "review prep returned no slices"
 #: Synthetic halt kind of a free-text halt starting with NO_SLICES_HALT_PREFIX; see `halt_kind_of`.
 REVIEW_NO_SLICES_HALT = "review_no_slices"
 
+#: Halt kind of a run stopped before its test leg because a selected test file's authoring row never ran.
+UNAUTHORED_TEST_HALT = "test_row_unauthored"
+
 #: halt kind -> the phase that halted. An unlisted kind invalidates every phase.
 HALT_PHASE = {
     "review_blocked": "review",
@@ -67,6 +70,7 @@ HALT_PHASE = {
     "review_floor": "review",
     "test_infra_failure": "test",
     "footprint_gap": "execute",
+    UNAUTHORED_TEST_HALT: "execute",
     "criterion_not_met": "execute",
     "plan_gate": "plan_gate_rulings",
     "plan_gate_ruling": "plan_gate_rulings",

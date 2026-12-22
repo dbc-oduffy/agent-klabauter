@@ -14,6 +14,7 @@ from typing import Optional
 from coordinator_core.atomic_append import append_line
 from coordinator_core.ops._path_guard import contained_path, safe_id
 from coordinator_core.ops.dispatch_emit.pipeline_contract import RUN_DIR_ROOT, RUN_ID_PREFIX
+from coordinator_core.ops.dispatch_emit.research_requirement_map import DEFAULT_REVISION_KIND, REVISION_KINDS
 from coordinator_core.session.declared_writes import declare_write
 
 __all__ = [
@@ -337,12 +338,19 @@ REVISION_HEADING_RE = re.compile(r"(?m)^## (?:.+?: )?\S+ from .+ \(.+\)$")
 
 
 def append_revision(
-    root: Path, run_id: str, text: str, sender: str, kind: str, *, rel: Optional[str] = None
+    root: Path, run_id: str, text: str, sender: str, kind: str, *, rel: Optional[str] = None,
+    revision_kind: Optional[str] = None,
 ) -> Path:
     """Append one stamped block to the run's revisions file in a single write; returns the file path.
 
     ``rel`` overrides the repo-relative file (a blitz run's); default is ``revisions_rel(run_id)``.
+    ``kind`` is the delivery form; ``revision_kind`` (one of ``REVISION_KINDS``, else ValueError) declares
+    what the revision is and is stamped in the heading only when given.
     """
+    if revision_kind is not None:
+        if revision_kind not in REVISION_KINDS:
+            raise ValueError(f"revision_kind {revision_kind!r} is not one of {', '.join(REVISION_KINDS)}")
+        kind = f"{kind}; kind: {revision_kind}"
     path = Path(root) / (rel if rel is not None else revisions_rel(run_id))
     path.parent.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -358,12 +366,15 @@ def append_revision(
 
 
 _REVISION_STAMP_RE = re.compile(r"(\d{4}-\d\d-\d\dT[\d:]+Z) from ")
+_REVISION_KIND_RE = re.compile(r"; kind: ([a-z]+)\)$")
 #: A carried heading `## carried from <run>: [carried from <run>: ...]revision-<n>: ...`: the innermost run and its `<n>`.
 _CARRIED_ID_RE = re.compile(r"^## (?:carried from \S+: )*?carried from (\S+): revision-(\d+): ")
 
 
 def revision_entries(root: Path, run_id: str) -> list[dict]:
-    """The run's revisions file as `carried_notes`-shaped entries `{id: "revision-<n>", note, at, run, retracted: None}`, file order.
+    """The run's revisions file as `carried_notes`-shaped entries `{id: "revision-<n>", note, at, run, retracted: None, kind}`, file order.
+
+    `kind` is the heading's declared revision kind, `DEFAULT_REVISION_KIND` when it declares none.
 
     A native block's `<n>` is its place in the file, the same ordinal `append_revision` names, and its `run` is
     `run_id`. A block carried by `carry_halted_revisions` keeps the original `<n>` and the halted run it came
@@ -381,10 +392,12 @@ def revision_entries(root: Path, run_id: str) -> list[dict]:
         body = re.sub(r"(?m)^\\## ", "## ", text[head.end():end]).strip()
         stamp = _REVISION_STAMP_RE.search(head.group(0))
         carried = _CARRIED_ID_RE.match(head.group(0))
+        declared = _REVISION_KIND_RE.search(head.group(0))
         if body:
             out.append({
                 "id": f"revision-{carried.group(2) if carried else n}", "note": body, "at": stamp.group(1) if stamp else "",
                 "run": carried.group(1) if carried else run_id, "retracted": None,
+                "kind": declared.group(1) if declared and declared.group(1) in REVISION_KINDS else DEFAULT_REVISION_KIND,
             })
     return out
 

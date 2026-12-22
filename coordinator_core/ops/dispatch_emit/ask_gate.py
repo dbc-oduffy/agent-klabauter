@@ -22,7 +22,7 @@ import sys
 import threading
 import time
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Iterator, Mapping, Optional, Sequence
 
 from coordinator_core.frontmatter.yaml_load import safe_load as _yaml_safe_load
@@ -1698,6 +1698,9 @@ def _resume_phases(repo_root: Path, sizing_rel: str, resume, resume_ledger: Opti
         if stale_paths is not None:
             kind = phase_ledger.VERDICT_PIN_STALE_HALT
             review_paths = stale_paths
+    # A test leg that selected a slot-withheld row's unwritten test: the build phase owes that row, so it re-runs.
+    if kind == "test_indeterminate" and _slot_row_test_unwritten(root, resume.plan_rel):
+        kind = phase_ledger.UNAUTHORED_TEST_HALT
     # A refusal that kept executed chunks halted past the plan gate, at the review leg onward.
     if kind == "refusal" and landed.get("execute"):
         kind = "refusal_after_execute"
@@ -1735,6 +1738,27 @@ def _resume_phases(repo_root: Path, sizing_rel: str, resume, resume_ledger: Opti
     if review_paths and "execute" in phases["reuse"]:
         phases["review_paths"] = review_paths
     return phases
+
+
+def _slot_row_test_unwritten(repo_root: Path, plan_rel: Optional[str]) -> bool:
+    """True when an open `needs_slot` spine row declares a test file absent from the tree; False when the
+    plan is unreadable."""
+    from coordinator_core.ops.dispatch_emit.pathspec import _is_test_file
+    from coordinator_core.ops.dispatch_emit.spine_read import NON_DISPATCHABLE_DISPOSITIONS, load_rows_memo
+
+    if not plan_rel:
+        return False
+    try:
+        rows = load_rows_memo((Path(repo_root) / plan_rel).read_text(encoding="utf-8")).rows or ()
+    except (OSError, ValueError):
+        return False
+    return any(
+        isinstance(w, str) and _is_test_file(PurePosixPath(w)) and not (Path(repo_root) / w).exists()
+        for r in rows
+        if isinstance(r, dict) and r.get("needs_slot") is True
+        and r.get("disposition") not in NON_DISPATCHABLE_DISPOSITIONS
+        for w in r.get("writes") or ()
+    )
 
 
 def _delta_keeps_reviews(gate_record: Mapping, repo_root: Path, plan_rel: str) -> bool:

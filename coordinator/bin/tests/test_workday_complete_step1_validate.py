@@ -205,8 +205,9 @@ class DiffScopedOnlyTest(unittest.TestCase):
                         mock.patch.object(mod, "enforce_tier_u_gate",
                                           return_value=mock.Mock(proceed=True)), \
                         mock.patch.object(mod, "_run_fast_test_cmd", run), \
-                        mock.patch.object(mod.suite_mutex, "held",
-                                          side_effect=lambda *a, **k: contextlib.nullcontext(True)), \
+                        mock.patch.object(mod.suite_admission, "held",
+                                          side_effect=lambda *a, **k: contextlib.nullcontext(
+                                              SimpleNamespace(admitted=True))), \
                         mock.patch.object(mod, "_emit_test_red_record"), \
                         contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                     rc = mod.main()

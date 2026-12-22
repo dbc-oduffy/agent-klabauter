@@ -28,13 +28,12 @@ Test coverage:
     T9  _run_resolved_command executes a plain argv command directly (no
         bash needed) and preserves the rc=127 "command not found" contract
         for an unresolvable first token
-  DR-088 layer-6 take side (suite mutex -- the mutex.held() call now wraps
-  this module's actual suite subprocess invocation, mirroring
-  coordinator_core.testing.full_runner's established take-side posture):
-    T10 run_fast's resolved-command execution runs inside a held suite
-        mutex (mutex_owner acquires and releases across the call)
-    T11 a suite mutex already held by another owner produces the WARN and
-        still proceeds (fail-open), never an abort
+  Take side (suite_admission.held, scoped, wraps the suite subprocess):
+    T10 run_fast's resolved command runs holding a scoped slot of its own
+        checkout
+    T11 a live legacy machine-wide holder refuses the run with exit 75
+    T17 while run_fast's command runs, no legacy lock is held and a second
+        checkout is admitted
   Process-group teardown on abort (docs/plans/2026-08-13-reap-orphaned-
   execnet-gateways.md, chunk C1) -- the resolved fast-test command spawns
   its own process group and installs a SIGTERM/SIGINT teardown for the
@@ -444,21 +443,22 @@ class SuiteMutexTakeSideTest(unittest.TestCase):
         os.environ["COORDINATOR_SETTINGS_HOME"] = tmp_dir
         self.addCleanup(os.environ.pop, "COORDINATOR_SETTINGS_HOME", None)
 
-    def test_t10_resolved_command_runs_inside_held_mutex(self) -> None:
+    def test_t10_resolved_command_runs_inside_scoped_slot(self) -> None:
         import tempfile
 
-        from coordinator_core.testing import suite_mutex
+        from coordinator_core.testing import suite_admission
 
         with tempfile.TemporaryDirectory() as tmp_dir:
             self._isolated_settings_home(tmp_dir)
 
             mod = _load_cli_module()
             self._fake_resolve(mod, "true")
+            resources = suite_admission.resource_key(Path(_REPO))
 
-            observed_holder: list[object] = []
+            observed_holder: list = []
 
             def _fake_run_resolved_command(cmd: str) -> int:
-                observed_holder.append(suite_mutex.holder())
+                observed_holder.append(suite_admission.holder_for(resources))
                 return 0
 
             mod._run_resolved_command = _fake_run_resolved_command
@@ -467,8 +467,10 @@ class SuiteMutexTakeSideTest(unittest.TestCase):
 
             self.assertEqual((validation_result, exit_code), ("0", 0))
             self.assertEqual(len(observed_holder), 1)
-            self.assertIsNotNone(observed_holder[0], "mutex was not held during the suite call")
-            self.assertIsNone(suite_mutex.holder())
+            self.assertIsNotNone(observed_holder[0], "no slot held during the suite call")
+            self.assertFalse(observed_holder[0]["legacy"])
+            self.assertIn("#scoped", observed_holder[0]["resource"])
+            self.assertIsNone(suite_admission.holder_for(resources))
 
     def test_t11_held_elsewhere_refuses_exit_75(self) -> None:
         import tempfile
@@ -497,6 +499,48 @@ class SuiteMutexTakeSideTest(unittest.TestCase):
             self.assertEqual(ran, [])
             self.assertIn("suite mutex held by other-owner", stderr_buf.getvalue())
             self.assertNotIn("proceeding unserialized", stderr_buf.getvalue())
+
+
+def test_t17_run_fast_does_not_block_another_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.group_em import capacity_record, job_peaks
+    from coordinator_core.testing import suite_admission, suite_mutex
+
+    repo, other = tmp_path / "repo", tmp_path / "other"
+    for checkout in (repo, other):
+        (checkout / ".git").mkdir(parents=True)
+    monkeypatch.chdir(repo)
+    # The second run is measured, so its admission does not depend on the host's free RAM.
+    assert capacity_record.stamp(
+        {
+            "cores_logical": 16,
+            "cores_physical": 8,
+            "load_pct": 10.0,
+            "ram_total_mb": 65536.0,
+            "ram_avail_mb": 40000.0,
+            "gpus": [],
+        }
+    )
+    other_resources = suite_admission.resource_key(other)
+    other_job = suite_admission.job_type(other_resources, "pytest")
+    assert job_peaks.record(other_job, {"ram_mb": 100.0})
+
+    mod = _load_cli_module()
+    SuiteMutexTakeSideTest()._fake_resolve(mod, "true")
+    seen: list = []
+
+    def _fake_run(cmd: str) -> int:
+        with suite_admission.held(
+            "other-checkout", "pytest", resources=other_resources, job_type=other_job, pid=os.getpid()
+        ) as admission:
+            seen.append((suite_mutex.holder(), admission.admitted))
+        return 0
+
+    mod._run_resolved_command = _fake_run
+
+    assert mod.run_fast(None) == ("0", 0)
+    assert seen == [(None, True)]
 
 
 class SuiteRunReuseTest(unittest.TestCase):

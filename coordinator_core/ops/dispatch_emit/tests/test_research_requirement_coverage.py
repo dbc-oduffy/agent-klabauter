@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pytest
 
+from coordinator_core.ops.dispatch_emit import pipeline_run
 from coordinator_core.ops.dispatch_emit import research_requirement_map as m
 
 pytestmark = pytest.mark.complete
@@ -25,8 +26,11 @@ def _note(note_id="N1", text="added after dispatch", retracted=None, run="ask-1"
 def test_map_recorded_requirements_carries_register_rows_and_origins() -> None:
     rows = m.recorded_requirements(_SIZING, [])
     assert rows == [
-        {"id": "R1", "origin": "sizing", "revision_id": "", "text": "pure register ask"},
-        {"id": "R2", "origin": "workflow.revise", "revision_id": "2026-12-16T14:00:00Z", "text": "added during sizing"},
+        {"id": "R1", "origin": "sizing", "revision_id": "", "text": "pure register ask", "kind": "question"},
+        {
+            "id": "R2", "origin": "workflow.revise", "revision_id": "2026-12-16T14:00:00Z",
+            "text": "added during sizing", "kind": "note",
+        },
     ]
 
 
@@ -34,7 +38,52 @@ def test_map_recorded_requirements_adds_live_notes_not_already_rows() -> None:
     notes = [_note(), _note("N2", "pure register ask"), _note("N3", "withdrawn", retracted={"reason": "x"})]
     rows = m.recorded_requirements(_SIZING, notes)
     assert [r["id"] for r in rows] == ["R1", "R2", "ask-1:N1"]
-    assert rows[-1] == {"id": "ask-1:N1", "origin": "workflow.revise", "revision_id": "ask-1:N1", "text": "added after dispatch"}
+    assert rows[-1] == {
+        "id": "ask-1:N1", "origin": "workflow.revise", "revision_id": "ask-1:N1", "text": "added after dispatch",
+        "kind": "note",
+    }
+
+
+def test_revision_kind_round_trips_and_unmarked_blocks_read_note(tmp_path) -> None:
+    pipeline_run.append_revision(tmp_path, "pipeline-a", "is it wired?", "em", "note", revision_kind="question")
+    pipeline_run.append_revision(tmp_path, "pipeline-a", "legacy steer", "em (x)", "verbatim")
+    text = (tmp_path / pipeline_run.revisions_rel("pipeline-a")).read_text(encoding="utf-8")
+    assert "from em (note; kind: question)\n" in text
+    assert "from em (x) (verbatim)\n" in text
+    entries = pipeline_run.revision_entries(tmp_path, "pipeline-a")
+    assert [(e["id"], e["kind"]) for e in entries] == [("revision-1", "question"), ("revision-2", "note")]
+
+
+def test_append_revision_refuses_an_unknown_kind_and_writes_nothing(tmp_path) -> None:
+    with pytest.raises(ValueError, match="question, note, constraint, direction"):
+        pipeline_run.append_revision(tmp_path, "pipeline-a", "x", "em", "note", revision_kind="maybe")
+    assert not (tmp_path / pipeline_run.revisions_rel("pipeline-a")).exists()
+
+
+def test_a_carried_revision_block_keeps_its_kind(tmp_path, monkeypatch) -> None:
+    pipeline_run.append_revision(tmp_path, "pipeline-a", "bound it", "em", "note", revision_kind="constraint")
+    monkeypatch.setattr(pipeline_run, "carry_sources", lambda root, sizing: ["pipeline-a"])
+    pipeline_run.carry_halted_revisions(str(tmp_path), "state/sizings/s.yaml", "pipeline-b")
+    [entry] = pipeline_run.revision_entries(tmp_path, "pipeline-b")
+    assert (entry["run"], entry["kind"]) == ("pipeline-a", "constraint")
+
+
+@pytest.mark.parametrize("text", ["pure register ask", "added during sizing"])
+def test_a_question_revision_mirrored_into_the_register_leaves_the_row_a_question(text) -> None:
+    rows = m.recorded_requirements(_SIZING, [{**_note("N1", text), "kind": "question"}])
+    assert [r["kind"] for r in rows if r["text"] == text] == ["question"]
+    assert [r["id"] for r in rows] == ["R1", "R2"]
+
+
+def test_a_mirrored_note_revision_does_not_demote_a_sizing_question() -> None:
+    rows = m.recorded_requirements(_SIZING, [{**_note("N1", "pure register ask"), "kind": "note"}])
+    assert rows[0]["kind"] == "question"
+
+
+def test_an_explicit_register_row_kind_wins_and_revision_entry_kinds_are_copied() -> None:
+    sizing = {"requirement_register": {"rows": [{"id": "R1", "source_text": "scope", "kind": "direction"}]}}
+    rows = m.recorded_requirements(sizing, [{**_note(), "kind": "question"}, {**_note("N2", "scope"), "kind": "question"}])
+    assert [r["kind"] for r in rows] == ["direction", "question"]
 
 
 def test_map_recorded_requirements_without_a_register_yields_only_notes() -> None:

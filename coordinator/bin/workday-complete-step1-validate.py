@@ -107,7 +107,7 @@ from coordinator_core.ops.test_red_record import (  # noqa: E402
 from coordinator_core.session import gate_budget  # noqa: E402
 from coordinator_core.session.tier_u_gate import enforce_tier_u_gate  # noqa: E402
 from coordinator_core.source_test_map import map_source_to_tests  # noqa: E402
-from coordinator_core.testing import suite_mutex  # noqa: E402
+from coordinator_core.testing import suite_admission, suite_mutex  # noqa: E402
 from coordinator_core.win_portability import no_console_creationflags  # noqa: E402
 from coordinator_core.testing.suite_mutex import MUTEX_WAIT_SECS, mutex_owner  # noqa: E402
 
@@ -590,9 +590,18 @@ def main() -> int:
     _ft_env = os.environ.copy()
 
     owner = mutex_owner("suite-mutex")
-    with suite_mutex.held(owner, "workday-complete-step1", timeout=MUTEX_WAIT_SECS) as acquired:
-        if not acquired:
-            _err("[workday-complete-step1] " + suite_mutex.timeout_refusal(MUTEX_WAIT_SECS))
+    resources = suite_admission.resource_key(Path(os.getcwd()))
+    with suite_admission.held(
+        owner,
+        "workday-complete-step1",
+        resources=resources,
+        job_type=suite_admission.job_type(resources, "workday-complete-step1"),
+        pid=os.getpid(),
+        timeout=MUTEX_WAIT_SECS,
+        scoped=True,
+    ) as admission:
+        if not admission.admitted:
+            _err("[workday-complete-step1] " + suite_admission.refusal_text(admission, MUTEX_WAIT_SECS))
             _emit(rc_ubt, "mutex-refused")
             return suite_mutex.EX_TEMPFAIL
         ft_rc, ft_content = _run_fast_test_cmd(scoped_cmd, _ft_env)

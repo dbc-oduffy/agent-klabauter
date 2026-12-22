@@ -33,7 +33,7 @@ import sys
 import time
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Collection, Mapping, Optional, Sequence
 
 from coordinator_core.bounded_io import READ_DEADLINE_SECS as RUN_ID_SCAN_DEADLINE_SECS, run_bounded
 from coordinator_core.ops import _research_contract as rc
@@ -52,6 +52,7 @@ ASK_FILE = "ask.md"
 BRIEF_FILE = "brief.md"
 _CONTEXT_HEADING = "## Context files"
 _OUTPUT_PREFIX = "Output paths:"
+NOTES_HEADING = "## Notes and constraints (not questions)"
 COVERAGE_BINDING = (
     "Requirement coverage: the synthesis closes each row of the `## Requirement coverage` section, keeping "
     "its id and revision id, with `evidence: <path#anchor>` or `unresolved gap: <why>`."
@@ -491,6 +492,7 @@ def normalize_scout_questions(
     allowlist: Mapping[str, bool] | None = None,
     skipped: list[rc.SkippedTarget] | None = None,
     explicit_needs: list[dict[str, str]] | None = None,
+    no_ue: Collection[str] = (),
 ) -> list[rc.ScoutQuestion]:
     """Each question as a `ScoutQuestion`: a str is one web target; a mapping is validated.
 
@@ -498,6 +500,8 @@ def normalize_scout_questions(
     whose entry named a `need` maps to it (see `probe_checks_for`).
 
     A live-host question (`live_host_ask.is_live_host_text`) never gets the UE target and keeps only its valid local targets; with none it is skipped (target `live-host`) and, when no question remains, the call refuses naming the build-route remedy.
+
+    A question whose text is in `no_ue` (a revision's, on a local-only run) never gets the default UE target.
 
     In a UE repo a bare question's default target is the UE target when its text is an Unreal topic or empty; an explicit web target stays and the UE target is placed ahead of it.
 
@@ -516,12 +520,13 @@ def normalize_scout_questions(
     """
     out: list[rc.ScoutQuestion] = []
     reasons: list[str] = []
-    ue, unroutable = ue_route_state(root)
+    route, route_defect = ue_route_state(root)
     pending: list[rc.SkippedTarget] = []
     for index, raw in enumerate(questions):
         label = f"scout question {index + 1}"
         qtext = raw if isinstance(raw, str) else raw.get("text") if isinstance(raw, Mapping) else None
         qstr = qtext if isinstance(qtext, str) else ""
+        ue, unroutable = (None, None) if qstr in no_ue else (route, route_defect)
         live = _live_host.is_live_host_text(qstr)
         ue_q = not live and (not qstr.strip() or _ue_route.topic_is_ue(qstr))
         default_target = rc.UE_SOURCE if (ue or unroutable) and ue_q else rc.DEFAULT_SCOUT_TARGET
@@ -606,8 +611,8 @@ def normalize_scout_questions(
         if explicit_needs is not None:
             explicit_needs.append(local_needs)
     if not reasons and not out:
-        if unroutable:
-            reasons.append(_unroutable_text(unroutable))
+        if route_defect:
+            reasons.append(_unroutable_text(route_defect))
             reasons.extend(f"scout question {p['question']} {p['reason']}; {p['remedy']}" for p in pending if p["target"] == _live_host.LIVE_HOST_TARGET)
         elif pending:
             reasons.extend(f"scout question {p['question']} {p['reason']}; {p['remedy']}" for p in pending)
@@ -686,6 +691,27 @@ def research_block(research: Mapping | None) -> str:
     return "## Research\n\n" + "".join(lines) if lines else ""
 
 
+def notes_block(notes: Sequence[Mapping[str, str]]) -> str:
+    """A `## Notes and constraints (not questions)` section, one `### <id> (<kind>)` entry per row in order,
+    each `text` verbatim; "" when there is none."""
+    if not notes:
+        return ""
+    entries = "\n\n".join(f"### {n['id']} ({n['kind']})\n\n{n['text']}" for n in notes)
+    return f"{NOTES_HEADING}\n\n{entries}\n"
+
+
+def bind_notes(root: Path, scratch_rel: str, brief_rel: str, notes: Sequence[Mapping[str, str]]) -> str:
+    """Write `<scratch>/brief.md` pointing at `brief_rel` and carrying `notes_block`; return its path.
+
+    `brief_rel` is never edited.
+    """
+    rel = f"{scratch_rel.rstrip('/')}/{BRIEF_FILE}"
+    (root / rel).write_text(
+        f"The brief is `{brief_rel}`; read it first.\n\n{notes_block(notes)}", encoding="utf-8", newline="\n"
+    )
+    return rel
+
+
 def write_ask(
     root: Path,
     scratch_rel: str,
@@ -697,11 +723,14 @@ def write_ask(
     intent: str = "",
     not_researched: str = "",
     coverage: str = "",
+    notes: Sequence[Mapping[str, str]] = (),
+    no_ue: Collection[str] = (),
 ) -> str:
     """Write `<root>/<scratch_rel>/ask.md` and return its repo-relative POSIX path.
 
-    A non-blank `coverage` (`research_requirement_map.coverage_block`) is appended after the
-    questions, before `not_researched`. A non-blank `not_researched` (`not_researched_block`) is
+    `notes` (non-question requirement rows) follow the questions as `notes_block`. A non-blank
+    `coverage` (`research_requirement_map.coverage_block`) is appended after them, before
+    `not_researched`. `no_ue` is passed to `normalize_scout_questions`. A non-blank `not_researched` (`not_researched_block`) is
     appended as the file's last section.
 
     A non-blank `intent` (the slice sizing's own) replaces `ask`, so the file carries the slice's
@@ -724,7 +753,7 @@ def write_ask(
         raise PipelineEmitRefused(["the ask is empty"])
     if mode not in rc.SCOUT_MODES:
         raise PipelineEmitRefused([f"scout mode {mode!r} is not one of {', '.join(rc.SCOUT_MODES)}"])
-    normalized = normalize_scout_questions(root, questions, allowlist)
+    normalized = normalize_scout_questions(root, questions, allowlist, no_ue=no_ue)
     slugs = scout_slugs(normalized)
     block = research_block(research)
     text = ask.rstrip("\n") + "\n\n" + block if block else ask
@@ -744,6 +773,8 @@ def write_ask(
                 lines = _target_lines(q)
                 sections.append(f"\n\n## {slug}\n\n" + "".join(f"{line}\n" for line in lines) + ("\n" if lines else "") + q["text"].strip())
             text = head + "".join(sections) + "\n"
+    if notes:
+        text = text.rstrip("\n") + "\n\n" + notes_block(notes)
     if coverage:
         text = text.rstrip("\n") + "\n\n" + coverage.rstrip("\n") + "\n"
     if not_researched:

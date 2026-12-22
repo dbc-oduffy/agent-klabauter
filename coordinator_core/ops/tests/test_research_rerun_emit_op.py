@@ -137,6 +137,15 @@ def test_subject_bearing_emit_has_no_rerun_form(repo: Path) -> None:
         _call(repo)
 
 
+def test_the_owner_inputs_are_declared_and_a_run_with_no_sizing_refuses_them(repo: Path) -> None:
+    assert {"revision_kinds", "question_source"} <= set(op._SCHEMA["properties"])
+    _emit_run(repo, RUN, sizing="")
+    _hold(repo, RUN)
+    _journal(repo / "fires", "f1", RUN, {"ask": "x"}, 1000)
+    with pytest.raises(CallerFacingValidationError, match="need a run emitted from a sizing"):
+        op._handler({"run_id": RUN, "revision_kinds": {"revision-1": "question"}}, repo)
+
+
 def test_the_op_writes_nothing(repo: Path) -> None:
     _emit_run(repo, RUN)
     _hold(repo, RUN)

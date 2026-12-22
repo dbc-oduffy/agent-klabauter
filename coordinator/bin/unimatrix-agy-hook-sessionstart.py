@@ -427,10 +427,12 @@ def _refresh_vendored(here, engine_root) -> int:
     failing refresh is visible in the agy hook log. Cost: one size stat per file plus a full read of
     same-size files; process time over the real vendored tree is pinned in test_unimatrix_agy_hook.py.
     A vendored hook that predates this function never refreshes itself: one installer run seeds it.
+    invariant: a `here` inside an engine tree (`<tree>/coordinator/bin` beside `coordinator_core`) is source, not a
+    vendored copy, and is never written.
     """
     refreshed = 0
     try:
-        if not engine_root:
+        if not engine_root or (Path(here).resolve().parents[1] / "coordinator_core").is_dir():
             return 0
         src_root = Path(engine_root) / "coordinator" / "bin"
         if not src_root.is_dir():

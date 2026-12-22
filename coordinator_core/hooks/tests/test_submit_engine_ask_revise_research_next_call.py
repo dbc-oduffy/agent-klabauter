@@ -185,7 +185,7 @@ def test_a_halted_research_run_revised_under_codex_prints_a_command_engine_ask_s
     assert [p["from_sizing"] for p in emitted] == [SIZING_REL]
 
 
-def test_the_research_emit_run_for_the_revised_refire_carries_the_revised_requirement_mapped_to_a_question(
+def test_the_research_emit_run_for_the_revised_refire_carries_the_unmarked_revision_verbatim_as_a_note(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import coordinator_core.ops.dispatch_emit as pkg
@@ -215,12 +215,6 @@ def test_the_research_emit_run_for_the_revised_refire_carries_the_revised_requir
     briefs = sorted(p for p in root.rglob("*.md") if p.name in ("brief.md", "ask.md") and ".git" not in p.parts)
     assert briefs, sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and ".git" not in p.parts)
     text = "\n".join(p.read_text(encoding="utf-8") for p in briefs)
-    questions = dict(re.findall(r"^(\d+)\. (.+)$", text, re.M))
-    number = next((n for n, q in questions.items() if q == REVISED), None)
-    assert number, text
-    revision_rows = [
-        line for line in text.splitlines()
-        if line.startswith("- R") and re.search(r"\| \d{4}-\d{2}-\d{2}T[\d:]+Z \|", line)
-    ]
-    assert len(revision_rows) == 1, text
-    assert f"| question {number} |" in revision_rows[0] and "gap: none" in revision_rows[0], revision_rows[0]
+    assert text.count(REVISED) == 1, text
+    assert re.search(rf"^### \S+ \(note\)\n\n{re.escape(REVISED)}$", text, re.M), text
+    assert "gap: no question" not in text, text

@@ -1050,6 +1050,26 @@ def test_halt_names_the_prep_verdict():
     assert result["prep"]["verdict"] == "PARTITION-MANDATORY"
 
 
+@pytest.mark.parametrize(
+    "replies, reject_at, cause",
+    [
+        ([{**_PREP, "verdict": None, "error": "This command requires approval"}], (),
+         "prep error: This command requires approval"),
+        ([{**_PREP, "verdict": "PARTITION-MANDATORY", "product_files": 0}], (),
+         "prep verdict: PARTITION-MANDATORY"),
+        (["This command requires approval"], (0,), "prep agent rejected: This command requires approval"),
+        ([None], (), "prep reply absent"),
+    ],
+)
+def test_halt_reason_and_fire_error_carry_the_prep_cause(replies, reject_at, cause):
+    from coordinator_core.ops.workflow_fire.headless import _result_failure
+
+    result = _run_prep_block_with_replies(replies, reject_at=reject_at)
+    assert result["halted"].startswith(NO_SLICES_HALT)
+    assert cause in result["halted"] and cause in result["reason"]
+    assert cause in _result_failure({"run_id": "r", "halted_by": result})
+
+
 def test_halt_names_the_excluded_paths_and_keeps_the_prefix():
     excluded = [{"path": "a.py", "reason": "binary"}, {"path": "b.py", "reason": "peer-held"}]
     result = _run_prep_block({**_PREP, "verdict": None, "excluded": excluded, "error": "refused"})

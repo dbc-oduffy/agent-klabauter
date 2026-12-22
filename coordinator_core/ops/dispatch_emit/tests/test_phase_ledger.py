@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from coordinator_core.ops.dispatch_emit import phase_ledger as pl
 from pathlib import Path
 
@@ -260,3 +262,40 @@ def test_verdict_pin_stale_paths_fails_closed_to_empty_when_unreadable() -> None
     assert pl.verdict_pin_stale_paths({"reason": _PIN_REASON + "a.py, b.py ..."}) == []  # truncated list
     assert pl.verdict_pin_stale_paths({"reason": "verdict-pin-stale: no marker text"}) == []
     assert pl.verdict_pin_stale_paths({"reason": _PIN_REASON + "a.py, , b.py"}) == []
+
+
+@pytest.mark.parametrize("test_written", [False, True])
+def test_indeterminate_halt_reruns_execute_only_while_a_slot_row_test_is_unwritten(
+    repo, monkeypatch, test_written  # noqa: F811
+) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_gate, halted_run, kept_work
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+    from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import REL, _put
+    from coordinator_core.ops.dispatch_emit.tests.test_ask_gate_resume import PLAN_REL, _plan
+
+    monkeypatch.setattr(ask_gate, "_bind_run", lambda *a, **k: None)
+    monkeypatch.setattr(ask_gate, "_plan_gate_resume_ready", lambda *a: True)
+    _put(repo, tshirt="S", route="spec-dispatch")
+    _plan(repo, rows=[("C1", "coded"), ("C2", "open")])
+    plan = repo / PLAN_REL
+    text = plan.read_text(encoding="utf-8")
+    assert "- id: C2\n" in text
+    plan.write_text(
+        text.replace("- id: C2\n", "- id: C9\n  title: t\n  change_kind: code-edit\n  surface: tests/test_late.py\n"
+                     "  writes:\n    - tests/test_late.py\n  needs_slot: true\n- id: C2\n"),
+        encoding="utf-8",
+    )
+    if test_written:
+        (repo / "tests").mkdir(exist_ok=True)
+        (repo / "tests" / "test_late.py").write_text("def test_x():\n    pass\n", encoding="utf-8")
+    record = repo / RECORD_DIR_ROOT / "ask-20261001T000000-aaaaaa"
+    halted_run.write_halt_marker(record, halted="test_indeterminate", sizing_rel=REL, plan_rel=PLAN_REL)
+    target = repo / "some" / "C1.py"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"print('c1')\n")
+    plan_gate = {"plan": PLAN_REL, "plan_sha256": "0" * 64, "reviews": [], "coverage": None}
+    kept_work.write(record, kept_work.kept_chunks(repo, {"some/C1.py": "C1"}, {"some/C1.py": "halt-record-only"}), plan_gate)
+    reply = ask_gate._handler({"sizing_path": REL, "run_id": "ask-20261002T000000-bbbbbb"}, repo_root=repo / ".git")
+    phases = reply["resume_phases"]
+    assert ("execute" in phases["reuse"]) is test_written
+    assert ("execute" in phases["rerun"]) is not test_written

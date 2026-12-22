@@ -732,6 +732,19 @@ def test_refresh_replaces_stale_pretool_and_nested_siblings(tmp_path):
     assert not [p for p in here.rglob("*") if p.name.endswith(".refresh")]
 
 
+def test_refresh_never_writes_a_source_checkout(tmp_path):
+    """2026-12-22: a run of this hook from a checkout replaced 694 source files with the installed engine's copies."""
+    _here, eng, src = _vendor_pair(tmp_path)
+    checkout = tmp_path / "checkout"
+    here = checkout / "coordinator" / "bin"
+    here.mkdir(parents=True)
+    (checkout / "coordinator_core").mkdir()
+    (src / "a.py").write_bytes(b"engine")
+    (here / "a.py").write_bytes(b"uncommitted source")
+    assert sess._refresh_vendored(here, eng) == 0
+    assert (here / "a.py").read_bytes() == b"uncommitted source"
+
+
 def test_refresh_leaves_identical_copy_and_engineless_file_untouched(tmp_path):
     here, eng, src = _vendor_pair(tmp_path)
     (src / "same.py").write_bytes(b"same")

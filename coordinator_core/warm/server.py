@@ -9067,7 +9067,12 @@ class _ServerContext:
         wait = _IDLE_WATCHDOG_POLL_SECS
         while not self._idle_watchdog_stop.wait(wait):
             started = time.monotonic()
-            self._idle_tick()
+            try:
+                self._idle_tick()
+            except Exception:  # noqa: BLE001 -- invariant: one failed tick never ends the watchdog thread
+                import logging
+
+                logging.getLogger(__name__).warning("idle tick failed", exc_info=True)
             wait = _idle_watchdog_wait(time.monotonic() - started)
 
     def _record_accept_ready(self) -> None:

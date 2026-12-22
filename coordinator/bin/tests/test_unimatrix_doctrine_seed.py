@@ -300,6 +300,7 @@ def test_codex_copy_refresh_rolls_back_and_retries(tmp_path, monkeypatch, existi
     target = dest / "one"
     marker = ds._marker(target)
     monkeypatch.setattr(ds, "_link_dir", lambda src, target: False)
+    monkeypatch.setattr(ds, "_prefers_junction", lambda: False)
     if existing:
         ds.seed_codex_skills(dest, source)
         marker.write_bytes(b"previous")
@@ -355,6 +356,7 @@ ds = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ds)
 dest, source, cut = Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
 ds._link_dir = lambda *args: False
+ds._prefers_junction = lambda: sys.argv[5] == "physical"
 replace = os.replace
 
 def interrupt(src, target):
@@ -385,9 +387,9 @@ ds.seed_codex_skills(dest, source)
 """
 
 
-def skill_child(dest, source, cut):
+def skill_child(dest, source, cut, branch="copy"):
     return [sys.executable, "-c", _SKILL_REFRESH_CHILD, str(BIN / "unimatrix-doctrine-seed.py"),
-            str(dest), str(source), cut]
+            str(dest), str(source), cut, branch]
 
 
 def skill_replacement(tmp_path, monkeypatch, existing=False):
@@ -396,6 +398,7 @@ def skill_replacement(tmp_path, monkeypatch, existing=False):
     skill = source / "one" / "SKILL.md"
     dest = tmp_path / "dest"
     monkeypatch.setattr(ds, "_link_dir", lambda *args: False)
+    monkeypatch.setattr(ds, "_prefers_junction", lambda: False)
     if existing:
         skill.write_text("old", encoding="utf-8")
         ds.seed_codex_skills(dest, source)
@@ -426,6 +429,20 @@ def test_codex_copy_refresh_recovers_after_process_death(tmp_path, monkeypatch, 
             assert not target.exists()
             assert not ds._marker(target).exists()
 
+    assert ds.seed_codex_skills(dest, source) == ["one"]
+    assert (dest / "one" / "SKILL.md").read_text(encoding="utf-8") == "new"
+    assert ds._marker(dest / "one").read_text(encoding="utf-8") == ds._MARKER_TEXT
+    assert not list(dest.glob(".unimatrix-skill-*"))
+
+
+@pytest.mark.spawns_process
+@pytest.mark.parametrize("existing,cut", [(False, "promote"), (False, "commit"),
+                                         (True, "backup"), (True, "promote"), (True, "commit")])
+def test_windows_codex_physical_refresh_recovers_after_process_death(tmp_path, monkeypatch, existing, cut):
+    dest, source = skill_replacement(tmp_path, monkeypatch, existing)
+    monkeypatch.setattr(ds, "_prefers_junction", lambda: True)
+    result = subprocess.run(skill_child(dest, source, cut, "physical"), capture_output=True, timeout=5)
+    assert result.returncode == 79, result.stderr
     assert ds.seed_codex_skills(dest, source) == ["one"]
     assert (dest / "one" / "SKILL.md").read_text(encoding="utf-8") == "new"
     assert ds._marker(dest / "one").read_text(encoding="utf-8") == ds._MARKER_TEXT
@@ -496,16 +513,16 @@ def test_seed_and_unseed_refuse_a_competing_skill_writer(tmp_path, monkeypatch):
     assert ds.seed_codex_skills(dest, source) == ["one"]
 
 @pytest.mark.skipif(os.name != "nt", reason="native Windows junctions")
-def test_codex_skill_refresh_promotes_a_native_junction(tmp_path):
+def test_skill_refresh_promotes_a_native_junction(tmp_path):
     first, replacement = (tmp_path / name / "skills" for name in ("first", "next"))
     for root in (first, replacement):
         (root / "one").mkdir(parents=True)
         (root / "one" / "SKILL.md").write_text(root.parent.name, encoding="utf-8")
     dest = tmp_path / "dest"
-    assert ds.seed_codex_skills(dest, first) == ["one"]
+    assert ds.seed_host_skills(dest, first, "mistral") == ["one"]
     target = dest / "one"
     assert os.path.isjunction(target) and target.samefile(first / "one")
-    assert ds.seed_codex_skills(dest, replacement) == ["one"]
+    assert ds.seed_host_skills(dest, replacement, "mistral") == ["one"]
     assert os.path.isjunction(target) and target.samefile(replacement / "one")
     assert ds._marker(target).read_text(encoding="utf-8") == ds._MARKER_TEXT
     assert not list(dest.glob(".unimatrix-skill-*"))

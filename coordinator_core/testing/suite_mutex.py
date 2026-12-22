@@ -16,7 +16,8 @@ Two lock kinds share one primitive:
     different resources are held together; the same resource excludes.
     ``acquire_resource`` takes one.
   - Legacy global: ``lock_path()`` is ``<settings-home>/test-suite-mutex.lock``,
-    kept for existing callers. A live legacy holder blocks every resource
+    still taken by processes on older engine builds and by any ``acquire``/``held``
+    call that names no ``path``. A live legacy holder blocks every resource
     (``acquire_resource`` refuses while it lasts). ``holders()`` lists every
     live holder of both kinds.
 
@@ -200,6 +201,9 @@ _TICKET_ADOPT_GRACE_SECS: float = 60.0
 # the guarded branch in `acquire()`.
 _RECLAIM_RETRY_LIMIT = 3
 
+# RAM one suite of unknown size is assumed to need, for slot counting and reservation alike.
+SUITE_SHARE_GIB = 16
+
 
 def mutex_owner(prefix: str) -> str:
     """Mutex owner id for the calling process.
@@ -246,14 +250,14 @@ def lock_path(resource: Optional[str] = None) -> Path:
 
 
 def slot_count() -> int:
-    """Concurrent machine-wide suite slots: one per 6 logical cores, capped by one per 16 GiB RAM, floor 1."""
+    """Concurrent suite slots: one per 6 logical cores, capped by one per ``SUITE_SHARE_GIB`` of RAM, floor 1."""
     try:
         import psutil
 
         ram_gib = psutil.virtual_memory().total / 2**30
     except Exception:  # noqa: BLE001 -- unknown RAM: cores alone size it
-        ram_gib = 16.0 * 64
-    return max(1, min((os.cpu_count() or 1) // 6, int(ram_gib // 16)))
+        ram_gib = float(SUITE_SHARE_GIB * 64)
+    return max(1, min((os.cpu_count() or 1) // 6, int(ram_gib // SUITE_SHARE_GIB)))
 
 
 def slot_paths() -> list:
@@ -675,7 +679,9 @@ def _read_ticket(qdir: Path, name: str) -> Optional[dict]:
     owner = parsed.get("owner")
     created = parsed.get("created")
     handed = parsed.get("handed_at")
+    worktree = parsed.get("worktree")
     return {
+        "worktree": worktree if isinstance(worktree, str) and worktree else None,
         "pid": pid,
         "owner": owner if isinstance(owner, str) else _UNKNOWN_OWNER,
         "created": created if isinstance(created, str) else "",

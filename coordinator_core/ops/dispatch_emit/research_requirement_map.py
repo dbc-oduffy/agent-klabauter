@@ -11,20 +11,30 @@ ORIGIN_SIZING = "sizing"
 ORIGIN_REVISE = "workflow.revise"
 COVERAGE_HEADING = "## Requirement coverage"
 NO_QUESTION_GAP = "gap: no question"
+#: The kinds a revision (or register row) can declare; only `question` is a question.
+REVISION_KINDS = ("question", "note", "constraint", "direction")
+DEFAULT_REVISION_KIND = "note"
 
 
 def recorded_requirements(sizing: Mapping[str, Any], revisions: Sequence[Mapping[str, Any]]) -> list[dict[str, str]]:
-    """Every requirement the brief must carry, as `{id, origin, revision_id, text}`.
+    """Every requirement the brief must carry, as `{id, origin, revision_id, text, kind}`.
 
     All `requirement_register.rows` first (origin `workflow.revise`, with the anchor's stamp as
     `revision_id`, for a revision row; else `sizing` with an empty `revision_id`), then each live
-    entry of `revisions` (`carried_notes` shape: `{id, note, at, run, retracted}`) whose text is not
-    already a row, as id and `revision_id` `<run>:<note id>`. A retracted note is dropped."""
+    entry of `revisions` (`carried_notes` shape: `{id, note, at, run, retracted}`, plus an optional
+    `kind`) whose text is not already a row, as id and `revision_id` `<run>:<note id>`. A retracted
+    note is dropped.
+
+    `kind` is a register row's own `kind` when it has one (the sizing schema admits no such field, so only an
+    unvalidated sizing carries it), else `question` for a sizing row and
+    `DEFAULT_REVISION_KIND` for a revision. A revision dropped as a repeat of a revision row's text
+    hands that row its non-default kind (`question` wins over the others); a sizing row stays a question."""
     from coordinator_core.ops.dispatch_emit.requirements_ledger import ORIGIN_REVISION, _origin
 
     register = sizing.get("requirement_register")
     raw_rows = register.get("rows") if isinstance(register, Mapping) else None
     out: list[dict[str, str]] = []
+    declared: set[str] = set()
     for row in raw_rows or ():
         if not isinstance(row, Mapping) or not row.get("id"):
             continue
@@ -35,15 +45,25 @@ def recorded_requirements(sizing: Mapping[str, Any], revisions: Sequence[Mapping
             "origin": ORIGIN_REVISE if revised else ORIGIN_SIZING,
             "revision_id": at if revised else "",
             "text": str(row.get("source_text") or "").strip(),
+            "kind": str(row.get("kind") or (DEFAULT_REVISION_KIND if revised else "question")),
         })
-    held = {r["text"] for r in out}
+        if row.get("kind"):
+            declared.add(out[-1]["text"])
+    held = {r["text"]: r for r in out}
     for note in revisions:
         text = str(note.get("note") or "").strip()
-        if note.get("retracted") or not text or text in held:
+        if note.get("retracted") or not text:
+            continue
+        kind = str(note.get("kind") or DEFAULT_REVISION_KIND)
+        row = held.get(text)
+        if row is not None:
+            if row["origin"] == ORIGIN_REVISE and text not in declared and kind != DEFAULT_REVISION_KIND:
+                if row["kind"] != "question":
+                    row["kind"] = kind
             continue
         ref = f"{note.get('run')}:{note.get('id')}"
-        held.add(text)
-        out.append({"id": ref, "origin": ORIGIN_REVISE, "revision_id": ref, "text": text})
+        held[text] = {"id": ref, "origin": ORIGIN_REVISE, "revision_id": ref, "text": text, "kind": kind}
+        out.append(held[text])
     return out
 
 

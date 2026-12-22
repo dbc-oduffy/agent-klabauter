@@ -924,6 +924,51 @@ _RECORD_FIELDS = (
 )
 
 
+def test_two_unmeasured_checkouts_overlap(tmp_path):
+    """Two wrapper runs with no measured peak, in different git checkouts, run at the same time."""
+    import psutil
+
+    from coordinator_core.testing import suite_admission, suite_mutex
+
+    share = suite_mutex.SUITE_SHARE_GIB * 2**30
+    if suite_admission.unmeasured_slot_count() < 2 or psutil.virtual_memory().available < 2.5 * share:
+        pytest.skip("this box cannot hold two unmeasured suites right now")
+    env = _base_env(tmp_path / "home")
+    script = (
+        "import pathlib, sys, time\n"
+        "mine, other, out = (pathlib.Path(a) for a in sys.argv[1:4])\n"
+        "start = time.time()\n"
+        "mine.write_text('up')\n"
+        "while not other.exists() and time.time() - start < 20:\n"
+        "    time.sleep(0.05)\n"
+        "out.write_text('%r %r' % (start, time.time()))\n"
+    )
+    repos = []
+    for name in ("one", "two"):
+        (tmp_path / name).mkdir()
+        repos.append(_make_repo(tmp_path / name))
+    marks = [tmp_path / "mark-one", tmp_path / "mark-two"]
+    stamps = [tmp_path / "stamp-one", tmp_path / "stamp-two"]
+    procs = [
+        subprocess.Popen(
+            [sys.executable, str(_WRAPPER), "--", sys.executable, "-c", script,
+             str(marks[i]), str(marks[1 - i]), str(stamps[i])],
+            cwd=str(repos[i]), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        for i in range(2)
+    ]
+    try:
+        errors = [p.communicate(timeout=90)[1] for p in procs]
+    finally:
+        for p in procs:
+            if p.poll() is None:
+                p.kill()
+    assert [p.returncode for p in procs] == [0, 0], errors
+    (s1, e1), (s2, e2) = (tuple(map(float, f.read_text().split())) for f in stamps)
+    assert s1 < e2 and s2 < e1
+
+
 def test_two_consecutive_runs_leave_current_and_previous_records(tmp_path):
     repo = _make_repo(tmp_path)
     env = _base_env(tmp_path / "home")
@@ -996,6 +1041,7 @@ def test_grandchild_holding_the_pipe_does_not_hang_the_wrapper(tmp_path):
         "import os, sys, pathlib, time, signal\n"
         "if os.fork() == 0:\n"
         "    if os.fork() == 0:\n"
+        "        os.setsid()\n"
         "        signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
         "        pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))\n"
         "        time.sleep(15)\n"

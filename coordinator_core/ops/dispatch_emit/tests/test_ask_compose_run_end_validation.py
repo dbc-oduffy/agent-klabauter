@@ -23,6 +23,7 @@ from coordinator_core.ops.dispatch_emit.run_end_validation import (
     landed_line,
 )
 from coordinator_core.ops.dispatch_emit.tests._node_support import payload_file
+from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_verify_production_path import _fold_with
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW, write_run_scripts
 from coordinator_core.ops.dispatch_emit.tests.test_all_landed_refire_e2e import (  # noqa: F401
     _BLITZ_FN,
@@ -234,6 +235,29 @@ def test_a_landed_string_at_the_landed_cap_is_not_clipped_to_the_item_cap(monkey
         monkeypatch, f"_commit = {{ committed: true, sha: {json.dumps(_FULL_SHA)}, landed: {json.dumps(line)} }};"
     )
     assert _landed_items(block) == [line]
+
+
+@pytest.mark.parametrize(
+    "overlay, leg, line",
+    [
+        ((2, "the landing set has no test seeds", False), ("pass", 108, 0), "tests pass (108 run)"),
+        ((1, "one seed red", False), ("pass", 108, 0), "tests pass (108 run)"),
+        ((3, "seeds stalled", True), ("pass", 108, 0), "tests pass (108 run)"),
+        ((2, "the landing set has no test seeds", False), ("fail", 108, 2), "tests fail (108 run, 2 failed)"),
+    ],
+)
+def test_ran_states_the_recorded_leg_and_the_overlay_outcome_is_its_own_item(monkeypatch, overlay, leg, line) -> None:
+    exit_code, detail, timed_out = overlay
+    status, run, failed = leg
+    reply = json.dumps({"exit_code": exit_code, "detail": detail, "timed_out": timed_out})
+    folded = _fold_with(
+        f"Promise.resolve({reply})",
+        test={"status": status, "tests_run": run, "tests_failed": failed, "summary": "s"},
+    )
+    assert folded["status"] != "pass"
+    block = _validation(monkeypatch, f"_testResult = {json.dumps(folded)};")
+    assert [s for s in block["ran"] if s.startswith("tests ")] == [line]
+    assert any(s.startswith("clean-overlay verdict ") and detail in s for s in block["not_checked"])
 
 
 def test_the_composed_list_clip_hardcodes_the_landed_prefix_and_cap_the_python_side_names() -> None:

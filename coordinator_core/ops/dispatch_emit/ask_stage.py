@@ -568,6 +568,31 @@ def _is_cpp_target(target: str) -> bool:
     return target.split("::", 1)[0].lower().endswith(_CPP_SUFFIXES)
 
 
+def _unauthored_tests(
+    root: Path, raw_by_id: Mapping[str, Mapping], staged_ids: Collection[str],
+    remaining_rows: Sequence[Mapping], targets: Sequence[str],
+) -> list[dict[str, str]]:
+    """`{path, row, grant}` for each selected test file that is absent and written only by a row this run
+    does not stage. A staged row authors its files, a `needs_slot` one included: only its process waits
+    on the slot. `grant` says what lets the unstaged row run."""
+    selected = {t.split("::", 1)[0] for t in targets}
+    staged_writes = {
+        w for rid in staged_ids
+        for w in (raw_by_id.get(rid) or {}).get("writes") or () if isinstance(w, str)
+    }
+    out: dict[str, dict[str, str]] = {}
+    for left in remaining_rows:
+        rid, reason = str(left.get("id")), str(left.get("reason") or "")
+        if reason in ("retired", "memo-close"):
+            continue
+        for path in (raw_by_id.get(rid) or {}).get("writes") or ():
+            if path not in selected or path in staged_writes or (root / path).exists():
+                continue
+            grant = f"the row running: {reason}" + (f" ({left['detail']})" if left.get("detail") else "")
+            out.setdefault(path, {"path": path, "row": rid, "grant": grant})
+    return list(out.values())
+
+
 def _wave_test_scopes(waves, root: Path, probes: Optional[dict] = None) -> dict[str, tuple[str, ...]]:
     """Cumulative declared test scope per non-last wave, keyed by the wave number rows carry.
     A wave whose cumulative scope is empty has no key: nothing to wait on before its checkpoint.
@@ -3602,6 +3627,23 @@ def stage(
         }
         if test_targets:
             em_owed = None
+    unauthored = _unauthored_tests(
+        root, raw_by_id, [r.id for r in manifest_rows], remaining_rows,
+        [*test_targets, *(t for v in wave_test_targets.values() for t in v)],
+    )
+    if unauthored:
+        absent = {u["path"] for u in unauthored}
+        test_targets = tuple(t for t in test_targets if t.split("::", 1)[0] not in absent)
+        declared_targets = tuple(t for t in declared_targets if t.split("::", 1)[0] not in absent)
+        wave_test_targets = {
+            k: v for k, v in (
+                (k, tuple(t for t in v if t.split("::", 1)[0] not in absent)) for k, v in wave_test_targets.items()
+            ) if v
+        }
+        no_test_target = {
+            "reason": "selected test file(s) not yet authored: " + ", ".join(sorted(absent)),
+            "unmapped_paths": [], "testable_omissions": [], "unauthored_tests": unauthored,
+        }
     with leg("baseline"):
         write_baseline = _stage_write_baseline(
             root, manifest_rows, record, run_sizing_rel, preimages=preimages, notes=baseline_notes

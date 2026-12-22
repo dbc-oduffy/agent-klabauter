@@ -94,7 +94,7 @@ from coordinator_core.ops.dispatch_emit.memo_rows import MEMO_CLOSE_KEY
 from coordinator_core.ops.dispatch_emit.ledger_test_freshness import TESTS_RAN_AT_KEY
 from coordinator_core.ops.dispatch_emit.acceptance_gate import FLUSH_FAILURE_EXIT, INFRA_STAGES, TEST_INFRA_ITEM_KEY
 from coordinator_core.ops.dispatch_emit.halt_resume_record import RESUME_FILE
-from coordinator_core.ops.dispatch_emit.phase_ledger import RESUME_PHASES_FIELD
+from coordinator_core.ops.dispatch_emit.phase_ledger import RESUME_PHASES_FIELD, UNAUTHORED_TEST_HALT
 from coordinator_core.ops.dispatch_emit import landing_targeted_tests as _landing_targeted_tests
 from coordinator_core.ops.dispatch_emit.foreign_footprint import CROSS_REPO_ROUTED
 from coordinator_core.ops.dispatch_emit.landing_targeted_tests import (
@@ -3611,6 +3611,19 @@ def _cross_repo_route_fn_js(*, head: str, anchor: str, session_tail: str, run_id
     )
 
 
+def _unauthored_test_halt_js(sizing_rel: Optional[str]) -> str:
+    """Stops the run before its test leg when the stage found a selected test file whose authoring row is unrun."""
+    return (
+        "  if (!_halted && _manifest?.no_test_target?.unauthored_tests?.length) { "
+        "const _ut = _manifest.no_test_target.unauthored_tests; "
+        "_halted = { halted: " + json.dumps(UNAUTHORED_TEST_HALT) + ", run_id: _runId, plan: _planRel, "
+        "stopped_rows: [...new Set(_ut.map((u) => u.row))], "
+        "detail: 'the test leg did not run: ' + _ut.map((u) => u.path + ' is written by row ' + u.row + ', which needs ' + u.grant).join('; '), "
+        "next_action: 'Provide what detail names, then resume at the build phase (finished rows are not re-run): ' + "
+        + _refire_js(sizing_rel) + " }; }"
+    )
+
+
 def _review_test_infra_halt_js(sizing_rel: Optional[str]) -> str:
     return (
         _TEST_RUNNER_UNDECLARED_JS
@@ -6518,9 +6531,15 @@ _RUN_END_VALIDATION_JS = r"""
       if (_commit?.committed === true) _ran.push(String(_commit.landed ?? 'landed ' + _commit.sha));
       if (_alreadyDelivered) _ran.push('already delivered' + (_alreadyDelivered.sha ? ' at ' + String(_alreadyDelivered.sha) : ''));
       if (_t && typeof _t.status === 'string') {
-        const _n = _t.tests_run != null ? ' (' + _t.tests_run + ' run' + (Number(_t.tests_failed) ? ', ' + _t.tests_failed + ' failed' : '') + ')' : '';
-        if (_t.status === 'pass' || _t.status === 'fail') _ran.push('tests ' + _t.status + _n);
-        else _gap.push('tests ' + _t.status + (_t.summary ? ': ' + _t.summary : ''));
+        const _leg = _t.overlay && _t.test_leg ? _t.test_leg : null;
+        const _st = _leg ? _leg.status : _t.status;
+        const _run = _leg ? _leg.run : _t.tests_run;
+        const _failed = _leg ? _leg.failed : _t.tests_failed;
+        const _n = _run != null ? ' (' + _run + ' run' + (Number(_failed) ? ', ' + _failed + ' failed' : '') + ')' : '';
+        if (_st === 'pass' || _st === 'fail') _ran.push('tests ' + _st + _n);
+        else if (_st) _gap.push('tests ' + _st + (!_leg && _t.summary ? ': ' + _t.summary : ''));
+        else _gap.push('tests: no verdict recorded');
+        if (_leg) _gap.push(String(_t.overlay.detail));
       } else if (_terminalTestsWanted) _gap.push('tests: no verdict recorded');
       if (Array.isArray(_reviewWave) && _reviewWave.length) _ran.push('wave review: ' + _reviewWave.length + ' verdicts');
       const _waveGap = _ids(__WAVE_NOT_RUN__);
@@ -12017,6 +12036,7 @@ def compose_ask_script(
                 ),
             )
         )
+    b.append(_unauthored_test_halt_js(sizing_rel))
     b.extend(verify_lines)
     b.append(fh_settle_js)
     b.append("  if (!_reverifyJoined) { _reviewReverify = await _joinReverify(); _reverifyJoined = true; }")

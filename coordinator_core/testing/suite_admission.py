@@ -6,8 +6,9 @@ names the resources a run holds, ``held`` locks them (``suite_mutex`` resource l
 callers never deadlock) and then books the measured peak through ``capacity_admit``, and
 ``holder_for`` reports who already holds them. A live legacy machine-wide lock blocks every
 resource. A refused run never holds a lock while it backs off; ``admitted`` is True only while the
-booking and every lock are both held. Unmeasured work (no peak, or no fresh sample) is admitted
-only when no other suite booking is live, serialized by one extra lock.
+booking and every lock are both held. An unmeasured broad run (no peak, or no fresh sample) also
+holds one of ``unmeasured_slot_count()`` box-wide slot locks and reserves RAM against what is free
+now; the slot-0 holder alone may run below that reservation when no other broad suite is booked.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ from coordinator_core.testing import suite_mutex
 __all__ = [
     "Admission", "BACKFILL_AGING_SECS", "RESOURCE_CLASSES", "admission_queue_path", "class_resources", "held",
     "holder_for", "holder_text", "job_type", "queue_tail", "refusal_text", "resource_key", "resource_key_at_root",
-    "scoped_slot_count",
+    "scoped_slot_count", "unmeasured_slot_count",
 ]
 
 RESOURCE_CLASSES = ("editor", "gpu")
@@ -39,9 +40,8 @@ _SAMPLE_INTERVAL_S = 1.0
 _BACKOFF_INITIAL_S = 0.1
 _BACKOFF_FACTOR = 1.5
 _BACKOFF_MAX_S = 5.0
-# The unmeasured fallback books a zero-peak row; this sample only lets that row through decide().
-_UNMEASURED_RAM_MB = 1e15
-_UNMEASURED_DECLARED = {"ram_mb": 0.0}
+# A sample that lets a booking through decide() whatever RAM is free.
+_NEUTRAL_RAM_AVAIL_MB = 1e15
 SCOPED_RUN_RAM_MB = 150
 _SCOPED_INFIX = "#scoped"
 _ADMISSION_INFIX = "#admission"
@@ -74,8 +74,50 @@ def scoped_slot_count() -> int:
         return 1
 
 
+def unmeasured_slot_count() -> int:
+    """How many broad runs of unknown size this box may hold at once (1 when ``psutil`` cannot be read)."""
+    try:
+        import psutil
+
+        psutil.virtual_memory()
+    except Exception:  # contract: fail closed to one slot, never crash
+        return 1
+    return suite_mutex.slot_count()
+
+
+def _live_free_ram_mb() -> Optional[float]:
+    try:
+        import psutil
+
+        return psutil.virtual_memory().available / 2**20
+    except Exception:  # contract: unreadable RAM is None, never a crash
+        return None
+
+
+def _unmeasured_resource(index: int) -> str:
+    # invariant: slot 0 keeps the bare name, so it excludes processes on older engine builds.
+    return UNMEASURED_RESOURCE if index == 0 else "%s#%d" % (UNMEASURED_RESOURCE, index)
+
+
 def _slot_resource(worktree: str, index: int) -> str:
     return "%s%s%d" % (worktree, _SCOPED_INFIX, index)
+
+
+def _checkout_held_by_another(worktree: str, pid: object) -> bool:
+    """True when the worktree lock or a scoped slot of ``worktree`` is held for a subject other than ``pid``."""
+    slots = (_slot_resource(worktree, i) for i in range(max(1, _physical_cores() // 2)))
+    for resource in (worktree, *slots):
+        current = suite_mutex.holder(path=suite_mutex.lock_path(resource))
+        if current is not None and current.get("pid") != pid:
+            return True
+    return False
+
+
+def _unmeasured_slot_free() -> bool:
+    return any(
+        suite_mutex.holder(path=suite_mutex.lock_path(_unmeasured_resource(i))) is None
+        for i in range(unmeasured_slot_count())
+    )
 
 
 def _live_foreign_holder(resource: str) -> Optional[dict]:
@@ -302,12 +344,13 @@ def _local_sample() -> dict:
     return capacity_record.read({"box_id": local_box_id(), "root": str(settings_home())})
 
 
-def _other_suite_booking(run: str) -> Optional[dict]:
-    """A live pid-booked suite grant other than ``run``'s, else None."""
+def _other_suite_booking(run: str, *, broad_only: bool = False) -> Optional[dict]:
+    """A live pid-booked suite grant other than ``run``'s, else None; ``broad_only`` ignores scoped grants."""
     for row in capacity_admit.read_booked():
         job_type = row.get("job_type")
         if (
             row.get("run") != run
+            and not (broad_only and _SCOPED_INFIX in str(row.get("run")))
             and isinstance(job_type, str)
             and job_type.startswith(SUITE_JOB_PREFIX)
             and capacity_admit._booked_alive(row)
@@ -360,34 +403,71 @@ def _is_measured(sample: dict, peak: Optional[dict], declared: Optional[dict]) -
     return (_has_axes(peak) or _has_axes(declared)) and sample.get("stale") is not True
 
 
+def _reserved_ram_mb(peak: Optional[dict], declared: Optional[dict]) -> float:
+    """The recorded ``ram_mb`` peak, else the declared one, else one suite's share."""
+    for source in (peak, declared):
+        value = source.get("ram_mb") if isinstance(source, dict) else None
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            return float(value)
+    return float(suite_mutex.SUITE_SHARE_GIB * 1024)
+
+
+def _admit_unmeasured(
+    run: str, job_type: str, owner: str, pid: int, declared: Optional[dict], sample: dict, peak: Optional[dict],
+    slot: Optional[int],
+) -> dict:
+    """``capacity_admit`` reply for a broad run holding unmeasured slot ``slot``, judged on live free RAM.
+
+    When the reservation does not fit, slot 0 alone proceeds if no other broad suite is booked,
+    booking half the free RAM. With free RAM unreadable, slot 0 proceeds only with no suite booked.
+    """
+    box_id = sample.get("box_id")
+
+    def book(ram_avail_mb: float, ram_mb: float) -> dict:
+        return capacity_admit.admit(
+            run, job_type, {"box_id": box_id, "ram_avail_mb": ram_avail_mb}, None,
+            declared={"ram_mb": ram_mb}, pid=pid, owner_sid=owner,
+        )
+
+    need = _reserved_ram_mb(peak, declared)
+    free = _live_free_ram_mb()
+    if free is not None:
+        reply = book(free, need)
+        short = reply.get("short") or []
+        if reply.get("grant") is True or any(row.get("resource") != "ram" for row in short):
+            return reply
+        if slot != 0 or _other_suite_booking(run, broad_only=True) is not None:
+            return reply
+        return book(_NEUTRAL_RAM_AVAIL_MB, free / 2)
+    other = _other_suite_booking(run)
+    if slot != 0 or other is not None:
+        reason = "suite_booking_live" if other is not None else "free_ram_unreadable"
+        row = {"resource": "unmeasured", "reason": reason, "run": (other or {}).get("run")}
+        return {"grant": False, "short": [row], "box_id": box_id}
+    return book(_NEUTRAL_RAM_AVAIL_MB, need)
+
+
 def _admit(
     run: str, job_type: str, owner: str, pid: int, declared: Optional[dict], sample: dict, peak: Optional[dict],
-    scoped: bool = False,
+    scoped: bool = False, slot: Optional[int] = None,
 ) -> tuple[bool, dict]:
     """One admit attempt; ``(granted, wait_row)``. Granted only on a recorded grant row.
 
     A scoped run never refuses on another suite booking; with no fresh sample it books its declared
-    peak against a neutral sample.
+    peak against a neutral sample. ``slot`` is the unmeasured slot a broad unmeasured run holds.
     """
     try:
         if _is_measured(sample, peak, declared):
             reply = capacity_admit.admit(
                 run, job_type, sample, peak, declared=declared, pid=pid, owner_sid=owner
             )
-        else:
-            other = None if scoped else _other_suite_booking(run)
-            if other is not None:
-                return False, {
-                    "short": [{"resource": "unmeasured", "reason": "suite_booking_live", "run": other.get("run")}],
-                    "headroom": {},
-                    "peak_basis": None,
-                    "box_id": sample.get("box_id"),
-                }
-            synthetic = {"box_id": sample.get("box_id"), "ram_avail_mb": _UNMEASURED_RAM_MB}
+        elif scoped:
+            synthetic = {"box_id": sample.get("box_id"), "ram_avail_mb": _NEUTRAL_RAM_AVAIL_MB}
             reply = capacity_admit.admit(
-                run, job_type, synthetic, None, declared=declared if scoped else _UNMEASURED_DECLARED,
-                pid=pid, owner_sid=owner,
+                run, job_type, synthetic, None, declared=declared, pid=pid, owner_sid=owner
             )
+        else:
+            reply = _admit_unmeasured(run, job_type, owner, pid, declared, sample, peak, slot)
     except Exception:  # contract: a failed admission is a shortage, never a grant
         return False, _short_row("ledger_unavailable")
     short = reply.get("short") or []
@@ -440,7 +520,9 @@ class _Queues:
             if self.wt_ticket is None and ticketed:
                 self.wt_ticket = suite_mutex.take_ticket(owner, pid=pid, path=self.wt_path, extra={"kind": kind})
         if ticketed and kind == "unmeasured":
-            self.um_ticket = suite_mutex.take_ticket(owner, pid=pid, path=self.um_path, extra={"kind": kind})
+            self.um_ticket = suite_mutex.take_ticket(
+                owner, pid=pid, path=self.um_path, extra={"kind": kind, "worktree": worktree}
+            )
         self.taken_at = time.time()
         if self.wt_ticket is not None:
             self.taken_at = suite_mutex._ticket_time_secs(self.wt_ticket)
@@ -452,6 +534,17 @@ class _Queues:
         # behind it in the worktree queue, and neither ever starts.
         mine = ticket or self.wt_ticket
         return [(n, m) for n, m in live if mine is None or n < mine]
+
+    def _could_start(self, older: list) -> list:
+        """The older unmeasured waiters that could start now; a ticket naming no worktree always counts."""
+        if not older:
+            return older
+        if self.kind != "unmeasured" and not _unmeasured_slot_free():
+            return [(n, m) for n, m in older if not (m or {}).get("worktree")]
+        return [
+            (n, m) for n, m in older
+            if not (m or {}).get("worktree") or not _checkout_held_by_another(m["worktree"], m.get("pid"))
+        ]
 
     def _backfill_ok(self, older: list, worktree: str) -> bool:
         """A scoped run may overtake only scoped waiters, with surplus free slots, inside the aging bound."""
@@ -476,6 +569,8 @@ class _Queues:
             checks.append((self.um_path, self.um_ticket, False))
         for path, ticket, backfill in checks:
             older = self._older(path, ticket)
+            if path == self.um_path:
+                older = self._could_start(older)
             if self.kind == "signed":
                 older = [(n, m) for n, m in older if (m or {}).get("kind") != "unmeasured"]
             if not older or (backfill and self._backfill_ok(older, worktree)):
@@ -643,7 +738,7 @@ def _attempts(
                 continue
             order = sorted(set(names) - {worktree})
         else:
-            order = sorted({*names, *(() if _is_measured(sample, peak, declared) else (UNMEASURED_RESOURCE,))})
+            order = names
         for resource in order:
             got = attempt.enter_context(
                 suite_mutex.held(
@@ -667,6 +762,27 @@ def _attempts(
             )
             break
 
+        unmeasured_slot: Optional[int] = None
+        if not scoped and not _is_measured(sample, peak, declared):
+            busy = None
+            for index in range(unmeasured_slot_count()):
+                resource = _unmeasured_resource(index)
+                if attempt.enter_context(
+                    suite_mutex.held(owner, cmd, 0.0, pid=pid, path=suite_mutex.lock_path(resource), track_pid=pid)
+                ):
+                    unmeasured_slot = index
+                    break
+                current = suite_mutex.holder(path=suite_mutex.lock_path(resource))
+                busy = {**current, "resource": resource, "legacy": False} if current else busy
+            if unmeasured_slot is None:
+                attempt.close()
+                outcome = Admission(admitted=False, holders=[busy] if busy else [])
+                remaining = max(0.0, deadline - time.monotonic())
+                if remaining <= 0:
+                    break
+                _backoff(remaining)
+                continue
+
         # Lock-then-check: a scoped slot and the worktree lock are never both held by different runs.
         if worktree:
             foreign = _live_foreign_holder(worktree) if scoped else _foreign_scoped_holder(worktree)
@@ -685,7 +801,7 @@ def _attempts(
             attempt.close()
             continue
 
-        granted, wait = _admit(run, job_type, owner, pid, declared, sample, peak, scoped)
+        granted, wait = _admit(run, job_type, owner, pid, declared, sample, peak, scoped, unmeasured_slot)
         if granted:
             stack = attempt
             queues.admitted()
@@ -730,22 +846,27 @@ def held(
     the locks are judged against; ``timeout`` bounds the wait (0 is one non-blocking attempt). Each
     attempt locks every resource in sorted order, then books the peak of ``job_type`` (the
     ``job_peaks`` measurement, else ``declared``); a refusal releases the locks before backing off.
-    With neither a peak nor a fresh sample the run books zero and is admitted only when no other
-    suite booking is live. On exit the locks are released in reverse and the subject tree's peak
+    A broad run with no peak or no fresh sample is unmeasured: after its resource locks it takes the
+    first free of ``unmeasured_slot_count()`` slot locks, probed without waiting, and reserves its
+    recorded else declared ``ram_mb``, else ``suite_mutex.SUITE_SHARE_GIB``, against live free RAM.
+    When that does not fit, the slot-0 holder alone proceeds if no other broad suite is booked,
+    booking half the free RAM. On exit the locks are released in reverse and the subject tree's peak
     resident memory is recorded under ``job_type``; the booking lapses once ``pid`` is gone. Never
     admitted unless both the booking and the locks are held.
 
     ``scoped=True`` (a run naming only existing test files) swaps the worktree lock
     (``resources[0]``) for the first free of ``scoped_slot_count()`` counted slot locks of that
     worktree, probed without waiting and re-probed with backoff while all are busy; it never takes
-    the unmeasured lock, never refuses on another suite booking, and books ``declared`` or 150 MB
+    an unmeasured slot, never refuses on another suite booking, and books ``declared`` or 150 MB
     when no peak exists. A scoped run is admitted only while no other run holds the worktree lock,
     and a broad run (the default) only while no other run holds a scoped slot.
 
     A ``timeout`` above 0 takes one ticket in the worktree admission queue (and, for an unmeasured
     broad run, the unmeasured queue) for the whole wait; an attempt goes only when no older live
     ticket is ahead of it, except that a scoped run backfills ahead of older scoped waiters while
-    free slots exceed them and the oldest has waited under ``BACKFILL_AGING_SECS``. A refused run
+    free slots exceed them and the oldest has waited under ``BACKFILL_AGING_SECS``. In the unmeasured
+    queue an older waiter whose checkout another run holds is passed over, as is every older waiter
+    with a recorded worktree when a measured or scoped run finds no unmeasured slot free. A refused run
     reports ``queue_position`` and ``admitted_ahead``.
 
     A broad run whose ``declared`` carries a peak (a G-EM-signed slot grant) queues as ``signed``:

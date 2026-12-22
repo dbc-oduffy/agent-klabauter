@@ -124,6 +124,16 @@ Wire params:
                                      exists; every other fan-out agent is not spawned.
                                      Absent, the script is unchanged. Needs a
                                      non-empty list of non-empty strings.
+    revision_kinds (dict, optional) — research route with ``from_sizing``:
+                                     ``{revision id: question|note|constraint|direction}``;
+                                     an unmarked revision is a note.
+    question_source (dict, optional) — research route with ``from_sizing``:
+                                     ``{path, sha256}`` of a sealed ask.md whose
+                                     question text is used byte-for-byte. Without
+                                     it, a sizing that rewords the recorded ask of
+                                     an unfinished run, or a recorded ask that
+                                     differs from the original wording on record,
+                                     is refused.
     cloud_spawn (dict, optional)  — the CLOUD-SPAWN route: ``{kind: probe|worker,
                                      source_repo, parent_session_id,
                                      channel_pr, question}``. Replies
@@ -1743,7 +1753,7 @@ _UNTYPED_PARAM_KEYS = frozenset({
     "cloud_spawn", "cross_repo_approved", "reserved_run_id", "resume_run_id", "chatty", "max_rows", "skip_landed",
     "landed_rows", "owed_test_rows", "auto_split", "sibling", "local_only", "permanence", "audience", "out_path", "session_id", "repo_root",
     "_caller_cwd", "preminted_run_id", "chain_parent", "whole_set_probe", "takeover", "launcher_id",
-    "halted_resolved",
+    "halted_resolved", "revision_kinds", "question_source",
 })
 
 
@@ -2059,6 +2069,7 @@ def _append_code_rank_line(root: Path, scratch_rel: str, members_brief: str) -> 
 
 _RESEARCH_REPLAY_PARAMS = (
     "from_sizing", "ask", "topic_slug", "lists", "flags", "context", "scout_mode", "scout_questions", "fanout_group",
+    "revision_kinds", "question_source",
 )
 
 
@@ -2103,19 +2114,26 @@ def _cadence_rerun_emit(root: Path, segments: list, params: dict) -> Optional[di
     }
 
 
-def _requirement_notes(root: Path, sizing_rel: str) -> list[dict]:
+def _requirement_notes(root: Path, sizing_rel: str, kinds: object = None) -> list[dict]:
     """`carried_notes`-shaped revisions a research brief for `sizing_rel` must carry, retractions folded, oldest first.
 
     The notes of the sizing's run (`_run_of_sizing`), those of every other run bound to the sizing (an ask
     run's note is not lost once a research pipeline run exists), and the revisions file of every
     `carry_sources` run plus the sizing's newest pipeline run (a revision sent to a halted or held run lives only there). A text held twice is kept once by
     `recorded_requirements`. Pure reads."""
-    from coordinator_core.ops.dispatch_emit import halted_run, pipeline_run
     from coordinator_core.ops.dispatch_emit import requirements_ledger as _ledger
-    from coordinator_core.ops.dispatch_emit.run_token import normalize_sizing_rel
 
     run_params, no_run = _ledger._run_of_sizing({"sizing": sizing_rel}, root)
-    own = None if no_run else run_params["run_id"]
+    return _notes_of_run(root, sizing_rel, None if no_run else run_params["run_id"], kinds)
+
+
+def _notes_of_run(root: Path, sizing_rel: str, own: Optional[str], kinds: object) -> list[dict]:
+    """`_requirement_notes` with the sizing's run `own` already resolved."""
+    from coordinator_core.ops.dispatch_emit import halted_run, pipeline_run
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as _ledger
+    from coordinator_core.ops.dispatch_emit.research_requirement_map import DEFAULT_REVISION_KIND
+    from coordinator_core.ops.dispatch_emit.run_token import normalize_sizing_rel
+
     entries = _ledger.carried_notes(root, own) if own else []
     for rid in halted_run.bound_runs(root, sizing_rel):
         if rid != own:
@@ -2131,23 +2149,157 @@ def _requirement_notes(root: Path, sizing_rel: str) -> list[dict]:
             if (entry["run"], entry["id"]) not in seen:
                 seen.add((entry["run"], entry["id"]))
                 entries.append(entry)
-    return _ledger.fold_retractions(entries)
+    # The fold keeps one copy per (note, at): a declared kind on the dropped copy must survive it.
+    declared: dict[tuple[str, str], str] = {}
+    for entry in entries:
+        if entry.get("kind", DEFAULT_REVISION_KIND) != DEFAULT_REVISION_KIND:
+            key = (entry["note"], entry["at"])
+            declared[key] = "question" if declared.get(key) == "question" else entry["kind"]
+    folded = [
+        {**e, "kind": declared[(e["note"], e["at"])]} if (e["note"], e["at"]) in declared else e
+        for e in _ledger.fold_retractions(entries)
+    ]
+    if isinstance(kinds, dict) and kinds:
+        folded += _register_revision_entries(root, sizing_rel, kinds)
+    return _apply_revision_kinds(folded, kinds)
 
 
-def _derive_requirement_questions(root: Path, sizing_rel: str, sizing: dict) -> tuple[list, list]:
+def _register_revision_entries(root: Path, sizing_rel: str, refs: dict) -> list[dict]:
+    """The sizing's register revision rows that `refs` names, as revision entries of run `sizing`.
+
+    `recorded_requirements` drops each as a repeat of its row, handing the row the declared kind."""
+    from coordinator_core.ops.dispatch_emit import research_requirement_map as rmap
+    from coordinator_core.ops.dispatch_emit.sizing_fire import load_sizing
+
+    return [
+        {"id": r["id"], "note": r["text"], "at": r["revision_id"], "run": "sizing", "retracted": None, "kind": r["kind"]}
+        for r in rmap.recorded_requirements(load_sizing(root, sizing_rel), [])
+        if r["origin"] == rmap.ORIGIN_REVISE and r["id"] in refs and r["text"]
+    ]
+
+
+def _apply_revision_kinds(entries: list[dict], kinds: object) -> list[dict]:
+    """`entries` with the owner's `{id: kind}` map applied; an id is `<revision id>`, `<run>:<revision id>` or
+    the register row id of a sizing's revision row.
+
+    Raises ValueError on a non-mapping, an unknown kind, or an id that names no revision or more than one."""
+    from coordinator_core.ops.dispatch_emit import research_requirement_map as rmap
+
+    if kinds is None or kinds == {}:
+        return entries
+    if not isinstance(kinds, dict):
+        raise ValueError("revision_kinds must map a revision id to a kind")
+    out = list(entries)
+    for ref, kind in kinds.items():
+        if kind not in rmap.REVISION_KINDS:
+            raise ValueError(f"revision_kinds {ref}: {kind!r} is not one of {', '.join(rmap.REVISION_KINDS)}")
+        found = [i for i, e in enumerate(entries) if ref in (e["id"], f"{e.get('run')}:{e['id']}")]
+        if not found:
+            raise ValueError(f"revision_kinds names unknown revision id {ref!r}")
+        if len(found) > 1:
+            names = ", ".join(f"{entries[i].get('run')}:{entries[i]['id']}" for i in found)
+            raise ValueError(f"revision_kinds id {ref!r} names more than one revision; use one of {names}")
+        out[found[0]] = {**out[found[0]], "kind": kind}
+    return out
+
+
+def _sealed_questions(
+    root: Path, sizing_rel: str, sizing: dict, research: dict, source: object, kinds: object, known: list,
+) -> tuple[dict, list]:
+    """`(research, question_diff)` with the sizing's question text replaced by the sealed ask's, byte-for-byte.
+
+    `known` is the question text an earlier run recorded, if any. Refuses an ask with fewer questions than the sizing, or with an extra one no `question`-kind requirement carries."""
+    from coordinator_core.ops import research_rerun_emit_op as rerun
+    from coordinator_core.ops.dispatch_emit import research_requirement_map as rmap
+
+    try:
+        own = list(research.get("questions") or ())
+        rows = rmap.recorded_requirements(sizing, _requirement_notes(root, sizing_rel, kinds))
+        asked = {r["text"] for r in rows if r["kind"] == "question"}
+        sealed = rerun.read_question_source(root, source, own, {r["text"] for r in rows}, known)
+    except rerun.QuestionSourceError as exc:
+        raise PipelineEmitRefused([str(exc)]) from exc
+    if not own or len(sealed) < len(own):
+        raise PipelineEmitRefused([
+            f"question_source holds {len(sealed)} question(s) but {sizing_rel} records {len(own)}; it is not this run's ask"
+        ])
+    kept = {**research, "questions": sealed[:len(own)]}
+    derived, _ = _questions_for_unowned_requirements(
+        root, sizing_rel, sizing, kept, _sizing_scout_questions(kept), kinds
+    )
+    derived_texts = {str(q.get("text") if isinstance(q, dict) else q).strip() for q in derived}
+    extra = [t for t in sealed[len(own):] if t not in derived_texts and rerun._unjoined(f"\n\n{t}", asked)]
+    if extra:
+        raise PipelineEmitRefused([
+            f"question_source holds extra question(s) no question-kind requirement carries: {', '.join(map(repr, extra))}"
+        ])
+    return kept, rerun.question_diff(own, sealed)
+
+
+def _check_reworded_questions(
+    root: Path, sizing_rel: str, sizing: dict, research: dict, kinds: object, runs: list,
+) -> Optional[str]:
+    """The `wording_check` against `runs`; refuses a sizing or recorded ask that rewords the question text."""
+    from coordinator_core.ops import research_rerun_emit_op as rerun
+    from coordinator_core.ops.dispatch_emit import research_requirement_map as rmap
+
+    own = list(research.get("questions") or ())
+    if not own or not runs:
+        return None
+    try:
+        return rerun.check_wording(
+            root, sizing_rel, own, runs,
+            lambda: rmap.recorded_requirements(sizing, _requirement_notes(root, sizing_rel, kinds)),
+        )
+    except rerun.QuestionSourceError as exc:
+        raise PipelineEmitRefused([str(exc)]) from exc
+
+
+def _revision_question_texts(
+    root: Path, sizing_rel: str, sizing: dict, research: dict, questions: list, kinds: object,
+) -> set[str]:
+    """The texts of `questions` added for revisions alone: past the sizing's own, every mapped requirement a revision."""
+    from coordinator_core.ops.dispatch_emit import research_requirement_map as rmap
+
+    rows = rmap.recorded_requirements(sizing, _requirement_notes(root, sizing_rel, kinds))
+    revised = {r["id"] for r in rows if r["origin"] == rmap.ORIGIN_REVISE}
+    own = len((sizing.get("research") or {}).get("questions") or ())
+    return {
+        questions[e["question"] - 1] for e in research.get("question_requirements") or ()
+        if isinstance(e, dict) and type(e.get("question")) is int and own < e["question"] <= len(questions)
+        and isinstance(questions[e["question"] - 1], str) and set(e.get("requirements") or ()) <= revised
+    }
+
+
+def _requirement_note_rows(
+    root: Path, sizing_rel: str, sizing: dict, questions: list, kinds: object = None,
+) -> list[dict]:
+    """The recorded requirements of kind other than `question`, in record order, that no question's text repeats."""
+    from coordinator_core.ops.dispatch_emit import research_requirement_map as rmap
+
+    asked = {str((q.get("text") if isinstance(q, dict) else q) or "").strip() for q in questions}
+    return [
+        r for r in rmap.recorded_requirements(sizing, _requirement_notes(root, sizing_rel, kinds))
+        if r["kind"] != "question" and r["text"] and r["text"] not in asked
+    ]
+
+
+def _derive_requirement_questions(root: Path, sizing_rel: str, sizing: dict, kinds: object = None) -> tuple[list, list]:
     """`(questions, question_requirements)` for a sizing whose research block carries no question.
 
-    One question per distinct recorded-requirement text (the sizing's register plus its run's live revise
-    notes), each mapped to the requirement ids that share it; a requirement with no text is asked by its id.
-    `([], [])` when the sizing records no requirement. Pure reads; the caller keeps the sizing's own questions
+    One question per distinct text of a `question`-kind requirement (the sizing's register plus its run's live
+    revise notes), each mapped to the requirement ids that share it; a requirement with no text is asked by its id.
+    `([], [])` when there is no such requirement. Pure reads; the caller keeps the sizing's own questions
     when it has any."""
     from coordinator_core.ops.dispatch_emit import requirements_ledger as _ledger
     from coordinator_core.ops.dispatch_emit import research_requirement_map as rmap
 
-    notes = _requirement_notes(root, sizing_rel)
+    notes = _requirement_notes(root, sizing_rel, kinds)
     questions: list = []
     mapping: list = []
     for row in rmap.recorded_requirements(sizing, notes):
+        if row["kind"] != "question":
+            continue
         text = row["text"] or f"Research requirement {row['id']}"
         if text in questions:
             mapping[questions.index(text)]["requirements"].append(row["id"])
@@ -2158,12 +2310,12 @@ def _derive_requirement_questions(root: Path, sizing_rel: str, sizing: dict) -> 
 
 
 def _questions_for_unowned_requirements(
-    root: Path, sizing_rel: str, sizing: dict, research: dict, questions: list
+    root: Path, sizing_rel: str, sizing: dict, research: dict, questions: list, kinds: object = None,
 ) -> tuple[list, dict]:
-    """`(questions, research)` with a question for each recorded requirement that no question of the sizing owns.
+    """`(questions, research)` with a question for each `question`-kind requirement that no question of the sizing owns.
 
-    Owned: named by `research.question_requirements`, or the one sizing-origin row of a sizing that
-    declares no mapping (it takes the first question, see `_requirement_coverage`). Each unowned row
+    Other kinds never become or join a question. Owned: named by `research.question_requirements`, or the
+    one sizing-origin row of a sizing that declares no mapping (it takes the first question, see `_requirement_coverage`). Each unowned row
     gets its own question, at most `MAX_SCOUT_QUESTIONS` in all: the last free place takes every remaining
     text, and with none free the texts join the last question. A derived question whose slug is empty
     or taken is prefixed by its requirement id. `questions` and `sizing` are never mutated; `research`
@@ -2173,7 +2325,7 @@ def _questions_for_unowned_requirements(
     from coordinator_core.ops.dispatch_emit import research_emit
     from coordinator_core.ops.dispatch_emit import research_requirement_map as rmap
 
-    notes = _requirement_notes(root, sizing_rel)
+    notes = _requirement_notes(root, sizing_rel, kinds)
     rows = rmap.recorded_requirements(sizing, notes)
     sizing_declared = (sizing.get("research") or {}).get("question_requirements") or []
     if any(
@@ -2182,10 +2334,10 @@ def _questions_for_unowned_requirements(
     ):
         return questions, research  # an invalid declared mapping is refused downstream, as before
     owned = {rid for e in sizing_declared if isinstance(e, dict) for rid in e.get("requirements") or ()}
-    sizing_rows = [r for r in rows if r["origin"] == rmap.ORIGIN_SIZING]
+    sizing_rows = [r for r in rows if r["origin"] == rmap.ORIGIN_SIZING and r["kind"] == "question"]
     if not sizing_declared and len(sizing_rows) == 1:
         owned.add(sizing_rows[0]["id"])
-    unowned = [r for r in rows if r["id"] not in owned]
+    unowned = [r for r in rows if r["kind"] == "question" and r["id"] not in owned]
     if not unowned or not questions:
         return questions, research
 
@@ -2234,17 +2386,19 @@ def _requirement_coverage(
     raw_questions: list,
     questions: list,
     overridden: bool,
+    kinds: object = None,
+    notes_listed: bool = True,
 ) -> str:
     """The `## Requirement coverage` block for a sizing's research brief; "" when it records no requirement.
 
     Rows are the sizing's register plus the live revise notes of its run. Each maps to an emitted
-    question only through `research.question_requirements`. Raises PipelineEmitRefused naming every
-    row no question owns, and when `lists.questions` (`overridden`) replaces the questions that
-    mapping indexes."""
+    question only through `research.question_requirements`; a row of another kind is listed with no
+    question, or left out when not `notes_listed`. Raises PipelineEmitRefused naming every `question`-kind row no question owns, and when
+    `lists.questions` (`overridden`) replaces the questions that mapping indexes."""
     from coordinator_core.ops.dispatch_emit import requirements_ledger as _ledger
     from coordinator_core.ops.dispatch_emit import research_requirement_map as rmap
 
-    notes = _requirement_notes(root, sizing_rel)
+    notes = _requirement_notes(root, sizing_rel, kinds)
     rows = rmap.recorded_requirements(sizing, notes)
     if not rows:
         return ""
@@ -2255,7 +2409,7 @@ def _requirement_coverage(
             f"research.question_requirements of {sizing_rel} indexes the sizing's questions, not the given list; "
             "drop lists.questions, or amend the sizing's questions and mapping together"
         ])
-    sizing_rows = [r for r in rows if r["origin"] == rmap.ORIGIN_SIZING]
+    sizing_rows = [r for r in rows if r["origin"] == rmap.ORIGIN_SIZING and r["kind"] == "question"]
     own = (sizing.get("research") or {}).get("questions") or ()
     if not (sizing.get("research") or {}).get("question_requirements") and len(sizing_rows) == 1:
         # The sizing's one requirement is the ask every question was written from; nothing to disambiguate.
@@ -2276,7 +2430,7 @@ def _requirement_coverage(
         raw = raw_questions[n - 1]
         if (raw.get("text") if isinstance(raw, dict) else raw) not in kept:
             mapping[rid] = {"question": None, "owner": None}
-    missing = set(rmap.unassigned(mapping))
+    missing = set(rmap.unassigned(mapping)) & {r["id"] for r in rows if r["kind"] == "question"}
     if missing:
         listed = "".join(f"\n  - {r['id']}: {r['text']}" for r in rows if r["id"] in missing)
         raise PipelineEmitRefused([
@@ -2285,7 +2439,9 @@ def _requirement_coverage(
             f"fix: sizing-assemble --amend-research {sizing_rel} --research-question-requirement <question number>=<id>, "
             "or add a question for it with workflow.revise"
         ])
-    return rmap.coverage_block(rows, mapping)
+    if not notes_listed:
+        rows = [r for r in rows if r["kind"] == "question"]
+    return rmap.coverage_block(rows, mapping) if rows else ""
 
 
 def _research_route_setup(
@@ -2350,6 +2506,13 @@ def _research_route_setup(
     sizing_intent = ""
     stage_family_binding = None
     loaded_sizing: dict = {}
+    revision_kinds, question_source = params.get("revision_kinds"), params.get("question_source")
+    question_diff: list = []
+    wording_check: Optional[str] = None
+    ask_format = ""
+    original_questions: list = []
+    if not from_sizing and (revision_kinds is not None or question_source is not None):
+        raise PipelineEmitRefused(["revision_kinds and question_source need from_sizing"])
     if from_sizing:
         root = _sizing_root(params, repo_root, str(from_sizing))
         brief_rel = sizing_rel = normalize_sizing_rel(root, str(from_sizing))
@@ -2372,12 +2535,40 @@ def _research_route_setup(
                 kept.append(t)
             research = {**research, "targets": kept}
         mode = _sizing_scout_mode(research, given_mode) or mode
+        from coordinator_core.ops import research_rerun_emit_op as rerun
+
+        earlier_runs = rerun.recorded_runs(root, sizing_rel, params.get("scratch_dir"))
+        earlier_run = earlier_runs[0] if earlier_runs else None
+        original_questions = list((earlier_run.record.get("questions") or ()) if earlier_run else ())
+        if revision_kinds is not None:
+            try:
+                _requirement_notes(root, sizing_rel, revision_kinds)
+            except ValueError as exc:
+                raise PipelineEmitRefused([str(exc)]) from exc
+        if question_source is not None:
+            if questions:
+                raise PipelineEmitRefused(["question_source cannot combine with lists.questions"])
+            research, question_diff = _sealed_questions(
+                root, sizing_rel, loaded_sizing, research, question_source, revision_kinds, original_questions
+            )
+            original_questions = list(research["questions"])
+        elif not questions:
+            wording_check = _check_reworded_questions(
+                root, sizing_rel, loaded_sizing, research, revision_kinds, earlier_runs
+            )
+        if not earlier_runs and not original_questions:
+            original_questions = [str(q).strip() for q in research.get("questions") or ()]
+        ask_format = rerun.recorded_format(
+            earlier_run, root / question_source["path"] if question_source is not None else None
+        )
         if not questions:
             questions = _sizing_scout_questions(research)
             if questions:
-                questions, research = _questions_for_unowned_requirements(root, sizing_rel, loaded_sizing, research, questions)
+                questions, research = _questions_for_unowned_requirements(
+                    root, sizing_rel, loaded_sizing, research, questions, revision_kinds
+                )
         if not questions:
-            questions, derived = _derive_requirement_questions(root, sizing_rel, loaded_sizing)
+            questions, derived = _derive_requirement_questions(root, sizing_rel, loaded_sizing, revision_kinds)
             if derived:
                 research = {**research, "question_requirements": derived}
     else:
@@ -2396,13 +2587,21 @@ def _research_route_setup(
     raw_scout_questions = questions
     skipped_targets: list = []
     explicit_needs: list[dict[str, str]] = []
-    questions = research_emit.normalize_scout_questions(root, questions, allowlist, skipped_targets, explicit_needs)
+    no_ue: set = set()
+    if from_sizing and not lists.get("questions") and (params.get("local_only") or research.get("destination") == "local-only"):
+        no_ue = _revision_question_texts(root, sizing_rel, loaded_sizing, research, questions, revision_kinds)
+    questions = research_emit.normalize_scout_questions(
+        root, questions, allowlist, skipped_targets, explicit_needs, no_ue=no_ue,
+    )
     shape = _shape_or_refuse(research)
     coverage = ""
+    note_rows: list[dict] = []
     if from_sizing:
+        note_rows = _requirement_note_rows(root, sizing_rel, loaded_sizing, raw_scout_questions, revision_kinds)
         coverage = _requirement_coverage(
             root, sizing_rel, loaded_sizing, research, _sizing_scout_questions(research) if lists.get("questions") else raw_scout_questions,
-            questions, bool(lists.get("questions")),
+            questions, bool(lists.get("questions")), revision_kinds,
+            notes_listed=ask_format != rerun.FORMAT_NOTES,
         )
     digest_parts = {
         "brief": brief_rel or str(ask), "research": research, "lists": lists,
@@ -2438,6 +2637,7 @@ def _research_route_setup(
             "targets": [*(research.get("targets") or ()), {"source": research_emit.REPO_PIPELINE, "ref": str(root)}],
         }
     ask_written = not from_sizing or bool(questions and not lists.get("questions"))
+    notes_apart = bool(note_rows) and ask_written and ask_format == "coverage-rows"
     if ask_written:
         ask_text = str(ask or "")
         if (raw_questions or from_sizing) and not ask_text.strip():
@@ -2445,13 +2645,16 @@ def _research_route_setup(
         brief_rel = research_emit.write_ask(
             root, scratch_rel, ask_text, questions, mode, allowlist, research, intent=sizing_intent,
             not_researched=research_emit.not_researched_block(skipped_targets, raw_scout_questions),
-            coverage=coverage,
+            coverage=coverage, notes=() if notes_apart else note_rows, no_ue=no_ue,
         )
     members_brief = research_emit.bind_context(
         root, scratch_rel, brief_rel, [str(c) for c in params.get("context") or ()]
     )
     if not ask_written:
-        members_brief = research_emit.bind_coverage(root, scratch_rel, members_brief, coverage)
+        noted = research_emit.notes_block(note_rows)
+        members_brief = research_emit.bind_coverage(
+            root, scratch_rel, members_brief, f"{noted}\n{coverage}" if noted else coverage
+        )
     members_brief = research_emit.bind_output_paths(root, scratch_rel, members_brief, coverage=bool(coverage))
     nb_all_existing = False
     if "notebooklm" in shape["pipelines"]:
@@ -2466,6 +2669,8 @@ def _research_route_setup(
         )
     if shape.get("primary") == research_emit.REPO_PIPELINE:
         members_brief = _append_code_rank_line(root, scratch_rel, members_brief)
+    if notes_apart:
+        members_brief = research_emit.bind_notes(root, scratch_rel, members_brief, note_rows)
     content_root = _pipeline_content_root()
     targets = [t for t in research.get("targets") or () if isinstance(t, dict)]
     repo_segments: list[tuple[str, str]] = []
@@ -2653,6 +2858,15 @@ def _research_route_setup(
             "scout_mode": mode,
             "scout_targets": scout_targets,
             **({"skipped_targets": skipped_targets} if skipped_targets else {}),
+            **({"research_ask": {
+                "format": ask_format, **({"questions": original_questions} if original_questions else {}),
+            }} if from_sizing else {}),
+            **({"wording_check": wording_check} if wording_check else {}),
+            **({
+                "question_diff": question_diff,
+                "ask_matches_source": hashlib.sha256((root / scratch_rel / research_emit.ASK_FILE).read_bytes()).hexdigest()
+                == question_source["sha256"].lower(),
+            } if question_source is not None else {}),
             "segments": [
                 {
                     "pipeline": m.pipeline, "segment": segment_name(m, i),

@@ -1074,6 +1074,7 @@ _PREP_GUARDS_JS = (
     "? '; excluded: ' + _reviewPrep.excluded.map(e => e.path + ': ' + e.reason).join(', ') : '') + "
     "(_prepWithheld.size ? '; withheld rows still owed: ' + [..._prepWithheld].join(', ') : ''), "
     f"reason: (_prepTyped ? {_js_string_literal(_TEST_LEG_REFUSED_REASON)} : {_js_string_literal(_NO_SLICES_REFUSAL)}) + "
+    "' Cause: ' + _prepCause.join('; ') + "
     "((typeof _alreadyDeliveredRefusal === 'string' && _alreadyDeliveredRefusal) "
     "? ' Already-delivered claim refused: ' + _alreadyDeliveredRefusal : ''), "
     "prep: _reviewPrep ?? null, wave: null, integration: null }; }"

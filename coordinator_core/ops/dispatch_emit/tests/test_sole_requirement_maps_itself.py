@@ -30,7 +30,8 @@ def test_two_requirements_still_need_a_mapping(tmp_path, monkeypatch):
         _cover(tmp_path, monkeypatch, [R1, {"id": "R2", "source_text": "and the cost", "anchor": "ask"}])
 
 
-def test_a_later_revise_note_still_needs_a_mapping(tmp_path, monkeypatch):
+def test_a_later_question_revision_still_needs_a_mapping_and_a_note_does_not(tmp_path, monkeypatch):
     note = {"id": "N1", "note": "also the cost", "at": "2026-12-17T00:00:00Z", "run": "r", "retracted": None}
     with pytest.raises(op.PipelineEmitRefused):
-        _cover(tmp_path, monkeypatch, [R1], notes=[note])
+        _cover(tmp_path, monkeypatch, [R1], notes=[{**note, "kind": "question"}])
+    assert "- r:N1 | r:N1 | question - |" in _cover(tmp_path, monkeypatch, [R1], notes=[note])

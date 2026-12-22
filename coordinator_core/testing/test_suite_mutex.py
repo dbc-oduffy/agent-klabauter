@@ -872,6 +872,13 @@ def test_slot_count_is_min_of_cpu_and_ram_shares_with_floor_one(monkeypatch, cpu
     assert suite_mutex.slot_count() == expected
 
 
+def test_a_ticket_keeps_its_worktree_and_reads_none_without_one() -> None:
+    for extra in ({"worktree": "/w"}, {}):
+        assert suite_mutex.take_ticket("o", extra=extra)
+    live = suite_mutex._live_tickets(suite_mutex._queue_dir(suite_mutex.lock_path()))
+    assert [meta["worktree"] for _, meta in live] == ["/w", None]
+
+
 def test_slot_paths_are_legacy_then_numbered_siblings(monkeypatch) -> None:
     monkeypatch.setattr(suite_mutex, "slot_count", lambda: 3)
     paths = suite_mutex.slot_paths()

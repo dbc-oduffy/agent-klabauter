@@ -201,6 +201,23 @@ def test_an_unrecorded_driver_is_not_refused(tmp_path, monkeypatch):
     assert envelope is not None or result is not None
 
 
+def test_an_engine_ask_missing_route_refusal_names_the_takeover_call_that_rebinds(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
+    from coordinator_core.ops.dispatch_emit.op import SUBMITTED_EM_ROUTE
+
+    root = _repo(tmp_path, stamp=None)
+    route = {"version": 1, "session_id": "other", "provider": "claude"}
+    ledger.run_dir(root, RUN).mkdir(parents=True, exist_ok=True)
+    ledger.bind_verified_route(root, RUN, route)
+    token = SUBMITTED_EM_ROUTE.set({**route, "session_id": "s1"})
+    try:
+        envelope, result, _ = _drive(root, monkeypatch, "s1")
+    finally:
+        SUBMITTED_EM_ROUTE.reset(token)
+    assert result is None and "no matching authenticated route" in _refusal(envelope)
+    assert "call workflow.fire on it with takeover: true" in _refusal(envelope)
+
+
 def test_takeover_is_an_accepted_key_on_both_surfaces():
     from coordinator_core.ops import engine_ask_submit
 

@@ -103,7 +103,7 @@ def _sizing_with_register(repo, question_requirements=None, **research):
             "research": block,
             "requirement_register": {"rows": [
                 {"id": "R1", "source_text": "ask words", "anchor": "relayed"},
-                {"id": "R2", "source_text": "added by revise", "anchor": _REVISE_ANCHOR},
+                {"id": "R2", "source_text": "added by revise", "anchor": _REVISE_ANCHOR, "kind": "question"},
             ]},
         }),
         encoding="utf-8",
@@ -152,7 +152,7 @@ def test_a_live_revise_note_is_a_requirement_row_and_gets_a_question(repo, monke
     from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
 
     monkeypatch.setattr(ledger, "_run_of_sizing", lambda p, root: ({"run_id": "ask-1"}, None))
-    note = {"id": "N1", "note": "carry Q1 too", "at": "2026-12-16T14:18:48Z", "run": "ask-1", "retracted": None}
+    note = {"id": "N1", "note": "carry Q1 too", "at": "2026-12-16T14:18:48Z", "run": "ask-1", "retracted": None, "kind": "question"}
     gone = {"id": "N2", "note": "withdrawn one", "at": "2026-12-16T14:19:48Z", "run": "ask-1", "retracted": {"reason": "x"}}
     monkeypatch.setattr(ledger, "carried_notes", lambda root, run_id: [note, gone])
     both = [{"question": 1, "requirements": ["R1", "R2"]}]
@@ -169,7 +169,10 @@ def test_a_live_revise_note_is_a_requirement_row_and_gets_a_question(repo, monke
 def _crowded(repo, n_questions, extra_ids, texts=None, **research):
     rows = [{"id": "R1", "source_text": "ask words", "anchor": "relayed"}]
     for rid in extra_ids:
-        rows.append({"id": rid, "source_text": (texts or {}).get(rid, f"revision {rid} words"), "anchor": _REVISE_ANCHOR})
+        rows.append({
+            "id": rid, "source_text": (texts or {}).get(rid, f"revision {rid} words"), "anchor": _REVISE_ANCHOR,
+            "kind": "question",
+        })
     block = {
         "value_class": "scouts", "appetite": "medium",
         "questions": [f"Question {chr(97 + n)}?" for n in range(n_questions)], **research,

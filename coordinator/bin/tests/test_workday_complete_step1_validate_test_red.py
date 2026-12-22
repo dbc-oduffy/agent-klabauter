@@ -44,14 +44,13 @@ def _load_cli_module():
     mod = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
     spec.loader.exec_module(mod)
-    # main() takes the machine-wide suite mutex. Under a running suite that
-    # mutex is held by the outer run, so a real acquire blocks MUTEX_WAIT_SECS
-    # and pytest-timeout kills the xdist worker; a same-owner acquire would
-    # release the outer run's lock. The module object is fresh per call, so
-    # swapping its reference needs no restore.
-    mod.suite_mutex = types.SimpleNamespace(
-        held=lambda *a, **k: contextlib.nullcontext(True),
-        holder=lambda: None,
+    # main() takes suite admission, which the outer run's own booking could
+    # refuse or stall. Swap this fresh module's reference, never the shared
+    # suite_admission module's attribute.
+    mod.suite_admission = types.SimpleNamespace(
+        held=lambda *a, **k: contextlib.nullcontext(types.SimpleNamespace(admitted=True)),
+        resource_key=mod.suite_admission.resource_key,
+        job_type=mod.suite_admission.job_type,
     )
     return mod
 
