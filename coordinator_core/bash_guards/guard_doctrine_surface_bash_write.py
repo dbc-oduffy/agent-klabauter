@@ -1703,9 +1703,12 @@ def _strip_quoted_spans(text: str) -> str:
 _GIT_CONTENT_SAFE_SUBCOMMANDS = frozenset(
     {
         "commit", "add", "log", "show", "diff", "status", "cat-file",
-        "tag", "notes", "rev-parse", "ls-files", "blame",
+        "tag", "notes", "rev-parse", "ls-files", "blame", "grep",
     }
 )
+
+#: ``git grep`` runs a pager program for ``-O[<pager>]`` / ``--open-files-in-pager``.
+_GIT_GREP_PAGER_RE = re.compile(r"(?<!\S)(?:-O|--open-files-in-pager)")
 
 _GIT_CONTENT_MUTATING_SUBCOMMANDS = frozenset(
     {
@@ -1950,6 +1953,8 @@ def _git_subcommand_end(segment: str) -> Optional[int]:
 def _passes_git_read_checks(segment: str) -> bool:
     without_heredocs = _strip_heredoc_bodies(segment)
     if _has_write_marker(_strip_quoted_spans(without_heredocs)):
+        return False
+    if _git_subcommand(segment) == "grep" and _GIT_GREP_PAGER_RE.search(without_heredocs):
         return False
     if _git_subcommand(segment) in ("add", "commit"):
         end = _git_subcommand_end(without_heredocs)
@@ -2882,6 +2887,7 @@ _SINK_LIST_HEADS = frozenset({"for", "case", "select"})
 _SINK_CWD_MOVERS = frozenset({"cd", "pushd", "popd", "set-location", "sl"})
 _SINK_READ_ONLY = (_READ_ONLY_PROGRAMS - {"cd"}) | frozenset({
     "tac", "nl", "sleep", "date", "which", "read", ":", "sha256sum", "md5sum", "du",
+    "shasum", "sha1sum", "sha512sum", "cksum", "b2sum", "md5",
     "get-content", "gc", "get-childitem", "gci", "dir", "select-string", "sls",
     "test-path", "get-item", "gi", "measure-object", "write-output", "write-host",
     "resolve-path", "split-path", "join-path", "get-location", "get-command",
@@ -3947,7 +3953,61 @@ def _is_engine_measured_rev_invoke(cmd: str) -> bool:
     return False
 
 
+_BACKSLASH_PATH_TOKEN_RE = re.compile(r"[\w.:~$@+/-]+(?:\\[\w.:@+~/-]+)+")
+_DRIVE_PREFIX_RE = re.compile(r"[A-Za-z]:\\")
+
+
+def _slash_path_token(match: "re.Match[str]") -> str:
+    token = match.group(0)
+    if token.count("\\") >= 2 or _DRIVE_PREFIX_RE.match(token):
+        return token.replace("\\", "/")
+    return token
+
+
+def _slash_path_separators(cmd: str) -> str:
+    """``cmd`` with native Windows separators in path-shaped tokens read as ``/``, so a backslash
+    target names the same governed surface as its slash form. Only drive-prefixed or multi-segment
+    tokens change; a lone ``\\`` escape is left alone."""
+    if "\\" not in cmd:
+        return cmd
+    return _BACKSLASH_PATH_TOKEN_RE.sub(_slash_path_token, cmd)
+
+
 def check(
+    payload: Dict[str, Any],
+    governed_surfaces: Optional[List[str]],
+    resolve_wiki_citation: Optional[Callable[[str], str]] = None,
+) -> Optional[Dict[str, Any]]:
+    """The verdict for a Bash command. Judged with path separators made equivalent first, then as
+    written: a deny from either reading stands, so normalising never admits what the raw text denied."""
+    tool_input = payload.get("tool_input")
+    raw = tool_input.get("command") if isinstance(tool_input, dict) else None
+    if isinstance(raw, str) and "\\" in raw:
+        normalized = _slash_path_separators(raw)
+        if normalized != raw:
+            verdict = _check_command(
+                {**payload, "tool_input": {**tool_input, "command": normalized}},
+                governed_surfaces,
+                resolve_wiki_citation,
+            )
+            if verdict is not None and not _is_admit_envelope(verdict):
+                return verdict
+            raw_verdict = _check_command(payload, governed_surfaces, resolve_wiki_citation)
+            if raw_verdict is not None and not _is_admit_envelope(raw_verdict):
+                return raw_verdict
+            return verdict if verdict is not None else raw_verdict
+    return _check_command(payload, governed_surfaces, resolve_wiki_citation)
+
+
+def _is_admit_envelope(verdict: Any) -> bool:
+    """True for the sentinel-admit advisory: a context-only envelope, no permission decision."""
+    if not isinstance(verdict, dict):
+        return False
+    output = verdict.get("hookSpecificOutput") or {}
+    return "permissionDecision" not in output and "additionalContext" in output
+
+
+def _check_command(
     payload: Dict[str, Any],
     governed_surfaces: Optional[List[str]],
     resolve_wiki_citation: Optional[Callable[[str], str]] = None,

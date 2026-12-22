@@ -6,6 +6,7 @@ one suffix) runs: no marker file, liveness inferred from the emission receipt pl
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -41,6 +42,7 @@ EAD2B3 = "pipeline-research-20261220T011024-ead2b3"
 EEBF0 = "pipeline-research-20261220T021139-0eebf0"
 _BAKED_PIPELINE_FORM = {"pipeline": "repo", "brief": "x/ask.md", "scratch_dir": "/old", "target_root": "/old"}
 _BASE = 1_800_000_000.0
+LABELS = ["scout:1"]
 
 
 def _sizing(repo: Path, monkeypatch, name: str = "2026-10-08-r.yaml") -> str:
@@ -277,3 +279,40 @@ def test_the_carry_helpers_stay_wired_to_the_registered_op() -> None:
     from coordinator_core.ipc import _REGISTRY
 
     assert rerun_op.OP_KEY in _REGISTRY and callable(pipeline_run.carry_sources)
+
+
+def _executed_fire(registry: Path, fire: str, run_id: str, index: bytes) -> str:
+    artifact = registry / "headless" / fire
+    (artifact / "agents").mkdir(parents=True, exist_ok=True)
+    (artifact / "agents" / "transcript-index.jsonl").write_bytes(index)
+    (registry / f"{fire}.json").write_text(
+        json.dumps({
+            "fire_id": fire, "script_path": f"/x/{RUN_DIR_ROOT}/{run_id}.workflow.mjs", "artifact_dir": str(artifact),
+        }),
+        encoding="utf-8",
+    )
+    return "sha256:" + hashlib.sha256(index).hexdigest()
+
+
+def test_a_labels_re_emit_writes_the_carry_record_and_leaves_the_script_bytes_unchanged(repo, fires, monkeypatch) -> None:
+    rel = _shape_9ac7ac(repo, monkeypatch)
+    _journal(fires, FIRE_NEW, HELD, {"from_sizing": rel, "subjects": [], "target_root": repo.as_posix()}, 1000)
+    digest = _executed_fire(fires, FIRE_OLD, HELD, b'{"agent":"scout-1"}\n')
+    params = rerun_op._handler({"run_id": HELD}, repo)["params"]
+
+    plain = _dispatch_emit({**params, "session_id": "sess-1"})
+    plain_run = _new_run(plain)
+    assert not (repo / RECORD_DIR_ROOT / plain_run / "scout-carry.json").exists()
+
+    labelled = _dispatch_emit({**params, "session_id": "sess-1", "labels": LABELS})
+    run = _new_run(labelled)
+    record = json.loads((repo / RECORD_DIR_ROOT / run / "scout-carry.json").read_text(encoding="utf-8"))
+    assert record == {"source_run_id": HELD, "fire": FIRE_OLD, "inventory_digest": digest}
+    assert hashlib.sha256(Path(labelled["path"]).read_bytes()).hexdigest() == labelled["sha256"]
+    assert "scout-carry" not in Path(labelled["path"]).read_text(encoding="utf-8")
+
+
+def test_a_labels_emit_whose_scratch_names_no_halted_or_held_run_writes_no_record(repo, monkeypatch) -> None:
+    rel = _sizing(repo, monkeypatch)
+    emitted = _dispatch_emit({"from_sizing": rel, "target_root": str(repo), "session_id": "sess-1", "labels": LABELS})
+    assert not (repo / RECORD_DIR_ROOT / _new_run(emitted) / "scout-carry.json").exists()

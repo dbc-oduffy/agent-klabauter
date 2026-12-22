@@ -25,6 +25,7 @@ a brief written here may name the web.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -39,6 +40,7 @@ from coordinator_core.ops import _research_contract as rc
 from coordinator_core.ops import _research_trail
 from coordinator_core.ops._path_guard import safe_id
 from coordinator_core.ops.dispatch_emit import live_host_ask as _live_host
+from coordinator_core.ops.dispatch_emit import pipeline_run as _pipeline_run
 from coordinator_core.ops.dispatch_emit import ue_research_route as _ue_route
 from coordinator_core.ops.dispatch_emit.pipeline_contract import (
     FAN_OUT_OVER, FanOut, HaltCount, Manifest, PipelineEmitRefused, PipelineInputs, ProbeCheck,
@@ -178,11 +180,17 @@ def _run_id_used(root: Path, base: Path, run_id: str) -> bool:
     run_dir = base / run_id
     if (run_dir / SUBMISSION_FILE).exists() or (run_dir / HALTED_FILE).exists():
         return True
+    if _pipeline_run.state_fired(root, run_id):
+        return True
     if _run_dir_has_runtime_artifacts(run_dir):
         return True
     if safe_id(run_id) and _research_trail.locate_trail(root, run_id) is not None:
         return True
     return False
+
+
+# Process-local sequence: keeps two fallback mints distinct inside one clock tick.
+_FALLBACK_SEQ = itertools.count()
 
 
 def run_id_for(root: Path, run_dir_root: str, prefix: str, digest: str, now: str) -> str:
@@ -225,7 +233,7 @@ def run_id_for(root: Path, run_dir_root: str, prefix: str, digest: str, now: str
     stalled = run_bounded(f"research-run-id:{base}", scan, deadline=RUN_ID_SCAN_DEADLINE_SECS, default="")
     if stalled:
         return stalled
-    return f"{prefix}{now}{time.time_ns()}-{digest}"
+    return f"{prefix}{now}{time.time_ns()}{os.getpid():08d}{next(_FALLBACK_SEQ):06d}-{digest}"
 
 
 def live_research_runs(root: Path, run_dir_root: str, prefix: str, own_id: str, now: float) -> list[str]:

@@ -313,12 +313,17 @@ def _resolve_holds_git(p: str, cwd: str | None) -> bool:
         return False
 
 
-def _large_name(target: str) -> bool:
+_RECORD_HOME_SUFFIXES = (record_homes.home_rel("warp"), record_homes.home_rel("workstreams"))
+
+
+def _large_name(target: str, ignore_aware: bool = False) -> bool:
+    """Known-large tree by name. `ignore_aware` (ripgrep) exempts the record homes, which an explicit rg subpath scopes."""
     if "$" in target or "`" in target:
         return False
     p = _norm(target).rstrip("/").lower()
+    suffixes = tuple(s for s in _LARGE_SUFFIXES if not (ignore_aware and s in _RECORD_HOME_SUFFIXES))
     return p.rsplit("/", 1)[-1] in _LARGE_TREES or p == "/tmp" or any(
-        p == s or p.endswith("/" + s) for s in _LARGE_SUFFIXES)
+        p == s or p.endswith("/" + s) for s in suffixes)
 
 
 def _dir_target(target: str, cwd: str | None) -> bool:
@@ -338,9 +343,9 @@ def _dir_target(target: str, cwd: str | None) -> bool:
         return False
 
 
-def _storm_label(targets: list[str], cwd: str | None) -> str | None:
+def _storm_label(targets: list[str], cwd: str | None, ignore_aware: bool = False) -> str | None:
     """Deny label for a recursive grep whose target set is large without naming a root."""
-    if any(_large_name(t) for t in targets):
+    if any(_large_name(t, ignore_aware) for t in targets):
         return "recursive grep over a known-large tree"
     if sum(1 for t in targets if _dir_target(t, cwd)) >= _MAX_DIR_TARGETS:
         return f"recursive grep over {_MAX_DIR_TARGETS}+ directories at once"
@@ -370,7 +375,7 @@ def _walks_root(args: list[str], cwd: str | None) -> bool:
 
 
 def _check_argv(name: str, args: list[str], cwd: str | None, prev: tuple[str, str, list[str]],
-                depth: int) -> str | None:
+                depth: int) -> str | tuple[str, str] | None:
     """Deny label for one command, or None. `prev` = (separator, name, args) of the prior segment."""
     if name in {"rg", "ripgrep"} or name == "claude" and "-n" in args:
         bypass, targets = _grep_parse(_drop_redirects(args), ripgrep=True)
@@ -380,7 +385,7 @@ def _check_argv(name: str, args: list[str], cwd: str | None, prev: tuple[str, st
             return None
         if any(_classify_search_target(t, cwd) != "scoped" for t in targets or ["."]):
             return "ripgrep over a non-scoped search target"
-        return _storm_label(targets, cwd)
+        return _storm_label(targets, cwd, ignore_aware=True)
     if name in _GREPS:
         recursive, targets = _grep_parse(_drop_redirects(args))
         if recursive and (not targets or any(_root_target(t, cwd) for t in targets)):
@@ -423,15 +428,21 @@ def _xargs_command(args: list[str]) -> list[str]:
     return args[i:]
 
 
-def _check_text(command: str, cwd: str | None, depth: int = 0) -> str | None:
+def _check_text(command: str, cwd: str | None, depth: int = 0) -> tuple[str, str] | None:
+    """(deny label, the segment that tripped it) for the first offending segment, or None."""
     prev: tuple[str, str, list[str]] = ("", "", [])
     for sep, tokens in _segments(_strip_heredocs(command)):
         name, args = _head(tokens)
         if not name:
             continue
-        label = _check_argv(name, args, cwd, (sep, prev[1], prev[2]) if sep == "|" else ("", "", []), depth)
-        if label:
-            return label
+        hit = _check_argv(name, args, cwd, (sep, prev[1], prev[2]) if sep == "|" else ("", "", []), depth)
+        if hit:
+            if isinstance(hit, tuple):
+                return hit
+            segment = " ".join(tokens)
+            if hit == "find over a repo root piped into xargs grep" and prev[1]:
+                segment = " ".join([prev[1], *prev[2]]) + " | " + segment
+            return hit, segment
         prev = (sep, name, _drop_redirects(args))
     return None
 
@@ -489,9 +500,9 @@ def check(payload: Dict[str, Any]) -> Optional[Any]:
             return None
         cwd = payload.get("cwd")
         cwd = cwd if isinstance(cwd, str) and cwd else os.getcwd()
-        label = _check_text(command, cwd)
-        if not label:
+        hit = _check_text(command, cwd)
+        if not hit:
             return None
-        return _deny_record(label, command)
+        return _deny_record(hit[0], hit[1])
     except Exception:  # noqa: BLE001 -- a guard that cannot parse allows
         return None

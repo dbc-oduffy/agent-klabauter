@@ -407,8 +407,41 @@ def test_fresh_sentinel_admits_the_labelled_write_but_a_dispatched_caller_stays_
     target.parent.mkdir(parents=True)
     target.write_text("a", encoding="utf-8")
     monkeypatch.setattr(guard, "sentinel_present", lambda cwd, targets=(): True)
-    assert guard.check(_bash(f'cp src.md "{target}"', work), []) is None
+    admitted = guard.check(_bash(f'cp src.md "{target}"', work), [])
+    assert "permissionDecision" not in admitted["hookSpecificOutput"]
+    assert "doctrine-edit approval admits this write" in admitted["hookSpecificOutput"]["additionalContext"]
     assert _denied_bash(guard.check(_bash(f'cp src.md "{target}"', work, agent_id="a1"), []))
+
+
+_BACKSLASH_TARGETS = [
+    r"coordinator\templates\global-doctrine\rules\r.md",
+    r"coordinator\templates\global-doctrine/rules\r.md",
+    r"global-doctrine\rules\r.md",
+]
+
+
+@pytest.mark.parametrize("rel", _BACKSLASH_TARGETS)
+def test_backslash_target_reaches_the_slash_verdict_on_any_os(shared_roots, monkeypatch, rel) -> None:
+    doe, _work = shared_roots
+    cwd = doe
+    (doe / "src.md").write_text("x", encoding="utf-8")
+    for cmd in (f'cp src.md "{rel}"', f'echo y > "{rel}"', f'sort -o "{rel}" src.md'):
+        assert _denied_bash(guard.check(_bash(cmd, cwd), [])), cmd
+    monkeypatch.setattr(guard, "sentinel_present", lambda cwd, targets=(): True)
+    admitted = guard.check(_bash(f'cp src.md "{rel}"', cwd), [])
+    assert "permissionDecision" not in admitted["hookSpecificOutput"]
+    assert "doctrine-edit approval admits this write" in admitted["hookSpecificOutput"]["additionalContext"]
+    assert _denied_bash(guard.check(_bash(f'cp src.md "{rel}"', cwd, agent_id="a1"), []))
+
+
+def test_backslash_read_only_and_non_surface_targets_still_pass(shared_roots) -> None:
+    doe, _work = shared_roots
+    for cmd in (
+        r'cat "coordinator\templates\global-doctrine\rules\r.md"',
+        r'cp src.md scratch\sub\x.md',
+        r'echo coordinator\templates\global-doctrine\rules\r.md > scratch/out.txt',
+    ):
+        assert guard.check(_bash(cmd, doe), []) is None, cmd
 
 
 @pytest.mark.parametrize(
@@ -428,3 +461,55 @@ def test_non_surface_targets_and_read_only_mentions_do_not_deny(shared_roots, cm
     target.parent.mkdir(parents=True)
     target.write_text("a", encoding="utf-8")
     assert guard.check(_bash(cmd.format(t=target), work), []) is None
+
+
+# --- Read-only commands naming AGENTS.md pass; a real write target still denies ---
+
+
+@pytest.fixture
+def agents_cwd(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    (tmp_path / "AGENTS.md").write_text("a", encoding="utf-8")
+    (tmp_path / "CLAUDE.md").write_text("c", encoding="utf-8")
+    monkeypatch.setattr(guard, "feature_enabled", lambda name: True)
+    monkeypatch.setattr(guard, "sentinel_present", lambda cwd, targets=(): False)
+    return tmp_path
+
+
+_READ_ONLY_NAMING_AGENTS_MD = [
+    "git grep -n foo -- AGENTS.md | cut -c1-80",
+    "git grep -n -i -E \"x\" -- coordinator AGENTS.md docs/wiki setup ':!*/tests/*' | grep -v -i -E \"y\" | cut -c1-330",
+    "grep -n foo coordinator/x.md AGENTS.md; echo ---; shasum -a 256 AGENTS.md CLAUDE.md",
+    "grep -n foo AGENTS.md && shasum -a 256 AGENTS.md CLAUDE.md docs/a.md",
+    "git grep -n foo -- AGENTS.md > /tmp/out.txt",
+    "git grep -n foo -- AGENTS.md >/tmp/o 2>&1",
+    "shasum -a 256 AGENTS.md CLAUDE.md > /tmp/sums.txt",
+    'echo "$(shasum -a 256 AGENTS.md)"',
+]
+
+
+@pytest.mark.parametrize("cmd", _READ_ONLY_NAMING_AGENTS_MD)
+@pytest.mark.parametrize("dispatched", [True, False])
+def test_read_only_command_naming_agents_md_is_allowed(agents_cwd, cmd, dispatched) -> None:
+    extra = {"agent_id": "a1"} if dispatched else {}
+    assert guard.check(_bash(cmd, agents_cwd, **extra), []) is None
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "echo x > AGENTS.md",
+        "echo x >> AGENTS.md",
+        "echo x | tee AGENTS.md",
+        "sed -i s/a/b/ AGENTS.md",
+        "cp a AGENTS.md",
+        "mv a AGENTS.md",
+        "git grep -n foo -- AGENTS.md > AGENTS.md",
+        "git grep -n foo -- AGENTS.md | tee AGENTS.md",
+        "shasum -a 256 CLAUDE.md > AGENTS.md",
+        "git grep -O'sh -c x' foo -- AGENTS.md > /tmp/out.txt",
+    ],
+)
+@pytest.mark.parametrize("dispatched", [True, False])
+def test_write_to_agents_md_still_denies(agents_cwd, cmd, dispatched) -> None:
+    extra = {"agent_id": "a1"} if dispatched else {}
+    assert _denied_bash(guard.check(_bash(cmd, agents_cwd, **extra), []))

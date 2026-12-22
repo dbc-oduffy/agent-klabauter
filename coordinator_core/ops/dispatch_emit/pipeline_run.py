@@ -85,16 +85,43 @@ def mark_halted(root: Path, run_id: str, cause: str) -> Path:
     return path
 
 
+#: Durable run-record files under ``state/warp/<run_id>/``; any one means the run was fired.
+STATE_FIRED_FILES = ("fire-intake.json", "halted.json", "run-stage.json")
+
+
+def state_run_dir(root: Path, run_id: str) -> Path:
+    """The run's durable record dir ``state/warp/<run_id>`` (not checked for existence)."""
+    from coordinator_core.session import record_homes
+
+    return Path(record_homes.home_dir(str(Path(root)), "warp")) / run_id
+
+
+def state_halted(root: Path, run_id: str) -> bool:
+    """True when the run's durable record dir holds ``halted.json``; False for an unsafe id."""
+    return safe_id(run_id) and (state_run_dir(root, run_id) / "halted.json").is_file()
+
+
+def state_fired(root: Path, run_id: str) -> bool:
+    """True when the run's durable record dir holds ``fire-intake.json``, ``halted.json`` or ``run-stage.json``; False for an unsafe id."""
+    if not safe_id(run_id):
+        return False
+    rec = state_run_dir(root, run_id)
+    return any((rec / name).is_file() for name in STATE_FIRED_FILES)
+
+
 def pipeline_run_state(root: Path, run_id: str) -> str:
     """"unknown" (no receipt or bad id), "finished", "halted" (halt marker, no terminal marker) or "live".
 
     Trap: "live" means no marker yet, not running; a failed final stage never writes one. ``finished.md`` wins over ``halted.md``.
+    A durable ``state/warp/<run_id>/halted.json`` counts as a halt marker even with no scratch run dir.
     """
     if emitted_pipeline_run(root, run_id) is None:
         return "unknown"
     if (Path(root) / finished_rel(run_id)).is_file():
         return "finished"
-    return "halted" if (Path(root) / halted_rel(run_id)).is_file() else "live"
+    if (Path(root) / halted_rel(run_id)).is_file() or state_halted(root, run_id):
+        return "halted"
+    return "live"
 
 
 def reads_revisions(script: str) -> bool:

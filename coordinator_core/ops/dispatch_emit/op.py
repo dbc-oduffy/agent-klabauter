@@ -5308,6 +5308,22 @@ def _dispatch_emit_body(
         warn_count = written["warn_count"]
         finding_dicts = written["findings"]
 
+    if rerun_labels is not None and (research_ctx is not None or pipeline_ctx is not None):
+        from coordinator_core.ops.dispatch_emit import scout_carry
+
+        carry_ctx = research_ctx if research_ctx is not None else pipeline_ctx
+        carry_scratch = (
+            research_ctx["segments"][0][1].scratch_dir
+            if research_ctx is not None
+            else pipeline_ctx["inputs"].scratch_dir
+        )
+        try:
+            carry_record = scout_carry.resolve(Path(carry_ctx["root"]), carry_scratch)
+        except ValueError:
+            carry_record = None
+        if carry_record is not None:
+            scout_carry.write(Path(carry_ctx["root"]), carry_ctx["run_id"], carry_record)
+
     reply = {
         "path": str(written["path"]),
         "receipt": written["receipt"],

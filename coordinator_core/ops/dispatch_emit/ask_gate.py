@@ -2935,6 +2935,20 @@ def _gate_body_core(params: dict, repo_root: Optional[Path] = None) -> dict:
                 if stale:
                     out["restage_rows"] = stale
             return out
+        from coordinator_core.ops.dispatch_emit.ask_contract import (
+            PARK_SOURCE_REPLY_KEY,
+            STOP_AFTER_PLAN,
+            stamp_run_stage,
+        )
+        from coordinator_core.ops.dispatch_emit.ask_stage import _consume_park_marker
+
+        park_source = _consume_park_marker(root, params["run_id"])
+        if park_source is not None:
+            stamp_run_stage(root, params["run_id"], "halted")
+            out[_PARKED_REPLY_KEY] = STOP_AFTER_PLAN
+            out["plan_path"] = plan_rel
+            out[PARK_SOURCE_REPLY_KEY] = park_source
+            return out
         try:
             if ledger_resume:
                 only_rows = _spine_resume_rows(root, plan_rel, only_rows, out["resume_ledger"])

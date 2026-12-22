@@ -254,3 +254,41 @@ def test_sizings_sharing_a_suffix_bind_by_full_path(tmp_path: Path) -> None:
     _emit_for(tmp_path, new, ours, 4000)
     pr.carry_halted_revisions(str(tmp_path), ours, new)
     assert not (tmp_path / pr.revisions_rel(new)).exists()
+
+
+def _state_record(root: Path, run_id: str, *names: str) -> None:
+    d = root / "state" / "warp" / run_id
+    d.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        (d / name).write_text("{}", encoding="utf-8")
+
+
+def test_state_halted_json_alone_is_halted_without_scratch_dir(tmp_path: Path) -> None:
+    _emit(tmp_path)
+    _state_record(tmp_path, RID, "halted.json")
+    assert not (tmp_path / RUN_DIR_ROOT / RID).exists()
+    assert pr.pipeline_run_state(tmp_path, RID) == "halted"
+
+
+def test_state_fire_intake_alone_is_not_halted(tmp_path: Path) -> None:
+    _emit(tmp_path)
+    _state_record(tmp_path, RID, "fire-intake.json")
+    assert pr.state_fired(tmp_path, RID) is True
+    assert pr.state_halted(tmp_path, RID) is False
+    assert pr.pipeline_run_state(tmp_path, RID) == "live"
+
+
+def test_archived_011519_shape_is_halted_and_fired(tmp_path: Path) -> None:
+    rid = "pipeline-research-20261222T011519-ead2b3"
+    _emit(tmp_path, rid)
+    _state_record(tmp_path, rid, "fire-intake.json", "halted.json")
+    assert pr.pipeline_run_state(tmp_path, rid) == "halted"
+    assert pr.state_fired(tmp_path, rid) is True
+
+
+def test_state_finished_scratch_marker_still_wins_over_state_halted(tmp_path: Path) -> None:
+    _emit(tmp_path)
+    _state_record(tmp_path, RID, "halted.json")
+    (tmp_path / pr.finished_rel(RID)).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / pr.finished_rel(RID)).write_text("done\n", encoding="utf-8")
+    assert pr.pipeline_run_state(tmp_path, RID) == "finished"

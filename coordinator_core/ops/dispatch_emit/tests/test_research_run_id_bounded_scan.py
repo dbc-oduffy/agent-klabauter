@@ -90,6 +90,7 @@ def test_stalled_run_id_used_returns_inside_deadline(tmp_path, monkeypatch):
 def test_two_stalled_calls_mint_distinct_ids(tmp_path, monkeypatch):
     release = threading.Event()
     monkeypatch.setattr(research_emit, "_run_id_used", lambda *a: release.wait(30) or False)
+    monkeypatch.setattr(research_emit.time, "time_ns", lambda: 1_700_000_000_000_000_000)
     (tmp_path / "runs").mkdir()
     _script(tmp_path / "runs", f"{PREFIX}20261101T000000-{DIGEST}", 1000)
     try:
@@ -98,3 +99,50 @@ def test_two_stalled_calls_mint_distinct_ids(tmp_path, monkeypatch):
     finally:
         release.set()
     assert first != second
+    for minted in (first, second):
+        assert minted.startswith(f"{PREFIX}{NOW}") and minted.endswith(f"-{DIGEST}")
+
+
+def _state(root, run_id, *names):
+    d = root / "state" / "warp" / run_id
+    d.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        (d / name).write_text("{}")
+
+
+def _assert_old_bytes_kept_and_fresh_minted(tmp_path, old_id, *state_files):
+    base = tmp_path / "runs"
+    script = _script(base, old_id, 1000)
+    before = script.read_bytes()
+    _state(tmp_path, old_id, *state_files)
+    assert not (base / old_id).exists()
+    run_id = research_emit.run_id_for(tmp_path, "runs", PREFIX, DIGEST, NOW)
+    assert run_id == f"{PREFIX}{NOW}-{DIGEST}"
+    assert run_id != old_id
+    assert script.read_bytes() == before
+    assert not (base / old_id).exists()
+
+
+def test_state_only_fire_intake_marks_run_used(tmp_path):
+    _assert_old_bytes_kept_and_fresh_minted(tmp_path, f"{PREFIX}20261101T000000-{DIGEST}", "fire-intake.json")
+
+
+def test_state_only_halted_marks_run_used(tmp_path):
+    _assert_old_bytes_kept_and_fresh_minted(tmp_path, f"{PREFIX}20261101T000000-{DIGEST}", "halted.json")
+
+
+def test_state_only_run_stage_marks_run_used(tmp_path):
+    _assert_old_bytes_kept_and_fresh_minted(tmp_path, f"{PREFIX}20261101T000000-{DIGEST}", "run-stage.json")
+
+
+def test_archived_011519_shape_fire_intake_and_halted_no_scratch_dir(tmp_path):
+    _assert_old_bytes_kept_and_fresh_minted(
+        tmp_path, f"{PREFIX}20261222T011519-{DIGEST}", "fire-intake.json", "halted.json"
+    )
+
+
+def test_state_dir_without_marker_files_leaves_run_reusable(tmp_path):
+    old = f"{PREFIX}20261101T000000-{DIGEST}"
+    _script(tmp_path / "runs", old, 1000)
+    _state(tmp_path, old, "unrelated.json")
+    assert research_emit.run_id_for(tmp_path, "runs", PREFIX, DIGEST, NOW) == old
