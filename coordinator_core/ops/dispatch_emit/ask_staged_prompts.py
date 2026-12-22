@@ -505,6 +505,20 @@ def _is_key_or_case(js: str, a: int, b: int) -> bool:
     return head.rstrip().endswith("case") or _HOOK_READ_BEFORE.search(head) is not None
 
 
+_IDENT_CHAR = re.compile(r"[\w$]")
+
+
+def _spaced(js: str, a: int, b: int, new: str) -> str:
+    """``new`` as the replacement of the literal ``js[a:b]``, padded with a space on a side where it would fuse
+    with a neighbouring identifier character: a literal is its own token, so minified ``return'x'`` is legal,
+    but the identifier taking its place is not (``return_W13`` is one undeclared name)."""
+    if a > 0 and _IDENT_CHAR.match(js[a - 1]) and _IDENT_CHAR.match(new[:1]):
+        new = " " + new
+    if b < len(js) and _IDENT_CHAR.match(js[b]) and _IDENT_CHAR.match(new[-1:]):
+        new += " "
+    return new
+
+
 def share_literals(js: str) -> str:
     """``js`` with the run id and the `typeof` words spelled once each, as consts declared ahead of the manifest marker line.
 
@@ -559,7 +573,7 @@ def share_literals(js: str) -> str:
     for a, b in after:
         text = js[a + 1 : b - 1]
         if text in word_name and not _is_key_or_case(js, a, b):
-            edits.append((a, b, word_name[text]))
+            edits.append((a, b, _spaced(js, a, b, word_name[text])))
             continue
         if not run_name or run_id not in text or _WHOLE_PATH in text or _is_key_or_case(js, a, b):
             continue
@@ -571,7 +585,7 @@ def share_literals(js: str) -> str:
             _prev_sig_char(js, a) in _SAFE_BEFORE and _next_sig_char(js, b) in _SAFE_AFTER
         ):
             expr = "(" + expr + ")"
-        edits.append((a, b, expr))
+        edits.append((a, b, _spaced(js, a, b, expr)))
     if run_name:
         for ts, te in _top_level_templates(dead, js):
             if ts < at or run_id not in js[ts:te]:
