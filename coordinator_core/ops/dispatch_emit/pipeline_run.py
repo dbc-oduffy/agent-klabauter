@@ -6,8 +6,11 @@ carries ``REVISIONS_MARKER``; ``workflow.revise`` appends here.
 from __future__ import annotations
 
 import json
+import os
 import re
+import threading
 import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Optional
 
@@ -152,19 +155,59 @@ def asks_peer_relay(text: str) -> bool:
     return _PEER_RELAY.search(str(text)) is not None
 
 
+_SIZING_KEY = r'(?<![\w$])"?sizing"?\s*:\s*'
+
+
 def _sizing_binding(sizing_rel: str) -> "re.Pattern[str]":
     """The `sizing` param of an emitted script's `research.close`, quoted or bare-keyed (the delivered script compacts its keys)."""
-    return re.compile(r'(?<![\w$])"?sizing"?\s*:\s*' + re.escape(json.dumps(sizing_rel)))
+    return re.compile(_SIZING_KEY + re.escape(json.dumps(sizing_rel)))
+
+
+#: Every JSON string or null bound to a sizing key; a lookahead, so a key inside another value is still seen.
+_SIZING_VALUES = re.compile(_SIZING_KEY + r'(?=("[^"\\]*+(?:\\.[^"\\]*+)*+"|null))', re.DOTALL)
+
+#: Most scripts `_script_sizings` remembers, least recently used dropped first; 25 repos of `EXECUTING_SCAN_CAP` scripts.
+_SCRIPT_SIZINGS_MAX = 25 * EXECUTING_SCAN_CAP
+#: Trap: a script modified this recently can be rewritten without its stat changing on a coarse file clock (FAT: 2s).
+_UNSETTLED_NS = 2_000_000_000
+_SCRIPT_SIZINGS: OrderedDict[str, tuple[tuple[int, int, int, int], frozenset[str]]] = OrderedDict()
+_SCRIPT_SIZINGS_LOCK = threading.Lock()
+
+
+def _script_sizings(script: Path) -> frozenset[str]:
+    """The JSON literals bound to a sizing key in ``script``: ``json.dumps(rel) in`` it answers as ``_sizing_binding(rel).search``.
+
+    Reused while the file's mtime, size, ctime and inode are unchanged; dropped when one differs or past
+    ``_SCRIPT_SIZINGS_MAX``. A just-modified script and a failed read are never retained. Raises what stat and
+    read raise. Thread-safe.
+    """
+    key = os.path.abspath(script)
+    stat = os.stat(key)
+    signature = (stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns, stat.st_ino)
+    with _SCRIPT_SIZINGS_LOCK:
+        held = _SCRIPT_SIZINGS.get(key)
+        if held is not None and held[0] == signature:
+            _SCRIPT_SIZINGS.move_to_end(key)
+            return held[1]
+    settled = time.time_ns() - stat.st_mtime_ns > _UNSETTLED_NS
+    sizings = frozenset(_SIZING_VALUES.findall(script.read_text(encoding="utf-8")))
+    if settled:
+        with _SCRIPT_SIZINGS_LOCK:
+            _SCRIPT_SIZINGS[key] = (signature, sizings)
+            _SCRIPT_SIZINGS.move_to_end(key)
+            while len(_SCRIPT_SIZINGS) > _SCRIPT_SIZINGS_MAX:
+                _SCRIPT_SIZINGS.popitem(last=False)
+    return sizings
 
 
 def newest_run_for_sizing(root: Path, sizing_rel: str) -> Optional[str]:
     """The newest research ``pipeline-`` run id whose emitted script closes against ``sizing_rel``, in any state, else None.
 
     The script carries its ``research.close`` params (``"sizing": <rel>``), so the run is found by that
-    path alone; newest script wins.
+    path alone; newest script wins. An unchanged script is not re-read (`_script_sizings`).
     """
     base = Path(root) / RUN_DIR_ROOT
-    needle = _sizing_binding(sizing_rel)
+    needle = json.dumps(sizing_rel)
     try:
         scripts = sorted(
             base.glob(f"{RUN_ID_PREFIX}research-*{_SCRIPT_SUFFIX}"), key=lambda p: p.stat().st_mtime, reverse=True
@@ -176,7 +219,7 @@ def newest_run_for_sizing(root: Path, sizing_rel: str) -> Optional[str]:
         if pipeline_run_state(root, run_id) == "unknown":
             continue
         try:
-            if needle.search(script.read_text(encoding="utf-8")):
+            if needle in _script_sizings(script):
                 return run_id
         except OSError:
             continue
@@ -201,14 +244,15 @@ def research_finished(root: Path, run_id: str) -> bool:
 def closed_research_run(root: Path, sizing_rel: str) -> Optional[str]:
     """The newest research run for ``sizing_rel`` that is ``research_finished`` and has a trail record on disk, else None.
 
-    Stats and reads only, no git spawn; an unsafe id skips that run. Never raises.
+    Stats and reads only, no git spawn; an unsafe id skips that run. An unchanged script is not re-read
+    (`_script_sizings`); finished, ledger-gate and trail state are read on every call. Never raises.
     """
     from coordinator_core.ops import warp_run_deliverable as wrd
     from coordinator_core.ops._research_trail import locate_trail
 
     try:
         base = Path(root) / RUN_DIR_ROOT
-        needle = _sizing_binding(sizing_rel)
+        needle = json.dumps(sizing_rel)
         entries = wrd.listing(base)
         if entries is None:
             return None
@@ -222,7 +266,7 @@ def closed_research_run(root: Path, sizing_rel: str) -> Optional[str]:
         script = base / listed.name
         run_id = listed.name[: -len(_SCRIPT_SUFFIX)]
         try:
-            if not needle.search(script.read_text(encoding="utf-8")) or not research_finished(root, run_id):
+            if needle not in _script_sizings(script) or not research_finished(root, run_id):
                 continue
             if locate_trail(Path(root), run_id) is not None:
                 return run_id
