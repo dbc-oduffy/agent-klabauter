@@ -856,15 +856,37 @@ def lan_reachable(alias, resolve=None, connect=None):
     return _dial(alias, resolve or ssh_endpoint, connect or _far_dial)[0]
 
 
-def link_probe(remote, tunnel_remote=None, resolve=None, connect=None):
-    """(ok, reason): the link is up when the LAN alias or, failing that, the tunnel alias accepts a TCP
-    connect within PROBE_SECONDS. Spawns nothing while the cached endpoint answers; independent of the roster."""
+def alias_route(alias, key=None) -> "str | None":
+    """The ssh target of a host-key-verified address route to `alias`'s box, for a caller that has just seen the
+    alias fail; None when there is none. With no `key`: `unimatrix.keys.<alias>`, else the alias's own identity, else
+    the default key. A box with no address list resolves no key."""
+    try:
+        mux = _box_mux()
+        box = mux.resolve_remote(alias)[1]
+        if not mux._far_addresses().box_addresses(box, mux.machine_local_value):
+            return None
+        if not key:
+            recorded = mux.machine_local_value(f"unimatrix.keys.{alias}")
+            key = os.path.expanduser(recorded) if recorded else alias_identity(alias, ssh_fields) or default_key()
+        return mux.verified_route(alias, key=key, alias_answers=lambda _h: False)
+    except (MissingSettingsError, OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def link_probe(remote, tunnel_remote=None, resolve=None, connect=None, key=None, route=None) -> tuple:
+    """(ok, reason): the link is up when the LAN alias accepts a TCP connect within PROBE_SECONDS, else has a
+    verified route (`route`, default `alias_route`; the reason names it), else the tunnel alias accepts one.
+    Spawns nothing while the cached endpoint answers; independent of the roster."""
     reasons = []
     for alias in dict.fromkeys(a for a in (remote, tunnel_remote) if a):
         ok, why = _dial(alias, resolve or ssh_endpoint, connect or _far_dial)
         if ok:
             return True, ""
         reasons.append(why)
+        if alias == remote:
+            target = (route or alias_route)(remote, key)
+            if target:
+                return True, f"via verified route {target}"
     return False, "; ".join(reasons)
 
 
@@ -975,8 +997,9 @@ def lan_verified(alias, verify=None, read_key=None, key=None) -> bool:
     return ok
 
 
-def pick_remote(lan, tunnel=None, reachable=None, verify=None, key=None) -> str:
-    """The far box's ssh alias to use now: the LAN alias when it answers and proves the box's identity, else the tunnel alias.
+def pick_remote(lan, tunnel=None, reachable=None, verify=None, key=None, route=None) -> str:
+    """The far box's ssh alias to use now: the LAN alias when it answers and proves the box's identity, or does not
+    answer but has a verified route (`route`, default `alias_route`), else the tunnel alias.
 
     With no tunnel alias configured the LAN alias is returned unprobed, so nothing here
     ever requires the tunnel to exist or be up. A LAN alias whose host key fails verification is never
@@ -985,7 +1008,7 @@ def pick_remote(lan, tunnel=None, reachable=None, verify=None, key=None) -> str:
     if not tunnel or tunnel == lan:
         return lan
     if not (reachable or lan_reachable)(lan):
-        return tunnel
+        return lan if (route or alias_route)(lan, key) else tunnel
     return lan if lan_verified(lan, verify=verify, key=key) else tunnel
 
 
@@ -2090,23 +2113,30 @@ REMOTE_IP_TTL_S = 300.0
 REMOTE_IP_FAIL_TTL_S = 30.0
 
 
-def remote_ip(remote):
+def remote_ip(remote) -> str:
     """The far box's IP, cached per remote (300s; a failed lookup 30s); '' when it does not resolve.
 
-    The relay matches ssh client addresses against this recorded value and never resolves names itself.
+    Resolves the host `ssh -G` says ssh dials, not the alias: an ssh alias may name no host at all, or
+    one that resolves only link-local. The relay matches ssh client addresses against this recorded value
+    and never resolves names itself.
     """
-    host = str(remote or "").rpartition("@")[2]
+    remote = str(remote or "")
     now = time.monotonic()
-    hit = _remote_ips.get(host)
+    hit = _remote_ips.get(remote)
     if hit is not None and now < hit[1]:
         return hit[0]
+    host = remote.rpartition("@")[2]
+    try:
+        host = ssh_fields(remote).get("hostname") or host
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass  # no usable ssh: the bare name is all there is
     try:
         infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
         infos.sort(key=lambda i: i[0] != socket.AF_INET)
         ip, ttl = infos[0][4][0], REMOTE_IP_TTL_S
     except (OSError, IndexError, UnicodeError):
         ip, ttl = "", REMOTE_IP_FAIL_TTL_S
-    _remote_ips[host] = (ip, now + ttl)
+    _remote_ips[remote] = (ip, now + ttl)
     return ip
 
 
@@ -2758,7 +2788,7 @@ def _serve(cfg) -> None:
                 _core_module("singleton").log_owner_gone(sup["pid"], "roster")
                 clear_stop(os.getpid())
                 break
-            ok, why = guarded(say, "link probe", link_probe, cfg.remote, cfg.tunnel_remote,
+            ok, why = guarded(say, "link probe", link_probe, cfg.remote, cfg.tunnel_remote, None, None, cfg.key,
                               default=(False, "probe error"))
             run, verdict = link_verdict(run, ok)
             if verdict is not None:

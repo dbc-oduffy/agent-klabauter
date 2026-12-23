@@ -1,6 +1,6 @@
 """door.c ends the AppStarting cursor: GUI variant pumps at main, every child launch forces feedback off.
 
-Pins door.c's three `STARTUPINFOW si;` sites, the DOOR_WINDOWLESS-guarded
+Pins door.c's four `STARTUPINFOW si;` sites, the DOOR_WINDOWLESS-guarded
 PeekMessageW at the top of main, the windowless-only build flags, and (on
 Windows) that the committed door-w.exe reaches input idle.
 """
@@ -40,7 +40,7 @@ def _si_sites(text: str) -> list[str]:
 def test_every_startupinfo_site_forces_feedback_off():
     text = _DOOR_C.read_text(encoding="utf-8")
     sites = _si_sites(text)
-    assert len(sites) == 3
+    assert len(sites) == 4
     for site in sites:
         assert re.search(r"si\.dwFlags\s*=[^;]*STARTF_FORCEOFFFEEDBACK", site), site
 

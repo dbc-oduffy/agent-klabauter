@@ -2448,6 +2448,17 @@ def _settle_peer_delivery(path: Path, refreshed: dict) -> dict:
         return refreshed
 
 
+def _halt_predates_fire(marker: dict, marker_path: Path, record: dict) -> bool:
+    """Whether an earlier fire of the run wrote `marker`: by its fire id, else by a write before this fire started."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    marker_fire = marker.get(halted_run.HALT_FIRE_FIELD)
+    if marker_fire:
+        return marker_fire != record.get("fire_id")
+    started = record.get("started_at")
+    return isinstance(started, (int, float)) and marker_path.stat().st_mtime < started
+
+
 def _mark_halt_pending(record: dict, cwd: Optional[str]) -> None:
     """Set `halt_pending` {halted, reason} and `stage` "halting" on a pending or running fire whose run carries a halted marker while its driver lives; never raises."""
     try:
@@ -2458,11 +2469,14 @@ def _mark_halt_pending(record: dict, cwd: Optional[str]) -> None:
         from coordinator_core.ops.dispatch_emit import ask_contract, halted_run
         from coordinator_core.ops.dispatch_emit.halt_driver_liveness import LIVE, halt_driver_state
 
+        run_dir = Path(root) / ask_contract.RECORD_DIR_ROOT / str(run_id)
         try:
-            marker = halted_run.read_strict(Path(root) / ask_contract.RECORD_DIR_ROOT / str(run_id))
+            marker = halted_run.read_strict(run_dir)
         except ValueError:
             return
         if not marker or marker.get("status") != halted_run.STATUS_HALTED:
+            return
+        if _halt_predates_fire(marker, run_dir / halted_run.HALTED_FILE, record):
             return
         driver = halt_driver_state(root, str(run_id), marker, record=record)
         if driver["state"] != LIVE:

@@ -476,11 +476,12 @@ def acquire_lock(path):
     return False
 
 
-def probe(roster, alias, key, run=subprocess.run, remote=None):
+def probe(roster, alias, key, run=subprocess.run, remote=None) -> "str | None":
     """None when the far relay answers, else a short reason. Uses only the relay key.
 
     `remote` overrides the dialled name (a stable-name fallback for a stale `alias`)."""
-    remote = remote or roster.pick_remote(alias, roster.default_tunnel())
+    # This dial is plain ssh, which cannot use an address route: pick only between the alias and the tunnel.
+    remote = remote or roster.pick_remote(alias, roster.default_tunnel(), route=lambda *_: None)
     cmd = ["ssh", "-n", "-i", key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "AddressFamily=inet",
            "-o", f"ConnectTimeout={PROBE_CONNECT_SECONDS}", remote, "roster"]
     try:
@@ -818,7 +819,7 @@ def link_peer(roster, alias, key, say, spawn=detached, probe_fn=probe, stable_fn
     """Start whichever of the peer's two supervisors is not live; the roles started, empty when none. Never raises for a down peer.
 
     A host-key-verified LAN route (`lan_route`) is tried first and, when found, replaces the off-LAN probe;
-    the supervisors still get the logical `alias` and the relay key as `--remote`/`--key`; a pair already live is never touched. Else the mDNS live-address retry, the ssh-config alias retry, then the stable-name fallback, run only after the
+    the supervisors still get the logical `alias` and the relay key as `--remote`/`--key`, and dial a verified route while the alias does not answer; a pair already live is never touched. Else the mDNS live-address retry, the ssh-config alias retry, then the stable-name fallback, run only after the
     recorded name itself failed to answer; the probe outcome feeds the backoff."""
     started = Started()
     stable_fn = stable_fn or roster.stable_remote
@@ -864,7 +865,7 @@ def link_peer(roster, alias, key, say, spawn=detached, probe_fn=probe, stable_fn
         route = (lan_fn or lan_route)(roster, alias, key)
         if route is not None:
             remote, why, note = alias, None, None  # the supervisors keep the logical peer: an IP remote would key HostKeyAlias and mirror names to the address
-            say(f"far box {alias}: verified LAN route {route.endpoint} (link decision only; supervisors dial {alias})")
+            say(f"far box {alias}: verified LAN route {route.endpoint}; supervisors keep {alias} and dial a verified route while it does not answer")
         else:
             why = probe_fn(roster, alias, key)
             remote, note = alias, None
@@ -1401,7 +1402,8 @@ def _scan_supervisor_processes(roster) -> list:
     if sys.platform == "win32":
         return []
     try:
-        out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, timeout=10).stdout
+        out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, timeout=10,
+                             creationflags=roster.no_window()).stdout
     except (OSError, subprocess.SubprocessError):
         return []
     scripts = {Path(HERE / name).resolve(): role for role, name in SUPERVISORS}

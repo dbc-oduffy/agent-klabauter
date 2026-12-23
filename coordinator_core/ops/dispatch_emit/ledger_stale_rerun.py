@@ -464,7 +464,8 @@ def _spawn_detached(root: Path, run_dir: Path, run_id: str, py: Sequence[str]) -
         argv = [exe, "-P", "-m", __name__, "--root", str(root), "--run-dir", str(run_dir), "--run-id", run_id, "--writes", *py]
         child = subprocess.Popen(
             argv, cwd=str(root), env=ds._child_env(str(root), None),
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, **kwargs,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
+            creationflags=kwargs.pop("creationflags", 0), **kwargs,
         )
     except Exception:  # noqa: BLE001 -- an unlaunchable rerun is a not-green answer, never a crash
         return False

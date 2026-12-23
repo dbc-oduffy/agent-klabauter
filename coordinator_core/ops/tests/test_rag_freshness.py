@@ -13,6 +13,12 @@ import pytest
 from coordinator_core.ops import rag_freshness as rf
 
 
+@pytest.fixture(autouse=True)
+def _isolated_settings_home(tmp_path, monkeypatch):
+    """No test reads the real settings home, so no real serve/CURRENT can change a result."""
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings-home"))
+
+
 def _verdict(state, remedy=("project-rag", "refresh")):
     return lambda repo: rf.FreshnessVerdict(state=state, remedy=remedy, source="stub")
 
@@ -369,7 +375,7 @@ def test_verdict_spawn_is_admitted_closed_argv_detached(monkeypatch, tmp_path):
     assert _admit_extra_kwargs == [{}]
     assert isinstance(seen["argv"], list) and not seen.get("shell")
     assert seen["stdin"] is subprocess.DEVNULL and seen["cwd"] == str(tmp_path)
-    assert all(seen[k] == v for k, v in rf.detach_kwargs().items())
+    assert all(seen[k] == v for k, v in rf.detach_kwargs(low_priority=True).items())
 
 
 def test_remedy_spawn_is_admitted_and_held_admission_never_spawns(monkeypatch, tmp_path):
@@ -574,3 +580,228 @@ def test_default_verdict_spawn_lowers_child_priority(monkeypatch, tmp_path):
     monkeypatch.setattr(rf, "lower_child_priority", lowered.append)
     rf.default_verdict_spawn_fn(rf._worker_argv(str(tmp_path)), str(tmp_path))
     assert len(lowered) == 1
+
+
+_ARGS = ["refresh-from-release", "--repo", "repo_stale"]
+
+
+def _serve_dir(tmp_path):
+    return tmp_path / "settings-home" / "project-rag" / "serve"
+
+
+def _make_version(folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "project_rag_cli.py").write_text("", encoding="utf-8")
+    return folder
+
+
+def _point(tmp_path, name):
+    serve = _serve_dir(tmp_path)
+    serve.mkdir(parents=True, exist_ok=True)
+    (serve / "CURRENT").write_text(name, encoding="utf-8")
+
+
+def _served(tmp_path, name="v1"):
+    folder = _make_version(_serve_dir(tmp_path) / name)
+    _point(tmp_path, name + "\n")
+    return folder.resolve()
+
+
+def _served_argv(folder, args=_ARGS):
+    return ["/opt/rag/py", str(folder / "project_rag_cli.py"), *args]
+
+
+def _served_env(monkeypatch):
+    _rag(monkeypatch)
+    monkeypatch.setattr(rf, "hold_reason", lambda: None)
+
+
+def _reply_with(argv):
+    return _mutated(lambda r: r["remedy"].update(argv=argv))
+
+
+def test_main_fetch_runs_verdict_and_remedy_from_the_served_folder(tmp_path, monkeypatch):
+    _served_env(monkeypatch)
+    folder = _served(tmp_path)
+    ran, spawned = [], []
+
+    def run(argv, **kw):
+        ran.append((argv, kw["cwd"]))
+        return SimpleNamespace(returncode=0, stdout=json.dumps(_fixture()))
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(rf, "default_spawn_fn", lambda a, c: spawned.append(a))
+    assert rf.main(["--fetch", str(tmp_path)]) == 0
+    assert ran == [
+        (["/opt/rag/py", str(folder / "project_rag_cli.py"), "freshness-verdict", "--cwd", str(tmp_path)], str(folder))
+    ]
+    assert spawned == [_served_argv(folder)]
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        ["/other/bin/example-retrieval-repo-cli"],
+        ["C:\\other\\Scripts\\example-retrieval-repo-cli.exe"],
+        ["/other/pinned-rag"],
+        ["project-rag-cli"],
+        ["/other/python3", "/other/project_rag_cli.py"],
+        ["C:\\other\\python.exe", "C:\\other\\project_rag_cli.py"],
+        ["/other/project_rag_cli.py"],
+    ],
+)
+def test_every_program_form_is_replaced_by_the_served_script(tmp_path, monkeypatch, program):
+    _served_env(monkeypatch)
+    folder = _served(tmp_path)
+    spawned = []
+    verdict = rf.verdict_from_reply(_reply_with(program + _ARGS), ["repo_stale"])
+    out = rf.freshness_precondition(
+        str(tmp_path), verdict_fn=lambda r: verdict, spawn_fn=lambda a, c: spawned.append(a), marker_root=tmp_path / "m"
+    )
+    assert out["refresh_queued"] is True and spawned == [_served_argv(folder)]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["/other/python3", "/other/other_script.py", *_ARGS],
+        ["/other/python3", "-m", "project_rag_cli", *_ARGS],
+        ["python", "rag", *_ARGS],
+        ["/other/example-retrieval-repo-cli"],
+    ],
+)
+def test_unidentifiable_program_spawns_nothing_and_says_why(tmp_path, monkeypatch, capsys, argv):
+    _served_env(monkeypatch)
+    _served(tmp_path)
+    verdict = rf.verdict_from_reply(_reply_with(argv), ["repo_stale"])
+    kw = dict(spawn_fn=lambda a, c: pytest.fail("spawned"), marker_root=tmp_path / "m", now=1000.0)
+    out = rf.freshness_precondition(str(tmp_path), verdict_fn=lambda r: verdict, **kw)
+    assert out["refresh_queued"] is False and "cannot tell the program" in out["message"]
+    cache = rf._marker_path(str(tmp_path), tmp_path / "m", ".verdict.json")
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps({"fetched_at": 1000.0, "reply": _reply_with(argv)}), encoding="utf-8")
+    assert rf.queue_cached_remedy(str(tmp_path), **kw) is False
+    assert "cannot tell the program" in capsys.readouterr().err
+
+
+def test_no_interpreter_with_a_served_folder_spawns_nothing(tmp_path, monkeypatch):
+    _rag(monkeypatch, found=False)
+    monkeypatch.setattr(rf, "hold_reason", lambda: None)
+    _served(tmp_path)
+    out = rf.freshness_precondition(
+        str(tmp_path), verdict_fn=_verdict("stale"), spawn_fn=lambda a, c: pytest.fail("spawned"), marker_root=tmp_path / "m"
+    )
+    assert out["refresh_queued"] is False and "not queued" in out["message"]
+
+
+def test_live_marker_skips_the_served_rewrite(tmp_path, monkeypatch):
+    _served_env(monkeypatch)
+    _served(tmp_path)
+    kw = dict(spawn_fn=lambda a, c: None, marker_root=tmp_path / "m", now=1000.0)
+    assert rf.queue_refresh(str(tmp_path), ["project-rag-cli", *_ARGS], **kw) is True
+    monkeypatch.setattr(rf, "_served_remedy", lambda remedy: pytest.fail("rewritten"))
+    assert rf.queue_refresh(str(tmp_path), ["project-rag-cli", *_ARGS], **kw) is False
+
+
+def test_served_folder_is_read_again_when_the_cached_remedy_is_queued(tmp_path, monkeypatch):
+    _served_env(monkeypatch)
+    _served(tmp_path, "v1")
+    root = tmp_path / "m"
+    run = lambda argv, **kw: SimpleNamespace(returncode=0, stdout=json.dumps(_fixture()))
+    assert rf.fetch_and_cache(str(tmp_path), marker_root=root, run_fn=run, now=1000.0) == "written"
+    newer = _served(tmp_path, "v2")
+    spawned = []
+    out = rf.freshness_precondition(
+        str(tmp_path), spawn_fn=lambda a, c: spawned.append(a), marker_root=root, now=1000.0
+    )
+    assert out["refresh_queued"] is True and spawned == [_served_argv(newer)]
+
+
+def _no_current(tmp_path):
+    _make_version(_serve_dir(tmp_path) / "v1")
+
+
+def _unreadable_current(tmp_path):
+    (_serve_dir(tmp_path) / "CURRENT").mkdir(parents=True)
+
+
+def _undecodable_current(tmp_path):
+    _serve_dir(tmp_path).mkdir(parents=True)
+    (_serve_dir(tmp_path) / "CURRENT").write_bytes(b"\xff\xfe\x00")
+
+
+def _folder_without_cli(tmp_path):
+    (_serve_dir(tmp_path) / "v1").mkdir(parents=True)
+    _point(tmp_path, "v1")
+
+
+def _serve_itself(tmp_path):
+    _make_version(_serve_dir(tmp_path))
+    _point(tmp_path, ".")
+
+
+def _absolute_outside(tmp_path):
+    _point(tmp_path, str(_make_version(tmp_path / "outside")))
+
+
+def _dotdot_outside(tmp_path):
+    _make_version(_serve_dir(tmp_path).parent / "outside")
+    _point(tmp_path, "../outside")
+
+
+def _sibling_prefix(tmp_path):
+    _make_version(_serve_dir(tmp_path).parent / "serve-other")
+    _point(tmp_path, "../serve-other")
+
+
+def _link_outside(tmp_path):
+    target = _make_version(tmp_path / "outside")
+    _serve_dir(tmp_path).mkdir(parents=True)
+    try:
+        (_serve_dir(tmp_path) / "linked").symlink_to(target, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("OS refuses to create a link")
+    _point(tmp_path, "linked")
+
+
+@pytest.mark.parametrize(
+    "arrange",
+    [
+        _no_current,
+        _unreadable_current,
+        _undecodable_current,
+        lambda p: _point(p, "  \n"),
+        lambda p: _point(p, "missing"),
+        _folder_without_cli,
+        _serve_itself,
+        _absolute_outside,
+        _dotdot_outside,
+        _sibling_prefix,
+        _link_outside,
+        "no_settings_home",
+    ],
+)
+def test_without_a_valid_served_folder_root_and_argv_are_unchanged(tmp_path, monkeypatch, arrange):
+    _served_env(monkeypatch)
+    if arrange == "no_settings_home":
+        import coordinator_core._settings_home as sh
+
+        def boom():
+            raise RuntimeError("unset")
+
+        _served(tmp_path)
+        monkeypatch.setattr(sh, "settings_home", boom)
+    else:
+        arrange(tmp_path)
+    assert rf.served_rag_root() is None
+    root = tmp_path / "m"
+    ran, spawned = [], []
+
+    def run(argv, **kw):
+        ran.append((argv[1], kw["cwd"]))
+        return SimpleNamespace(returncode=0, stdout=json.dumps(_fixture()))
+
+    assert rf.fetch_and_cache(str(tmp_path), marker_root=root, run_fn=run, now=1000.0) == "written"
+    assert ran == [(str(Path("/opt/rag") / "project_rag_cli.py"), str(Path("/opt/rag")))]
+    assert rf.queue_cached_remedy(str(tmp_path), spawn_fn=lambda a, c: spawned.append(a), marker_root=root, now=1000.0)
+    assert spawned == [_fixture()["repos"][0]["remedy"]["argv"]]

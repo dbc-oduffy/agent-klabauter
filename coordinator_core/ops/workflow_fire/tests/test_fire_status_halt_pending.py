@@ -1,8 +1,10 @@
 """fire_status reports halt_pending and stage "halting" while a halted run's fire driver is alive, using a real child."""
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -93,6 +95,34 @@ def test_a_non_halted_marker_is_not_pending(tmp_path, registry, child) -> None:
     _halt(tmp_path, status=halted_run.STATUS_RESUMED)
 
     assert "halt_pending" not in fire.fire_status(FIRE, str(tmp_path))
+
+
+def test_a_marker_naming_an_earlier_fire_is_not_pending(tmp_path, registry, child) -> None:
+    _fire(tmp_path, registry, child.pid)
+    _halt(tmp_path, **{halted_run.HALT_FIRE_FIELD: "e" * 32})
+
+    status = fire.fire_status(FIRE, str(tmp_path))
+
+    assert "halt_pending" not in status and status.get("stage") != "halting"
+
+
+@pytest.mark.parametrize("age, pending", [(-10, False), (10, True)])
+def test_a_marker_naming_no_fire_is_pending_only_when_written_after_this_fire_started(
+    tmp_path, registry, child, monkeypatch, age, pending,
+) -> None:
+    from coordinator_core.ops.workflow_fire import session_runs
+
+    _fire(tmp_path, registry, child.pid)
+    _halt(tmp_path, **{halted_run.HALT_FIRE_FIELD: None})
+    marker = tmp_path / ask_contract.RECORD_DIR_ROOT / RUN / halted_run.HALTED_FILE
+    os.utime(marker, (1_000_000.0 + age,) * 2)
+    owner = SimpleNamespace(fire_id=FIRE, status="unique", record=None)
+    monkeypatch.setattr(session_runs, "resolve_run_fire", lambda *a, **k: owner)
+
+    status = fire.fire_status(FIRE, str(tmp_path))
+
+    assert ("halt_pending" in status) is pending
+    assert (status.get("stage") == "halting") is pending
 
 
 def test_an_unreadable_marker_never_fails_fire_status(tmp_path, registry, child) -> None:

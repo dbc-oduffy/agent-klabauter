@@ -53,6 +53,7 @@ def holder_proven_dead(d) -> bool:
 
 
 def entry_live(d) -> bool:
+    """True when the entry's pid is alive and, if it records a procStart, is still that process."""
     return not holder_proven_dead(d)
 
 
@@ -69,23 +70,9 @@ def supervisor_live(rec) -> bool:
     if not isinstance(pid, int) or isinstance(pid, bool) or not _get(_proc, "pid_alive")(pid):
         return False
     try:
-        return _get(_proc, "proc_start")(pid) == rec.get("procStart")
+        return _proc().start_matches(pid, rec.get("procStart"), _get(_proc, "proc_start"))
     except OSError:
         return False
-
-
-def entry_live(d) -> bool:
-    """True when the entry's pid is alive and, if it records a procStart, is still that process."""
-    pid = d.get("pid") if isinstance(d, dict) else None
-    if not isinstance(pid, int) or isinstance(pid, bool) or not _get(_proc, "pid_alive")(pid):
-        return False
-    recorded = d.get("procStart")
-    if not isinstance(recorded, str) or not recorded:
-        return True
-    try:
-        return _get(_proc, "proc_start")(pid) == recorded
-    except OSError:
-        return True
 
 
 def main(argv=None) -> int:

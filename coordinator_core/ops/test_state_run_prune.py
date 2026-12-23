@@ -115,6 +115,126 @@ def test_a_failing_clearable_check_deletes_nothing(repo, monkeypatch) -> None:
     assert target.exists()
 
 
+@pytest.mark.parametrize(
+    "marker",
+    [
+        None,
+        {"status": "halted", "halted": "misaligned"},
+        {"status": "landed", "run_artifacts": {"withheld": ["src/x.py"]}},
+    ],
+    ids=["no-ending-record", "driver-unknown", "withheld-without-blob"],
+)
+def test_a_run_not_clearable_and_holding_no_guarded_folder_keeps_every_file(repo, marker) -> None:
+    unsafe = "ask-20261101T000050-777777"
+    kept = [_put(repo, unsafe, "agent.log", OLD), _put(repo, unsafe, "stages/s1/dirt", OLD)]
+    if marker is not None:
+        kept.append(_put(repo, unsafe, "halted.json", OLD, json.dumps(marker)))
+    _ended(repo, RUN)
+    gone = _put(repo, RUN, "agent.log", OLD)
+
+    assert state_run_prune.prune(repo, now=NOW) == {"files": 1, "runs": 1}
+    assert all(p.exists() for p in kept) and not gone.exists()
+
+
+def _ended_logs(repo, count: int) -> list:
+    logs = []
+    for i in range(count):
+        run = f"ask-20261101T00006{i}-888888"
+        _ended(repo, run)
+        logs.append(_put(repo, run, "agent.log", OLD))
+    return logs
+
+
+def test_a_check_failing_after_some_answers_deletes_nothing(repo, monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit import run_clearable
+
+    real = run_clearable.clearable_runs
+    calls = []
+
+    def second_fails(root, run_ids=None):
+        calls.append(run_ids)
+        if len(calls) > 1:
+            raise RuntimeError("check failed")
+        return real(root, run_ids)
+
+    logs = _ended_logs(repo, 3)
+    monkeypatch.setattr(state_run_prune, "CHECK_BATCH", 1)
+    monkeypatch.setattr(run_clearable, "clearable_runs", second_fails)
+
+    assert state_run_prune.prune(repo, now=NOW) == {"files": 0, "runs": 0}
+    assert len(calls) == 2 and all(p.exists() for p in logs)
+
+
+def test_a_run_absent_from_the_reply_is_kept(repo, monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit import run_clearable
+
+    real = run_clearable.clearable_runs
+    logs = _ended_logs(repo, 2)
+    omitted = logs[0].parent.name
+    monkeypatch.setattr(
+        run_clearable,
+        "clearable_runs",
+        lambda root, run_ids=None: {n: v for n, v in real(root, run_ids).items() if n != omitted},
+    )
+
+    assert state_run_prune.prune(repo, now=NOW) == {"files": 1, "runs": 1}
+    assert logs[0].exists() and not logs[1].exists()
+
+
+@pytest.mark.parametrize("delay, pruned", [(0.6, 1), (2.5, 0)], ids=["cut-off", "over-budget"])
+def test_a_slow_check_keeps_unanswered_runs_and_stops_asking(repo, monkeypatch, delay, pruned) -> None:
+    from coordinator_core.ops.dispatch_emit import run_clearable
+
+    real = run_clearable.clearable_runs
+    calls = []
+
+    def slow(root, run_ids=None):
+        calls.append(run_ids)
+        time.sleep(delay)
+        return real(root, run_ids)
+
+    logs = _ended_logs(repo, 4)
+    monkeypatch.setattr(state_run_prune, "CHECK_BATCH", 1)
+    monkeypatch.setattr(run_clearable, "clearable_runs", slow)
+
+    out = state_run_prune.prune(repo, now=NOW, budget_seconds=2.0)
+
+    assert out == {"files": pruned, "runs": pruned}
+    assert len(calls) == 1
+    assert sum(p.exists() for p in logs) == len(logs) - pruned
+
+
+def test_held_can_be_wrapped_by_its_three_arguments(repo, monkeypatch) -> None:
+    real = state_run_prune._held
+    asked = []
+
+    def wrapper(root, record_root, names):
+        asked.append(names)
+        return real(root, record_root, names)
+
+    _ended(repo, RUN)
+    _put(repo, RUN, "agent.log", OLD)
+    monkeypatch.setattr(state_run_prune, "_held", wrapper)
+
+    assert state_run_prune.prune(repo, now=NOW) == {"files": 1, "runs": 1}
+    assert asked == [[RUN]]
+
+
+def test_kept_runs_at_the_front_do_not_starve_a_clearable_run(repo) -> None:
+    unsafe = "ask-20261101T000070-999999"
+    kept = _put(repo, unsafe, "agent.log", OLD)
+    os.utime(repo / RECORD_DIR_ROOT / unsafe, (1000, 1000))
+    _ended(repo, RUN)
+    gone = _put(repo, RUN, "agent.log", OLD)
+
+    for _ in range(200):
+        state_run_prune.prune(repo, now=NOW, max_dirs=1)
+        if not gone.exists():
+            break
+
+    assert not gone.exists() and kept.exists()
+
+
 def test_fresh_run_is_kept(repo) -> None:
     _ended(repo, RUN)
     fresh = _put(repo, RUN, "prompts/p.md", FRESH)

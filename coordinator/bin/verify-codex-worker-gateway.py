@@ -165,7 +165,8 @@ class Harness:
                       backend: object, options: object, parent_session_id: object, timeout_s: float,
                       on_spawn: object, stdout: object, stderr: object, request_id: object = None,
                       fire_id: object = None, on_native_thread: object = None, stall_window_s: object = None,
-                      on_native_command: object = None, usage_owner_session_id: object = None) -> SimpleNamespace:
+                      on_native_command: object = None, usage_owner_session_id: object = None,
+                      usage_meter: object = None) -> SimpleNamespace:
         self.spawns.append(list(argv))
         if on_spawn:
             on_spawn(os.getpid())

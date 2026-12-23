@@ -141,6 +141,6 @@ def test_engine_register_appends_section_through_replace_verb_and_keeps_keys(tmp
     text = reg.read_text(encoding="utf-8")
     assert 'keep = "/x"' in text and engine_mirror._SECTION_HEADER in text
     assert 'live_path = "/live/path"' in text
-    assert sorted(p.name for p in reg.parent.iterdir() if p.name != ".registry-write.lock") == ["registry.local.toml"]
+    assert sorted(p.name for p in reg.parent.iterdir() if p.name != ".registry-write.os-lock") == ["registry.local.toml"]
     assert engine_mirror.register(reg, "/live/path", check_only=False) == 0
     assert reg.read_text(encoding="utf-8") == text

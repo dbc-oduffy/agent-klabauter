@@ -105,7 +105,12 @@ def _stub_main_deps(monkeypatch, bridges_killed):
     monkeypatch.setattr(roster, "link_probe", lambda *a, **k: (True, "ok"))
     monkeypatch.setattr(roster, "note_link", lambda link, *a, **k: link)
     monkeypatch.setattr(roster, "fetch_roster", lambda *a, **k: [])
-    monkeypatch.setattr(roster, "far_rows", lambda *a, **k: [])
+    monkeypatch.setattr(roster, "far_rows", lambda *a, **k: {})
+
+    def no_router(req):
+        raise OSError("no router in tests")
+
+    monkeypatch.setattr(roster, "_mirror_control", no_router)
     monkeypatch.setattr(roster, "sync", lambda *a, **k: None)
     monkeypatch.setattr(roster, "reap_unbacked_agy_faces", lambda *a, **k: None)
     monkeypatch.setattr(roster, "tree_kill_many", lambda pids: bridges_killed.append(list(pids)))

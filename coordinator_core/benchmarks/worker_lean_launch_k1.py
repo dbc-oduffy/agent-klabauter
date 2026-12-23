@@ -28,6 +28,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from coordinator_core.ops.dispatch_emit.lane_agent_opts import lane_agent_opts  # noqa: E402
 from coordinator_core.ops.workflow_fire import headless_agents  # noqa: E402
+from coordinator_core.win_portability import no_console_creationflags  # noqa: E402
 
 TRIVIAL_PROMPT = "Reply with the single word ok."
 DEFAULT_BUDGET = 11200
@@ -88,7 +89,8 @@ def measure(variant: str) -> dict[str, Any]:
             if key in os.environ:
                 env.setdefault(key, os.environ[key])
         proc = subprocess.run(
-            argv, input=TRIVIAL_PROMPT, env=env, cwd=REPO_ROOT, capture_output=True, text=True, timeout=300)
+            argv, input=TRIVIAL_PROMPT, env=env, cwd=REPO_ROOT, capture_output=True, text=True, timeout=300,
+            **no_console_creationflags())
     row: dict[str, Any] = {
         "variant": variant, "argv": argv[1:], "scope_env": env.get("COORDINATOR_WORKER_SCOPE"),
         "scoped": "--setting-sources" in argv and "--plugin-dir" in argv and env.get("COORDINATOR_WORKER_SCOPE") == "1",

@@ -60,8 +60,49 @@ def test_below_band_is_silent(sh, tmp_path):
 
 def test_75_band_fires_once(sh, tmp_path):
     t = _transcript(tmp_path, 150000)
-    assert "Context compaction is near" in _text(mod._handler(_payload(t)))
+    assert _text(mod._handler(_payload(t))) == (
+        "Compaction near (~90%, ~150k tokens). Write your forward log now: decisions, files touched, what remains."
+    )
     assert not _text(mod._handler(_payload(t)))
+
+
+def _parent_and_own(tmp_path, parent_tokens, own_tokens):
+    parent = tmp_path / "sess.jsonl"
+    own = tmp_path / "sess" / "subagents" / f"agent-{AGENT}.jsonl"
+    own.parent.mkdir(parents=True)
+    for path, tokens in ((parent, parent_tokens), (own, own_tokens)):
+        row = {"message": {"model": "claude-x", "usage": {"input_tokens": tokens}}}
+        path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    return {"agent_id": AGENT, "transcript_path": str(parent), "env": {"CLAUDE_HOME": "/nonexistent-home"}}
+
+
+def test_small_own_transcript_beats_large_parent(sh, tmp_path):
+    assert mod._handler(_parent_and_own(tmp_path, 180000, 1000)) == {}
+
+
+def test_large_own_transcript_gives_the_message(sh, tmp_path):
+    assert _text(mod._handler(_parent_and_own(tmp_path, 1000, 150000))).startswith("Compaction near (~90%")
+
+
+def test_missing_own_transcript_is_silent(sh, tmp_path):
+    parent = _transcript(tmp_path, 180000)
+    payload = {"agent_id": AGENT, "transcript_path": str(parent), "env": {"CLAUDE_HOME": "/nonexistent-home"}}
+    assert mod._handler(payload) == {}
+
+
+def test_percentage_never_exceeds_100(sh, tmp_path):
+    assert "(~100%," in _text(mod._handler(_payload(_transcript(tmp_path, 195000))))
+
+
+def test_websearch_appends_one_row_and_main_session_gets_no_warning(sh, tmp_path):
+    t = _transcript(tmp_path, 180000)
+    payload = {**_payload(t, agent_id=None), "tool_name": "WebSearch", "session_id": "s1", "cwd": "."}
+    assert mod._handler(payload) == {}
+    rows = (sh / "state" / "websearch-ledger.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(rows) == 1
+    row = json.loads(rows[0])
+    assert list(row) == ["v", "ts", "session_id", "agent_id", "outcome", "cwd"]
+    assert (row["outcome"], row["session_id"], row["agent_id"]) == ("ok", "s1", None)
 
 
 def test_90_band_fires_after_75(sh, tmp_path):
@@ -109,7 +150,7 @@ def test_executor_over_ceiling_gets_checkpoint_order_once(sh, tmp_path):
     assert (sh / "state" / "compaction-warned" / f"{AGENT}.ceiling").exists()
     second = _text(mod._handler(_payload(t)))
     assert "ceiling" not in second  # band 1 still fires on its own marker
-    assert "Context compaction is near" in second
+    assert "Compaction near" in second
     assert not _text(mod._handler(_payload(t)))
 
 
@@ -123,7 +164,7 @@ def test_executor_under_ceiling_gets_no_ceiling_order(sh, tmp_path):
 def test_non_executor_over_ceiling_unchanged(sh, tmp_path):
     t = _transcript(tmp_path, 160000)
     _with_meta(t, "coordinator:reviewer")
-    assert "Context compaction is near" in _text(mod._handler(_payload(t)))
+    assert "Compaction near" in _text(mod._handler(_payload(t)))
     assert not (sh / "state" / "compaction-warned" / f"{AGENT}.ceiling").exists()
 
 

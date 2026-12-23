@@ -500,6 +500,15 @@ def _budget_decision(payload: dict, session_id: str, file_path: str, tool_input:
 
 
 def op(payload: dict) -> dict | None:
+    """The nudge verdict for one write (`_judge_edit`), judged under one `warp_live.listing_scope` so
+    session-wide lookups run once per check."""
+    from coordinator_core.warp_live import listing_scope
+
+    with listing_scope():
+        return _judge_edit(payload)
+
+
+def _judge_edit(payload: dict) -> dict | None:
     """Hard-deny the main EM's hand write to a product code path (`_em_write_budget.hand_write_deny`),
     sized or not, whether or not an engine run fired. Admitted: authorized terminal engine-failure
     recovery (`_em_post_fire.terminal_recovery_authorized`), or a recorded PM turn that directed hand

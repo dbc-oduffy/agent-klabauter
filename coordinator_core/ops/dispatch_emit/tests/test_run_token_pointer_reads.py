@@ -181,6 +181,30 @@ def test_a_record_with_no_pointer_is_found_after_a_failed_put_leaves_the_dirty_m
     assert _ids(run_token.live_records(repo)) == ["foreign-0000", "w1"]
 
 
+def test_a_first_read_with_nothing_missing_writes_no_pointer_file_and_still_finds_an_unpointed_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _repo(tmp_path)
+    _mint(repo, "w1")
+    writes: list = []
+    real = run_pointers._write_file
+    monkeypatch.setattr(run_pointers, "_write_file", lambda *a: (writes.append(a), real(*a)))
+    run_pointers._reconciled.clear()  # a fresh process
+    assert _ids(run_token.session_records(repo, "mine")) == ["w1"]
+    assert writes == []
+    spent = run_token._record_home(repo) / run_token._DIR / "spent"
+    spent.mkdir(exist_ok=True)
+    old = {"run_id": "aged", "minted_at": time.time() - run_token.RETENTION_SECONDS - 60}
+    (spent / "aged.json").write_text(json.dumps(old), encoding="utf-8")
+    run_pointers._reconciled.clear()
+    assert _ids(run_token.session_records(repo, "mine")) == ["w1"]
+    assert writes == []
+    _seed_foreign(repo, 1)
+    run_pointers._reconciled.clear()
+    assert _ids(run_token.live_records(repo)) == ["foreign-0000", "w1"]
+    assert len(writes) == 1
+
+
 def test_legacy_home_records_come_in_at_reconcile_and_keep_their_order(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     _mint(repo, "r-new")

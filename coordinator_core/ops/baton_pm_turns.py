@@ -42,9 +42,11 @@ from __future__ import annotations
 
 import difflib
 import json
+import os
 import re
+import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from coordinator_core.ipc import register_op
 from coordinator_core.locked_write import LockTimeout, held_lock
@@ -104,6 +106,24 @@ def log_path(sid: str, cwd: Optional[str] = None) -> Optional[Path]:
 _ARCHIVE_DIRNAME = ".archive"
 
 
+#: archive dir -> (its mtime_ns when listed, its entry names).
+_ARCHIVE_NAMES: Dict[str, Tuple[int, List[str]]] = {}
+#: TRAP: a dir changed within one timestamp tick keeps its mtime, so a listing this fresh is not held.
+_ARCHIVE_SETTLE_NS = 2_000_000_000
+
+
+def _archive_names(archive: str) -> List[str]:
+    """Entry names of `archive`, reused while its mtime is unchanged. Raises OSError."""
+    mtime = os.stat(archive).st_mtime_ns
+    held = _ARCHIVE_NAMES.get(archive)
+    if held is not None and held[0] == mtime:
+        return held[1]
+    names = os.listdir(archive)
+    if time.time_ns() - mtime > _ARCHIVE_SETTLE_NS:
+        _ARCHIVE_NAMES[archive] = (mtime, names)
+    return names
+
+
 def archived_log_path(sid: str, cwd: Optional[str] = None) -> Optional[Path]:
     """The newest ``<hub>/.archive/<sid>-<YYYY-MM-DD>/pm_turns.jsonl`` that exists, else None.
     Read-only fallback for a session whose live dir was reaped; the hub comes from ``log_path``."""
@@ -112,8 +132,10 @@ def archived_log_path(sid: str, cwd: Optional[str] = None) -> Optional[Path]:
         return None
     archive = live.parent.parent / _ARCHIVE_DIRNAME
     dated = re.compile(re.escape(sid) + r"-\d{4}-\d{2}-\d{2}")
+    prefix = sid + "-"
     try:
-        names = sorted((p.name for p in archive.iterdir() if dated.fullmatch(p.name)), reverse=True)
+        names = sorted((n for n in _archive_names(str(archive)) if n.startswith(prefix) and dated.fullmatch(n)),
+                       reverse=True)
     except OSError:
         return None
     for name in names:

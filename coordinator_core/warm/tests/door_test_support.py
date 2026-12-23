@@ -72,18 +72,19 @@ def door_default_entrypoint() -> str:
 
 def make_stub_engine_root(tmp_path: Path) -> Path:
     """A throwaway directory shaped enough like a published engine for the
-    door to accept it: a non-empty `coordinator_core/_engine_stamp` (what
-    `is_valid_engine_root_w` checks) plus a `coordinator/bin/
-    coordinator-invoke.py` that announces itself instead of running an op.
+    door to accept it: non-empty `coordinator_core/_engine_stamp` (what
+    `is_valid_engine_root_w` checks) and `_engine_source_head` (the client
+    token's source) plus a `coordinator/bin/coordinator-invoke.py` that
+    announces itself instead of running an op.
 
-    The stamp bytes are unique per test run, so `compute_client_token` yields
+    The bytes are unique per test run, so `compute_client_token` yields
     a token -- and therefore a pipe name -- no other process on this box is
     using."""
     root = tmp_path / "stub-engine"
     (root / "coordinator_core").mkdir(parents=True)
-    (root / "coordinator_core" / "_engine_stamp").write_text(
-        f"door-read-deadline-test-{os.getpid()}-{time.time_ns()}\n", encoding="utf-8"
-    )
+    unique = f"door-read-deadline-test-{os.getpid()}-{time.time_ns()}\n"
+    for name in ("_engine_stamp", "_engine_source_head"):
+        (root / "coordinator_core" / name).write_text(unique, encoding="utf-8")
     bin_dir = root / "coordinator" / "bin"
     bin_dir.mkdir(parents=True)
     (bin_dir / "coordinator-invoke.py").write_text(

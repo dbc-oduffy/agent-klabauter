@@ -577,7 +577,7 @@ def test_fetch_live_agents_sources_peer_roster_not_a_subprocess() -> None:
         box_wide=False,
     )
     assert agents == [
-        {"sessionId": "peer-1", "status": "busy", "cwd": REPO_ROOT, "name": None, "role": "em"}
+        {"sessionId": "peer-1", "status": "busy", "cwd": REPO_ROOT, "name": None, "role": "em", "runningSeconds": 0.0}
     ]
 
 

@@ -140,6 +140,18 @@ def _now() -> float:
     return time.monotonic()
 
 
+_SCOPE_TAINT = "_live_launches.tainted"
+
+
+def _taint() -> None:
+    """Mark the running `_live_launches` answer as built on a swallowed lookup error: not shareable."""
+    from coordinator_core import warp_live
+
+    scope = warp_live._LISTING_SCOPE.get()
+    if scope is not None:
+        scope[_SCOPE_TAINT] = True
+
+
 def _native_run_ids(session_id: str, root: str) -> list:
     """Engine run ids a native (non-harness) session fired, from `native_live_run_ids` with the
     run this session last judged (`last_engine_run_id`) as the prior. Empty without `root` or on
@@ -153,6 +165,7 @@ def _native_run_ids(session_id: str, root: str) -> list:
         prior = (etc.read_state(root, session_id, None) or {}).get("last_engine_run_id")
         return native_live_run_ids(root, session_id, prior if isinstance(prior, str) else None)
     except Exception:
+        _taint()
         return []
 
 
@@ -167,13 +180,24 @@ def live_run_ids(session_id: str, root: str) -> list:
 
 def _live_launches(session_id: str, root: str) -> tuple[list, list]:
     """`(run ids, carry ids)` of this session's live launches: `live_run_ids` plus the live deferred-emit
-    carry ids it withholds, which `_carry_awaiting_emit` reads to hold the pre-emit window."""
+    carry ids it withholds, which `_carry_awaiting_emit` reads to hold the pre-emit window.
+
+    Inside a `warp_live.listing_scope` the answer is computed once per (session, root). An answer whose
+    launch-record map or native lookup raised, or that ran past the deadline, is not kept."""
     if not session_id:
         return [], []
     try:
         from pathlib import Path
 
+        from coordinator_core import warp_live
         from coordinator_core.hooks import flag_em_poll_in_flight
+
+        scope = warp_live._LISTING_SCOPE.get()
+        memo_key = ("_live_launches", session_id, root)
+        if scope is not None:
+            if memo_key in scope:
+                return list(scope[memo_key][0]), list(scope[memo_key][1])
+            scope.pop(_SCOPE_TAINT, None)
 
         live = []
         carries = []
@@ -192,6 +216,7 @@ def _live_launches(session_id: str, root: str) -> tuple[list, list]:
             try:
                 bound = _native_live_run_id(session_id, root, deadline=deadline)
             except Exception:
+                _taint()
                 bound = None
             if bound and bound not in candidates:
                 candidates.append(bound)
@@ -228,6 +253,8 @@ def _live_launches(session_id: str, root: str) -> tuple[list, list]:
                 if skip:
                     continue
             (carries if is_carry else live).append(engine_id)
+        if scope is not None and _SCOPE_TAINT not in scope and _now() < deadline:
+            scope[memo_key] = (list(live), list(carries))
         return live, carries
     except Exception:
         return [], []
@@ -623,7 +650,7 @@ def _engine_run_id_map(session_id: str) -> dict:
             if engine_id:
                 out[run_id] = engine_id
     except Exception:
-        pass
+        _taint()
     return out
 
 

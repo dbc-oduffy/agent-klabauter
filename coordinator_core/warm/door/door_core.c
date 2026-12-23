@@ -672,7 +672,6 @@ static const char *const door_stdin_reading_basenames[] = {
     "queue-triage",
     "session-claim-cli",
     "statusline",
-    "subagent-statusline",
     "survey-consume-gate",
     "workday-complete-backfill-anchor",
     "workday-complete-close",
@@ -687,6 +686,10 @@ int door_basename_declares_stdin_read(const char *basename) {
         if (strcmp(basename, door_stdin_reading_basenames[i]) == 0) return 1;
     }
     return 0;
+}
+
+int door_basename_relays_stdin(const char *basename) {
+    return basename != NULL && strcmp(basename, "statusline") == 0;
 }
 
 /* =========================================================================
@@ -2912,14 +2915,8 @@ typedef struct {
 } door_leg_rule_t;
 
 static const door_leg_rule_t door_leg_rules[] = {
-    { "guard-runaway-spawn", "PreToolUse", "Bash|PowerShell", "command", "python|nohup|setsid|disown|start-process|start&/b|git&gc|git&repack|owned-launch:", "" },
-    { "guard-git-merge-dirty-tree", "PreToolUse", "Bash|PowerShell", "command", "git&merge", "" },
-    { "em-presubmit-advisory", "PreToolUse", "Read|Grep|Glob|Bash|PowerShell", "", "", "em-task-turn" },
-    { "em-presubmit-advisory", "PreToolUse", "Bash|PowerShell", "command", "coordinator-invoke", "em-open-turn" },
-    { "em-presubmit-advisory", "PreToolUse", "Workflow", "", "", "em-open-turn" },
-    { "guard-corpus-first", "PreToolUse", "WebSearch|WebFetch", "", "", "" },
-    { "guard-corpus-first", "PreToolUse", "Workflow", "tool_input", "research", "" },
-    { "guard-corpus-first", "PreToolUse", "mcp__*project_semantic_search|mcp__*project_rag_blended_query|mcp__*project_band_search", "", "", "" },
+    { "guard-runaway-spawn", "PreToolUse", "Bash|PowerShell", "command", "python&.py|nohup|setsid|disown|start-process|start&/b|git&gc|git&repack|owned-launch:", "" },
+    { "guard-family-stage-prompt-preamble", "PreToolUse", "Bash|PowerShell", "command", "codex|agy|grok|vibe|muse", "" },
     { "block-unharvested-canvas-dispatch", "PreToolUse", "Workflow", "", "", "" },
     { "block-unharvested-canvas-dispatch", "PreToolUse", "Agent", "tool_input", "claude", "" },
     { "guard-loop-arming-cadence", "PreToolUse", "Skill", "tool_input", "loop", "em-only" },
@@ -2929,11 +2926,44 @@ static const door_leg_rule_t door_leg_rules[] = {
     { "pretooluse-config-abs-path-guard", "PreToolUse", "Write|Edit|MultiEdit", "file_path", ".toml", "" },
     { "postuse-sendmessage-unimatrix-route", "PostToolUse|PostToolUseFailure", "SendMessage", "", "", "em-only" },
     { "postuse-split-readme-autosync", "PostToolUse", "Write|Edit|MultiEdit", "file_path", ".md", "split-dir" },
-    { "*_abort_banner", "PostToolUse|PostToolUseFailure", "mcp__project-rag__*", "", "", "" },
+    /* preuse-write-dispatch: one row per filtered plugin write guard, at least as wide as its scope. */
+    /* guard-python-syntax-on-write */
+    { "preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "coordinator/&.py", "" },
+    /* guard-oss-payload-locality */
+    { "preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "coordinator/&.py|coordinator/&.md", "" },
+    /* nudge-plan-test-surface-tier */
+    { "preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "docs/plans/&.md", "" },
+    /* guard-prompt-surface-citations */
+    { "preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "coordinator/agents/&.md|coordinator/skills/&.md|coordinator/commands/&.md|coordinator/snippets/&.md|coordinator/pipelines/&.md", "" },
+    /* guard-doctrine-changelog-prose */
+    { "preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "coordinator/skills/&.md|coordinator/skills/&.schema.json|coordinator/agents/&.md|coordinator/agents/&.schema.json|coordinator/commands/&.md|coordinator/commands/&.schema.json|coordinator/snippets/&.md|coordinator/snippets/&.schema.json|coordinator/docs/wiki/&.md|coordinator/docs/wiki/&.schema.json|coordinator/schemas/&.md|coordinator/schemas/&.schema.json|coordinator.local.md", "" },
+    /* check-claude-md-size */
+    { "preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "CLAUDE.md|AGENTS.md|em-operating-doctrine.md|agent-role-dispatched.md", "" },
+    /* guard-test-tree-git-fixture-spawn */
+    { "preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "tests/&.py", "" },
+    /* guard-doctrine-surface-ratio */
+    { "preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "coordinator/skills/&.md|coordinator/agents/&.md|coordinator/commands/&.md|coordinator/snippets/&.md|coordinator/docs/wiki/&.md", "" },
+    /* guard-posix-invocation-doctrine-write */
+    { "preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "coordinator/skills/|coordinator/commands/|coordinator/docs/wiki/", "" },
+    /* guard-handoff-summary-cap-on-write */
+    { "preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "state/handoffs/&.md", "" },
+    /* guard-autonomous-sentinel-write */
+    { "preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "autonomous-run-", "" },
+    /* guard-engine-mirror-write */
+    { "preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "/agent-", "" },
+    /* guard-canvas-citation-needs-harvest */
+    { "preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "docs/plans/&.md", "" },
+    /* guard-research-layout-write */
+    { "preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "docs/research/", "" },
+    /* guard-decision-record-authority */
+    { "preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "docs/decisions/", "" },
+    /* guard-state-binary-write */
+    { "preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "state/", "" },
+    /* guard-engine-mirror-write, external workspaces */
+    { "preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "", "", "external-workspace" },
 };
 
 #define WA_PATH_CAP 4096
-#define WA_STATE_MAX_BYTES 65536
 #define WA_TOOL_MAX_BYTES 512
 
 #ifdef _WIN32
@@ -2944,8 +2974,8 @@ __declspec(dllimport) unsigned long __stdcall GetFileAttributesA(const char *pat
 #endif
 
 typedef struct {
-    buf_t event, tool, agent_id, session_id, cwd;
-    int event_str, tool_str, agent_id_str, session_id_str, cwd_str;
+    buf_t event, tool, agent_id;
+    int event_str, tool_str, agent_id_str;
     const char *ti_s, *ti_e;
 } wa_payload_t;
 
@@ -2955,7 +2985,6 @@ static char wa_lc(char ch) {
 
 static void wa_free(wa_payload_t *p) {
     free(p->event.data); free(p->tool.data); free(p->agent_id.data);
-    free(p->session_id.data); free(p->cwd.data);
 }
 
 /* Reads a member value into `dst`: *is_str is 1 for a JSON string, 0 for any other value. 0 on a
@@ -2975,9 +3004,8 @@ static int wa_str_member(const char *vs, const char *ve, buf_t *dst, int *is_str
 static int wa_parse(const char *payload, size_t len, wa_payload_t *p) {
     memset(p, 0, sizeof *p);
     buf_t key;
-    int init = buf_init(&p->event, 16) + buf_init(&p->tool, 16) + buf_init(&p->agent_id, 16) +
-               buf_init(&p->session_id, 32) + buf_init(&p->cwd, 64);
-    if (init != 5) return 0;
+    int init = buf_init(&p->event, 16) + buf_init(&p->tool, 16) + buf_init(&p->agent_id, 16);
+    if (init != 3) return 0;
     cursor_t c = { payload, payload + len };
     skip_ws(&c);
     if (c.p >= c.end || *c.p != '{') return 0;
@@ -2989,8 +3017,6 @@ static int wa_parse(const char *payload, size_t len, wa_payload_t *p) {
         if (pc_key_is(&key, "hook_event_name")) ok = wa_str_member(vs, ve, &p->event, &p->event_str);
         else if (pc_key_is(&key, "tool_name")) ok = wa_str_member(vs, ve, &p->tool, &p->tool_str);
         else if (pc_key_is(&key, "agent_id")) ok = wa_str_member(vs, ve, &p->agent_id, &p->agent_id_str);
-        else if (pc_key_is(&key, "session_id")) ok = wa_str_member(vs, ve, &p->session_id, &p->session_id_str);
-        else if (pc_key_is(&key, "cwd")) ok = wa_str_member(vs, ve, &p->cwd, &p->cwd_str);
         else if (pc_key_is(&key, "tool_input")) { p->ti_s = vs; p->ti_e = ve; }
     }
     free(key.data);
@@ -3062,8 +3088,25 @@ static int wa_variant_match(const char *t, size_t tn, const char *needles, int i
     return wa_alts_match(t, tn, needles);
 }
 
+/* `\` to `/`, repeated `/` collapsed, `/./` reduced to `/`, as the guards' as_posix() reads a path.
+ * `dst` holds at least `n` bytes; returns the length written. */
+static size_t wa_posix(char *dst, const char *s, size_t n) {
+    size_t m = 0;
+    for (size_t i = 0; i < n; i++) {
+        char ch = s[i] == '\\' ? '/' : s[i];
+        if (ch == '/' && m && dst[m - 1] == '/') continue;
+        if (ch == '.' && m && dst[m - 1] == '/' && i + 1 < n && (s[i + 1] == '/' || s[i + 1] == '\\')) {
+            i++;
+            continue;
+        }
+        dst[m++] = ch;
+    }
+    return m;
+}
+
 /* A needle is looked for in the text as it is, and again with quotes, backslashes, backticks, carets
- * and line breaks removed. An allocation failure is a match. */
+ * and line breaks removed; a `file_path` is also read with `/` separators. An allocation failure is a
+ * match. */
 static int wa_text_matches(const char *field, const char *t, size_t tn, const char *needles) {
     int is_command = strcmp(field, "command") == 0;
     if (strcmp(field, "tool_input") == 0 && wa_has(t, tn, "\\u00", 4)) return 1;
@@ -3077,6 +3120,7 @@ static int wa_text_matches(const char *field, const char *t, size_t tn, const ch
         s[m++] = ch;
     }
     int r = wa_variant_match(s, m, needles, is_command);
+    if (!r && strcmp(field, "file_path") == 0) r = wa_alts_match(s, wa_posix(s, t, tn), needles);
     free(s);
     return r;
 }
@@ -3120,22 +3164,6 @@ static int wa_join(char *dst, size_t cap, const char *dir, const char *name) {
     size_t n = strlen(dir);
     int w = snprintf(dst, cap, "%s%s%s", dir, (n && WA_IS_SEP(dir[n - 1])) ? "" : "/", name);
     return w > 0 && (size_t)w < cap;
-}
-
-/* 1 read, 0 plain not found, -1 any other failure or more than `cap` bytes. */
-static int wa_read_small(const char *path, buf_t *out, size_t cap) {
-    FILE *f = fopen(path, "rb");
-    if (!f) return errno == ENOENT ? 0 : -1;
-    char chunk[4096];
-    size_t n;
-    int r = 1;
-    out->len = 0;
-    while ((n = fread(chunk, 1, sizeof chunk, f)) > 0) {
-        if (out->len + n > cap || !buf_append(out, chunk, n)) { r = -1; break; }
-    }
-    if (ferror(f)) r = -1;
-    fclose(f);
-    return r;
 }
 
 /* The narrow Windows `stat` reports a non-ASCII or very long path as missing when it exists, and a
@@ -3202,110 +3230,289 @@ out:
     return r;
 }
 
-static int wa_id_char(char ch, int allow_dot) {
-    return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
-           ch == '_' || ch == '@' || ch == '-' || (allow_dot && ch == '.');
-}
+/* external-workspace: the file_path lies in no folder named like a registered external workspace root.
+ * The registry is read with a small TOML scanner; anything it cannot read for certain answers 0. */
+#define WA_REG_CAP (1024 * 1024)
+#define WA_TOML_DEPTH 8
 
-static int wa_id_ok(const buf_t *id, int allow_dot) {
-    if (!id->len || id->len > 128) return 0;
-    for (size_t i = 0; i < id->len; i++)
-        if (!wa_id_char(id->data[i], allow_dot)) return 0;
-    return 1;
-}
+typedef struct {
+    const char *p, *end;
+    const char *path; /* the normalised file_path */
+    size_t path_len;
+    int bad; /* set when the answer cannot be trusted, or a folder matched */
+} wa_toml_t;
 
-/* Moves `dir` to its parent; 0 at the root. */
-static int wa_parent(char *dir) {
-    size_t n = strlen(dir);
-    while (n > 1 && WA_IS_SEP(dir[n - 1])) n--;
-    size_t i = n;
-    while (i > 0 && !WA_IS_SEP(dir[i - 1])) i--;
-    if (i == 0) return 0;
-    size_t keep = i;
-    while (keep > 1 && WA_IS_SEP(dir[keep - 1])) keep--;
 #ifdef _WIN32
-    if (keep == 2 && dir[1] == ':') keep = 3;
+__declspec(dllimport) int __stdcall MultiByteToWideChar(unsigned, unsigned long, const char *, int, wchar_t *, int);
+__declspec(dllimport) int __stdcall WideCharToMultiByte(unsigned, unsigned long, const wchar_t *, int, char *, int,
+                                                        const char *, int *);
+__declspec(dllimport) void *__stdcall CreateFileW(const wchar_t *, unsigned long, unsigned long, void *,
+                                                  unsigned long, unsigned long, void *);
+__declspec(dllimport) unsigned long __stdcall GetFinalPathNameByHandleW(void *, wchar_t *, unsigned long,
+                                                                        unsigned long);
+__declspec(dllimport) unsigned long __stdcall GetLastError(void);
+__declspec(dllimport) int __stdcall CloseHandle(void *);
 #endif
-    if (keep >= n) return 0;
-    dir[keep] = '\0';
-    return 1;
-}
 
-/* em-open-turn / em-task-turn: 1 when the EM presubmit script could not apply. */
-static int wa_probe_em(const wa_payload_t *p, int task_turn) {
-    const char *v = getenv("COORDINATOR_AGENT_ROLE");
-    if (v && *v) {
-        int plain = 1;
-        for (const char *q = v; *q; q++)
-            if (!wa_id_char(*q, 0)) plain = 0;
-        if (plain && !(wa_lc(v[0]) == 'e' && wa_lc(v[1]) == 'm' && v[2] == '\0')) return 1;
-    }
-    v = getenv("COORDINATOR_AGENT_WORKER");
-    if (v && (strcmp(v, "1") == 0 || strcmp(v, "true") == 0 || strcmp(v, "yes") == 0)) return 1;
-    if (p->agent_id_str && p->agent_id.len) return 1;
-    if (getenv("GIT_DIR") || getenv("GIT_COMMON_DIR")) return 0;
-    if (!p->cwd_str || !p->cwd.len || p->cwd.len >= WA_PATH_CAP - 8 || !p->session_id_str ||
-        !wa_id_ok(&p->session_id, 0))
-        return 0;
-    char cwd[WA_PATH_CAP], dir[WA_PATH_CAP], path[WA_PATH_CAP + 64], sdir[WA_PATH_CAP + 64];
-    memcpy(cwd, p->cwd.data, p->cwd.len);
-    cwd[p->cwd.len] = '\0';
-    if (strlen(cwd) != p->cwd.len) return 0;
+/* 1 with the resolved path in `dst`, 0 when `path` plainly does not exist, -1 on any other failure. */
+static int wa_real_path(const char *path, char *dst, size_t cap) {
 #ifdef _WIN32
-    if (!_fullpath(dir, cwd, sizeof dir)) return 0;
+    wchar_t w[WA_PATH_CAP], out[WA_PATH_CAP];
+    if (!MultiByteToWideChar(65001 /* UTF-8 */, 8 /* reject invalid */, path, -1, w, WA_PATH_CAP)) return -1;
+    /* FILE_SHARE_* all, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS (opens a directory). */
+    void *h = CreateFileW(w, 0, 7, NULL, 3, 0x02000000UL, NULL);
+    if (h == (void *)-1) {
+        unsigned long e = GetLastError();
+        return (e == 2 || e == 3) ? 0 : -1;
+    }
+    unsigned long got = GetFinalPathNameByHandleW(h, out, WA_PATH_CAP, 0);
+    CloseHandle(h);
+    if (!got || got >= WA_PATH_CAP) return -1;
+    return WideCharToMultiByte(65001, 0, out, -1, dst, (int)cap, NULL, NULL) ? 1 : -1;
 #else
-    if (!realpath(cwd, dir)) return 0;
+    char *real = realpath(path, NULL);
+    if (!real) return errno == ENOENT ? 0 : -1;
+    size_t n = strlen(real);
+    int r = n < cap ? 1 : -1;
+    if (r == 1) memcpy(dst, real, n + 1);
+    free(real);
+    return r;
 #endif
-    if (wa_path_unsafe(dir)) return 0;
+}
+
+static int wa_has_high_byte(const char *s, size_t n) {
+    for (size_t i = 0; i < n; i++)
+        if ((unsigned char)s[i] >= 0x80) return 1;
+    return 0;
+}
+
+/* Sets `bad` when a folder of the file_path equals the last segment of `root`. */
+static void wa_toml_match_name(wa_toml_t *t, const char *root) {
+    char norm[WA_PATH_CAP];
+    size_t n = strlen(root);
+    if (n >= sizeof norm) { t->bad = 1; return; }
+    n = wa_posix(norm, root, n);
+    while (n && (norm[n - 1] == '/' || (norm[n - 1] == '.' && n > 1 && norm[n - 2] == '/'))) n--;
+    size_t i = n;
+    while (i && norm[i - 1] != '/') i--;
+    const char *name = norm + i;
+    size_t nn = n - i;
+    if (!nn || (nn == 2 && name[1] == ':')) return;
+    if (wa_has_high_byte(name, nn) && wa_has_high_byte(t->path, t->path_len)) { t->bad = 1; return; }
+    for (size_t a = 0, b = 0; b <= t->path_len; b++) {
+        if (b < t->path_len && t->path[b] != '/') continue;
+        if (pc_names_equal_ci(t->path + a, b - a, name, nn)) { t->bad = 1; return; }
+        a = b + 1;
+    }
+}
+
+static void wa_toml_root(wa_toml_t *t, const char *root) {
+    if (!*root) return;
+    wa_toml_match_name(t, root);
+    if (t->bad) return;
+    char real[WA_PATH_CAP];
+    int got = wa_real_path(root, real, sizeof real);
+    if (got < 0) t->bad = 1;
+    else if (got) wa_toml_match_name(t, real);
+}
+
+/* Blanks, comments and, when `lines` is set, line breaks. */
+static void wa_toml_skip(wa_toml_t *t, int lines) {
+    while (t->p < t->end) {
+        char ch = *t->p;
+        if (ch == ' ' || ch == '\t' || ch == '\r' || (lines && ch == '\n')) t->p++;
+        else if (ch == '#') while (t->p < t->end && *t->p != '\n') t->p++;
+        else break;
+    }
+}
+
+static int wa_toml_triple(const wa_toml_t *t) {
+    return t->end - t->p >= 3 && (*t->p == '"' || *t->p == '\'') && t->p[1] == *t->p && t->p[2] == *t->p;
+}
+
+/* Reads a one-line quoted string into `dst` (NULL to skip it). In a double-quoted value only `\\` and
+ * `\"` decode; any other escape that would be kept sets `bad`. */
+static int wa_toml_quoted(wa_toml_t *t, char *dst, size_t cap) {
+    char q = *t->p++;
+    size_t m = 0;
+    while (t->p < t->end && *t->p != q && *t->p != '\n') {
+        char ch = *t->p++;
+        if (q == '"' && ch == '\\') {
+            if (t->p >= t->end) return 0;
+            ch = *t->p++;
+            if (dst && ch != '\\' && ch != '"') t->bad = 1;
+        }
+        if (dst) {
+            if (m + 1 >= cap || !ch) { t->bad = 1; return 0; }
+            dst[m++] = ch;
+        }
+    }
+    if (t->p >= t->end || *t->p != q) return 0;
+    t->p++;
+    if (dst) dst[m] = '\0';
+    return 1;
+}
+
+static int wa_toml_skip_triple(wa_toml_t *t) {
+    char q = *t->p;
+    t->p += 3;
+    while (t->p < t->end) {
+        if (q == '"' && *t->p == '\\') { t->p += t->end - t->p >= 2 ? 2 : 1; continue; }
+        if (wa_toml_triple(t) && *t->p == q) {
+            while (t->p < t->end && *t->p == q) t->p++;
+            return 1;
+        }
+        t->p++;
+    }
+    return 0;
+}
+
+static int wa_toml_value(wa_toml_t *t, int counted, int is_path, int depth);
+
+/* `key = value`. The key's segments are joined with `.`; `counted` carries down from the table. */
+static int wa_toml_pair(wa_toml_t *t, int counted, int depth) {
+    char key[1024];
+    size_t m = 0;
     for (;;) {
-        if (!wa_join(path, sizeof path, dir, ".git")) return 0;
-        int kind = wa_kind(path);
-        if (kind == 2) break;
-        if (kind != 0 || !wa_parent(dir)) return 0;
-    }
-    char rel[320];
-    snprintf(rel, sizeof rel, ".coordinator-local/coordinator-sessions/%.*s", (int)p->session_id.len,
-             p->session_id.data);
-    if (!wa_join(sdir, sizeof sdir, dir, rel)) return 0;
-    if (!wa_join(path, sizeof path, sdir, "em-turn-state.json")) return 0;
-    if (wa_path_unsafe(path)) return 0;
-    buf_t state;
-    if (!buf_init(&state, 256)) return 0;
-    int rd = wa_read_small(path, &state, WA_STATE_MAX_BYTES), r = 0;
-    if (rd == 0) { r = 1; goto out; }
-    if (rd < 0) goto out;
-    {
-        cursor_t c = { state.data, state.data + state.len };
-        skip_ws(&c);
-        if (c.p >= c.end || *c.p != '{') goto out;
-        c.p++;
-        buf_t key, turn;
-        if (!buf_init(&key, 32)) goto out;
-        if (!buf_init(&turn, 32)) { free(key.data); goto out; }
-        const char *vs, *ve;
-        int pr, ok = 1, submitted = 0, task_falsy = 1, turn_str = 0;
-        while (ok && (pr = pc_obj_next(&c, &key, &vs, &ve)) == 1) {
-            size_t vl = (size_t)(ve - vs);
-            if (pc_key_is(&key, "submitted")) submitted = vl == 4 && memcmp(vs, "true", 4) == 0;
-            else if (pc_key_is(&key, "task")) task_falsy = (vl == 4 && memcmp(vs, "null", 4) == 0) ||
-                                                           (vl == 5 && memcmp(vs, "false", 5) == 0);
-            else if (pc_key_is(&key, "turn_id")) ok = wa_str_member(vs, ve, &turn, &turn_str);
-        }
-        skip_ws(&c);
-        int parsed = ok && pr == 0 && c.p == c.end;
-        free(key.data);
-        if (parsed) {
-            if (submitted || (task_turn && task_falsy)) r = 1;
-            else if (turn_str && wa_id_ok(&turn, 1)) {
-                char name[160];
-                snprintf(name, sizeof name, "em-turn-submitted-%.*s", (int)turn.len, turn.data);
-                if (wa_join(path, sizeof path, sdir, name) && wa_kind(path) > 0) r = 1;
+        wa_toml_skip(t, 0);
+        if (t->p >= t->end) return 0;
+        if (*t->p == '"' || *t->p == '\'') {
+            if (!wa_toml_quoted(t, key + m, sizeof key - m)) return 0;
+            m += strlen(key + m);
+        } else {
+            size_t start = m;
+            while (t->p < t->end && !strchr(" \t\r\n=.#[]{},\"'", *t->p)) {
+                if (m + 2 >= sizeof key || !*t->p) return 0;
+                key[m++] = *t->p++;
             }
+            if (m == start) return 0;
         }
-        free(turn.data);
+        wa_toml_skip(t, 0);
+        if (t->p >= t->end || *t->p != '.') break;
+        t->p++;
+        if (m + 2 >= sizeof key) return 0;
+        key[m++] = '.';
     }
+    key[m] = '\0';
+    if (t->p >= t->end || *t->p != '=') return 0;
+    t->p++;
+    const char *dot = strrchr(key, '.');
+    return wa_toml_value(t, counted || strstr(key, "external_workspaces") != NULL,
+                         strcmp(dot ? dot + 1 : key, "path") == 0, depth);
+}
+
+static int wa_toml_value(wa_toml_t *t, int counted, int is_path, int depth) {
+    if (depth > WA_TOML_DEPTH) return 0;
+    wa_toml_skip(t, 0);
+    if (t->p >= t->end) return 0;
+    char ch = *t->p;
+    if (wa_toml_triple(t)) {
+        if (counted && is_path) t->bad = 1;
+        return wa_toml_skip_triple(t);
+    }
+    if (ch == '"' || ch == '\'') {
+        if (!counted || !is_path) return wa_toml_quoted(t, NULL, 0);
+        char root[WA_PATH_CAP];
+        if (!wa_toml_quoted(t, root, sizeof root)) return 0;
+        if (!t->bad) wa_toml_root(t, root);
+        return 1;
+    }
+    if (ch == '[' || ch == '{') {
+        char close = ch == '[' ? ']' : '}';
+        t->p++;
+        for (;;) {
+            wa_toml_skip(t, 1);
+            if (t->p >= t->end) return 0;
+            if (*t->p == close) { t->p++; return 1; }
+            if (*t->p == ',') { t->p++; continue; }
+            if (ch == '[' ? !wa_toml_value(t, counted, 0, depth + 1) : !wa_toml_pair(t, counted, depth + 1))
+                return 0;
+        }
+    }
+    const char *start = t->p;
+    while (t->p < t->end && !strchr(",]}#\r\n", *t->p)) t->p++;
+    return t->p > start;
+}
+
+/* 1 when the whole of `text` was read and no root in it names a folder of the file_path. */
+static int wa_toml_clear(const char *text, size_t n, const char *path, size_t path_len) {
+    wa_toml_t t = { text, text + n, path, path_len, 0 };
+    int counted = 0;
+    for (;;) {
+        wa_toml_skip(&t, 1);
+        if (t.bad) return 0;
+        if (t.p >= t.end) return 1;
+        if (*t.p == '[') {
+            const char *start = t.p;
+            while (t.p < t.end && *t.p != '\n') t.p++;
+            if (memchr(start, '\\', (size_t)(t.p - start))) return 0; /* an escape may spell the table's name */
+            counted = wa_has(start, (size_t)(t.p - start), "external_workspaces", 19);
+        } else if (!wa_toml_pair(&t, counted, 0)) {
+            return 0;
+        }
+    }
+}
+
+/* 1 when `<home>/machine-local/<name>` is absent or clear. */
+static int wa_registry_clear(const char *home, const char *name, const char *path, size_t path_len) {
+    char file[WA_PATH_CAP];
+    int n = snprintf(file, sizeof file, "%s/machine-local/%s", home, name);
+    if (n <= 0 || (size_t)n >= sizeof file) return 0;
+    FILE *f = fopen(file, "rb");
+    if (!f) {
+        if (errno != ENOENT) return 0;
+#ifdef _WIN32
+        /* The narrow Windows API reports a path it cannot spell as missing. */
+        if (n >= 240 || wa_has_high_byte(file, (size_t)n) || strchr(file, '?')) return 0;
+#endif
+        return 1;
+    }
+    int r = 0;
+    char *text = (char *)malloc(WA_REG_CAP + 1);
+    if (text) {
+        size_t got = fread(text, 1, WA_REG_CAP + 1, f);
+        if (!ferror(f) && got <= WA_REG_CAP) r = wa_toml_clear(text, got, path, path_len);
+    }
+    free(text);
+    fclose(f);
+    return r;
+}
+
+static int wa_probe_external_workspace(const wa_payload_t *p) {
+    buf_t tmp;
+    const char *s;
+    size_t n;
+    if (!buf_init(&tmp, 64)) return 0;
+    int r = 0;
+    char path[WA_PATH_CAP], homes[2][1024];
+    if (!wa_field(p, "file_path", &tmp, &s, &n) || n == 0 || n >= sizeof path || memchr(s, '\0', n)) goto out;
+    size_t path_len = wa_posix(path, s, n);
+
+    /* The engine's settings home, and the plugin's own rule for it. */
+    if (!pc_settings_home(homes[0], sizeof homes[0])) goto out;
+    const char *sh = getenv("COORDINATOR_SETTINGS_HOME");
+    int w;
+    if (sh && sh[0]) {
+        w = snprintf(homes[1], sizeof homes[1], "%s", sh);
+    } else {
+        const char *base = getenv("CLAUDE_HOME");
+#ifdef _WIN32
+        if (!base || !base[0]) base = getenv("USERPROFILE");
+#endif
+        if (!base || !base[0]) base = getenv("HOME");
+        if (!base || !base[0]) goto out;
+        w = snprintf(homes[1], sizeof homes[1], "%s/" PC_SETTINGS_DIR, base);
+    }
+    if (w <= 0 || (size_t)w >= sizeof homes[1]) goto out;
+
+    static const char *const file[2] = { "registry.toml", "registry.local.toml" };
+    int nhomes = strcmp(homes[0], homes[1]) == 0 ? 1 : 2;
+    for (int h = 0; h < nhomes; h++)
+        for (int k = 0; k < 2; k++)
+            if (!wa_registry_clear(homes[h], file[k], path, path_len)) goto out;
+    r = 1;
 out:
-    free(state.data);
+    free(tmp.data);
     return r;
 }
 
@@ -3313,9 +3520,8 @@ out:
 static int wa_probe_cannot_apply(const char *probe, const wa_payload_t *p) {
     if (!*probe) return 0;
     if (strcmp(probe, "em-only") == 0) return p->agent_id_str && p->agent_id.len > 0;
-    if (strcmp(probe, "em-open-turn") == 0) return wa_probe_em(p, 0);
-    if (strcmp(probe, "em-task-turn") == 0) return wa_probe_em(p, 1);
     if (strcmp(probe, "split-dir") == 0) return wa_probe_split_dir(p);
+    if (strcmp(probe, "external-workspace") == 0) return wa_probe_external_workspace(p);
     return 0;
 }
 

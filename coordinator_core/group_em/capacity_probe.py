@@ -21,6 +21,7 @@ from typing import Any, Callable, Optional
 
 from coordinator_core.group_em import box_hold, box_load, capacity_admit, capacity_record, fleet_balance, fleet_live, gpu_sample
 from coordinator_core.telemetry import host_sampler
+from coordinator_core.win_portability import no_console_creationflags
 
 _VERDICT_KEYS = ("saturated", "mem_critical", "paused")
 
@@ -450,7 +451,7 @@ def _posix_ps() -> list:
     """Every process as ``{pid, ppid, comm, pcpu, rss_mb, age_s}`` from one ``ps`` spawn; ``[]`` on failure.
     A row whose ``etime`` is malformed is kept without ``age_s``."""
     done = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,rss=,pcpu=,etime=,comm="], stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, timeout=_SPAWN_TIMEOUT_S)
+                          stderr=subprocess.DEVNULL, timeout=_SPAWN_TIMEOUT_S, **no_console_creationflags())
     if done.returncode != 0:
         return []
     rows = []

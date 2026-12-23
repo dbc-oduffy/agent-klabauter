@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -225,7 +226,9 @@ def _win_prepare(family, which, capsys, **kw):
 def test_windows_native_exe_on_path_used_as_is(family, capsys: pytest.CaptureFixture[str]) -> None:
     rc, out = _win_prepare(family, lambda n: f"pathbin/{n}" if n.endswith(".exe") else None, capsys)
     plan = json.loads(out.out)
-    tail = ["--bg"] if family == "claude" else [*CODEX_EM_EFFORT, *_add_dir()] if family == "codex" else \
+    tail = _claude_tail(plan.get("session_id"), plan["environment"][g.HEADLESS_EM_TOKEN_ENV]) \
+        if family == "claude" else \
+        [*CODEX_EM_EFFORT, *_add_dir()] if family == "codex" else \
         _grok_head("win32") if family == "grok" else _agy_head() if family == "agy" else \
         ["--model", "zai-glm-5-3", "--thinking", "high"] if family == "mistral" else \
         ["exec", "--contributor-mode", "off", "--model", "muse-wonder-1.0",
@@ -233,7 +236,8 @@ def test_windows_native_exe_on_path_used_as_is(family, capsys: pytest.CaptureFix
          "--reasoning-effort", "high",
          "--session-id", plan["session_id"], "--trust-workspace", "--approval-mode", "never", "--json"] \
         if family == "muse" else []
-    assert rc == 0 and plan["argv"] == [f"pathbin/{_CLI_NAME.get(family, family)}.exe", *tail]
+    argv = _inlined(plan["argv"]) if family == "claude" else plan["argv"]
+    assert rc == 0 and argv == [f"pathbin/{_CLI_NAME.get(family, family)}.exe", *tail]
     depth = [plan["environment"].get(key) for key in ("VIBE_ENABLE_BACKGROUND_PROCESSES",
                                                        "VIBE_INCLUDE_COMMIT_SIGNATURE")]
     assert depth == (["false", "false"] if family == "mistral" else [None, None])
@@ -418,20 +422,89 @@ class _Done:
         self.stdout, self.returncode, self.stderr = stdout, returncode, stderr
 
 
-def _bg(platform, capsys, stdout: str = "started 1a2b3c4d\n", returncode: int = 0, **kw):
+_UID = "1a2b3c4d-1c3d-4e5f-8a9b-0c1d2e3f4a5b"
+_CALLER = "cda3f1c9-4718-4f69-b23f-2de4bcfb43a1"
+
+
+def _claude_tail(sid, token, name=None) -> list[str]:
+    return ["--bg", "--resume", sid, *(["-n", name] if name else []),
+            "--settings", json.dumps({"env": {hel.SESSION_ENV: sid, hel.PROVIDER_ENV: "claude",
+                                              g.HEADLESS_EM_TOKEN_ENV: token}})]
+
+
+def _inlined(argv) -> list[str]:
+    """`argv` with the `--settings` file path replaced by the file's text."""
+    at = argv.index("--settings") + 1
+    return [*argv[:at], Path(argv[at]).read_text(encoding="utf-8"), *argv[at + 1:]]
+
+
+def _claude_env() -> dict:
+    """A caller env carrying another session's id, with Claude's state under the fixture home."""
+    return {"CLAUDE_CONFIG_DIR": str(Path.home() / ".claude"), hel.SESSION_ENV: _CALLER,
+            "CLAUDE_CODE_SESSION_ID": _CALLER, "CLAUDE_SESSION_ID": _CALLER}
+
+
+def _state(rel: str, **data) -> None:
+    path = Path.home() / ".claude" / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def _saved_options(sid) -> list[str]:
+    return ["--settings", json.dumps({"env": {hel.SESSION_ENV: sid}})]
+
+
+def _job(sid, name="fleet-a", saved=None) -> None:
+    """A stopped `--bg` job for `sid`, saving the options a launch of it would save."""
+    _state(f"jobs/{sid[:8]}/state.json", sessionId=sid, name=name,
+           respawnFlags=_saved_options(sid) if saved is None else saved)
+
+
+def _claude_bg_reply(argv) -> str:
+    """What claude prints for `--bg --resume`: flags on a session that has a job start a copy."""
+    sid = argv[argv.index("--resume") + 1]
+    flagged = any(a.startswith("-") for a in argv[4:])
+    if flagged and (Path.home() / ".claude" / "jobs" / sid[:8] / "state.json").exists():
+        return "note: keeps its own saved options, so the flags started a copy as deadbeef.\nbackgrounded - deadbeef\n"
+    return f"backgrounded - {sid[:8]}\n"
+
+
+def _bg(platform, capsys, stdout: str | None = None, returncode: int = 0, extra=(), seed_returncode: int = 0,
+        stop_returncode: int = 0, **kw):
+    """Launch claude with a recording runner that answers `--bg --resume` as claude does."""
     seen = []
 
     def runner(argv, **k) -> _Done:
         seen.append((argv, k))
-        return _Done(stdout, returncode)
+        if argv[1] == "stop":
+            return _Done("", stop_returncode)
+        if "-p" in argv:
+            return _Done("ok\n", seed_returncode)
+        return _Done(_claude_bg_reply(argv) if stdout is None else stdout, returncode)
 
     execs = []
-    rc = hel.launch("claude", [], which=lambda n: "claude.exe" if platform == "win32" else "/bin/claude",
-                    spawn=lambda *a: execs.append(a), environ={}, platform=platform, runner=runner,
+    kw.setdefault("mint", lambda: _UID)
+    rc = hel.launch("claude", list(extra), which=lambda n: "claude.exe" if platform == "win32" else "/bin/claude",
+                    spawn=lambda *a: execs.append(a), environ=_claude_env(), platform=platform, runner=runner,
                     cwd="/repo", **kw)
     out = capsys.readouterr()
     assert not execs
     return rc, seen, out
+
+
+def _assert_one_id(sid, seen, out, name=None, tail=None) -> None:
+    """argv, grant, env and reported id are all `sid`; no caller id survives in the child env."""
+    argv, kw = seen[-1]
+    env = kw["env"]
+    if tail is None:
+        assert _inlined(argv)[1:] == _claude_tail(sid, env[g.HEADLESS_EM_TOKEN_ENV], name)
+    else:
+        assert argv[1:] == tail
+    assert env[hel.SESSION_ENV] == sid
+    assert "CLAUDE_SESSION_ID" not in env and "CLAUDE_CODE_SESSION_ID" not in env
+    assert g.headless_em_grant_matches(env, sid, "claude")
+    assert not g.grant_path(_CALLER).exists()
+    assert json.loads(out.out)["session_id"] == sid
 
 
 def test_claude_grant_is_accepted() -> None:
@@ -440,28 +513,209 @@ def test_claude_grant_is_accepted() -> None:
     assert g.headless_em_grant_matches({g.HEADLESS_EM_TOKEN_ENV: token}, "s1", "claude")
 
 
+@pytest.mark.parametrize("name", [None, "fleet-a"])
 @pytest.mark.parametrize("platform", ["win32", "linux"])
-def test_claude_launch_runs_bg_with_name_and_returns_printed_id(platform, capsys: pytest.CaptureFixture[str]) -> None:
-    rc, seen, out = _bg(platform, capsys, name="fleet-a")
-    (argv, kw), = seen
+def test_claude_new_session_is_created_under_the_reported_id(platform, name, capsys) -> None:
+    rc, seen, out = _bg(platform, capsys, name=name)
     assert rc == 0
-    assert argv[1:] == ["--bg", "-n", "fleet-a"]
+    (seed, seed_kw), (_, kw) = seen
+    assert seed[1:] == ["-p", "--session-id", _UID, hel.SEED_PROMPT]
+    assert seed_kw["env"][hel.SESSION_ENV] == _UID and seed_kw["timeout"] == hel.SEED_TIMEOUT_S
     assert kw["cwd"] == "/repo" and kw["capture_output"] is True and kw["timeout"] == hel.BG_TIMEOUT_S
-    assert g.headless_em_grant_matches(kw["env"], kw["env"][hel.SESSION_ENV], "claude")
-    assert json.loads(out.out) == {"name": "fleet-a", "id": "1a2b3c4d", "session_id": kw["env"][hel.SESSION_ENV]}
+    assert kw["encoding"] == seed_kw["encoding"] == "utf-8" and kw["errors"] == "replace"
+    _assert_one_id(_UID, seen, out, name)
+    assert json.loads(out.out) == {"name": name, "id": _UID[:8], "session_id": _UID}
 
 
-@pytest.mark.parametrize("platform", ["win32", "linux"])
-def test_claude_resume_runs_bg_resume_id(platform, capsys: pytest.CaptureFixture[str]) -> None:
-    rc, seen, out = _bg(platform, capsys, resume="1a2b3c4d")
-    assert rc == 0 and seen[0][0][1:] == ["--bg", "--resume", "1a2b3c4d"]
-    assert json.loads(out.out)["id"] == "1a2b3c4d"
+@pytest.mark.parametrize("name", [None, "fleet-a"])
+@pytest.mark.parametrize("value", [_UID, _UID[:8], "fleet-a"])
+def test_claude_resume_of_a_stopped_bg_session_passes_no_flags(value, name, capsys) -> None:
+    _job(_UID)
+    _state("sessions/999999999.x.json", sessionId=_UID, name="fleet-a.machine-a", unimatrixMirror=True, pid=os.getpid())
+    rc, seen, out = _bg("linux", capsys, resume=value, name=name, extra=["do it"])
+    assert rc == 0 and len(seen) == 1
+    _assert_one_id(_UID, seen, out, tail=["--bg", "--resume", _UID, "do it"])
 
 
-def test_claude_uuid_id_is_returned(capsys: pytest.CaptureFixture[str]) -> None:
-    uid = "0b6f8a52-1c3d-4e5f-8a9b-0c1d2e3f4a5b"
-    rc, _, out = _bg("linux", capsys, stdout=f"session {uid}\n", name="n")
-    assert rc == 0 and json.loads(out.out)["id"] == uid
+@pytest.mark.parametrize("extra", [["--session-id", _UID], [f"--session-id={_UID}"]])
+def test_claude_callers_session_id_after_dashes_governs(extra, capsys) -> None:
+    rc, seen, out = _bg("linux", capsys, extra=extra, mint=lambda: "unused")
+    assert rc == 0 and seen[0][0][3] == _UID
+    _assert_one_id(_UID, seen, out)
+
+
+@pytest.mark.parametrize("extra", [["-r", _UID], [f"--resume={_UID}"]])
+def test_claude_resume_after_dashes_resumes_that_session(extra, capsys) -> None:
+    _state("projects/p/" + _UID + ".jsonl")
+    rc, seen, out = _bg("linux", capsys, extra=extra)
+    assert rc == 0 and len(seen) == 1
+    _assert_one_id(_UID, seen, out)
+
+
+def test_claude_callers_settings_are_merged_and_model_reaches_the_seed(capsys) -> None:
+    settings = json.dumps({"env": {"A": "1", hel.SESSION_ENV: _CALLER}, "theme": "x"})
+    rc, seen, _ = _bg("linux", capsys, extra=["--settings", settings, "--model", "haiku", "do it"])
+    assert rc == 0
+    assert seen[0][0][1:] == ["-p", "--session-id", _UID, "--model", "haiku", hel.SEED_PROMPT]
+    argv = seen[1][0]
+    assert argv.count("--settings") == 1 and argv[-3:] == ["--model", "haiku", "do it"]
+    token = seen[1][1]["env"][g.HEADLESS_EM_TOKEN_ENV]
+    assert json.loads(_inlined(argv)[argv.index("--settings") + 1]) == {
+        "env": {"A": "1", hel.SESSION_ENV: _UID, hel.PROVIDER_ENV: "claude",
+                g.HEADLESS_EM_TOKEN_ENV: token}, "theme": "x"}
+
+
+def test_claude_settings_file_is_merged(tmp_path, capsys) -> None:
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps({"theme": "x"}), encoding="utf-8")
+    rc, seen, _ = _bg("linux", capsys, extra=["--settings", str(path)])
+    argv = _inlined(seen[-1][0])
+    merged = json.loads(argv[argv.index("--settings") + 1])
+    assert rc == 0 and merged["theme"] == "x" and merged["env"][hel.SESSION_ENV] == _UID
+
+
+def test_claude_resume_ignores_a_reused_pid(capsys) -> None:
+    _job(_UID)
+    _state("sessions/1.json", sessionId=_UID, pid=os.getpid(), procStart="not-this-process")
+    rc, seen, _ = _bg("linux", capsys, resume=_UID)
+    assert rc == 0 and len(seen) == 1
+
+
+def test_claude_copy_is_seen_when_the_name_is_part_of_the_word(capsys) -> None:
+    rc, _, out = _bg("linux", capsys, name="o", stdout="started a copy - 1a2b3c4d\n")
+    assert rc == hel.REFUSED and out.out == ""
+
+
+def test_control_client_outlasts_the_launchers_own_timeouts() -> None:
+    spec = importlib.util.spec_from_file_location("unimatrix_control_budget", BIN / "unimatrix-control.py")
+    control = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(control)
+    # seed, --bg, then stop of a wrongly started session
+    assert control.run_claude_launch.__kwdefaults__["timeout"] > hel.SEED_TIMEOUT_S + 2 * hel.BG_TIMEOUT_S
+
+
+def test_control_client_forwards_the_launchers_notice(capsys) -> None:
+    spec = importlib.util.spec_from_file_location("unimatrix_control_notice", BIN / "unimatrix-control.py")
+    control = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(control)
+    said = "headless-em-launch: notice: wakes with its saved options\n"
+    reply = control.run_claude_launch(["--resume", _UID], "/repo", "fleet-a",
+                                      runner=lambda argv, **k: _Done(f'{{"id": "{_UID[:8]}"}}\n', stderr=said))
+    assert reply["ok"] and said in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("kw", [
+    {"session_id": "not-a-uuid"},
+    {"session_id": _UID, "extra": ["--session-id", _CALLER]},
+    {"resume": "nobody"},
+    {"resume": "twin"},
+    {"resume": "live"},
+    {"resume": "fleet-a", "session_id": _CALLER},
+    {"extra": ["--continue"]},
+    {"extra": ["--fork-session"]},
+    {"extra": ["--resume"]},
+])
+def test_claude_unsettled_id_is_refused_before_any_grant(kw, home, capsys) -> None:
+    _job(_UID)
+    _state("jobs/aaaaaaaa/state.json", sessionId="aaaaaaaa-1c3d-4e5f-8a9b-0c1d2e3f4a5b", name="twin")
+    _state("jobs/bbbbbbbb/state.json", sessionId="bbbbbbbb-1c3d-4e5f-8a9b-0c1d2e3f4a5b", name="twin")
+    _state("sessions/1.json", sessionId="cccccccc-1c3d-4e5f-8a9b-0c1d2e3f4a5b", name="live", pid=os.getpid())
+    rc, seen, out = _bg("linux", capsys, **kw)
+    assert rc == hel.REFUSED and not seen and out.out == "" and "refused" in out.err
+    assert not (home / "state").exists()
+
+
+@pytest.mark.parametrize("kw,named", [
+    ({"extra": ["--model", "haiku"]}, "--model"),
+    ({"extra": ["--settings", "{}"]}, "--settings"),
+    ({"name": "other"}, "--name"),
+])
+def test_claude_resume_that_would_copy_is_refused(kw, named, home, capsys) -> None:
+    _job(_UID)
+    rc, seen, out = _bg("linux", capsys, resume=_UID, **kw)
+    assert rc == hel.REFUSED and not seen and named in out.err
+    assert not (home / "state").exists()
+
+
+@pytest.mark.parametrize("saved,missing", [
+    ([], f"{hel.SESSION_ENV}={_UID}"),
+    (_saved_options(_CALLER), f"{hel.SESSION_ENV}={_UID}"),
+    (_saved_options(_UID), "a current EM token"),
+])
+def test_claude_job_whose_saved_options_lack_the_id_or_token_still_wakes_with_a_notice(saved, missing, capsys) -> None:
+    _job(_UID, saved=saved)
+    rc, seen, out = _bg("linux", capsys, resume=_UID)
+    assert rc == 0 and seen[-1][0][1:] == ["--bg", "--resume", _UID]
+    assert "notice" in out.err and missing in out.err and f"claude rm {_UID[:8]}" in out.err
+    assert seen[-1][1]["env"][g.HEADLESS_EM_TOKEN_ENV] not in out.err
+    assert json.loads(out.out)["session_id"] == _UID
+
+
+def test_claude_wake_keeps_the_grant_the_saved_token_matches(capsys) -> None:
+    token = g.write_headless_em_grant(_UID, "claude")
+    _job(_UID, saved=["--settings", json.dumps({"env": {hel.SESSION_ENV: _UID, g.HEADLESS_EM_TOKEN_ENV: token}})])
+    rc, seen, out = _bg("linux", capsys, resume=_UID)
+    assert rc == 0 and out.err == ""
+    assert seen[-1][1]["env"][g.HEADLESS_EM_TOKEN_ENV] == token
+    assert g.headless_em_grant_matches({g.HEADLESS_EM_TOKEN_ENV: token}, _UID, "claude")
+
+
+@pytest.mark.parametrize("failing", ["-p", "--bg"])
+def test_claude_failure_messages_never_carry_the_token(failing, capsys) -> None:
+    tokens = []
+
+    def runner(argv, **k):
+        tokens.append(k["env"][g.HEADLESS_EM_TOKEN_ENV])
+        if failing in argv:
+            raise subprocess.TimeoutExpired([*argv, tokens[-1]], 1)
+        return _Done("ok\n")
+
+    rc = hel.launch("claude", [], which=lambda n: "/bin/claude", environ=_claude_env(), platform="linux",
+                    runner=runner, cwd="/repo", mint=lambda: _UID)
+    err = capsys.readouterr().err
+    assert rc == hel.REFUSED and "<token>" in err and tokens[-1] not in err
+
+
+@pytest.mark.parametrize("kw", [
+    {"stdout": "backgrounded - deadbeef\n"},
+    {"stdout": "started a copy - deadbeef\n"},
+])
+def test_claude_started_under_another_id_is_stopped_and_not_reported(kw, capsys) -> None:
+    rc, seen, out = _bg("linux", capsys, **kw)
+    assert rc == hel.REFUSED and out.out == ""
+    assert seen[-1][0][1:] == ["stop", "deadbeef"] and "it was stopped" in out.err
+
+
+def test_claude_copy_that_will_not_stop_is_named(capsys) -> None:
+    rc, _, out = _bg("linux", capsys, stdout="backgrounded - deadbeef\n", stop_returncode=1)
+    assert rc == hel.REFUSED and "claude stop deadbeef" in out.err
+
+
+def test_claude_copy_notice_naming_the_requested_session_does_not_stop_it(capsys) -> None:
+    rc, seen, out = _bg("linux", capsys, stdout="started a copy - 1a2b3c4d\n")
+    assert rc == hel.REFUSED and out.out == "" and all(argv[1] != "stop" for argv, _ in seen)
+
+
+def test_claude_failed_seed_is_refused(capsys) -> None:
+    rc, seen, out = _bg("linux", capsys, seed_returncode=1)
+    assert rc == hel.REFUSED and out.out == "" and len(seen) == 1
+
+
+def test_claude_job_state_naming_another_session_is_refused(capsys) -> None:
+    _job(_UID)
+    _state("jobs/deadbeef/state.json", sessionId=_CALLER)
+    rc, seen, out = _bg("linux", capsys, resume=_UID, stdout="backgrounded - deadbeef\n")
+    assert rc == hel.REFUSED and out.out == "" and seen[-1][0][1:] == ["stop", "deadbeef"]
+
+
+def test_claude_prepare_only_names_one_id_and_the_seed(capsys) -> None:
+    rc, seen, out = _bg("win32", capsys, prepare_only=True, name="sid-check")
+    plan = json.loads(out.out)
+    assert rc == 0 and not seen
+    assert plan["session_id"] == plan["environment"][hel.SESSION_ENV] == _UID
+    token = plan["environment"][g.HEADLESS_EM_TOKEN_ENV]
+    assert _inlined(plan["argv"])[1:] == _claude_tail(_UID, token, "sid-check")
+    assert plan["seed_argv"][1:4] == ["-p", "--session-id", _UID]
 
 
 @pytest.mark.parametrize("kw", [{"stdout": "no id here\n"}, {"returncode": 1}])

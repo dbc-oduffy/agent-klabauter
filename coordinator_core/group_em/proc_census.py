@@ -18,6 +18,7 @@ import time
 from typing import Any, Callable, Optional
 
 from coordinator_core.group_em import gpu_sample
+from coordinator_core.win_portability import no_console_creationflags
 
 _MIB = 1024 * 1024
 _FILETIME_EPOCH_OFFSET = 116444736000000000
@@ -178,7 +179,7 @@ def _linux_rows(proc_root: str = "/proc") -> list:
 
 def _darwin_rows() -> list:
     done = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,lstart=,pcpu=,rss=,command="], stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, timeout=_SPAWN_TIMEOUT_S)
+                          stderr=subprocess.DEVNULL, timeout=_SPAWN_TIMEOUT_S, **no_console_creationflags())
     if done.returncode != 0:
         raise OSError("ps exited %d" % done.returncode)
     return _parse_darwin_ps(done.stdout.decode("utf-8", "replace"))

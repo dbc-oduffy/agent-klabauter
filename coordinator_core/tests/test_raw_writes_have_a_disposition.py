@@ -1008,6 +1008,7 @@ _DISPOSITIONS: Dict[str, Tuple[str, str]] = {
     'coordinator_core/ops/engine_children.py': ('outside-repo', 'per-owner child-process and handback ledgers under <settings-home>/engine-children, never the repo: _append_line, _write_entries'),
     'coordinator_core/ops/workflow_fire/run_mcp_isolation.py': ('ignored-target', 'per-spawn mcp.json (os.open + json.dump) and mcp-isolation.json receipt written in the workflow stage agent scratch directory, never state/: claude_argv, write_receipt'),
     'coordinator_core/write_guards/record_run_own_edit.py': ('in-repo-non-state', 'own-edit-misses.jsonl lines appended in the run record directory, a per-run journal not a state ledger: _log_miss'),
+    'coordinator_core/write_guards/guard_abs_path_literal_on_write.py': ('in-repo-non-state', 'one line appended to .coordinator-local/hook-friction.jsonl, a telemetry log not a state ledger: _record'),
 }
 
 _TO_FIX_CEILING: FrozenSet[str] = frozenset({

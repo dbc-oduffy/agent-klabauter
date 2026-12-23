@@ -79,7 +79,7 @@ class _Harness:
         self.frames = []
         monkeypatch.setattr(inbox_leg, "SESSIONS", str(self.sessions))
         monkeypatch.setattr(inbox_leg, "write_local", lambda endpoint, data: self.writes.append((endpoint, data)))
-        monkeypatch.setattr(inbox_leg, "pick_remote", lambda lan, tunnel: lan)
+        monkeypatch.setattr(inbox_leg, "pick_remote", lambda lan, tunnel, key=None: lan)
         harness = self
 
         class _Mux:

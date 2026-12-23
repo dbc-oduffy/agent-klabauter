@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from coordinator_core.ops.dispatch_emit import halt_pauses, halted_run
@@ -45,6 +46,19 @@ def test_later_fire_halt_replaces_current_record_and_keeps_history(tmp_path):
 
     (row,) = [p for p in halt_pauses.paused_runs(tmp_path)["pauses"] if p["run_id"] == RUN]
     assert row["halt_kind"] == "ue_retrieval_missing"
+
+
+def test_every_write_stamps_halted_at_over_a_carried_value(tmp_path):
+    rd = _record_dir(tmp_path)
+    land_returned_halt(rd, _result("research_belt", "fireA"), launched_at=time.time() - 60)
+    stale = "2000-01-01T00:00:00.000000+00:00"
+    marker = {**_read(rd), "halted_at": stale}
+    (rd / "halted.json").write_text(json.dumps(marker), encoding="utf-8")
+    assert halted_run.mark_superseded(rd, marker, {"kind": "test"})
+    now = _read(rd)
+    assert now["status"] == "superseded"
+    assert datetime.fromisoformat(now["halted_at"]) > datetime.fromisoformat(stale)
+    assert datetime.fromisoformat(now["halted_at"]).utcoffset() == timedelta(0)
 
 
 def test_a_newer_stale_marker_of_another_fire_is_rewritten(tmp_path):

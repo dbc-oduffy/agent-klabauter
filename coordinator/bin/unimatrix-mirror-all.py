@@ -488,7 +488,7 @@ def _box_mux_module() -> "ModuleType":
 
 
 def _send_stale_mark(cfg, command):
-    remote = _roster().pick_remote(cfg.remote, getattr(cfg, "tunnel_remote", None))
+    remote = _roster().pick_remote(cfg.remote, getattr(cfg, "tunnel_remote", None), key=cfg.key)
     return _box_mux().for_remote(remote, key=cfg.key, extra=["-o", "ConnectTimeout=10"]).run(command, b"", timeout=15)
 
 

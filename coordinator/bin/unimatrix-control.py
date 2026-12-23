@@ -13,8 +13,8 @@ or the explicit `[&] <interpreter> <this script> launch <repo-key>` in SSH_ORIGI
 Modes, read from argv or SSH_ORIGINAL_COMMAND (stdin is never read):
   launch <repo-key>   resolve <repo-key> through the machine-local `repos.` registry, mint a session name
                       `<repo-key>-<6 hex>` and run `headless-em-launch.py claude --name <name>` there
-                      (`claude --bg -n <name>` on every OS); its one JSON line carries the session id. A path
-                      is never accepted; an unknown key is refused.
+                      (`claude --bg --resume <id> -n <name>` on every OS); its one JSON line carries the
+                      session id. A path is never accepted; an unknown key is refused.
   wake <session>      resolve the not-live local session of that name to its recorded session id and run
                       `headless-em-launch.py claude --resume <id>` in its recorded cwd; a live, unknown or
                       ambiguous name is refused. Never attaches to or messages a live session.
@@ -167,11 +167,11 @@ def spawn_launch(family, repo_dir, session_id, session_name, *, spawner=None, pl
     return {"ok": True, "session_name": session_name, "session_id": session_id, "pid": pid, "family": family}
 
 
-def run_claude_launch(args, repo_dir, session_name, *, runner=None, timeout=60):
+def run_claude_launch(args, repo_dir, session_name, *, runner=None, timeout=300) -> dict:
     """Run `headless-em-launch.py claude <args>` synchronously in `repo_dir`; the reply dict.
 
     The launcher prints one JSON line `{"name", "id", "session_id"}` on success; `id` is the one `claude --bg`
-    printed (what `--resume` takes), `session_id` is only the grant's minted id."""
+    printed (what `--resume` takes), `session_id` is the started session's full id."""
     try:
         cmd = [_console_python(), str(HERE / "headless-em-launch.py"), "claude", *args]
         r = (runner or subprocess.run)(cmd, cwd=repo_dir, capture_output=True, text=True, timeout=timeout,
@@ -180,6 +180,9 @@ def run_claude_launch(args, repo_dir, session_name, *, runner=None, timeout=60):
         return {"ok": False, "error": f"launch failed: {type(e).__name__}"}
     if r.returncode:
         return {"ok": False, "error": "launch failed"}
+    for line in (getattr(r, "stderr", None) or "").splitlines():
+        if line.startswith("headless-em-launch: notice:"):
+            print(line, file=sys.stderr)
     try:
         sid = json.loads((r.stdout or "").strip().splitlines()[-1])["id"]
     except (IndexError, ValueError, KeyError, TypeError):

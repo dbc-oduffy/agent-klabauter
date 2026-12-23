@@ -3,8 +3,8 @@
 One leg of `retention_run`; `census` counts what is left. A run dir is eligible only when its newest file is older than
 `TERMINAL_THIN_SECONDS`, the run is ended (terminal per `run_terminality`, or absent from
 the `live_run_index` and older than every live run), and it holds no `kept.json` or `withheld-own-delta.json` (the em_rule hand land reads it), and no
-ledger, doc or handoff cites its id (`cruft_sweep._cited_warp_run_ids`). A run with `prompts/`,
-`withheld-blobs/` or `evicted.json` also stays unless `run_clearable.clearable_runs` reports it clearable. Only runs in
+ledger, doc or handoff cites its id (`cruft_sweep._cited_warp_run_ids`). Every run about to lose a file also stays
+unless `run_clearable.clearable_runs` reports it clearable before the pass stops asking. Only runs in
 `distill.warp_consumed.distill_read_runs` are touched, and an unreadable distillation log keeps every run.
 Only files git does not track are deleted (one `git ls-files` per pass); top-level
 `CROSS_BOX_RECORD_FILES` and `PERMANENT_RUN_FILES` stay on every pass. Any read error keeps
@@ -14,7 +14,9 @@ the file. Symlinks are never followed. Never raises.
 from __future__ import annotations
 
 import os
+import random
 import time
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Optional
 
@@ -29,6 +31,10 @@ LS_FILES_TIMEOUT_S = 60.0
 KEPT_NAME = "kept.json"
 WITHHELD_OWN_DELTA_NAME = "withheld-own-delta.json"
 _KEEP_MARKERS = (KEPT_NAME, WITHHELD_OWN_DELTA_NAME)
+CHECK_BATCH = 64
+#: `time.monotonic` value after which `_held` starts no further batch. Not a parameter of `_held`,
+#: which callers may wrap by its three positional arguments.
+_CHECK_DEADLINE: ContextVar = ContextVar("state_run_prune_check_deadline", default=float("inf"))
 
 
 def _tracked(root: Path, prefix: str) -> "Optional[frozenset]":
@@ -113,22 +119,30 @@ def _cited(root: Path, names: frozenset) -> "Optional[set]":
 
 
 def _held(root: Path, record_root: str, names: list) -> set:
-    """Names from `names` that have held-back folders or `evicted.json` and are not clearable; one bulk
-    call. Raises when the check fails, so `prune` returns before any unlink."""
-    from coordinator_core.ops.dispatch_emit.halt_tree_evict import BLOBS_DIR, EVICTED_FILE
+    """Names from `names` to keep: all but those `clearable_runs` reports clearable.
+
+    Asks in batches of `CHECK_BATCH`, in random order so a cut-off pass does not always miss the same
+    runs, and starts no batch expected to end after `_CHECK_DEADLINE`. Raises when a batch fails, so
+    `prune` returns before any unlink."""
     from coordinator_core.ops.dispatch_emit.run_clearable import clearable_runs
 
-    guarded = [
-        n for n in names
-        if any(os.path.lexists(root / record_root / n / part) for part in ("prompts", BLOBS_DIR, EVICTED_FILE))
-    ]
-    if not guarded:
-        return set()
-    return {n for n, verdict in clearable_runs(root, guarded).items() if not verdict.clearable}
+    deadline = _CHECK_DEADLINE.get()
+    order = random.sample(names, len(names))
+    clear: set = set()
+    last = 0.0
+    for start in range(0, len(order), CHECK_BATCH):
+        began = time.monotonic()
+        if began + last > deadline:
+            break
+        verdicts = clearable_runs(root, order[start:start + CHECK_BATCH])
+        clear.update(n for n, verdict in verdicts.items() if verdict.clearable)
+        last = time.monotonic() - began
+    return set(names) - clear
 
 
 def _candidates(root: Path, record_root: str) -> list:
-    """Run-dir names under the record root, least recently touched first (an ordering hint only)."""
+    """Run-dir names under the record root, in random order: kept runs stay on disk, so a fixed order
+    would let them fill a bounded pass every time and starve the runs behind them."""
     from coordinator_core.ops._path_guard import safe_id
 
     out = []
@@ -136,10 +150,10 @@ def _candidates(root: Path, record_root: str) -> list:
         with os.scandir(root / record_root) as it:
             for e in it:
                 if e.is_dir(follow_symlinks=False) and safe_id(e.name):
-                    out.append((e.stat(follow_symlinks=False).st_mtime, e.name))
+                    out.append(e.name)
     except OSError:
         return []
-    return [name for _m, name in sorted(out)]
+    return random.sample(out, len(out))
 
 
 def _doomed(run_dir: Path, rel_prefix: str, files: list, tracked: frozenset, keep: frozenset) -> list:
@@ -202,13 +216,14 @@ def prune(
     max_dirs: "Optional[int]" = None,
     budget_seconds: "Optional[float]" = None,
 ) -> dict:
-    """Delete untracked files of ended, distill-read run dirs; returns `{"files": n, "runs": m}`.
+    """Delete untracked files of clearable, distill-read run dirs; returns `{"files": n, "runs": m}`.
 
-    An ended run (terminal, or absent from the live index) idle past `TERMINAL_THIN_SECONDS`
-    loses every untracked file but the cross-box and permanent
+    An ended run (terminal, or absent from the live index) idle past `TERMINAL_THIN_SECONDS` and
+    reported clearable loses every untracked file but the cross-box and permanent
     records. `max_dirs` and `budget_seconds` default to the detached-leg
     drain bounds; a caller on a latency-sensitive path passes smaller ones. `budget_seconds` bounds
-    the scan phase and the delete phase each, so one pass can take up to twice it.
+    the scan phase, then the clearable check and delete phase together (the check gets the first half),
+    so one pass can take up to twice it, plus the overrun of one check batch.
     With `apply=False` nothing is deleted and the counts are what would go."""
     result = {"files": 0, "runs": 0}
     try:
@@ -264,8 +279,12 @@ def prune(
         cited = _cited(root, frozenset(item[0] for item in eligible))
         if cited is None:
             return result
-        held = _held(root, record_root, [item[0] for item in eligible])
         delete_deadline = time.monotonic() + budget
+        token = _CHECK_DEADLINE.set(delete_deadline - budget / 2)
+        try:
+            held = _held(root, record_root, [item[0] for item in eligible if item[0] not in cited])
+        finally:
+            _CHECK_DEADLINE.reset(token)
         for name, run_dir, doomed, dirs in eligible:
             if name in cited or name in held:
                 continue

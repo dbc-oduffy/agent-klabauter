@@ -624,6 +624,95 @@ def test_a_lookup_pid_reaching_a_kill_denies_beside_an_own_popen_child(tmp_path,
     assert denied(f"python {name}", tmp_path)
 
 
+_LOOKUPS = (
+    "import os, subprocess, psutil\n"
+    "def names():\n"
+    "    return subprocess.run(['powershell', '-Command', 'Get-CimInstance Win32_Process'],"
+    " capture_output=True).stdout\n"
+    "def pids():\n"
+    "    return [p.pid for p in psutil.process_iter()]\n"
+)
+_MARKED = "process = subprocess.Popen(['sleep', names()])\n"
+
+
+@pytest.mark.parametrize("body", [
+    pytest.param(
+        "def sup(process, target):\n    process.kill()\n"
+        "def go(argv):\n    process = subprocess.Popen(argv)\n    sup(process, names())\n"
+        "go(['sleep', '1'])\n", id="reproduction"),
+    pytest.param(
+        "def sup(target, process):\n    process.kill()\n"
+        "def go(argv):\n    process = subprocess.Popen(argv)\n    sup(process=process, target=names())\n"
+        "go(['sleep', '1'])\n", id="keyword"),
+    pytest.param("def sup(process):\n    process.kill()\n" + _MARKED + "sup(process)\n", id="looked_up_launch_args"),
+    pytest.param("def sup(process):\n    process.kill()\n" + _MARKED + "sup(process=process)\n", id="marked_keyword"),
+    pytest.param(
+        "def last(process):\n    process.terminate()\n"
+        "def sup(process):\n    last(process)\n" + _MARKED + "sup(process)\n", id="two_functions"),
+    pytest.param(
+        "def sup(process, n):\n    if n:\n        sup(process, n - 1)\n    process.kill()\n"
+        + _MARKED + "sup(process, 3)\n", id="recursive"),
+    pytest.param(
+        "def sup(process):\n    subprocess.run(['taskkill', '/F', '/PID', str(process.pid)])\n"
+        + _MARKED + "sup(process)\n", id="taskkill_pid"),
+    pytest.param(
+        "def run(process):\n    process.kill()\n" + _MARKED + "run(process)\nsubprocess.run(['ls'])\n",
+        id="name_shared_with_a_module_attribute"),
+])
+def test_a_kill_on_an_own_handle_received_as_a_parameter_is_allowed(tmp_path, body):
+    _write(tmp_path, "own_child.py", _LOOKUPS + body)
+    assert denied("python own_child.py", tmp_path) is None
+
+
+_SUP = "def sup(process):\n    process.kill()\n"
+
+
+@pytest.mark.parametrize("body", [
+    pytest.param(_SUP + "for p in psutil.process_iter():\n    sup(p)\n", id="position"),
+    pytest.param(_SUP + "for p in psutil.process_iter():\n    sup(process=p)\n", id="keyword"),
+    pytest.param(_SUP + "sup(*psutil.process_iter())\n", id="star_args"),
+    pytest.param(_SUP + "sup(**{'process': next(psutil.process_iter())})\n", id="star_kwargs"),
+    pytest.param(
+        "def sup(a, b):\n    os.kill(b, 9)\nrest = [1]\nsup(*rest, pids()[0])\n", id="after_star"),
+    pytest.param("def sup(*rest):\n    os.kill(rest[0], 9)\nsup(*pids())\n", id="into_varargs"),
+    pytest.param("def sup(pid):\n    os.kill(pid, 9)\nsup(pids()[0])\n", id="os_kill"),
+    pytest.param("def sup(pid):\n    os.kill(pid, 9)\nsup(pid=pids()[0])\n", id="os_kill_keyword"),
+    pytest.param(
+        _SUP + _MARKED + "sup(process)\nfor p in psutil.process_iter():\n    sup(p)\n", id="one_bad_site"),
+    pytest.param(
+        "def sup(process=None):\n    process.kill()\n" + _MARKED + "sup(process)\nsup()\n", id="omitted"),
+    pytest.param(_SUP + _MARKED + "sup(process)\ncallback = sup\n", id="passed_as_value"),
+    pytest.param(_SUP + _MARKED + "sup(process)\nother.sup(1)\n", id="attribute_reference"),
+    pytest.param(_SUP + _MARKED, id="no_call_site"),
+    pytest.param(
+        "def sup(process):\n    sup(process)\n    process.kill()\n" + _MARKED, id="only_calls_itself"),
+    pytest.param(
+        "def a(process):\n    b(process)\n    process.kill()\ndef b(process):\n    a(process)\n" + _MARKED,
+        id="cycle_with_no_handle"),
+    pytest.param(
+        "def sup(process):\n    process = next(psutil.process_iter())\n    process.kill()\n"
+        + _MARKED + "sup(process)\n", id="reassigned"),
+    pytest.param(
+        "def sup(process):\n    def swap():\n        nonlocal process\n        process = next(psutil.process_iter())\n"
+        "    swap()\n    process.kill()\n" + _MARKED + "sup(process)\n", id="reassigned_nonlocal"),
+    pytest.param(
+        "class Reaper:\n    def sup(self, process):\n        process.kill()\n"
+        "for p in psutil.process_iter():\n    Reaper().sup(p)\n", id="method"),
+    pytest.param(
+        _SUP + _MARKED + "sup(process)\nclass Other:\n    def sup(self, process):\n        process.kill()\n",
+        id="name_defined_twice"),
+    pytest.param(_SUP + "handle = next(psutil.process_iter())\nsup(handle)\n", id="unlaunched_handle"),
+    pytest.param(
+        "def wrap(f):\n    return f\n@wrap\n" + _SUP + _MARKED + "sup(process)\n", id="decorated"),
+    pytest.param(
+        "def sup(process):\n    match next(psutil.process_iter()):\n        case process:\n            pass\n"
+        "    process.kill()\n" + _MARKED + "sup(process)\n", id="reassigned_match"),
+])
+def test_a_looked_up_target_reaching_a_kill_through_a_parameter_denies(tmp_path, body):
+    _write(tmp_path, "reap.py", _LOOKUPS + body)
+    assert denied("python reap.py", tmp_path)
+
+
 def test_the_deny_reason_names_the_lookup_that_feeds_the_kill(tmp_path):
     body = (
         "import os, psutil\n"

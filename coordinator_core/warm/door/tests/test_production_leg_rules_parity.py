@@ -25,8 +25,7 @@ _DOOR_DIR = Path(__file__).resolve().parents[1]
 _ROW = re.compile(r'\{\s*((?:"[^"]*"\s*,\s*){5}"[^"]*")\s*\}\s*,')
 _STR = re.compile(r'"([^"]*)"')
 _SPAWN = "guard-runaway-spawn"
-_MERGE = "guard-git-merge-dirty-tree"
-_EM = "em-presubmit-advisory"
+_FAMILY = "guard-family-stage-prompt-preamble"
 _SPLIT = "postuse-split-readme-autosync"
 _CLEARED_ENV = ("COORDINATOR_AGENT_ROLE", "COORDINATOR_AGENT_WORKER", "GIT_DIR", "GIT_COMMON_DIR")
 
@@ -47,6 +46,7 @@ def test_the_c_rows_equal_the_python_rows_field_by_field_and_in_order():
 
 def test_the_c_rows_cover_exactly_the_reason_only_legs():
     reason_only = {leg for leg, entry in PRODUCTION_LEG_LEDGER.items() if entry.reason is not None}
+    reason_only -= {"claude_external_registry", "hook-launch-select"}  # each applies to every payload: no rule
     ruled = {row[0] for row in _c_rows()}
     assert {leg for leg in PRODUCTION_LEG_LEDGER if any(fnmatchcase(leg, rule) for rule in ruled)} == reason_only
     assert not [rule for rule in ruled if not any(fnmatchcase(leg, rule) for leg in reason_only)]
@@ -64,6 +64,7 @@ def applies(tmp_path_factory):
         check=True, capture_output=True, **no_console_creationflags(),
     )
     base = {k: v for k, v in os.environ.items() if k not in _CLEARED_ENV}
+    base["COORDINATOR_SETTINGS_HOME"] = str(tmp_path_factory.mktemp("no-registry"))
 
     def run(legs: str, payload, env: dict | None = None) -> int:
         data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
@@ -95,9 +96,17 @@ _STATELESS = [
     (_SPAWN, _bash("bash -c 'python x.py'"), 1),
     (_SPAWN, _bash("powershell -EncodedCommand AAAA", "PowerShell"), 1),
     (_SPAWN, _bash("echo aGk= | base64 -d | sh"), 1),
-    (_MERGE, _bash("git log"), 0),
-    (_MERGE, _bash("git merge x"), 1),
-    (_MERGE, _bash("g`it me^rge x"), 1),
+    (_SPAWN, _bash("python -m pytest x"), 0),
+    (_SPAWN, _bash('python -c "print(1)"'), 0),
+    (_SPAWN, _bash('python "x.py"'), 1),
+    (_FAMILY, _bash("ls -la"), 0),
+    (_FAMILY, _bash("git status"), 0),
+    (_FAMILY, _bash("python x.py"), 0),
+    *[
+        (_FAMILY, _bash(f"{name} -p hi", tool), 1)
+        for name in ("codex", "AGY", "Grok", "vibe", "muse")
+        for tool in ("Bash", "PowerShell")
+    ],
     ("pretooluse-config-abs-path-guard", _call("Edit", {"file_path": "/r/a.py"}), 0),
     ("pretooluse-config-abs-path-guard", _call("Edit", {"file_path": "/r/a.local.toml"}), 1),
     ("guard-p4-no-submit-mcp", _call("mcp__example_game_repo__spawn_actor", {}), 0),
@@ -116,15 +125,9 @@ _STATELESS = [
     ("guard-loop-arming-cadence", _call("Skill", {"skill": "commit"}), 0),
     ("guard-loop-arming-cadence", _call("CronCreate", {}), 1),
     ("guard-loop-arming-cadence", _call("CronCreate", {}, agent_id="a1"), 0),
-    ("guard-corpus-first", _call("WebSearch", {}), 1),
-    ("guard-corpus-first", _call("Workflow", {"topic": "research the thing"}), 1),
-    ("guard-corpus-first", _call("Workflow", {"scriptPath": "a.js"}), 0),
-    ("guard-corpus-first", _call("mcp__x__Project_Semantic_Search", {}), 1),
-    ("guard-corpus-first", _call("websearch", {}), 0),
-    ("guard-corpus-first", _call("WebSearch", {}, event="PostToolUse"), 0),
-    ("example_retrieval_repo_abort_banner", _call("mcp__project-rag__project_file", {}, event="PostToolUseFailure"), 1),
-    ("example_retrieval_repo_abort_banner", _call("Read", {}, event="PostToolUse"), 0),
-    ("renamed_repo_abort_banner", _call("Read", {}, event="PostToolUse"), 0),
+    ("guard-p4-no-submit-mcp", _call("MCP__X__SUBMIT", {}), 1),
+    ("guard-loop-arming-cadence", _call("croncreate", {}), 0),
+    ("guard-loop-arming-cadence", _call("CronCreate", {}, event="PostToolUse"), 0),
     ("postuse-sendmessage-unimatrix-route", _call("SendMessage", {}, event="PostToolUse"), 1),
     ("postuse-sendmessage-unimatrix-route", _call("SendMessage", {}, event="PostToolUse", agent_id="a1"), 0),
 ]
@@ -156,9 +159,9 @@ def test_an_unknown_leg_or_an_empty_name_starts_the_command(applies):
     bash_ls = _bash("ls")
     assert applies("no-such-leg", bash_ls) == 1
     assert applies(f"{_SPAWN},no-such-leg", bash_ls) == 1
-    assert applies(f"{_SPAWN},,{_MERGE}", bash_ls) == 1
-    assert applies(f"{_SPAWN},{_MERGE}", bash_ls) == 0
-    assert applies(f"{_SPAWN},{_MERGE}", _bash("git merge x")) == 1
+    assert applies(f"{_SPAWN},,{_FAMILY}", bash_ls) == 1
+    assert applies(f"{_SPAWN},{_FAMILY}", bash_ls) == 0
+    assert applies(f"{_SPAWN},{_FAMILY}", _bash("codex x")) == 1
 
 
 def test_a_payload_over_one_mebibyte_starts_the_command(applies):
@@ -171,109 +174,6 @@ def test_a_raw_escape_in_tool_input_matches_whatever_the_needle(applies):
     raw = json.dumps(payload).replace("loop", "l\\u006fop").encode()
     assert b"\\u006f" in raw
     assert applies("guard-loop-arming-cadence", raw) == 1
-
-
-@pytest.fixture
-def repo(tmp_path):
-    root = tmp_path / "repo"
-    (root / ".git").mkdir(parents=True)
-    cwd = root / "sub"
-    cwd.mkdir()
-    sessions = root / ".coordinator-local" / "coordinator-sessions" / "s1"
-    sessions.mkdir(parents=True)
-    return root, cwd, sessions
-
-
-def _em(cwd, command="ls", session="s1", **extra) -> dict:
-    payload = _bash(command) | {"session_id": session, "cwd": str(cwd)}
-    return payload | extra
-
-
-def _state(sessions: Path, text: str) -> None:
-    (sessions / "em-turn-state.json").write_text(text, encoding="utf-8")
-
-
-def test_em_presubmit_has_no_turn_state(applies, repo):
-    _, cwd, _ = repo
-    assert applies(_EM, _em(cwd)) == 0
-
-
-def test_em_presubmit_submitted_turn_by_flag_and_by_marker_file(applies, repo):
-    _, cwd, sessions = repo
-    _state(sessions, '{"turn_id": "t1", "task": true, "submitted": true}')
-    assert applies(_EM, _em(cwd)) == 0
-    _state(sessions, '{"turn_id": "t1", "task": true}')
-    assert applies(_EM, _em(cwd)) == 1
-    (sessions / "em-turn-submitted-t1").write_text("", encoding="utf-8")
-    assert applies(_EM, _em(cwd)) == 0
-
-
-def test_em_presubmit_open_turn_with_and_without_task(applies, repo):
-    _, cwd, sessions = repo
-    _state(sessions, '{"turn_id": "t1", "task": false}')
-    assert applies(_EM, _em(cwd)) == 0
-    _state(sessions, '{"turn_id": "t1"}')
-    assert applies(_EM, _em(cwd)) == 0
-    _state(sessions, '{"turn_id": "t1", "task": null}')
-    assert applies(_EM, _em(cwd)) == 0
-    _state(sessions, '{"turn_id": "t1", "task": true}')
-    assert applies(_EM, _em(cwd)) == 1
-
-
-def test_em_presubmit_coordinator_invoke_needs_only_an_open_turn(applies, repo):
-    _, cwd, sessions = repo
-    _state(sessions, '{"turn_id": "t1", "task": false}')
-    assert applies(_EM, _em(cwd, "coordinator-invoke workflow.fire")) == 1
-    _state(sessions, '{"turn_id": "t1", "task": false, "submitted": true}')
-    assert applies(_EM, _em(cwd, "coordinator-invoke workflow.fire")) == 0
-
-
-def test_em_presubmit_open_task_turn_for_a_subagent_or_a_worker(applies, repo):
-    _, cwd, sessions = repo
-    _state(sessions, '{"turn_id": "t1", "task": true}')
-    assert applies(_EM, _em(cwd, agent_id="a1")) == 0
-    assert applies(_EM, _em(cwd, agent_id="")) == 1
-    assert applies(_EM, _em(cwd), {"COORDINATOR_AGENT_ROLE": "worker"}) == 0
-    assert applies(_EM, _em(cwd), {"COORDINATOR_AGENT_ROLE": "em"}) == 1
-    assert applies(_EM, _em(cwd), {"COORDINATOR_AGENT_WORKER": "1"}) == 0
-    assert applies(_EM, _em(cwd), {"COORDINATOR_AGENT_WORKER": "0"}) == 1
-
-
-def test_em_presubmit_a_state_it_cannot_read_starts_the_script(applies, repo):
-    _, cwd, sessions = repo
-    _state(sessions, "{")
-    assert applies(_EM, _em(cwd)) == 1
-    _state(sessions, '{"turn_id": "t1", "task": true}')
-    assert applies(_EM, _em(cwd, session="s1/../x")) == 1
-    assert applies(_EM, _em(cwd, session="")) == 1
-    payload = _em(cwd)
-    del payload["cwd"]
-    assert applies(_EM, payload) == 1
-    assert applies(_EM, _em(cwd), {"GIT_DIR": "/nowhere"}) == 1
-    assert applies(_EM, _em(cwd), {"GIT_COMMON_DIR": "/nowhere"}) == 1
-
-
-def test_em_presubmit_no_git_directory_or_a_git_file_starts_the_script(applies, tmp_path):
-    bare = tmp_path / "nogit" / "sub"
-    bare.mkdir(parents=True)
-    assert applies(_EM, _em(bare)) == 1
-    linked = tmp_path / "linked"
-    (linked / "sub").mkdir(parents=True)
-    (linked / ".git").write_text("gitdir: /elsewhere", encoding="utf-8")
-    assert applies(_EM, _em(linked / "sub")) == 1
-
-
-def test_em_presubmit_workflow_and_read_tools(applies, repo):
-    _, cwd, sessions = repo
-    _state(sessions, '{"turn_id": "t1", "task": true}')
-    workflow = _call("Workflow", {"scriptPath": "a.js"}) | {"session_id": "s1", "cwd": str(cwd)}
-    assert applies(_EM, workflow) == 1
-    _state(sessions, '{"turn_id": "t1", "task": true, "submitted": true}')
-    assert applies(_EM, workflow) == 0
-    read = _call("Read", {"file_path": "/x"}) | {"session_id": "s1", "cwd": str(cwd)}
-    assert applies(_EM, read) == 0
-    _state(sessions, '{"turn_id": "t1", "task": true}')
-    assert applies(_EM, read) == 1
 
 
 def _edit(path: str) -> dict:
@@ -300,6 +200,136 @@ def test_split_readme_autosync_the_readme_itself_and_other_files(applies, tmp_pa
     assert applies(_SPLIT, _edit(str(split / "README.md"))) == 0
     assert applies(_SPLIT, _edit(str(split / "_preamble.md"))) == 0
     assert applies(_SPLIT, _edit(str(split / "a.py"))) == 0
+
+
+_WRITE = "preuse-write-dispatch"
+
+#: One in-scope path per filtered guard row, in row order.
+_IN_SCOPE = (
+    "/r/coordinator/a.py",
+    "/r/coordinator/lib/a.md",
+    "/r/docs/plans/x.md",
+    "/r/coordinator/pipelines/x.md",
+    "/r/coordinator.local.md",
+    "/r/AGENTS.md",
+    "/r/tests/test_a.py",
+    "/r/coordinator/docs/wiki/x.md",
+    "/r/coordinator/skills/s/run.sh",
+    "/r/state/handoffs/2026/h.md",
+    "/tmp/autonomous-run-abc",
+    "/r/agent-x/src/a.txt",
+    "/r/docs/plans/2026/y.md",
+    "/r/docs/research/a.txt",
+    "/r/docs/decisions/a.txt",
+    "/r/state/blob.bin",
+)
+
+
+def _write(path: str, tool: str = "Edit") -> dict:
+    return _call(tool, {"file_path": path})
+
+
+def test_there_is_one_in_scope_path_per_filtered_write_row():
+    assert len([r for r in PRODUCTION_LEG_RULES if r.leg == _WRITE and r.field]) == len(_IN_SCOPE)
+
+
+@pytest.mark.parametrize("path", _IN_SCOPE)
+def test_an_in_scope_write_starts_the_script_in_every_separator_spelling(applies, path):
+    for spelled in (path, path.replace("/", "\\"), path.replace("/", "//"), path.replace("/", "/./")):
+        assert applies(_WRITE, _write("C:" + spelled)) == 1, spelled
+
+
+@pytest.mark.parametrize("path", ["C:/r/src/x.txt", "C:\\r\\src\\x.py", "/r/src/x.txt"])
+def test_a_write_outside_every_scope_starts_nothing(applies, path):
+    for tool in ("Write", "Edit", "MultiEdit"):
+        assert applies(_WRITE, _write(path, tool)) == 0
+
+
+def test_a_notebook_edit_starts_the_script(applies):
+    assert applies(_WRITE, _call("NotebookEdit", {"notebook_path": "/r/src/x.ipynb"})) == 1
+
+
+def _settings(tmp_path: Path, registry: str | bytes | None) -> dict:
+    home = tmp_path / "settings"
+    (home / "machine-local").mkdir(parents=True, exist_ok=True)
+    if registry is not None:
+        data = registry if isinstance(registry, bytes) else registry.encode()
+        (home / "machine-local" / "registry.local.toml").write_bytes(data)
+    return {"COORDINATOR_SETTINGS_HOME": str(home)}
+
+
+def _outside_and_inside(applies, env: dict) -> tuple[int, int]:
+    return (
+        applies(_WRITE, _write("/w/src/x.txt"), env),
+        applies(_WRITE, _write("/w/Vendor/Foreign/x.txt"), env),
+    )
+
+
+def test_no_registry_means_no_external_workspace(applies, tmp_path):
+    assert _outside_and_inside(applies, _settings(tmp_path, None)) == (0, 0)
+
+
+@pytest.mark.parametrize(
+    "registry",
+    [
+        '"external_workspaces.f.path" = "{root}"\n',
+        "external_workspaces.f.path = '{root}'\n",
+        '[external_workspaces.f]\nkind = "x"\npath = "{root}"\n',
+        '[external_workspaces]\nf = {{ vcs = "p4", path = "{root}" }}\n',
+        "[external_workspaces.f]\nnote = \"\"\"\n[other]\n\"\"\"\npath = '{root}'\n",
+    ],
+    ids=["quoted-key", "bare-key", "table", "inline-table", "header-in-a-string"],
+)
+def test_a_registered_external_workspace_starts_the_script_only_inside_it(applies, tmp_path, registry):
+    env = _settings(tmp_path, registry.format(root="/nowhere/Foreign/"))
+    assert _outside_and_inside(applies, env) == (0, 1)
+    assert applies(_WRITE, _write("C:\\w\\foreign\\x.txt"), env) == 1
+
+
+def test_the_live_registry_shape_starts_nothing_outside_every_workspace(applies, tmp_path):
+    env = _settings(tmp_path, (
+        "# external_workspaces.z.path = '/w/src'\n"
+        '"external_workspaces" = "findable, never a repos peer"\n'
+        "\"external_workspaces.f.path\" = 'E:\\Vendor\\Foreign'\n"
+        '"external_workspaces.f.kind" = "external-readonly"\n'
+        '"external_workspaces.f.vcs" = "p4"\n'
+        "\"external_workspaces.gone.path\" = '/no/such/root/Gone'\n"
+        '[repos]\npath = "/w/src"\n'
+    ))
+    assert _outside_and_inside(applies, env) == (0, 1)
+
+
+@pytest.mark.parametrize(
+    "registry",
+    [
+        '"external_workspaces.f.path" = "E:\\tForeign"\n',
+        '"external_workspaces.f.path" = """/w/Other"""\n',
+        '"external_workspaces.f.path" = "/w/unterminated\n',
+        b"#" + b"a" * (1024 * 1024) + b"\n",
+    ],
+    ids=["unknown-escape", "triple-quoted", "unterminated", "over-the-cap"],
+)
+def test_a_registry_it_cannot_read_for_certain_starts_the_script(applies, tmp_path, registry):
+    assert applies(_WRITE, _write("/w/src/x.txt"), _settings(tmp_path, registry)) == 1
+
+
+def test_an_unreadable_registry_starts_the_script(applies, tmp_path):
+    env = _settings(tmp_path, None)
+    (tmp_path / "settings" / "machine-local" / "registry.toml").mkdir()
+    assert applies(_WRITE, _write("/w/src/x.txt"), env) == 1
+
+
+def test_an_external_workspace_is_also_known_by_its_real_name(applies, tmp_path):
+    target = tmp_path / "RealName"
+    target.mkdir()
+    link = tmp_path / "Alias"
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError:
+        pytest.skip("no symlinks on this box")
+    env = _settings(tmp_path, f"external_workspaces.f.path = '{link}'\n")
+    for name, want in (("Alias", 1), ("RealName", 1), ("Else", 0)):
+        assert applies(_WRITE, _write(f"/w/{name}/x.txt"), env) == want
 
 
 def test_split_readme_autosync_a_path_it_cannot_judge_starts_the_script(applies, tmp_path):

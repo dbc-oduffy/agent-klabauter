@@ -59,6 +59,17 @@ def test_a_stored_entry_for_the_same_session_id_is_kept():
     assert protocol.minted_name(_retitled_row(), {MINT_SID: "agent-klabauter-custom"}) == "agent-klabauter-custom"
 
 
+def test_only_the_same_process_start_keeps_a_name_minted_under_an_earlier_session_id():
+    protocol = _protocol()
+    row = {**_retitled_row(), "procStart": "Tue Dec 22 10:00:00 2026"}
+    memo = {protocol._process_key(row): "agent-klabauter-8017"}
+    assert protocol.minted_name(row, memo) == "agent-klabauter-8017"
+    recycled_pid = {**row, "procStart": "Tue Dec 22 11:00:00 2026"}
+    assert protocol.minted_name(recycled_pid, memo) == "agent-klabauter-d0b5"
+    bare = _retitled_row()
+    assert protocol.minted_name(bare, {protocol._process_key(bare): "agent-klabauter-8017"}) == "agent-klabauter-d0b5"
+
+
 def test_record_minted_never_persists_an_entry_for_a_different_session_id(tmp_path):
     protocol = _protocol()
     stale = {"name": "agent-klabauter-8017", "nameSource": "derived", "sessionId": MINT_SID, "cwd": "/work/agent-klabauter", "pid": 4242}

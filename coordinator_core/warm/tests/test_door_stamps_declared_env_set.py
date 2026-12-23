@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.session.core import SESSION_ENV_PRECEDENCE
+from coordinator_core.warm.env_forwarding import CALLER_PREFIXES
 from coordinator_core.warm.tests.door_test_support import (
     ReplyingServer,
     door_under_default_name,
@@ -25,6 +26,18 @@ pytestmark = [
 ]
 
 _ENV_FIELD = "_env"
+
+_STATUS_LINE_NAMES = (
+    "COLUMNS",
+    "NO_COLOR",
+    "COORDINATOR_STATUSLINE_GAUGE",
+    "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+    "AGY_AUTO_COMPACT_WINDOW",
+    "AGY_BRAIN_DIR",
+    "ANTIGRAVITY_APP_DATA_DIR",
+    "GROK_HOME",
+)
 
 #: The full declared set (`door_env_set.h` / `env_forwarding.FORWARDING_SET`),
 #: named here rather than imported from the header -- this file asserts the
@@ -59,6 +72,7 @@ _DECLARED_NAMES = (
     "COORDINATOR_AGENT_VENDOR",
     "COORDINATOR_AGENT_MODEL",
     "COORDINATOR_AGENT_SESSION",
+    *_STATUS_LINE_NAMES,
 )
 
 _OK_REPLY = (
@@ -97,6 +111,10 @@ def _exchange(root: Path, env_overrides: "dict[str, str] | None"):
     env["COORDINATOR_DOOR_ENGINE_ROOT"] = str(root)
     for name in _DECLARED_NAMES:
         env.pop(name, None)
+    # Prefix-forwarded names (door_env_set.h `DOOR_ENV_PREFIXES`) reach `_env` too.
+    for name in list(env):
+        if name.upper().startswith(CALLER_PREFIXES):
+            env.pop(name)
     env.update(env_overrides or {})
 
     server = ReplyingServer(pipe_name_for(root), _OK_REPLY)
@@ -148,6 +166,15 @@ def test_every_resolved_declared_name_gets_its_own_key(tmp_path: Path) -> None:
     assert env_obj["CLAUDE_SESSION_ID"] == "b"
     assert env_obj["CLAUDE_CODE_SESSION_ID"] == "c"
     assert env_obj["MACHINE_LOCAL_REGISTRY_DIR"] == str(tmp_path / "registry")
+
+
+def test_the_status_line_names_cross_the_real_native_door(tmp_path: Path) -> None:
+    root = make_stub_engine_root(tmp_path)
+    carried = {name: f"v-{index}" for index, name in enumerate(_STATUS_LINE_NAMES)}
+
+    request, _ = _exchange(root, carried)
+
+    assert {name: request[_ENV_FIELD].get(name) for name in carried} == carried
 
 
 def test_an_unresolved_name_is_omitted_never_an_empty_string(tmp_path: Path) -> None:

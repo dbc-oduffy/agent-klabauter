@@ -3,6 +3,7 @@ a corrupt file and two writer processes leave no token unseen."""
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import textwrap
@@ -40,9 +41,17 @@ def _ids(root: Path, states=rp.STATES) -> list[str]:
     return [p["run_id"] for p in rp.held(root, states)]
 
 
+def _child_env(home: Path) -> dict:
+    """A child environment with `home` as settings and user home; `Path.home()` reads USERPROFILE on Windows."""
+    env = {"PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "COORDINATOR_SETTINGS_HOME": str(home), "HOME": str(home), "USERPROFILE": str(home)}
+    if "SYSTEMROOT" in os.environ:
+        env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+    return env
+
+
 def _child(root: Path, home: Path, body: str) -> subprocess.CompletedProcess:
     code = f"import sys; sys.path.insert(0, {str(REPO)!r})\nfrom pathlib import Path\nfrom coordinator_core.ops.dispatch_emit import run_pointers as rp\nroot = Path({str(root)!r})\n" + textwrap.dedent(body)
-    env = {"PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "COORDINATOR_SETTINGS_HOME": str(home), "HOME": str(home)}
+    env = _child_env(home)
     return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, creationflags=_NO_WINDOW, timeout=120)
 
 
@@ -99,7 +108,7 @@ def test_two_processes_put_fifty_runs_each_and_none_is_lost(root: Path, tmp_path
     procs = [
         subprocess.Popen(
             [sys.executable, "-c", f"TAG={tag!r}\n" + "import sys; sys.path.insert(0, " + repr(str(REPO)) + ")\nfrom pathlib import Path\nfrom coordinator_core.ops.dispatch_emit import run_pointers as rp\nroot = Path(" + repr(str(root)) + ")\n" + body],
-            env={"PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "COORDINATOR_SETTINGS_HOME": str(tmp_path / "home"), "HOME": str(tmp_path / "home")},
+            env=_child_env(tmp_path / "home"),
             creationflags=_NO_WINDOW,
         )
         for tag in ("p1", "p2")
@@ -148,6 +157,19 @@ def test_a_reconcile_never_overwrites_a_newer_put(root: Path) -> None:
     rp.reconcile(root, lambda r: [("live", "run-a", _fields(1))])
     (got,) = rp.held(root, ["live"])
     assert got["sizing_rel"] == newer["sizing_rel"]
+
+
+def test_a_pointer_file_lost_during_the_listing_is_rebuilt_from_a_second_listing(root: Path) -> None:
+    rp.put(root, "kept", "live", _fields())
+
+    def lister(r: Path) -> list:
+        if rp.pointed(r):
+            rp.pointer_path(r).unlink()
+            return []
+        return [("live", "kept", _fields())]
+
+    assert rp.reconcile(root, lister)
+    assert _ids(root) == ["kept"]
 
 
 def test_writes_prune_past_the_ttl_and_the_retention_but_not_claimed_entries(root: Path) -> None:

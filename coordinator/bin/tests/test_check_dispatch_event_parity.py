@@ -119,7 +119,6 @@ def test_equal_envelopes_print_parity_equal_and_exit_zero(mod, monkeypatch, plug
     assert "parity: equal" in out
     legs_line = next(line for line in out.splitlines() if line.startswith("PRODUCTION_ONLY_LEGS:"))
     ledger = mod.load_ledger()
-    assert f"em-presubmit-advisory.py ({ledger['em-presubmit-advisory'].reason})" in legs_line
     assert f"block-unharvested-canvas-dispatch.py ({ledger['block-unharvested-canvas-dispatch'].reason})" in legs_line
     prod_argv, prod_kwargs = seen[0]
     assert prod_argv[1:] == [str(plugin / "hooks" / "scripts" / "hook-dispatch.py"), "PreToolUse"]
@@ -411,14 +410,16 @@ def test_a_rewrite_record_needs_the_rewritten_production_answer_and_nothing_else
     assert not matches(production)
 
 
-def test_saved_corpus_holds_55_event_payloads_with_placeholders_and_no_user_path():
+def test_saved_corpus_covers_every_registered_event_with_placeholders_and_no_user_path():
+    from coordinator_core.hooks.event_dispatch import EVENT_TABLE
+
     files = sorted((_FIXTURES / "saved_corpus").glob("*.json"))
-    assert len(files) == 55
+    assert len(files) == 67
     assert not [f for f in files if f.name == "hooks.json"]
+    assert {json.loads(f.read_text(encoding="utf-8"))["hook_event_name"] for f in files} == {row.event for row in EVENT_TABLE}
     for path in files:
         text = path.read_text(encoding="utf-8")
         payload = json.loads(text)
-        assert payload["hook_event_name"] in ("PreToolUse", "PostToolUse"), path.name
         assert payload["cwd"] == "/placeholder-rewritten-by-the-check", path.name
         assert "/Users/" not in text and "C:\\" not in text and "/home/" not in text, path.name
 
@@ -440,7 +441,7 @@ def test_native_op_legs_are_not_listed_as_production_only(mod, plugin):
     assert mod.production_only_legs(plugin, "PreToolUse", "Write", ledger) == []
     assert mod.production_only_legs(plugin, "PreToolUse", "Bash", ledger) == []
     assert mod.production_only_legs(plugin, "PreToolUse", "Workflow", ledger) == [
-        "em-presubmit-advisory.py", "block-unharvested-canvas-dispatch.py"]
+        "block-unharvested-canvas-dispatch.py"]
 
 
 def test_a_production_only_leg_without_a_ledger_reason_exits_one(mod, monkeypatch, plugin, settings, capsys):
@@ -468,6 +469,7 @@ _NO_FOREIGN_CWD_DENY = {
     "Agent|Workflow": "guard_brief_prescribed_method judges a brief against the repo's .claude/route-table.json; a non-git cwd has none",
     "Agent": "at the default guard level an unenumerated agent type answers an advisory, never a deny, and a suite-command brief answers nothing",
     "SendMessage": "preuse_sendmessage_dispatch is advisory only and never denies",
+    "EnterWorktree|ExitWorktree": "the plugin script prints nothing from a non-git cwd while block_worktree_tool denies, so no payload both sides deny exists",
 }
 
 
@@ -607,8 +609,7 @@ def test_a_skip_on_an_event_the_leg_is_never_registered_for_is_not_wrong(mod, mo
 def test_a_ledger_key_renamed_by_the_mirror_still_gives_the_leg_its_reason(mod):
     ledger = mod.load_ledger()
     entry = next(e for name, e in ledger.items() if name.endswith("_abort_banner"))
-    assert mod.leg_descriptions(["some_other_name_abort_banner.py"], ledger) == (
-        [f"some_other_name_abort_banner.py ({entry.reason})"], [])
+    assert mod._ledger_entry(ledger, "some_other_name_abort_banner") is entry
     assert mod.leg_descriptions(["unknown-leg.py"], ledger) == ([], ["unknown-leg.py"])
 
 
@@ -618,7 +619,10 @@ def test_the_separately_registered_launch_guard_deny_is_recorded_against_the_pri
     deny = {"permissionDecisionReason": "[guard] box-degrading runaway spawn: current-launch thread caps missing"}
     row = mod.recorded_divergence(rows, "PreToolUse", tool, deny, {"updatedInput": {"command": lowered}})
     assert row is not None and row.leg == _SPAWN
-    assert mod.recorded_divergence(rows, "PreToolUse", tool, deny, {}) is None
+    silent = mod.recorded_divergence(rows, "PreToolUse", tool, deny, {})
+    assert silent is not None and silent.leg == _SPAWN and silent.native_marker is None
+    other = {"updatedInput": {"command": "something else"}}
+    assert mod.recorded_divergence(rows, "PreToolUse", tool, deny, other) is None
 
 
 _ADVISORY = "Advisory: payload behind an interpreter the guard could not read."
@@ -674,10 +678,106 @@ def test_all_clean_exits_zero_and_counts_each_check(mod, monkeypatch, plugin, se
 def test_applicability_cases_cover_every_reason_only_leg_with_both_labels_and_name_no_user_path(mod):
     rows = json.loads((_FIXTURES / "applicability_cases.json").read_text(encoding="utf-8"))
     legs = {leg for leg, entry in mod.load_ledger().items() if entry.reason}
+    legs -= {"claude_external_registry", "hook-launch-select"}  # each applies to every payload: no skip case
     assert {row["leg"] for row in rows} == legs
     for leg in legs:
         assert {row["expect"] for row in rows if row["leg"] == leg} == {"run", "skip"}, leg
     assert all(set(row) <= {"leg", "payload", "expect", "why", "control", "setup"} for row in rows)
+
+
+def test_a_session_start_leg_is_matched_on_source(mod, plugin):
+    manifest = {"SessionStart": [{"matcher": "startup|resume", "script": "assert-em-role.py"}]}
+    (plugin / "hooks" / "dispatch-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    def legs(source):
+        subject = mod.matcher_subject("SessionStart", {"source": source, "tool_name": "startup"})
+        return mod.production_only_legs(plugin, "SessionStart", subject)
+
+    assert legs("startup") == ["assert-em-role.py"]
+    assert legs("compact") == []
+    assert mod.matcher_subject("PreToolUse", {"source": "startup", "tool_name": "Bash"}) == "Bash"
+
+
+def test_tree_answers_from_this_checkout_and_never_starts_hook_run(mod, monkeypatch, plugin, tmp_path, capsys):
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "no-hook-run"))
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    name = "PreToolUse-Workflow_other.json"
+    (corpus / name).write_text((_FIXTURES / "saved_corpus" / name).read_text(encoding="utf-8"), encoding="utf-8")
+    monkeypatch.setattr(mod, "CORPUS_DIR", corpus)
+    seen = []
+    _stub_runs(monkeypatch, mod, "", "{}", seen)
+    mod.main(["--corpus", "--tree"])
+    assert name in capsys.readouterr().out
+    argvs = [argv for argv, _ in seen]
+    assert not [argv for argv in argvs if "--stdin-hook" in argv or "hook-run" in Path(argv[0]).name]
+    native_argv, native_kwargs = seen[1]
+    assert native_argv == mod.tree_argv()
+    assert Path(native_argv[-1]) == _BIN.parents[1]
+    assert json.loads(native_kwargs["input"])["env"]["COORDINATOR_SETTINGS_HOME"] == str(tmp_path / "no-hook-run")
+
+
+def test_the_tree_child_dispatches_and_a_failing_one_is_marked(mod, tmp_path):
+    payload = json.dumps({"hook_event_name": "NoSuchEvent"})
+    stdout, stderr = mod._run(mod.tree_argv(), payload, tmp_path)
+    assert isinstance(json.loads(stdout), dict), stderr
+    assert mod._TREE_FAILED_MARKER not in stderr
+    stdout, stderr = mod._run([*mod.tree_argv()[:-1], str(tmp_path)], "not json", tmp_path)
+    assert stdout == ""
+    assert mod._TREE_FAILED_MARKER in stderr
+
+
+def test_forwarded_env_keeps_the_door_names_and_prefixes_only(mod):
+    env = {"CLAUDE_CONFIG_DIR": "c", "COORDINATOR_ALLOW_X": "1", "PATH": "p", "CLAUDE_HOME": ""}
+    assert mod.forwarded_env(env) == {"CLAUDE_CONFIG_DIR": "c", "COORDINATOR_ALLOW_X": "1"}
+
+
+def test_each_side_of_the_near_compaction_payload_gets_its_own_transcripts_and_agent_id(
+        mod, monkeypatch, plugin, settings):
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin))
+    sides = []
+
+    def fake_run(argv, **kwargs):
+        body = json.loads(kwargs["input"])
+        parent = Path(body["transcript_path"])
+        own = parent.with_suffix("") / "subagents" / f"agent-{body['agent_id']}.jsonl"
+        tokens = [json.loads(p.read_text(encoding="utf-8"))["message"]["usage"]["cache_read_input_tokens"]
+                  for p in (parent, own)]
+        sides.append((body, parent, tokens))
+        out = json.dumps({"systemMessage": body["agent_id"]})
+        return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
+
+    monkeypatch.setattr(mod.subprocess, "run", fake_run)
+    fixture = _FIXTURES / "saved_corpus" / "PostToolUse-subagent_near_compaction.json"
+    passed, report = mod.check("PostToolUse", fixture, plugin)
+    assert passed, report
+    (prod, prod_parent, prod_tokens), (native, native_parent, native_tokens) = sides
+    assert prod["agent_id"] != native["agent_id"]
+    assert len(prod["agent_id"]) == len(native["agent_id"])
+    assert prod_parent != native_parent
+    assert prod_parent.parent == Path(prod["cwd"]) and native_parent.parent == Path(native["cwd"])
+    for parent_tokens, own_tokens in (prod_tokens, native_tokens):
+        assert parent_tokens < 2000 and own_tokens > 900000
+
+
+def test_a_control_answered_only_by_the_friction_log_counts(mod, monkeypatch, plugin, settings, tmp_path, capsys):
+    rc, out = _rules(mod, monkeypatch, plugin, settings, tmp_path, capsys,
+                     [_row(_CONFIG, expect="run", control=True)], {_CONFIG: "friction"}, skips=False)
+    assert rc == 0, out
+
+
+def test_a_saved_payload_is_compared_only_on_events_the_manifest_registers(
+        mod, monkeypatch, plugin, settings, tmp_path, capsys):
+    _applicability(monkeypatch, mod, plugin, settings, tmp_path, [], {_SPAWN: "prints"})
+    manifest = {"PreToolUse": [{"matcher": "Bash", "script": f"{_SPAWN}.py"}]}
+    (plugin / "hooks" / "dispatch-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    saved = tmp_path / "empty-corpus" / "saved.json"
+    saved.write_text(json.dumps({**_BASH_LS, "hook_event_name": "PostToolUse"}), encoding="utf-8")
+    assert mod.main(["--applicability"]) == 0, capsys.readouterr().out
+    saved.write_text(json.dumps(_BASH_LS), encoding="utf-8")
+    assert mod.main(["--applicability"]) == 1
+    assert f"wrong: {_SPAWN}: saved.json: filter skipped but the script printed" in capsys.readouterr().out
 
 
 _IDENTITY_CHECKER = (

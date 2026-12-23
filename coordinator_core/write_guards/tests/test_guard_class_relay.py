@@ -189,6 +189,7 @@ _GOLDEN_SNAPSHOT = json.loads(
 "block_worktree_sentinel_write": ["hard-deny", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 129],
 "bump_out_of_repo_tool_write": ["hard-deny", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 135],
 "check_claude_md_size": ["hard-deny", ["Write", "Edit", "MultiEdit"], 106],
+"guard_abs_path_literal_on_write": ["advisory", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 2],
 "guard_class_relay": null,
 "guard_concrete_path_citations": ["advisory", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 111],
 "guard_doctrine_surface_edits": ["hard-deny", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 127],

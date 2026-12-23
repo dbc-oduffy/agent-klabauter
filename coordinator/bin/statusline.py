@@ -196,10 +196,12 @@ _UNKNOWN_PCT = "–"
 
 _PEER_RESCAN_AFTER_SEC = 30
 
+_SETTINGS_HOME_NAMES = (".agent-coordinator-settings", ".coordinator-claude-settings")
+
 
 def _settings_home() -> Path:
     base = Path.home()
-    new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
+    new, legacy = (base / name for name in _SETTINGS_HOME_NAMES)
     override = os.environ.get("COORDINATOR_SETTINGS_HOME")
     if override and not (new.exists() and os.path.normcase(os.path.normpath(override)) == os.path.normcase(os.path.normpath(str(legacy)))):
         return Path(override)
@@ -278,6 +280,30 @@ def _publish(payload: dict, session_id: str) -> None:
     )
 
 
+#: Exit status of a served render that must run cold instead: the door re-runs it in the caller's process.
+_RUN_COLD_EXIT = 75
+
+
+def _runs_installed_door(command: str) -> bool:
+    """True when `command`, or a pipeline or chain segment of it, runs `bin/statusline[.exe]` under a coordinator settings home."""
+    segments = (command, *re.split(r"[|&;\n]+", command))
+    return any(_is_door_invocation(segment.strip()) for segment in segments if segment.strip())
+
+
+def _is_door_invocation(text: str) -> bool:
+    if text[0] in "\"'":
+        exe = text[1:].split(text[0], 1)[0]
+    else:
+        exe = text.split(None, 1)[0]
+    exe = os.path.expandvars(os.path.expanduser(exe)).replace("\\", "/")
+    home, separator, name = exe.rpartition("/bin/")
+    if not separator or name.lower() not in ("statusline", "statusline.exe"):
+        return False
+    if home.rsplit("/", 1)[-1].lower() in _SETTINGS_HOME_NAMES:
+        return True
+    return os.path.normcase(os.path.normpath(home)) == os.path.normcase(os.path.normpath(str(_settings_home())))
+
+
 def _inner_command() -> str | None:
     """The operator's own, relocated `statusLine` command, or `None`.
 
@@ -285,8 +311,8 @@ def _inner_command() -> str | None:
     the relocated `statusLine` object exactly as it stood in
     `~/.claude/settings.json` before relocation. Returns `None` in five
     cases: the file is absent, unreadable, not valid JSON, `command` is not a
-    non-empty string, or the command names this very script (the recursion
-    guard below) -- each is a "no delegate" answer, never an error.
+    non-empty string, or the command names this very script or its installed
+    door (the recursion guard below) -- each is a "no delegate" answer, never an error.
 
     RECURSION GUARD MATCHES THE BREADCRUMB/PLUGIN PATH, NOT THE BARE
     BASENAME. An operator who already registered this script would otherwise
@@ -313,7 +339,7 @@ def _inner_command() -> str | None:
     normalized = command.replace("\\", "/")
     if ".coordinator-plugin-root" in normalized or (
         "coordinator" in normalized and "/bin/statusline.py" in normalized
-    ):
+    ) or _runs_installed_door(command):
         return None
     return command
 
@@ -833,12 +859,13 @@ def _read_raw_stdin() -> bytes:
 
 def _stdout_utf8() -> None:
     """The rendered line carries non-cp1252 glyphs; a cp1252 console stdout would raise on write.
+    The newline is pinned so a cold render's bytes equal a served one's.
     A stdout without `reconfigure` (a test stub) is left alone."""
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure is not None:
             try:
-                reconfigure(encoding="utf-8")
+                reconfigure(encoding="utf-8", newline="\n")
             except (OSError, ValueError):
                 pass
 
@@ -977,6 +1004,10 @@ def main(argv: list[str] | None = None) -> int:
 
     command = _inner_command()
     if command is not None:
+        # Served, the command would inherit the engine's environment and hold a shared worker.
+        # Matched by name: a process started by another served entrypoint inherits the marker.
+        if os.environ.get("COORDINATOR_SERVED_ENTRYPOINT") == "statusline":
+            return _RUN_COLD_EXIT
         # The user's own statusline decides what to do with malformed stdin
         # too (AC6) -- delegation runs on the raw bytes regardless of whether
         # this process could parse them as JSON.

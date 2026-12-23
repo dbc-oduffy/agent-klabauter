@@ -7,6 +7,7 @@ Stdlib-only and inert on import.
 """
 from __future__ import annotations
 
+import calendar
 import functools
 import json
 import os
@@ -35,9 +36,21 @@ AGY_SESSION_GRACE_SECONDS = 60
 CODEX_FACE_GRACE_SECONDS = 600
 
 
-def _lstart(epoch) -> str:
-    t = time.localtime(epoch)
+def _render_start(t) -> str:
     return time.strftime("%a %b ", t) + f"{t.tm_mday:2d}" + time.strftime(" %H:%M:%S %Y", t)
+
+
+def _lstart(epoch) -> str:
+    return _render_start(time.localtime(epoch))
+
+
+def _utc_as_local_start(stamp) -> "str | None":
+    """The local rendering of the instant `stamp` names when read as a UTC lstart; None when it is not one."""
+    try:
+        epoch = calendar.timegm(time.strptime(stamp, "%a %b %d %H:%M:%S %Y"))
+        return _lstart(epoch) if _render_start(time.gmtime(epoch)) == stamp else None
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
 
 
 @functools.lru_cache(maxsize=1)
@@ -221,7 +234,7 @@ def parent_pid(pid, platform=None) -> int | None:
 
 
 def proc_start(pid, platform=None) -> str:
-    """Process-start stamp as the harness records it; raises OSError when the pid cannot be read."""
+    """Start stamp of `pid` (win32 FILETIME, linux ticks, darwin local lstart); raises OSError when unreadable."""
     plat = platform or sys.platform
     try:
         if plat == "win32":
@@ -257,20 +270,30 @@ def pid_alive(pid) -> bool:
     return True
 
 
+def start_matches(pid, recorded, proc_start_fn=None) -> bool:
+    """True when `recorded` is a rendering of the start of `pid`'s current process; raises OSError when unreadable.
+
+    macOS has two renderings, local (our tools) and UTC (the Claude harness); elsewhere the match is exact."""
+    actual = (proc_start_fn or proc_start)(pid)
+    if actual == recorded:
+        return True
+    return sys.platform == "darwin" and actual is not None and _utc_as_local_start(recorded) == actual
+
+
 def supervisor_live(rec) -> bool:
     """True when the recorded pid is alive and is the same process that was started."""
     pid = rec.get("pid") if isinstance(rec, dict) else None
     if not isinstance(pid, int) or isinstance(pid, bool) or not pid_alive(pid):
         return False
     try:
-        return proc_start(pid) == rec.get("procStart")
+        return start_matches(pid, rec.get("procStart"))
     except OSError:
         return False
 
 
 def holder_proven_dead(d, pid_alive_fn=None, proc_start_fn=None) -> bool:
     """True only on proof the row's holder is gone: no int pid, a dead pid, or a live pid whose start
-    stamp differs from the recorded procStart. A missing or unreadable start is not proof."""
+    does not `start_matches` the recorded procStart. A missing or unreadable start is not proof."""
     pid = d.get("pid") if isinstance(d, dict) else None
     if not isinstance(pid, int) or isinstance(pid, bool) or not (pid_alive_fn or pid_alive)(pid):
         return True
@@ -278,7 +301,7 @@ def holder_proven_dead(d, pid_alive_fn=None, proc_start_fn=None) -> bool:
     if not isinstance(recorded, str) or not recorded:
         return False
     try:
-        return (proc_start_fn or proc_start)(pid) != recorded
+        return not start_matches(pid, recorded, proc_start_fn)
     except OSError:
         return False
 

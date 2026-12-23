@@ -526,7 +526,7 @@
       "spawn_count_budget": {
         "rev_list_per_page": 1
       },
-      "_rationale": "Process time of one handler page over this repo's state/warp (Windows, 2026-12-22, about 11,600 run dirs): five first pages gave a median of 140.6ms and a maximum of 468.8ms; over 117 successive pages the worst was 453.1ms. The page stops gathering on a process-time budget, but the landed-sha tree reads and driver checks run after it, so the worst page sits near the 500ms brightline, which is the target. At most one process: the git rev-list over candidate landed shas."
+      "_rationale": "Process time of the handler's pages over this repo's state/warp (Windows, 2026-12-23, about 11,600 run dirs): three full passes to next_after null, each in a fresh process, gave 261 to 264 pages with a median of 78 to 94ms and a maximum of 266 to 281ms. The page stops gathering on a process-time budget, and the landed-sha tree reads and driver checks run after it, so the gathering limits are set to keep the worst page well under the 500ms brightline, which is the target. At most one process: the git rev-list over candidate landed shas."
     },
     "dispatch.run_terminality": {
       "target_ms": 300,

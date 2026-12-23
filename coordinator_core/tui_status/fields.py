@@ -84,13 +84,18 @@ def clean_model_effort(model: object, effort: object) -> tuple[str | None, str |
 
 
 def terminal_columns() -> int | None:
-    """Read the footer's column budget without starting a process."""
+    """Read the footer's column budget without starting a process.
+
+    Served by the warm engine only `COLUMNS` counts: the descriptors belong to the engine.
+    """
     try:
         columns = int(os.environ.get("COLUMNS", ""))
     except ValueError:
         columns = 0
     if columns > 0:
         return columns
+    if os.environ.get("COORDINATOR_SERVED_ENTRYPOINT"):
+        return None
     for fd in (1, 2, 0):
         try:
             columns = os.get_terminal_size(fd).columns

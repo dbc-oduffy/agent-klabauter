@@ -77,10 +77,12 @@ def evaluate(payload: dict[str, Any], *, policy_file: str | None = None,
         return _merge([evaluate_payload_json(json.dumps(payload), policy_file=policy_file,
                                             resolution_class=resolution_class)], [])
     if tool == "apply_patch":
+        from coordinator_core import warp_live
         from coordinator_core.write_guards.engine import evaluate as write_evaluate
         events, warnings = patch_events(payload)
-        return _merge([write_evaluate(event, cwd=payload.get("cwd"), aggregate=True)
-                       for event in events], warnings)
+        with warp_live.listing_scope():
+            return _merge([write_evaluate(event, cwd=payload.get("cwd"), aggregate=True)
+                           for event in events], warnings)
     if tool in {"Write", "Edit", "MultiEdit", "NotebookEdit"}:
         from coordinator_core.write_guards.engine import evaluate as write_evaluate
         return _merge([write_evaluate(payload, cwd=payload.get("cwd"), aggregate=True)], [])

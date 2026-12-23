@@ -131,6 +131,17 @@ def test_forwarding_set_is_exactly_the_named_entries():
         "COORDINATOR_AGENT_VENDOR",
         "COORDINATOR_AGENT_MODEL",
         "COORDINATOR_AGENT_SESSION",
+        # Status line render inputs: per-caller facts.
+        "COLUMNS",
+        "NO_COLOR",
+        "COORDINATOR_STATUSLINE_GAUGE",
+        "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
+        "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+        "AGY_AUTO_COMPACT_WINDOW",
+        "AGY_BRAIN_DIR",
+        "ANTIGRAVITY_APP_DATA_DIR",
+        "GROK_HOME",
+        "CODEX_HOME",
     ]
 
 
@@ -204,6 +215,16 @@ def test_per_caller_facts_are_exactly_the_caller_mode_entries():
         "COORDINATOR_AGENT_VENDOR",
         "COORDINATOR_AGENT_MODEL",
         "COORDINATOR_AGENT_SESSION",
+        "COLUMNS",
+        "NO_COLOR",
+        "COORDINATOR_STATUSLINE_GAUGE",
+        "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
+        "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+        "AGY_AUTO_COMPACT_WINDOW",
+        "AGY_BRAIN_DIR",
+        "ANTIGRAVITY_APP_DATA_DIR",
+        "GROK_HOME",
+        "CODEX_HOME",
     ]
 
 

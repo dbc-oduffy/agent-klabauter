@@ -34,7 +34,7 @@ import ast
 import os
 import re
 import time
-from typing import Any, Dict
+from typing import Any, Callable, Dict
 
 from coordinator_core.bash_guards._gem_standing_kill import gem_standing
 from coordinator_core.bash_guards._rewrite_support import _override
@@ -326,13 +326,55 @@ def _call_name(call: ast.Call) -> str | None:
     return None
 
 
+def _marked_params(a: ast.arguments, call: ast.Call, looked_up: Callable[[ast.AST], bool], skip: int) -> set[str]:
+    """Parameters a looked-up argument of `call` can bind to; `skip` counts leading ones filled by the receiver."""
+    positional = [p.arg for p in [*a.posonlyargs, *a.args]]
+    named = {p.arg for p in [*a.args, *a.kwonlyargs]}
+    rest = {a.vararg.arg} if a.vararg else set()
+    extra = {a.kwarg.arg} if a.kwarg else set()
+    out: set[str] = set()
+    star: int | None = None
+    for i, arg in enumerate(call.args):
+        if star is None and isinstance(arg, ast.Starred):
+            star = i
+        if not looked_up(arg):
+            continue
+        if star is not None:
+            out |= set(positional[star + skip:]) | rest
+        elif i + skip < len(positional):
+            out.add(positional[i + skip])
+        else:
+            out |= rest
+    for k in call.keywords:
+        if not looked_up(k.value):
+            continue
+        if k.arg is None:
+            out |= set(positional) | named | extra
+        else:
+            out |= {k.arg} if k.arg in named else extra
+    return out
+
+
+def _argument_for(a: ast.arguments, call: ast.Call, name: str) -> ast.AST | None:
+    """The argument `call` binds to parameter `name`; None when omitted or hidden behind a star."""
+    positional = [p.arg for p in [*a.posonlyargs, *a.args]]
+    if name in positional:
+        i = positional.index(name)
+        if i < len(call.args):
+            return None if any(isinstance(x, ast.Starred) for x in call.args[:i + 1]) else call.args[i]
+    if any(p.arg == name for p in [*a.args, *a.kwonlyargs]):
+        return next((k.value for k in call.keywords if k.arg == name), None)
+    return None
+
+
 def _python_taint_verdict(tree: ast.AST) -> str | None:
     """Deny label when a port, name or process-table lookup flows into a kill sink, else None.
 
     Taint follows assignment, loop and comprehension binding, attribute and subscript reads, a
-    user function's return (so `os.kill(pids()[0], 9)` still denies) and an argument into a local
-    function's parameters. A lookup that only feeds a print, and a stop through the owned runner
-    route (`_OWNED_STOP_CALLS`), is not target selection.
+    user function's return (so `os.kill(pids()[0], 9)` still denies) and an argument into the local
+    function parameter it binds to. A lookup that only feeds a print, and a stop through the owned
+    runner route (`_OWNED_STOP_CALLS`), is not target selection. A parameter is the script's own
+    Popen handle only when every visible call site passes one.
     """
     nodes = list(ast.walk(tree))
     parents: dict[int, ast.AST] = {}
@@ -340,9 +382,11 @@ def _python_taint_verdict(tree: ast.AST) -> str | None:
         for c in ast.iter_child_nodes(n):
             parents[id(c)] = n
     funcs: dict[str, ast.AST] = {}
+    defs: dict[str, list[ast.FunctionDef | ast.AsyncFunctionDef]] = {}
     for n in nodes:
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
             funcs[n.name] = n
+            defs.setdefault(n.name, []).append(n)
         elif isinstance(n, ast.Assign) and isinstance(n.value, ast.Lambda):
             for t in n.targets:
                 for key in _target_keys(t):
@@ -385,6 +429,27 @@ def _python_taint_verdict(tree: ast.AST) -> str | None:
         tainted.update(new)
         return bool(new)
 
+    def in_class(fn: ast.AST) -> bool:
+        cur = parents.get(id(fn))
+        while cur is not None and not isinstance(cur, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            cur = parents.get(id(cur))
+        return isinstance(cur, ast.ClassDef)
+
+    def call_params(call: ast.Call) -> set[str]:
+        """Parameter names, over every local def of the callee's name, that a looked-up argument reaches."""
+        out: set[str] = set()
+        for fn in defs.get(_call_name(call) or "", []):
+            a = fn.args
+            # A decorator may reorder arguments, so no binding can be told.
+            if any(_dotted(d) not in ("staticmethod", "classmethod") for d in fn.decorator_list):
+                if any(is_tainted(x) for x in [*call.args, *(k.value for k in call.keywords)]):
+                    out |= {p.arg for p in [*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg] if p}
+                continue
+            out |= _marked_params(a, call, is_tainted, 0)
+            if isinstance(call.func, ast.Attribute) and in_class(fn):
+                out |= _marked_params(a, call, is_tainted, 1)
+        return out
+
     changed = True
     while changed:
         changed = False
@@ -405,13 +470,7 @@ def _python_taint_verdict(tree: ast.AST) -> str | None:
                 if isinstance(f, ast.Attribute) and f.attr in _PY_ACCUMULATE \
                         and any(is_tainted(a) for a in [*n.args, *(k.value for k in n.keywords)]):
                     changed |= taint(_target_keys(f.value))
-                callee = funcs.get(_call_name(n) or "")
-                if callee is not None and not isinstance(callee, ast.Lambda) \
-                        and any(is_tainted(a) for a in [*n.args, *(k.value for k in n.keywords)]):
-                    a = callee.args
-                    params = {p.arg for p in [*a.posonlyargs, *a.args, *a.kwonlyargs]}
-                    params |= {p.arg for p in (a.vararg, a.kwarg) if p is not None}
-                    changed |= taint(params)
+                changed |= taint(call_params(n))
         for name, fn in funcs.items():
             if name in tainted_funcs:
                 continue
@@ -458,6 +517,7 @@ def _python_taint_verdict(tree: ast.AST) -> str | None:
 
     scope_types = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.Module)
     bindings_cache: dict[int, dict[str, list[bool]]] = {}
+    handle_params: set[tuple[int, str]] = set()
 
     def scope_of(node: ast.AST) -> ast.AST:
         cur = parents.get(id(node))
@@ -475,7 +535,7 @@ def _python_taint_verdict(tree: ast.AST) -> str | None:
             a = scope.args
             for p in [*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg]:
                 if p is not None:
-                    out.setdefault(p.arg, []).append(False)
+                    out.setdefault(p.arg, []).append((id(scope), p.arg) in handle_params)
         todo = list(ast.iter_child_nodes(scope))
         while todo:
             n = todo.pop()
@@ -532,6 +592,74 @@ def _python_taint_verdict(tree: ast.AST) -> str | None:
         pids = [s for s in ast.walk(site) if isinstance(s, ast.Attribute) and s.attr == "pid"]
         return bool(pids) and all(own_handle(p, site) for p in pids)
 
+    def prove_handle_params() -> None:
+        """Fill `handle_params`: parameters that every visible call site binds to a Popen-bound handle."""
+        sites: dict[str, list[ast.Call]] = {}
+        callees: set[int] = set()
+        modules: set[str] = set()
+        for n in nodes:
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
+                sites.setdefault(n.func.id, []).append(n)
+                callees.add(id(n.func))
+            elif isinstance(n, ast.Import):
+                modules.update((i.asname or i.name).split(".")[0] for i in n.names)
+        # Any other mention of a name may hand the function to a caller this walk cannot see.
+        as_value: set[str] = set()
+        for n in nodes:
+            if isinstance(n, ast.Name) and id(n) not in callees:
+                as_value.add(n.id)
+            elif isinstance(n, ast.Attribute) and (_dotted(n) or "").split(".")[0] not in modules:
+                as_value.add(n.attr)
+
+        def outside(site: ast.AST, fn: ast.AST) -> bool:
+            cur: ast.AST | None = site
+            while cur is not None and cur is not fn:
+                cur = parents.get(id(cur))
+            return cur is None
+
+        candidates: dict[tuple[int, str], tuple[ast.arguments, list[ast.Call]]] = {}
+        for name, group in defs.items():
+            fn, calls = group[0], sites.get(name, [])
+            if len(group) > 1 or name in as_value or fn.decorator_list or in_class(fn) \
+                    or not any(outside(c, fn) for c in calls):
+                continue
+            rebound = {x for s in ast.walk(fn) if isinstance(s, ast.Nonlocal) for x in s.names}
+            rebound |= {s.name for s in ast.walk(fn) if isinstance(s, (ast.MatchAs, ast.MatchStar)) and s.name}
+            rebound |= {s.rest for s in ast.walk(fn) if isinstance(s, ast.MatchMapping) and s.rest}
+            for p in [*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs]:
+                if p.arg not in rebound:
+                    candidates[(id(fn), p.arg)] = (fn.args, calls)
+
+        def passes(key: tuple[int, str], call: ast.Call) -> bool:
+            arg = _argument_for(candidates[key][0], call, key[1])
+            name = None if arg is None else _dotted(arg)
+            return name is not None and popen_bound(name, call)
+
+        def assume(keys: set[tuple[int, str]]) -> None:
+            handle_params.clear()
+            handle_params.update(keys)
+            bindings_cache.clear()
+
+        live = set(candidates)
+        while True:
+            assume(live)
+            kept = {k for k in live if all(passes(k, c) for c in candidates[k][1])}
+            if kept == live:
+                # A cycle of functions passing a parameter round proves nothing without a real handle.
+                grounded: set[tuple[int, str]] = set()
+                while True:
+                    assume(grounded)
+                    more = {k for k in live if any(passes(k, c) for c in candidates[k][1])}
+                    if more <= grounded:
+                        break
+                    grounded = grounded | more
+                if grounded == live:
+                    break
+                kept = grounded
+            live = kept
+        assume(live)
+
+    prove_handle_params()
     for n in nodes:
         if isinstance(n, ast.Call) and not owned_stop(n):
             for arg in sink_args(n):

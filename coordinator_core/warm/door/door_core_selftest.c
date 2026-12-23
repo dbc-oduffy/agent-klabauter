@@ -414,6 +414,12 @@ int main(int argc, char **argv) {
 
         check_int("stdin_basename/null_basename",
                   door_basename_declares_stdin_read(NULL), 0);
+
+        check_int("relays_stdin/statusline", door_basename_relays_stdin("statusline"), 1);
+        check_int("relays_stdin/subagent_statusline",
+                  door_basename_relays_stdin("subagent-statusline"), 0);
+        check_int("relays_stdin/case_variant", door_basename_relays_stdin("Statusline"), 0);
+        check_int("relays_stdin/null_basename", door_basename_relays_stdin(NULL), 0);
     }
 
     {
@@ -714,7 +720,20 @@ int main(int argc, char **argv) {
     }
 
     {
-        const char *spawn = "guard-runaway-spawn", *merge = "guard-git-merge-dirty-tree";
+        const char *spawn = "guard-runaway-spawn", *family = "guard-family-stage-prompt-preamble";
+        check_applies_bash(spawn, "python -m pytest x", 0);
+        check_applies_bash(spawn, "python -c \\\"print(1)\\\"", 0);
+        check_applies_bash(spawn, "python \\\"x.py\\\"", 1);
+        check_applies_bash(family, "ls -la", 0);
+        check_applies_bash(family, "git status", 0);
+        check_applies_bash(family, "python x.py", 0);
+        check_applies_bash(family, "codex exec hi", 1);
+        check_applies_bash(family, "AGY run", 1);
+        check_applies_bash(family, "Grok -p hi", 1);
+        check_applies_bash(family, "vibe -p hi", 1);
+        check_applies_bash(family, "muse run", 1);
+        check_applies("family_powershell", family,
+                      "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"PowerShell\",\"tool_input\":{\"command\":\"codex exec hi\"}}", 1);
         check_applies_bash(spawn, "ls -la", 0);
         check_applies_bash(spawn, "git status", 0);
         check_applies_bash(spawn, "python3 x.py", 1);
@@ -724,8 +743,6 @@ int main(int argc, char **argv) {
         check_applies_bash(spawn, "bash -c 'python x.py'", 1);
         check_applies("powershell_encoded", spawn,
                       "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"PowerShell\",\"tool_input\":{\"command\":\"powershell -EncodedCommand AAAA\"}}", 1);
-        check_applies_bash(merge, "git log", 0);
-        check_applies_bash(merge, "git merge x", 1);
         check_applies("edit_py", "pretooluse-config-abs-path-guard",
                       "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"/r/a.py\"}}", 0);
         check_applies("edit_toml", "pretooluse-config-abs-path-guard",
@@ -754,9 +771,9 @@ int main(int argc, char **argv) {
                       "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"python x\",\"command\":\"ls\"}}", 0);
         check_applies_bash("no-such-leg", "ls", 1);
         check_applies_bash("guard-runaway-spawn,no-such-leg", "ls", 1);
-        check_applies_bash("guard-runaway-spawn,,guard-git-merge-dirty-tree", "ls", 1);
-        check_applies_bash("guard-runaway-spawn,guard-git-merge-dirty-tree", "ls", 0);
-        check_applies_bash("guard-runaway-spawn,guard-git-merge-dirty-tree", "git merge x", 1);
+        check_applies_bash("guard-runaway-spawn,,guard-family-stage-prompt-preamble", "ls", 1);
+        check_applies_bash("guard-runaway-spawn,guard-family-stage-prompt-preamble", "ls", 0);
+        check_applies_bash("guard-runaway-spawn,guard-family-stage-prompt-preamble", "codex x", 1);
         check_applies("agent_plain", "block-unharvested-canvas-dispatch",
                       "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Agent\",\"tool_input\":{\"prompt\":\"hello\"}}", 0);
         check_applies("agent_artifact", "block-unharvested-canvas-dispatch",
@@ -771,14 +788,12 @@ int main(int argc, char **argv) {
                       "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Skill\",\"tool_input\":{\"skill\":\"commit\"}}", 0);
         check_applies("skill_escaped_loop", "guard-loop-arming-cadence",
                       "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Skill\",\"tool_input\":{\"skill\":\"l\\u006fop\"}}", 1);
-        check_applies("glob_is_case_insensitive", "guard-corpus-first",
-                      "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"MCP__X__Project_Semantic_Search\",\"tool_input\":{}}", 1);
-        check_applies("exact_tool_is_case_sensitive", "guard-corpus-first",
-                      "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"websearch\",\"tool_input\":{}}", 0);
-        check_applies("post_event_is_not_pre", "guard-corpus-first",
-                      "{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"WebSearch\",\"tool_input\":{}}", 0);
-        check_applies("rag_banner_failure_event", "example_retrieval_repo_abort_banner",
-                      "{\"hook_event_name\":\"PostToolUseFailure\",\"tool_name\":\"mcp__project-rag__project_file\",\"tool_input\":{}}", 1);
+        check_applies("glob_is_case_insensitive", "guard-p4-no-submit-mcp",
+                      "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"MCP__X__SUBMIT\",\"tool_input\":{}}", 1);
+        check_applies("exact_tool_is_case_sensitive", "guard-loop-arming-cadence",
+                      "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"croncreate\",\"tool_input\":{}}", 0);
+        check_applies("post_event_is_not_pre", "guard-loop-arming-cadence",
+                      "{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"CronCreate\",\"tool_input\":{}}", 0);
         check_applies("subagent_sendmessage", "postuse-sendmessage-unimatrix-route",
                       "{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"SendMessage\",\"tool_input\":{},\"agent_id\":\"a1\"}", 0);
         check_applies("em_sendmessage", "postuse-sendmessage-unimatrix-route",

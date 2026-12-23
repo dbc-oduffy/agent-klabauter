@@ -1,4 +1,4 @@
-"""PRODUCTION_LEG_LEDGER: the disposition of every production PreToolUse/PostToolUse script leg.
+"""PRODUCTION_LEG_LEDGER: the disposition of every production hook script leg, on every event.
 
 Each production leg (a `script` or `then_script` in the plugin's hooks/dispatch-manifest.json)
 maps to a native op the engine door runs in its place, or to a reason it stays a production-only
@@ -85,8 +85,8 @@ class RecordedDivergence:
             raise ValueError("RecordedDivergence reason must state why the engine answers differently")
         if self.native_only is not None and (self.native_marker or self.rewrites):
             raise ValueError("RecordedDivergence native_only takes no native_marker or rewrites")
-        if self.native_only is None and not self.marker:
-            raise ValueError("RecordedDivergence needs a marker unless it is native_only")
+        if self.native_only is None and not self.marker and not self.native_marker:
+            raise ValueError("RecordedDivergence needs a marker or native_marker unless it is native_only")
 
 
 RECORDED_DIVERGENCES: Tuple[RecordedDivergence, ...] = (
@@ -182,6 +182,40 @@ RECORDED_DIVERGENCES: Tuple[RecordedDivergence, ...] = (
             "CLAUDE_PROJECT_DIR it inherited from whichever session started it, which is not copied."
         ),
     ),
+    *(
+        RecordedDivergence(
+            leg="guard-runaway-spawn",
+            event="PreToolUse",
+            tool_regex=tool_regex,
+            marker="box-degrading runaway spawn",
+            native_marker=native_marker,
+            reason=(
+                "The script still answers these through --when-applies and its denial wins at the "
+                "harness, so the engine's cap rewrite or silence beside it changes no verdict."
+            ),
+        )
+        for tool_regex, native_marker in (
+            ("Bash|PowerShell", "OPENBLAS_NUM_THREADS"),
+            ("Bash|PowerShell", None),
+        )
+    ),
+    RecordedDivergence(
+        leg="postuse-subagent-compaction-warning",
+        event="PostToolUse",
+        tool_regex=".*",
+        marker="",
+        native_marker="-token ceiling. Write the checkpoint file",
+        reason="The executor context ceiling message is an engine feature the script does not have.",
+    ),
+    # The script prints nothing, so this marker matches no answer: the row records the loss only.
+    RecordedDivergence(
+        leg="em-presubmit-advisory",
+        event="PreToolUse",
+        tool_regex="Read|Grep|Glob|Bash|PowerShell|Workflow|Write|Edit|MultiEdit|NotebookEdit",
+        marker="em-presubmit-advisory engine-down loss",
+        native_marker=None,
+        reason="A probe call made while the engine is down is not counted; the script counted it.",
+    ),
 )
 
 
@@ -194,33 +228,27 @@ PRODUCTION_LEG_LEDGER: Mapping[str, LegEntry] = {
     "guard-codex-exec-windows-sandbox": _op(
         "bash_guards.guard_codex_exec_windows_sandbox", platform="win32"
     ),
-    "guard-family-stage-prompt-preamble": _op("hooks.guard_family_stage_prompt_preamble"),
+    "guard-family-stage-prompt-preamble": _why(
+        "The script denies, and the deny registry admits only irreversible-class entries, so the "
+        "script answers and starts only for a command naming a vendor."
+    ),
     "guard-home-root-write": _op(
         "bash_guards.block_home_root_bash_write+write_guards.block_home_root_write"
     ),
     "guard-runaway-spawn": _why(
         "Gates launches of the engine's own processes (coordinator-invoke, coordinator_core -m) and "
         "resolves the engine root itself; hosting it in the warm engine would make the engine gate "
-        "its own spawns."
+        "its own spawns. The door starts it only for text naming both python and .py among the "
+        "python calls, so one denial is lost: shells nested more than three deep with no .py in "
+        "the text."
     ),
-    "guard-git-merge-dirty-tree": _why(
-        "Advisory that runs git diff/merge-base against the live working tree and reads the fleet "
-        "roster; its verdict depends on repo and roster state a payload-only native leg cannot "
-        "judge, and the checker's non-git cwd has neither."
-    ),
-    "em-presubmit-advisory": _why(
-        "Local probe telemetry write; it must count independent of any engine process being up, "
-        "so it cannot route through a warm-engine door op."
-    ),
+    "guard-git-merge-dirty-tree": _op("hooks.guard_git_merge_dirty_tree"),
+    "em-presubmit-advisory": _op("hooks.em_presubmit_advisory"),
     # --- PreToolUse: search, grep, corpus ---
     "guard-grep-tool-scope": _op("hooks.preuse_search_dispatch"),
     "preuse-bash-bulk-cpu-priority": _op("hooks.preuse_bash_bulk_cpu_priority"),
     "preuse-search-rag-hint": _op("hooks.preuse_search_dispatch"),
-    "guard-corpus-first": _why(
-        "Judges a topic against the repo's corpus declaration through the plugin-resident "
-        "_corpus_first module and coordinator/contract/corpus-first-declaration.md; the engine "
-        "holds no copy of the declaration reader."
-    ),
+    "guard-corpus-first": _op("hooks.guard_corpus_first"),
     # --- PreToolUse: Agent / Workflow / dispatch fan-ins ---
     "nudge-named-agent-report-delivery": _op("hooks.nudge_named_agent_report_delivery"),
     "preuse-agent-dispatch": _op("hooks.preuse_agent_dispatch"),
@@ -228,7 +256,10 @@ PRODUCTION_LEG_LEDGER: Mapping[str, LegEntry] = {
     "preuse-sendmessage-dispatch": _op("hooks.preuse_sendmessage_dispatch"),
     "preuse-skill-dispatch": _op("hooks.preuse_skill_dispatch"),
     "preuse-workflow-dispatch": _op("hooks.preuse_workflow_dispatch"),
-    "preuse-write-dispatch": _op("hooks.preuse_write_dispatch"),
+    "preuse-write-dispatch": _why(
+        "hooks.preuse_write_dispatch answers the engine's own write guards; the script runs the "
+        "plugin's own guard registry, so the door starts it only for a path some guard there covers."
+    ),
     "block-unharvested-canvas-dispatch": _why(
         "Judged by the plugin-resident _canvas_harvest_gate against the session's harvest records "
         "and probe; it carries no manifest registration and no engine copy of the gate."
@@ -258,13 +289,39 @@ PRODUCTION_LEG_LEDGER: Mapping[str, LegEntry] = {
         "regenerate_split_dir generator, which the engine does not carry."
     ),
     "postuse-declaration-gate": _op("hooks.postuse_declaration_gate"),
-    "example_retrieval_repo_abort_banner": _why(
-        "Decides its stand-down from the example-game-repo-control plugin's and settings files' hook "
-        "registrations on the host and writes the rag-call ledger in the hook's own process; the "
-        "warm engine cannot see that host registration set."
-    ),
+    "example_retrieval_repo_abort_banner": _op("hooks.example_retrieval_repo_abort_banner"),
     "postuse-stop-family-dispatch": _op("hooks.postuse_stop_family_dispatch"),
     "postuse-agent-dispatch": _op("hooks.agent_postuse_dispatch"),
+    # --- PostToolUseFailure ---
+    "postusefailure-cross-repo-memo-remediate": _op("hooks.postusefailure_cross_repo_memo_remediate"),
+    "postusefailure-path-fault-advisory": _op("hooks.postusefailure_path_fault_advisory"),
+    # --- SessionStart, SessionEnd ---
+    "sessionstart-dispatch": _op("hooks.sessionstart_dispatch"),
+    "assert-em-role": _op("hooks.assert_em_role"),
+    "session-start-group-em-autoenter": _op("hooks.session_start_group_em_autoenter"),
+    "example-retrieval-repo-detect": _op("hooks.example_retrieval_repo_detect"),
+    "sessionstart-async-dispatch": _op("hooks.sessionstart_async_dispatch"),
+    "session-start-thread-caps": _op("hooks.session_start_thread_caps"),
+    "session-start-codex-windowsapps-heal": _op("hooks.session_start_codex_windowsapps_heal"),
+    "claude_external_registry": _why(
+        "Proves the host by finding its own `claude` ancestor process; the warm engine is not a "
+        "child of that session, so an op there cannot prove it."
+    ),
+    "hook-launch-select": _why(
+        "Decides whether hooks.json may launch hook-run directly, by testing the installed hook-run; it "
+        "must run when that engine is missing or too old, so the engine cannot host it."
+    ),
+    # --- Stop, subagent, prompt, compaction, cwd and config events ---
+    "stop-dispatch": _op("hooks.stop_dispatch"),
+    "track-dispatched-agents": _op("hooks.track_dispatched_agents"),
+    "subagent-start-unreal-training-notice": _op("hooks.subagent_start_unreal_training_notice"),
+    "subagent-zero-tool-use-detect": _op("hooks.subagent_zero_tool_use_detect"),
+    "userpromptexpansion-dispatch": _op("hooks.userpromptexpansion_dispatch"),
+    "runtime-tripwire-em-check": _op("hooks.runtime_tripwire_em_check"),
+    "em-engine-nag": _op("hooks.em_engine_nag"),
+    "context-pressure-precompact": _op("hooks.context_pressure_precompact"),
+    "nudge-cross-repo-cwd-boundary": _op("hooks.nudge_cross_repo_cwd_boundary"),
+    "guard-config-change-hookstack-selfdefence": _op("hooks.guard_config_change_hookstack_selfdefence"),
 }
 
 
@@ -286,14 +343,8 @@ class LegRule:
 
 
 PRODUCTION_LEG_RULES: Tuple[LegRule, ...] = (
-    LegRule("guard-runaway-spawn", "PreToolUse", "Bash|PowerShell", "command", "python|nohup|setsid|disown|start-process|start&/b|git&gc|git&repack|owned-launch:", ""),
-    LegRule("guard-git-merge-dirty-tree", "PreToolUse", "Bash|PowerShell", "command", "git&merge", ""),
-    LegRule("em-presubmit-advisory", "PreToolUse", "Read|Grep|Glob|Bash|PowerShell", "", "", "em-task-turn"),
-    LegRule("em-presubmit-advisory", "PreToolUse", "Bash|PowerShell", "command", "coordinator-invoke", "em-open-turn"),
-    LegRule("em-presubmit-advisory", "PreToolUse", "Workflow", "", "", "em-open-turn"),
-    LegRule("guard-corpus-first", "PreToolUse", "WebSearch|WebFetch", "", "", ""),
-    LegRule("guard-corpus-first", "PreToolUse", "Workflow", "tool_input", "research", ""),
-    LegRule("guard-corpus-first", "PreToolUse", "mcp__*project_semantic_search|mcp__*project_rag_blended_query|mcp__*project_band_search", "", "", ""),
+    LegRule("guard-runaway-spawn", "PreToolUse", "Bash|PowerShell", "command", "python&.py|nohup|setsid|disown|start-process|start&/b|git&gc|git&repack|owned-launch:", ""),
+    LegRule("guard-family-stage-prompt-preamble", "PreToolUse", "Bash|PowerShell", "command", "codex|agy|grok|vibe|muse", ""),
     LegRule("block-unharvested-canvas-dispatch", "PreToolUse", "Workflow", "", "", ""),
     LegRule("block-unharvested-canvas-dispatch", "PreToolUse", "Agent", "tool_input", "claude", ""),
     LegRule("guard-loop-arming-cadence", "PreToolUse", "Skill", "tool_input", "loop", "em-only"),
@@ -303,5 +354,39 @@ PRODUCTION_LEG_RULES: Tuple[LegRule, ...] = (
     LegRule("pretooluse-config-abs-path-guard", "PreToolUse", "Write|Edit|MultiEdit", "file_path", ".toml", ""),
     LegRule("postuse-sendmessage-unimatrix-route", "PostToolUse|PostToolUseFailure", "SendMessage", "", "", "em-only"),
     LegRule("postuse-split-readme-autosync", "PostToolUse", "Write|Edit|MultiEdit", "file_path", ".md", "split-dir"),
-    LegRule("*_abort_banner", "PostToolUse|PostToolUseFailure", "mcp__project-rag__*", "", "", ""),
+    # preuse-write-dispatch: one row per filtered plugin write guard, at least as wide as its scope.
+    # guard-python-syntax-on-write
+    LegRule("preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "coordinator/&.py", ""),
+    # guard-oss-payload-locality
+    LegRule("preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "coordinator/&.py|coordinator/&.md", ""),
+    # nudge-plan-test-surface-tier
+    LegRule("preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "docs/plans/&.md", ""),
+    # guard-prompt-surface-citations
+    LegRule("preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "coordinator/agents/&.md|coordinator/skills/&.md|coordinator/commands/&.md|coordinator/snippets/&.md|coordinator/pipelines/&.md", ""),
+    # guard-doctrine-changelog-prose
+    LegRule("preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "coordinator/skills/&.md|coordinator/skills/&.schema.json|coordinator/agents/&.md|coordinator/agents/&.schema.json|coordinator/commands/&.md|coordinator/commands/&.schema.json|coordinator/snippets/&.md|coordinator/snippets/&.schema.json|coordinator/docs/wiki/&.md|coordinator/docs/wiki/&.schema.json|coordinator/schemas/&.md|coordinator/schemas/&.schema.json|coordinator.local.md", ""),
+    # check-claude-md-size
+    LegRule("preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "CLAUDE.md|AGENTS.md|em-operating-doctrine.md|agent-role-dispatched.md", ""),
+    # guard-test-tree-git-fixture-spawn
+    LegRule("preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "tests/&.py", ""),
+    # guard-doctrine-surface-ratio
+    LegRule("preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "coordinator/skills/&.md|coordinator/agents/&.md|coordinator/commands/&.md|coordinator/snippets/&.md|coordinator/docs/wiki/&.md", ""),
+    # guard-posix-invocation-doctrine-write
+    LegRule("preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "coordinator/skills/|coordinator/commands/|coordinator/docs/wiki/", ""),
+    # guard-handoff-summary-cap-on-write
+    LegRule("preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "state/handoffs/&.md", ""),
+    # guard-autonomous-sentinel-write
+    LegRule("preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "autonomous-run-", ""),
+    # guard-engine-mirror-write
+    LegRule("preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "/agent-", ""),
+    # guard-canvas-citation-needs-harvest
+    LegRule("preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "docs/plans/&.md", ""),
+    # guard-research-layout-write
+    LegRule("preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "docs/research/", ""),
+    # guard-decision-record-authority
+    LegRule("preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "docs/decisions/", ""),
+    # guard-state-binary-write
+    LegRule("preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "file_path", "state/", ""),
+    # guard-engine-mirror-write, external workspaces
+    LegRule("preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "", "", "external-workspace"),
 )

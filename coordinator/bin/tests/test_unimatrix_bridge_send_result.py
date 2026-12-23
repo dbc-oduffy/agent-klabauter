@@ -52,7 +52,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     bridge.cfg = types.SimpleNamespace(endpoint="/m.sock", key="k", remote="lan", tunnel_remote=None, port=None)
     bridge.log = open(tmp_path / "b.log", "a", encoding="utf-8")
-    monkeypatch.setattr(bridge, "pick_remote", lambda lan, tun: lan)
+    monkeypatch.setattr(bridge, "pick_remote", lambda lan, tun, key=None: lan)
     mux = bridge._box_mux()
     mux._FAR_PLATFORM.clear()
     far = tmp_path / "settings" / "unimatrix" / "control-far"

@@ -419,29 +419,57 @@ def _prefetch_post_wait(host: str, event: HostEvent) -> None:
         return
 
 
+def _start_nag(host: str, event: HostEvent, engine_event: Mapping[str, Any]) -> None:
+    """Compute a Codex call's nag on a daemon thread during the late wait; `_nag_text` collects it. Never raises.
+
+    invariant: the thread only fills its own box; an abandoned one must not set `_pending` for a later call."""
+    if host != HOST_CODEX or event.event != "PreToolUse":
+        return
+    box: Dict[str, str] = {}
+    env = dict(os.environ)
+
+    def _run() -> None:
+        box["nag"] = _compute_nag(host, event, engine_event, env)
+
+    try:
+        worker = threading.Thread(target=_run, daemon=True)
+        worker.start()
+    except Exception:  # noqa: BLE001 -- `_nag_text` computes it in line
+        return
+    _worker_memo.nag = (event, worker, box)
+
+
 @step_trace.step("nag")
 def _nag_text(host: str, event: HostEvent, engine_event: Mapping[str, Any]) -> str:
-    """The DIY nag for this fire, or "". Only a PreToolUse fire from the EM (no `agent_id`) with a cwd gets one.
+    """The DIY nag for this fire, or "": the one `_start_nag` began for this `event`, else computed here."""
+    early = getattr(_worker_memo, "nag", None)
+    if early is not None and early[0] is event:
+        early[1].join()
+        nag = early[2].get("nag", "")
+    else:
+        nag = _compute_nag(host, event, engine_event, dict(os.environ))
+    if nag:
+        _pending[:] = [(event.cwd, event.session_id, nag)]
+    return nag
 
-    The served host stands in as the caller family when the env names none; the nag's own role check
+
+def _compute_nag(host: str, event: HostEvent, engine_event: Mapping[str, Any], env: Dict[str, str]) -> str:
+    """The DIY nag text, or "". Only a PreToolUse fire from the EM (no `agent_id`) with a cwd gets one.
+
+    The served host stands in as the caller family when `env` names none; the nag's own role check
     still silences a worker or reviewer. Any failure is a miss.
     """
     try:
         if event.event != "PreToolUse" or not event.cwd or not event.session_id or (
                 engine_event and _is_worker_event(engine_event)):
             return ""
-        env = dict(os.environ)
         if not (env.get("COORDINATOR_AGENT_PROVIDER") or env.get("COORDINATOR_AGENT_VENDOR")):
             env["COORDINATOR_AGENT_PROVIDER"] = host
         from coordinator_core.session import op_dispatch_nag
 
         if event.tool_name in NATIVE_SPAWN_TOOLS or event.tool_name in ("subagent_spawn", "workflow"):
-            nag = op_dispatch_nag.advisory_for_assignment(event.cwd, event.session_id, env) or ""
-        else:
-            nag = op_dispatch_nag.advisory_for_dispatch(event.cwd, event.session_id, env) or ""
-        if nag:
-            _pending[:] = [(event.cwd, event.session_id, nag)]
-        return nag
+            return op_dispatch_nag.advisory_for_assignment(event.cwd, event.session_id, env) or ""
+        return op_dispatch_nag.advisory_for_dispatch(event.cwd, event.session_id, env) or ""
     except Exception:  # noqa: BLE001 -- advisory only
         return ""
 
@@ -580,6 +608,7 @@ def decide(host: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
     if host not in HOSTS:
         raise ValueError("unknown host: %r" % (host,))
     _worker_memo.held = None
+    _worker_memo.nag = None
     with step_trace.step("adapt"):
         adapter = _adapter(host)
         event: HostEvent = adapter.adapt_event(payload)
@@ -635,6 +664,7 @@ def decide(host: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
         return _render(adapter, event, denied)
     if timed_out:
         _prefetch_post_wait(host, event)
+        _start_nag(host, event, engine_event)
     late = _verdict(_late_response()) if timed_out else None
     if late is not None:
         return _warm_answer(host, adapter, event, engine_event, late)

@@ -17,11 +17,55 @@ from coordinator_core.hooks.production_leg_ledger import (
     RecordedDivergence,
 )
 
-_EVENTS = ("PreToolUse", "PostToolUse")
+_EVENTS = (
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "SessionStart",
+    "SessionEnd",
+    "Stop",
+    "SubagentStart",
+    "SubagentStop",
+    "UserPromptSubmit",
+    "UserPromptExpansion",
+    "PreCompact",
+    "CwdChanged",
+    "ConfigChange",
+)
 
-#: Snapshot of the PreToolUse/PostToolUse script and then_script legs of the plugin manifest,
-#: used when CLAUDE_PLUGIN_ROOT names no readable hooks/dispatch-manifest.json.
-_PINNED_LEGS = frozenset(
+#: The script legs of a non-tool event that stay scripts; each applies to every payload, so no door rule.
+_UNRULED_SCRIPT_LEGS = frozenset({"claude_external_registry", "hook-launch-select"})
+
+#: The legs registered only on events other than PreToolUse and PostToolUse.
+_NON_TOOL_LEGS = frozenset(
+    {
+        "sessionstart-dispatch",
+        "assert-em-role",
+        "session-start-group-em-autoenter",
+        "example-retrieval-repo-detect",
+        "sessionstart-async-dispatch",
+        "claude_external_registry",
+        "hook-launch-select",
+        "session-start-thread-caps",
+        "session-start-codex-windowsapps-heal",
+        "stop-dispatch",
+        "track-dispatched-agents",
+        "subagent-start-unreal-training-notice",
+        "subagent-zero-tool-use-detect",
+        "userpromptexpansion-dispatch",
+        "runtime-tripwire-em-check",
+        "em-engine-nag",
+        "context-pressure-precompact",
+        "postusefailure-cross-repo-memo-remediate",
+        "postusefailure-path-fault-advisory",
+        "nudge-cross-repo-cwd-boundary",
+        "guard-config-change-hookstack-selfdefence",
+    }
+)
+
+#: Snapshot of the script and then_script legs of the plugin manifest, used when
+#: CLAUDE_PLUGIN_ROOT names no readable hooks/dispatch-manifest.json.
+_PINNED_LEGS = _NON_TOOL_LEGS | frozenset(
     {
         "guard-recursive-grep-repo-root",
         "guard-home-root-write",
@@ -104,16 +148,29 @@ def test_leg_entry_refuses_both_neither_and_a_placeholder_reason():
 
 def test_contract_dispositions_named_by_the_plan():
     ledger = PRODUCTION_LEG_LEDGER
-    assert ledger["guard-family-stage-prompt-preamble"].native_op == "hooks.guard_family_stage_prompt_preamble"
+    assert ledger["guard-family-stage-prompt-preamble"].native_op is None
     assert ledger["guard-home-root-write"].native_ops == (
         "bash_guards.block_home_root_bash_write",
         "write_guards.block_home_root_write",
     )
     assert ledger["block-worktree-tool"].native_op == "hooks.block_worktree_tool"
     assert ledger["guard-runaway-spawn"].native_op is None
-    assert ledger["em-presubmit-advisory"].native_op is None
+    assert ledger["preuse-write-dispatch"].native_op is None and ledger["preuse-write-dispatch"].reason
+    assert ledger["em-presubmit-advisory"].native_op == "hooks.em_presubmit_advisory"
+    assert ledger["guard-git-merge-dirty-tree"].native_op == "hooks.guard_git_merge_dirty_tree"
+    assert ledger["guard-corpus-first"].native_op == "hooks.guard_corpus_first"
+    assert ledger["example_retrieval_repo_abort_banner"].native_op == "hooks.example_retrieval_repo_abort_banner"
     assert ledger["guard-msys-ps-wait"].platform == "win32"
     assert ledger["guard-codex-exec-windows-sandbox"].platform == "win32"
+
+
+@pytest.mark.parametrize("leg", sorted(_NON_TOOL_LEGS))
+def test_non_tool_event_leg_disposition(leg):
+    entry = PRODUCTION_LEG_LEDGER[leg]
+    if leg in _UNRULED_SCRIPT_LEGS:
+        assert entry.native_op is None and entry.reason
+    else:
+        assert entry.native_op == "hooks." + leg.replace("-", "_")
 
 
 def test_grep_scope_and_bulk_priority_dispositions():
@@ -126,10 +183,11 @@ def test_recorded_divergences_name_a_ledger_leg_a_marker_and_a_reason():
     assert set(legs) == {
         "guard-home-root-write", "guard-loop-arming-cadence", "guard-runaway-spawn",
         "preuse-monitor-dispatch", "preuse-agent-dispatch", "preuse-workflow-dispatch",
-        "preuse-bash-dispatch"}
+        "preuse-bash-dispatch", "postuse-subagent-compaction-warning", "em-presubmit-advisory"}
     for row in RECORDED_DIVERGENCES:
         assert row.leg in PRODUCTION_LEG_LEDGER
-        assert (row.marker or row.native_only) and row.reason.strip()
+        # An empty marker matches every answer, so it needs a native side to bound it.
+        assert (row.marker or row.native_marker or row.native_only) and row.reason.strip()
     assert "ADVISORY_BY_RULING" in legs["guard-home-root-write"].reason
     assert legs["guard-home-root-write"].marker == "AN-AGENT-WRITE-TO-THE-HOME-ROOT-IS-REFUSED"
     assert legs["guard-home-root-write"].native_marker
@@ -188,7 +246,7 @@ def test_native_op_resolves(leg, op):
 
 
 _KNOWN_FIELDS = {"", "command", "file_path", "tool_input"}
-_KNOWN_PROBES = {"", "em-only", "split-dir", "em-open-turn", "em-task-turn"}
+_KNOWN_PROBES = {"", "em-only", "split-dir", "external-workspace"}
 
 
 def test_every_reason_only_leg_has_a_rule_and_no_native_op_leg_has_one():
@@ -196,6 +254,7 @@ def test_every_reason_only_leg_has_a_rule_and_no_native_op_leg_has_one():
 
     ruled = {rule.leg for rule in PRODUCTION_LEG_RULES}
     reason_only = {leg for leg, entry in PRODUCTION_LEG_LEDGER.items() if entry.reason is not None}
+    reason_only -= _UNRULED_SCRIPT_LEGS
     assert {leg for leg in PRODUCTION_LEG_LEDGER if any(fnmatchcase(leg, rule) for rule in ruled)} == reason_only
     assert not [rule for rule in ruled if not any(fnmatchcase(leg, rule) for leg in reason_only)]
 

@@ -235,16 +235,20 @@ def fetch_live_agents(
         raise_on_failure=raise_on_failure,
         raise_on_empty_snapshot=raise_on_empty_snapshot,
     )
-    return [
-        {
+    agents = []
+    for row in rows:
+        agent = {
             "sessionId": row.session_id,
             "status": row.status,
             "cwd": row.cwd,
             "name": row.name,
             "role": row.role,
         }
-        for row in rows
-    ]
+        running = getattr(row, "running_seconds", None)
+        if running is not None:
+            agent["runningSeconds"] = running
+        agents.append(agent)
+    return agents
 
 
 def box_wide_sessions() -> list[dict[str, Any]]:
@@ -289,6 +293,8 @@ def agents_from_sessions(
             "cwd": row.get("cwd"),
             "name": row.get("name"),
         }
+        if row.get("running_seconds") is not None:
+            agent["runningSeconds"] = row["running_seconds"]
         for field in ("role", "parentSessionId"):
             if row.get(field):
                 agent[field] = row[field]

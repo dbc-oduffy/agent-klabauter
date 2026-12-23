@@ -1,0 +1,1 @@
+{"hook_event_name": "SubagentStop", "session_id": "c1-parity", "cwd": "/placeholder-rewritten-by-the-check", "agent_id": "c1agent", "agent_type": "general-purpose", "stop_hook_active": false, "transcript_path": "/nonexistent"}

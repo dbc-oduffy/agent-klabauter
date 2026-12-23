@@ -585,3 +585,8 @@ empty stdout or starts the command with the original stdin bytes, its stdout, st
 engine start. Any doubt starts the command. No `--` or no command: one stderr line, exit 1 (never 2). A
 command that cannot start gets the door's "guard did not run" answer, exit 0.
 Pinned by `tests/test_when_applies.py`.
+
+A `file_path` rule is matched on every OS both as sent and with `\` read as `/`, repeated `/` collapsed and `/./`
+reduced to `/`. The `external-workspace` probe rules a write out only when no folder of its `file_path` is named
+like a registered external workspace root (spelled or resolved) in the settings home's `machine-local/`
+registry files; a registry it cannot read for certain starts the command.

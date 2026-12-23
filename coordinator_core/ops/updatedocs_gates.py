@@ -463,6 +463,7 @@ def _spawn_detached_once(
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            creationflags=extra.pop("creationflags", 0),
             **extra,
         )
     except OSError as exc:

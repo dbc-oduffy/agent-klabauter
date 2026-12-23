@@ -1303,6 +1303,7 @@ def _stub_main_beyond_provisioning(setup_mod, monkeypatch, tmp_path):
         "install_precompiled_bytecode", "install_general_work_ensure", "install_box_capability",
         "install_box_identity",
         "install_repo_discovery", "install_record_receipt", "install_write_hook_plane_verdict",
+        "run_engine_floor_decide",
     ):
         monkeypatch.setattr(setup_mod, name, lambda *a, **k: None)
     monkeypatch.setattr(setup_mod, "apply_settings_manifest_env", lambda *a, **k: True)

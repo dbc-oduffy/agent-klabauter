@@ -155,6 +155,31 @@ def test_inner_command_is_read_from_the_settings_home(tmp_path):
     assert result.stdout.decode("utf-8").strip() == "inner-ran"
 
 
+@pytest.mark.parametrize("command, delegated", [
+    ("C:/Users/a/.agent-coordinator-settings/bin/statusline.exe", False),
+    ('"C:\\Users\\a b\\.coordinator-claude-settings\\bin\\statusline.exe" claude', False),
+    ("'~/.agent-coordinator-settings/bin/statusline'", False),
+    ("{home}/bin/statusline.exe", False),
+    ("~/bin/statusline.exe", True),
+    ("C:/tools/statusline", True),
+    ("~/.agent-coordinator-settings/bin/statusline-copy", True),
+    ("my-line --log C:/x/.agent-coordinator-settings/bin/statusline.exe", True),
+    ("my-filter | ~/.agent-coordinator-settings/bin/statusline.exe", False),
+    ("cd /tmp && ~/.agent-coordinator-settings/bin/statusline", False),
+    ("my-line | my-filter", True),
+])
+def test_the_installed_door_is_never_delegated_to(tmp_path, monkeypatch, command, delegated):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("_statusline_guard", _SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    command = command.replace("{home}", tmp_path.as_posix())
+    (tmp_path / "statusline-inner.json").write_text(json.dumps({"command": command}), encoding="utf-8")
+    assert module._inner_command() == (command if delegated else None)
+
+
 def test_selftest_reports_the_sidecar_path(tmp_path):
     result = _run(b"", tmp_path, "--selftest")
     assert result.returncode == 0

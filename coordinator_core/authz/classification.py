@@ -464,6 +464,14 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     "hooks.subagent_start_unreal_training_notice": OpClass.COMPUTE_ONLY,  # Reads coordinator.local.md and the addon path; returns a context line, writes nothing.
     "hooks.session_start_group_em_autoenter": OpClass.MUTATING,
     "hooks.session_start_thread_caps": OpClass.MUTATING,
+    # MUTATING by DR-208's default: the first five write state, the last two are unaffirmed.
+    "hooks.em_engine_nag": OpClass.MUTATING,
+    "hooks.session_start_codex_windowsapps_heal": OpClass.MUTATING,
+    "hooks.em_presubmit_advisory": OpClass.MUTATING,
+    "hooks.guard_corpus_first": OpClass.MUTATING,
+    "hooks.example_retrieval_repo_abort_banner": OpClass.MUTATING,
+    "hooks.guard_git_merge_dirty_tree": OpClass.MUTATING,
+    "hooks.preuse_python_thread_caps": OpClass.MUTATING,
     "hooks.userpromptexpansion_dispatch": OpClass.MUTATING,
     "sizing.accept_unanchored_addition": OpClass.MUTATING,
     "hooks.guard_doctrine_changelog_prose": OpClass.MUTATING,

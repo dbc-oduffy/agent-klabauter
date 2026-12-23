@@ -52,7 +52,7 @@ def test_bridge_uses_own_registry_pid_even_with_same_endpoint_decoy(tmp_path, mo
     bridge.cfg = SimpleNamespace(endpoint=endpoint, key="key", remote="user@192.168.0.116", tunnel_remote=None)
     bridge.log = io.StringIO()
     sent = []
-    monkeypatch.setattr(bridge, "pick_remote", lambda remote, tunnel: remote)
+    monkeypatch.setattr(bridge, "pick_remote", lambda remote, tunnel, key=None: remote)
     monkeypatch.setattr(bridge, "record_delivery", lambda row: None)
     monkeypatch.setattr(bridge._box_mux(), "IS_WIN", False)
     monkeypatch.setattr(bridge.subprocess, "run", lambda argv, **kw: sent.append(argv) or subprocess.CompletedProcess(argv, 0, b"", b""))

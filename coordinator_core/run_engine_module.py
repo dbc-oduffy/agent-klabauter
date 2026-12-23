@@ -18,7 +18,8 @@ def _resolve_root(module: str) -> "str | None":
     if not root and not util.find_spec("coordinator_core"):
         ml = shutil.which("machine-local")
         if ml:
-            found = subprocess.run([ml, "get", "repos.agent_klabauter"], capture_output=True, text=True).stdout.strip()
+            found = subprocess.run([ml, "get", "repos.agent_klabauter"], capture_output=True, text=True,
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
             if found and os.path.isdir(os.path.join(found, "coordinator_core")):
                 root = found
     if not root and not util.find_spec("coordinator_core"):

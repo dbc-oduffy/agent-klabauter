@@ -7,8 +7,9 @@ Invariants:
   - HEAD at the upstream's sha spends zero spawns; otherwise one `rev-list --left-right --count`.
   - A branch behind with no unique commits fetches (one network spawn) and fast-forwards
     (`merge --ff-only`). A diverged branch whose merge has no conflict and touches no dirty shared-tree
-    path is merged through `dispatch.commit_merge` (`merged`). `check` never rebases, and refuses every
-    other divergence; `reconcile_in_checkout` rebases or merges there, only in a run's isolated checkout.
+    path, run records and the plans they settle aside, is merged through `dispatch.commit_merge`
+    (`merged`). `check` never rebases, and refuses every other divergence; `reconcile_in_checkout`
+    rebases or merges there, only in a run's isolated checkout.
   - Nothing raises; a git leg that cannot answer is `unknown` and the caller proceeds.
   - The verdict is live on every call. A script composed ahead of its fire (`ask_compose.compose_time_gate_reply`)
     runs under `deferred_to_fire`, where `check` answers `unknown` and touches nothing, so no refusal is baked
@@ -20,6 +21,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import json
+import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, Optional
 
@@ -37,7 +39,9 @@ UNKNOWN = "unknown"
 
 
 class Verdict(NamedTuple):
-    """`state` is one of the module constants; `refusal` is the message when the caller must stop."""
+    """`state` is one of the module constants; `refusal` is the message when the caller must stop.
+
+    `run_records_resolved` is `commit_merge`'s list of `{path, losing_blob}` when a self-merge resolved any."""
 
     state: str
     ahead: int = 0
@@ -45,6 +49,7 @@ class Verdict(NamedTuple):
     upstream: Optional[str] = None
     refusal: Optional[str] = None
     remedy: Optional[dict] = None
+    run_records_resolved: Optional[list] = None
 
 
 _DEFERRED = contextvars.ContextVar("upstream_behind_deferred", default=False)
@@ -252,16 +257,22 @@ def _self_merge(root: Path, branch: str, info, head: str, *, untracked_all: bool
     """Merge the upstream into a diverged land ref through `dispatch.commit_merge`; (None, error) when it must refuse,
     `error` naming the exception when the merge could not run (None for a plain refusal).
 
-    Fetches once (a failed fetch still merges the local tracking ref), then merges only when
-    `diverged_remedy` finds no dirty shared-tree path either side touched and the merge-tree has no
-    conflict (`conflicted=[]`, so `commit_merge` refuses `conflict-set-changed` on any conflict)."""
+    Fetches once (a failed fetch still merges the local tracking ref), then calls `commit_merge`
+    (`conflicted=[]`) only when every dirty path `diverged_remedy` reports is a run record, a
+    conflicted plan the engine resolves, or a plan named by a halt record committed on either side.
+    `commit_merge` resolves run-record conflicts and dirt itself and refuses
+    `conflict-set-changed` on any other conflict."""
     try:
         from coordinator_core.git import call_io_scope
-        from coordinator_core.ops.dispatch_emit import merge_commit
+        from coordinator_core.ops.dispatch_emit import merge_commit, run_record_merge
 
         _git(root, ["fetch", "--no-tags", info.remote_name], remote=True)
-        if diverged_remedy(root, info.ref_path, info.abbrev, None, untracked_all=untracked_all)["collisions"]:
-            return None, None
+        collisions = diverged_remedy(root, info.ref_path, info.abbrev, None, untracked_all=untracked_all)["collisions"]
+        others = {path for path in collisions if not run_record_merge.is_run_record(path)}
+        if others:
+            others -= merge_commit.engine_resolved_plans(root, head, info.ref_path)
+            if others - merge_commit.halt_named_plans(root, others, [head, info.ref_path]):
+                return None, None
         reply = merge_commit.commit_merge(root, {
             "theirs_ref": info.ref_path,
             "resolved_dir": ".",
@@ -271,7 +282,12 @@ def _self_merge(root: Path, branch: str, info, head: str, *, untracked_all: bool
         })
         call_io_scope.invalidate(call_io_scope.HEAD_NAMESPACE)
         if reply.get("ok") is True:
-            return Verdict(MERGED, 0, 0, info.abbrev), None
+            if reply.get("run_records_resolved"):
+                # The losing blobs are unreferenced until gc: name them where a person can find them.
+                logging.getLogger(__name__).warning(
+                    "self-merge resolved run records: %s", json.dumps(reply["run_records_resolved"])
+                )
+            return Verdict(MERGED, 0, 0, info.abbrev, run_records_resolved=reply.get("run_records_resolved")), None
     except Exception as exc:  # noqa: BLE001 -- a merge that cannot run leaves the divergence refusal
         return None, f"{type(exc).__name__}: {exc}"
     return None, None
@@ -284,8 +300,8 @@ def check(
     """Compare HEAD's branch with its upstream: refuse when behind with unique commits, fast-forward
     when behind without (`mutate=False` reports `behind` instead: no fetch, no merge; `fetch=False` fast-forwards to the
     tracking ref already on disk and spends no network spawn). A diverged ref that merges
-    cleanly with no dirty path touched is merged (`merged`; `self_merge=False` keeps it `diverged`); any other
-    divergence refuses and carries `remedy` (`diverged_remedy`; `run_id` names the run
+    cleanly with no dirty path touched, run records and the plans they settle aside, is merged (`merged`;
+    `self_merge=False` keeps it `diverged`); any other divergence refuses and carries `remedy` (`diverged_remedy`; `run_id` names the run
     whose isolated checkout reconciles). See the module."""
     if _DEFERRED.get():
         return Verdict(UNKNOWN)

@@ -19,6 +19,10 @@ A tripwire, not a judge. Limits, stated so a caller never over-reads a pass:
     attributes ownership to a named party ("held by the render team", "owned by X", "owner: X",
     "X owns"). The PM, the human and the product owner are never a named party, so "PM to
     confirm" and "held by the product owner (owner to confirm)" still defer.
+  - Section name: naming a section titled "Open Questions" is never a deferral: directly after "see",
+    "under", "in the", "#" or "§" (also through a list of capitalised section names), wrapped in
+    emphasis marks and not followed by a colon, or followed by "heading"/"section". Bold with a colon
+    ("**Open Questions**: which backend wins, for the PM.") is a live ask.
   - Unnamed deferral: a defer phrase whose paragraph holds no `?`. It is refused whether or not
     a ruling matches; a named question is the only legitimate shape for surfacing to the PM.
   - Negated hand-off: a defer or follow-up phrase preceded, inside its own clause, by an odd number
@@ -51,7 +55,14 @@ A tripwire, not a judge. Limits, stated so a caller never over-reads a pass:
     cited ruling's text does not count its own negation toward `cited_with_negation`.
   - Applied citation: a line citing a ruling id after "applying", "applies", "applied", "per",
     "under" or "APM ruling", with no negation ahead of that phrase and no override/reject word,
-    applies the ruling; negation in the applied content is not cited_with_negation.
+    applies the ruling; negation in the applied content is not cited_with_negation. So does a line
+    where the id is directly followed by "says", "states", "holds" or "requires", with no negation
+    ahead of the id and no override/reject word. Limit: that attribution does not apply when the
+    rest of the line turns the ruling down: the writer ("we", "this run", "here") beside a negation;
+    or a later clause or sentence that names the writer, judges the ruling ("which is wrong",
+    "obsolete"), sets it aside ("disregard it", "anyway"), negates its standing ("does not apply",
+    "no longer holds", "not done"), or follows a contrast ("but", "however") and points back at it
+    or at the run. Lexical: a rejection worded outside these passes.
   - Scope-out: a line citing a ruling id that scopes it out of the run ("out of scope", "not in
     scope", "excluded", "do not touch") with no other negation is neither a contradiction nor a
     deferral of that ruling; a line that also overrides or rejects it is not a scope-out.
@@ -107,13 +118,34 @@ DEFER_RE = re.compile(
     re.IGNORECASE,
 )
 _DEFER_KEYS = ("pm", "human", "owner", "tbd", "open")
-_HEADING_REF_BEFORE_RE = re.compile(r"(?:#|§|\bsee|\bunder|\bin\s+the)\s*$", re.IGNORECASE)
+_SECTION_NAME_LIST = (
+    r"(?:(?:the\s+)?(?-i:[*_]*[A-Z][\w-]*(?:\s+[A-Z][\w-]*)*[*_]*)\s*(?:,\s*(?:(?:and|or)\s+)?|\s(?:and|or)\s+))*"
+)
+_HEADING_REF_BEFORE_RE = re.compile(
+    rf"(?:#|§|\bsee|\bunder|\bin\s+the)\s*{_SECTION_NAME_LIST}[*_]*$", re.IGNORECASE
+)
+_EMPHASIS_MARKS = ("**", "__", "*", "_")
 
 
 def _heading_reference(text: str, m: re.Match[str]) -> bool:
     """True when `m` is an "open questions" hit that names a heading: the text before it ends in
-    "#", "§", "see", "under" or "in the". Any other DEFER_RE hit is never one."""
+    "#", "§", "see", "under" or "in the", optionally followed by other capitalised section names
+    joined by "and", "or" or commas ("under **Limitations** and **Open Questions**"). Any other
+    DEFER_RE hit is never one."""
     return m.group(0).lower().startswith("open") and bool(_HEADING_REF_BEFORE_RE.search(text[: m.start()]))
+
+
+def _emphasised_name(text: str, m: re.Match[str]) -> bool:
+    """True when `m` is an "open questions" hit wrapped in emphasis marks (`**Open Questions**`) and
+    not followed by a colon: a section's name, not a label introducing a question. Bold alone is no
+    exemption; "**Open Questions**: which backend wins, for the PM." is a live ask."""
+    if not m.group(0).lower().startswith("open"):
+        return False
+    before, after = text[: m.start()], text[m.end() :]
+    for mark in _EMPHASIS_MARKS:
+        if before.endswith(mark) and after.startswith(mark):
+            return re.match(r"\s*:", after[len(mark) :]) is None
+    return False
 
 
 _HEADING_NAME_AFTER_RE = re.compile(r"[^.?!\n:;]{0,40}?\b(?:heading|header|section)\b", re.IGNORECASE)
@@ -262,13 +294,99 @@ _APPLY_LEAD = r"(?:\b(?:applying|applies|applied|per|under)\s+|\bAPM\s+ruling\s*
 _APPLY_LEAD_WINDOW = 24
 
 
+_ATTRIBUTION_VERB = r"[`)\]\"'*_]*\s+(?:says|states|requires|holds(?!\s+(?:not|no\s+longer|never)\b))\b"
+_TURN_RE = re.compile(
+    r"[;.?!](?=\s|$)|[—–(\[]|\s-{1,2}\s|\b(?:and|but|however|yet|whereas|although|though|while|which|so|then)\b",
+    re.IGNORECASE,
+)
+_WRITER = r"\b(?:we|us|our|(?-i:I)|here|this\s+(?:run|plan|ask|change|session|report|repo))\b"
+_BACK_REFERENCE = r"\b(?:it|this|that|these|those|them|they|ruling|rule)\b"
+_WRITER_RE = re.compile(_WRITER, re.IGNORECASE)
+_AFTER_TURN_RE = re.compile(rf"{_WRITER}|{_BACK_REFERENCE}", re.IGNORECASE)
+_REFERRED_RE = re.compile(rf"{_BACK_REFERENCE}|\bthe\s+(?:run|plan|ask|change|session|report|repo)\b", re.IGNORECASE)
+_SEGMENT_RE = re.compile(rf"({_TURN_RE.pattern}|,)", re.IGNORECASE)
+_CONTRASTS = frozenset({"but", "however", "yet", "whereas", "although", "though"})
+_END = r"(?=\s*(?:$|[.!?;,)\]]))"
+_OBJECT = r"\s+(?:(?:it|this|that|them|these|those)\b|the\s+(?:ruling|rule)\b)"
+# A segment that passes judgement on the ruling: "which is wrong", "; obsolete", "(outdated)".
+_JUDGEMENT_RE = re.compile(
+    r"^\W*(?:(?:which|and)\W+)*(?:(?:it|this|that|(?:the|this|that)\s+(?:ruling|rule))\s+)?"
+    r"(?:(?:is|was|are|has\s+been|seems)\s+)?(?:(?:now|simply|plainly|just|also|quite)\s+)?"
+    r"(?:wrong|incorrect|mistaken|obsolete|outdated|stale|void|invalid|moot|defunct|dead)\b"
+    rf"(?:{_END}|(?=\s+(?:here|now|today)\b))",
+    re.IGNORECASE,
+)
+_REPUDIATION_RE = re.compile(
+    rf"\b(?:anyway|anyhow|regardless|nonetheless|nevertheless)\b"
+    rf"|\b(?:disregard|discard|forget|set\s+aside|put\s+aside)\w*(?:{_OBJECT}|{_END})",
+    re.IGNORECASE,
+)
+_NEGATED_STANDING_RE = re.compile(
+    rf"(?:{NEGATION_RE.pattern}|\b(?:no|nothing|none|nobody|nor)\b)(?:\s+\w+){{0,2}}?\s+"
+    r"(?:follow|honou?r|obey|appl|comply|compli|respect|accept|adopt|abide|heed|uphold|enforce|hold|bind|stand|happen"
+    r"|do\b|doing\b|done\b|mind\b|valid\b|true\b|correct\b|right\b|in\s+force\b)\w*"
+    rf"(?:{_END}|{_OBJECT}|(?=\s+(?:here|now|today)\b))",
+    re.IGNORECASE,
+)
+
+
+def _rejected_after(tail: str) -> bool:
+    """`tail` (the text after an attribution verb, identifiers blanked) turns the ruling down rather
+    than stating its content; see the module docstring's "Applied citation" limit."""
+    tail = re.sub(r"^\s*that\b", " ", tail, flags=re.IGNORECASE)
+    if _WRITER_RE.search(tail) and _HANDOFF_NEGATION_RE.search(tail):
+        return True
+    pieces = _SEGMENT_RE.split(tail)
+    contrasted = False
+    for mark, part in zip(pieces[1::2], pieces[2::2]):
+        if mark != ",":
+            contrasted = mark.lower() in _CONTRASTS
+        if (
+            _WRITER_RE.search(part)
+            or _JUDGEMENT_RE.match(part)
+            or _REPUDIATION_RE.search(part)
+            or _NEGATED_STANDING_RE.search(part)
+            or (contrasted and _REFERRED_RE.search(part))
+        ):
+            return True
+    return False
+
+
+def _attributed_tails(line: str, ident: str, rid: str) -> list[str]:
+    """The text of `ident` after each "<rid> says/states/holds/requires" of `line` that has no
+    negation (and no "what <rid> says") ahead of the id."""
+    attributed = rf"(?<![A-Za-z0-9._-]){re.escape(rid)}(?![A-Za-z0-9_-]){_ATTRIBUTION_VERB}"
+    out: list[str] = []
+    for m in re.finditer(attributed, line, re.IGNORECASE):
+        lead = ident[: m.start()]
+        if not NEGATION_RE.search(lead) and not re.search(r"\bwhat\s+\W*$", lead, re.IGNORECASE):
+            out.append(ident[m.end() :])
+    return out
+
+
+def _turned_down(line: str, rid: str) -> bool:
+    """`line` attributes content to `rid` and a later clause negates its standing ("which does not
+    apply") or the writer's or a referred-back compliance ("; we are not doing this"), wherever the
+    negation sits relative to the id's clause."""
+    return any(
+        _NEGATED_STANDING_RE.search(part) or (_HANDOFF_NEGATION_RE.search(part) and _AFTER_TURN_RE.search(part))
+        for tail in _attributed_tails(line, _blank_idents(line), rid)
+        for part in _TURN_RE.split(tail)[1:]
+    )
+
+
 def _applied_citation(line: str, rid: str) -> bool:
     """`line` cites `rid` as the rule being applied ("applying <id>", "per <id>", "APM ruling
-    <id>") with no negation ahead of that phrase, and carries no override/reject word: negation in
+    <id>") with no negation ahead of that phrase, or attributes content to it ("<id> says ...")
+    with no negation ahead and no later rejection, and carries no override/reject word: negation in
     the applied rule's own content is then the rule's text, not a negation of it."""
     ident = _IDENT_RE.sub(lambda m: " " * len(m.group(0)), line)
     if _STRONG_NEGATION_RE.search(ident):
         return False
+    tails = _attributed_tails(line, ident, rid)
+    # The first tail holds every later one, so a later re-attribution cannot undo a rejection.
+    if tails and not _rejected_after(tails[0]):
+        return True
     for m in re.finditer(rf"{_APPLY_LEAD}(?<![A-Za-z0-9._-]){re.escape(rid)}(?![A-Za-z0-9_-])", line, re.IGNORECASE):
         lead = ident[max(0, m.start() - _APPLY_LEAD_WINDOW) : m.start()]
         if not NEGATION_RE.search(lead):
@@ -1376,6 +1494,7 @@ def detect(text: str, rulings: Iterable[Ruling], root: Path, *, path: str | None
             and not _handoff_negated(ident, m.start(), m.end())
             and not _heading_reference(blanked, m)
             and not _named_as_heading(blanked, m)
+            and not _emphasised_name(blanked, m)
             and not (m.group(0)[:4].lower() == "open" and _in_ranges(base + m.start(), quoted_ranges))
             and not (_placeholder_hit(m) and not _has_referent(ident, m))
             and not (m.group(0)[:4].lower() == "park" and _recorded_hold(blanked, m.start(), m.end()))
@@ -1462,7 +1581,7 @@ def detect(text: str, rulings: Iterable[Ruling], root: Path, *, path: str | None
                 if negating is None:
                     negating = _prose_negation(line) and not _scope_out(line)
                 if negating and not _applied_citation(line, r.id):
-                    cited = _negated_citation(line, nline, r)
+                    cited = _negated_citation(line, nline, r) or (r.id if _turned_down(line, r.id) else None)
                     if cited:
                         _flag(r.id, "cited_with_negation", where.loc("contradicted", cited, line_no=n))
             if cites and _cites_id(line, r.id):

@@ -263,6 +263,56 @@ def test_a_changed_hook_body_is_reloaded_and_a_broken_one_keeps_the_old(mcp, tmp
     assert mcp._load("_b", "body.py").V == 333
 
 
+def test_an_install_that_changes_engine_modules_reaches_a_running_server(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    here, pkg = tmp_path / "bin", tmp_path / "engine" / "coordinator_core" / "host_hooks"
+    here.mkdir()
+    pkg.mkdir(parents=True)
+    for init in (pkg / "__init__.py", pkg.parent / "__init__.py"):
+        init.write_text("", encoding="utf-8")
+    (here / SCRIPT.name).write_bytes(SCRIPT.read_bytes())
+    (here / "unimatrix-host-guard.py").write_text(
+        "import sys\n"
+        "def _load_shim(root):\n"
+        "    sys.path[:0] = [] if root in sys.path else [root]\n"
+        "    from coordinator_core.host_hooks import shim\n"
+        "    return shim\n"
+        "def _record_degrade(*a, **k): pass\n"
+        "def guard(host, text, root, pending=None):\n"
+        "    return {'systemMessage': _load_shim(root).helper()}, 'engine'\n",
+        encoding="utf-8",
+    )
+    # The changed module is not the shim itself: any loaded engine file must count.
+    (pkg / "shim.py").write_text(
+        "from coordinator_core.host_hooks import part\ndef helper(): return part.TEXT\n"
+        "def import_post_wait_modules(): pass\n", encoding="utf-8")
+    (pkg / "part.py").write_text("TEXT = 'old engine'\n", encoding="utf-8")
+    env = {**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path / "settings")}
+    proc = subprocess.Popen([sys.executable, str(here / SCRIPT.name), "--engine-root", str(tmp_path / "engine")],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, text=True)
+
+    def ask(number):
+        message = {"jsonrpc": "2.0", "id": number, "method": "tools/call", "params": {
+            "name": "hook", "arguments": {"event": {"hook_event_name": "PreToolUse", "tool_name": "mcp__x__y"}}}}
+        proc.stdin.write(json.dumps(message) + "\n")
+        proc.stdin.flush()
+        return proc.stdout.readline()
+
+    try:
+        assert "old engine" in ask(1)
+        (pkg / "part.py").write_text("TEXT = 'the new engine'\n", encoding="utf-8")
+        ask(2)
+        assert "the new engine" in ask(3)
+    finally:
+        proc.kill()
+        proc.wait()
+        proc.stdin.close()
+        proc.stdout.close()
+
+
 # Held-message handoff through the PostToolUse dispatch.
 @pytest.fixture
 def hook(tmp_path, monkeypatch):

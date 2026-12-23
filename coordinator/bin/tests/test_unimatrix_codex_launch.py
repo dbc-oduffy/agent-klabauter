@@ -346,10 +346,8 @@ def test_interactive_launch_attaches_to_the_private_server(monkeypatch, args):
 
 @pytest.mark.parametrize(("args", "want"), [
     ([], "medium"),
-    (["resume", "--last"], "medium"),
     (["--", "--config=model_reasoning_effort=high"], "medium"),
     (["-c", "model_reasoning_effort=high"], "high"),
-    (["resume", "--config", "model_reasoning_effort=high"], "high"),
     (["--config=model_reasoning_effort=\"high\""], "high"),
     (["-cmodel_reasoning_effort=high"], "high"),
     (["-c=model_reasoning_effort=high"], "high"),
@@ -406,13 +404,135 @@ def test_profile_without_effort_keeps_other_settings_and_gets_medium(tmp_path):
     caller = tmp_path / "caller.config.toml"
     original = 'approval_policy = "never"\n'
     caller.write_text(original, encoding="utf-8")
-    args = ["-p=caller", "--config=other.setting=true", "resume", "thread-id"]
+    args = ["-p=caller", "--config=other.setting=true", "fork", "thread-id"]
     with launch._interactive_effort_profile(args) as forwarded:
         assert forwarded[2:] == args[1:]
         profile = tmp_path / f"{forwarded[1]}.config.toml"
         assert profile.read_text(encoding="utf-8") == 'model_reasoning_effort = "medium"\n' + original
     assert list(tmp_path.iterdir()) == [caller]
     assert caller.read_text(encoding="utf-8") == original
+
+
+SESSION = "019a0000-1111-7222-8333-444455556666"
+HIGH = ["-c", "model_reasoning_effort=high"]
+
+
+def _record_session(home, *models, torn=False):
+    """A rollout of SESSION under `home` with one turn_context row per model."""
+    day = home / "sessions" / "2026" / "12" / "22"
+    day.mkdir(parents=True)
+    rows = [json.dumps({"type": "session_meta", "payload": {"id": SESSION}})]
+    rows += [json.dumps({"type": "turn_context", "payload": {"model": model}}) for model in models]
+    if torn:
+        rows.append('{"type": "turn_context", "payload": {"model": "torn')
+    (day / f"rollout-2026-12-22T10-00-00-{SESSION}.jsonl").write_text("\n".join(rows), encoding="utf-8")
+
+
+def _loaded_profile(forwarded, home):
+    import tomllib
+
+    assert forwarded[0] == "--profile"
+    return tomllib.loads((home / f"{forwarded[1]}.config.toml").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("args", [
+    ["resume", SESSION], ["resume", "--last"], ["resume"], ["resume", "a session name"],
+    ["--cd", "/w", "resume", SESSION, "a prompt"], ["-p", "caller", "resume", SESSION],
+])
+def test_resume_without_an_effort_is_left_as_given(tmp_path, capsys, args):
+    _record_session(tmp_path, "model-a")
+    with launch._interactive_effort_profile(args) as forwarded:
+        assert forwarded == args
+        assert not list(tmp_path.glob("*.toml"))
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("args", [
+    ["resume", SESSION, *HIGH], [*HIGH, "resume", SESSION],
+    ["resume", "--cd", "/w", *HIGH, SESSION, "a prompt"],
+])
+def test_resume_with_an_effort_profiles_it_with_the_last_recorded_model(tmp_path, capsys, args):
+    _record_session(tmp_path, "model-a", 'model-"b"', torn=True)
+    rest = [a for a in args if a not in HIGH]
+    with launch._interactive_effort_profile(args) as forwarded:
+        assert _loaded_profile(forwarded, tmp_path) == {"model": 'model-"b"', "model_reasoning_effort": "high"}
+        assert forwarded[2:] == rest
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize(("caller_model", "want"), [("", "recorded"), ('model = "mine"\n', "mine")])
+def test_resume_with_an_effort_keeps_the_callers_profile(tmp_path, caller_model, want):
+    _record_session(tmp_path, "recorded")
+    original = caller_model + 'approval_policy = "never"\n[features]\nweb_search = false\n'
+    caller = tmp_path / "caller.config.toml"
+    caller.write_text(original, encoding="utf-8")
+    with launch._interactive_effort_profile(["-p", "caller", "resume", SESSION, *HIGH]) as forwarded:
+        assert _loaded_profile(forwarded, tmp_path) == {
+            "model": want, "model_reasoning_effort": "high", "approval_policy": "never",
+            "features": {"web_search": False}}
+        assert forwarded[2:] == ["resume", SESSION]
+    assert caller.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.parametrize("target", [SESSION, "--last"])
+@pytest.mark.parametrize("model", [["-m", "mine"], ["--model=mine"], ["-cmodel=mine"]])
+def test_resume_with_an_effort_never_replaces_a_model_option(tmp_path, model, target):
+    _record_session(tmp_path, "recorded")
+    with launch._interactive_effort_profile([*model, "resume", target, *HIGH]) as forwarded:
+        assert _loaded_profile(forwarded, tmp_path) == {"model_reasoning_effort": "high"}
+        assert forwarded[2:] == [*model, "resume", target]
+
+
+@pytest.mark.parametrize("case", ["last", "picker", "name", "no-rollout", "unreadable", "no-turn-context"])
+def test_resume_with_an_effort_and_no_established_model_drops_it_and_says_so(tmp_path, capsys, case):
+    target = {"last": ["--last", SESSION], "picker": [], "name": ["my-session"]}.get(case, [SESSION])
+    if case == "unreadable":
+        (tmp_path / "sessions" / f"rollout-x-{SESSION}.jsonl").mkdir(parents=True)
+    elif case != "no-rollout":
+        _record_session(tmp_path, *([] if case == "no-turn-context" else ["recorded"]))
+    with launch._interactive_effort_profile(["-p", "caller", "resume", *target]) as untouched:
+        assert untouched == ["-p", "caller", "resume", *target]
+    (tmp_path / "caller.config.toml").write_text('approval_policy = "never"\n', encoding="utf-8")
+    capsys.readouterr()
+    with launch._interactive_effort_profile(["-p", "caller", "resume", *target, *HIGH]) as forwarded:
+        assert forwarded == ["-p", "caller", "resume", *target]
+        assert [p.name for p in tmp_path.glob("*.toml")] == ["caller.config.toml"]
+    err = capsys.readouterr().err.strip().splitlines()
+    assert len(err) == 1 and "effort" in err[0]
+
+
+def test_resume_reads_a_turn_context_holding_a_raw_line_separator(tmp_path):
+    _record_session(tmp_path, "model-a")
+    rollout, = tmp_path.glob("sessions/**/*.jsonl")
+    row = {"type": "turn_context", "payload": {"model": "model-b", "instructions": "one\u2028two"}}
+    with rollout.open("a", encoding="utf-8") as fh:
+        fh.write("\n" + json.dumps(row, ensure_ascii=False) + "\n")
+    with launch._interactive_effort_profile(["resume", SESSION, *HIGH]) as forwarded:
+        assert _loaded_profile(forwarded, tmp_path)["model"] == "model-b"
+
+
+def test_resume_with_an_invalid_effort_reaches_codex_as_given(tmp_path):
+    args = ["resume", SESSION, "-cmodel_reasoning_effort=bogus"]
+    with launch._interactive_effort_profile(args) as forwarded:
+        assert forwarded == args
+
+
+@pytest.mark.parametrize("failure", ["link", "missing-home"])
+def test_windows_resume_fallbacks_never_put_an_effort_on_the_command_line(monkeypatch, tmp_path, capsys, failure):
+    _record_session(tmp_path, "recorded")
+    peer = launch.load_sibling("unimatrix-peer-codex")
+    calls = _nt_attach(monkeypatch, tty=True, ensure=lambda *a, **kw: (4242, False))
+    monkeypatch.setattr(launch, "load_sibling", lambda name: peer)
+    if failure == "link":
+        def unavailable_link(*args):
+            raise OSError("hard links unavailable")
+
+        monkeypatch.setattr(launch.os, "link", unavailable_link)
+    else:
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path / "missing"))
+    assert launch.main(["resume", SESSION, *HIGH]) == 0
+    assert calls == [["codex", "--remote", "ws://127.0.0.1:4242", "resume", SESSION]]
+    assert "effort" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("args", [["-c", "model_reasoning_effort="], ["-cmodel_reasoning_effort=bogus"],

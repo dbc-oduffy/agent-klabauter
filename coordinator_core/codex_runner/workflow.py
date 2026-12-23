@@ -59,8 +59,9 @@ from coordinator_core.agent_pipe.agy import family_stage_argv
 from coordinator_core.agent_pipe.mistral import MistralAdapter
 from coordinator_core.agent_pipe.model_tiers import (
     AGY_EFFORTS, CLAUDE_ALIASES, CLAUDE_EFFORTS, FALLBACK_TIER, GROK_EFFORTS, MISTRAL_ROLE_EFFORTS,
-    MUSE_EFFORTS, ZAI_GLM_REASONING_LEVELS, ModelSlotBlocked, agent_tiers, effort_for_role, resolve,
+    MUSE_EFFORTS, TIER_NUMBERS, ZAI_GLM_REASONING_LEVELS, ModelSlotBlocked, agent_tiers, effort_for_role, resolve,
 )
+from coordinator_core.ops.workflow_fire import budget_ledger
 from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV, carry_fire_token
 from coordinator_core.ops.workflow_fire.headless_agents import (AgentPolicyDenied, em_permission_mode, fill_omitted_nullable,
                                                                policy_denial, unwrap_rpc_envelope, _first_json_value, clamp_max_length,
@@ -613,11 +614,13 @@ def _worker_priority(argv, backend, agent_type) -> dict:
 
 def _run_admitted(argv, prompt, *, env, repo_root, artifact_dir, backend,
                   options, parent_session_id, timeout_s, on_spawn, stdout, stderr,
-                  request_id=None, fire_id=None, on_native_thread=None, stall_window_s=None, on_native_command=None, usage_owner_session_id=None) -> subprocess.Popen:
+                  request_id=None, fire_id=None, on_native_thread=None, stall_window_s=None, on_native_command=None, usage_owner_session_id=None,
+                  usage_meter=None) -> subprocess.Popen:
     """Reserve checked memory for this worker until its actual child exits.
 
     A stall_window_s kills the child with StageStalled once its stdout and stderr
-    have not grown for that long."""
+    have not grown for that long. A usage_meter is told of each process as it
+    starts and given its reported output tokens (None when unknown) as it ends."""
     deadline = time.monotonic() + timeout_s
 
     def remaining() -> float:
@@ -696,6 +699,8 @@ def _run_admitted(argv, prompt, *, env, repo_root, artifact_dir, backend,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 **_worker_priority(argv, backend, options.get("agentType")),
             )
+            if usage_meter is not None:
+                usage_meter.spawned(key)
             _agy_startup_settle(proc, backend)
         proc.birth_epoch = _child_birth(proc.pid)
         posted = admission_post.post("START", sid, pids=[proc.pid], run=key,
@@ -767,11 +772,21 @@ def _run_admitted(argv, prompt, *, env, repo_root, artifact_dir, backend,
                     stdout.flush()
         finally:
             if proc is not None:
-                _cleanup(_save_process, artifact_dir, proc, backend, options,
-                         argv[argv.index("--model") + 1] if "--model" in argv else None,
-                         broker_root_session_id=sid, broker_request_id=request_id, broker_fire_id=fire_id,
-                         usage_owner_session_id=usage_owner_session_id,
-                         pending_capture=backend == 'codex' and bool(os.environ.get('COORDINATOR_PROVIDER_EVIDENCE_DIR')))
+                spent, unknown_reason = None, None
+                try:
+                    saved = _save_process(
+                        artifact_dir, proc, backend, options,
+                        argv[argv.index("--model") + 1] if "--model" in argv else None,
+                        broker_root_session_id=sid, broker_request_id=request_id, broker_fire_id=fire_id,
+                        usage_owner_session_id=usage_owner_session_id,
+                        pending_capture=backend == 'codex' and bool(os.environ.get('COORDINATOR_PROVIDER_EVIDENCE_DIR')))
+                    if usage_meter is not None:
+                        spent = budget_ledger.output_tokens(saved)
+                except Exception as exc:
+                    # The receipt is an observation; the worker's own outcome stays primary.
+                    unknown_reason = f"process receipt failed: {type(exc).__name__}: {exc}"
+                if usage_meter is not None:
+                    _cleanup(usage_meter.settled, key, spent, unknown_reason)
                 _cleanup(admission_post.post, "END", sid, pids=[proc.pid], run=key)
             _cleanup(capacity.release_spawn, key, supervisor_pid, host=host)
 
@@ -868,8 +883,15 @@ _TIER_RESOLVED_BACKENDS = ("codex", "grok", "claude", "agy", "muse", "mistral")
 _EXPLICIT_MODEL_KEY = {"codex": "codexModel", "grok": "grokModel", "agy": "agyModel"}
 
 
-def _requested_tier(options: dict) -> int | None:
-    """options.tier (an int), else the tier of the claude-column alias in options.model; None when neither is set."""
+def _tier_of_own_model(family: str, model: str) -> int | None:
+    """The tier `family` runs `model` at, the fallback tier when it fills several; None for a model of no tier of the family."""
+    tiers = [n for n in TIER_NUMBERS if resolve(family, n) == (n, model)]
+    return FALLBACK_TIER if FALLBACK_TIER in tiers else tiers[0] if tiers else None
+
+
+def _requested_tier(options: dict, family: str) -> int | None:
+    """options.tier (an int), else the tier options.model names: a claude-column alias, or `family`'s own model id
+    (dispatch.emit writes that one for an EM of the family); None when neither is set."""
     tier = options.get("tier")
     if tier is not None:
         if isinstance(tier, bool) or not isinstance(tier, int):
@@ -878,9 +900,13 @@ def _requested_tier(options: dict) -> int | None:
     alias = options.get("model")
     if alias is None:
         return None
-    if not isinstance(alias, str) or alias.strip() not in _TIER_OF_ALIAS:
+    name = alias.strip() if isinstance(alias, str) else ""
+    tier = _TIER_OF_ALIAS.get(name)
+    if tier is None and name:
+        tier = _tier_of_own_model(family, name)
+    if tier is None:
         raise AgentFailed(f"model must be an explicit known Workflow tier, got {alias!r}")
-    return _TIER_OF_ALIAS[alias.strip()]
+    return tier
 
 
 def _muse_sanctioned_tier(options: dict) -> int | None:
@@ -912,11 +938,11 @@ def _resolve_launch(family: str, options: dict) -> tuple[int | None, str]:
             pinned = _muse_sanctioned_tier(options)
             if pinned is not None:
                 return resolve(family, pinned)
-            requested = _requested_tier(options)
+            requested = _requested_tier(options, family)
             if requested is not None and requested > FALLBACK_TIER:
                 return resolve(family, FALLBACK_TIER)
             return resolve(family, requested)
-        return resolve(family, _requested_tier(options))
+        return resolve(family, _requested_tier(options, family))
     except ModelSlotBlocked as exc:
         raise AgentFailed(str(exc)) from exc
 
@@ -1099,6 +1125,7 @@ def _agy_transcript_path(conv_id: str) -> Path:
 
 def _agy_transcript_usage(
     conv_id: str, fallback_model: str, fallback_effort: str, service_tier: str | None,
+    flags: dict | None = None,
 ) -> tuple[list[dict], list[dict], str | None, str | None]:
     usages: list[dict] = []
     observations: list[dict] = []
@@ -1120,6 +1147,8 @@ def _agy_transcript_usage(
         cache_read = row.get("cache_read_tokens", 0)
         cache_write = row.get("cache_creation_tokens", 0)
         if any(isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in (inp, out, cache_read, cache_write)):
+            if flags is not None:
+                flags["usage_incomplete"] = True
             continue
         u = {
             "input_tokens": inp,
@@ -1199,6 +1228,14 @@ def _event_provenance(path: Path, backend: str) -> dict:
     lines = raw.splitlines()
     if backend == "grok":
         result["model"] = _grok_envelope_model(raw) or "unknown"
+        # The envelope spans many lines, so the per-line event loop never sees its usage.
+        try:
+            reported = _grok_envelope(raw).get("usage")
+        except ValueError:
+            reported = None
+        count = reported.get("output_tokens") if isinstance(reported, dict) else None
+        if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
+            result["envelope_output_tokens"] = count
     elif backend == "agy":
         result["model"] = _agy_log_model(path.with_name(_AGY_LOG_NAME)) or "unknown"
         if result["model"] != "unknown":
@@ -1269,10 +1306,12 @@ def _observe_provenance(
             # read subset, cache_write is 0, reasoning_tokens is not summed); goal attribution rows never reach here.
             for entry in event["payload"].get("models") or []:
                 if not isinstance(entry, dict):
+                    result["usage_incomplete"] = True
                     continue
                 usage = {"input_tokens": entry.get("input_tokens"), "output_tokens": entry.get("output_tokens"),
                          "cache_read_input_tokens": entry.get("cached_tokens"), "cache_creation_input_tokens": 0}
                 if any(isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in usage.values()):
+                    result["usage_incomplete"] = True
                     continue
                 usages.append(usage)
                 result.setdefault("usage_observations", []).append({
@@ -1282,6 +1321,7 @@ def _observe_provenance(
     if backend == "agy" and result["native_thread_id"] != "unknown" and not usages:
         t_usages, t_obs, t_model, t_effort = _agy_transcript_usage(
             result["native_thread_id"], result["model"], result["effort"], result["service_tier"],
+            flags=result,
         )
         if t_usages:
             usages.extend(t_usages)
@@ -2532,6 +2572,7 @@ def run_agent(
     run_id: str | None = None,
     mcp_isolation: dict | None = None,
     content_root: str | None = None,
+    usage_meter=None,
     _gate_reask: bool = False,
 ) -> Any:
     """Return the schema-validated agent value; persist stdout/stderr and result.
@@ -2913,6 +2954,7 @@ def run_agent(
                             on_native_thread=on_native_thread, stall_window_s=stall_window_s,
                             **({'on_native_command': on_native_command} if on_native_command is not None else {}),
                             **({'usage_owner_session_id': usage_owner_session_id} if usage_owner_session_id else {}),
+                            **({'usage_meter': usage_meter} if usage_meter is not None else {}),
                         )
                     break
                 except StageStalled as exc:
@@ -3065,6 +3107,7 @@ def run_agent(
                             mcp_isolation=mcp_isolation,
                             content_root=content_root,
                             _gate_reask=True,
+                            **({'usage_meter': usage_meter} if usage_meter is not None else {}),
                         )
                         jsonschema.validate(repaired, schema)
                     except (AgentFailed, OSError, ValueError, jsonschema.ValidationError) as second:
@@ -3099,6 +3142,7 @@ def run_agent(
                         mcp_isolation=mcp_isolation,
                         content_root=content_root,
                         _gate_reask=True,
+                        **({'usage_meter': usage_meter} if usage_meter is not None else {}),
                     )
                     jsonschema.validate(reasked, schema)
                 except (AgentFailed, OSError, ValueError, jsonschema.ValidationError) as second:
@@ -3175,6 +3219,7 @@ def run_agent(
                     request_id=f"{request_id}:gate-reask" if request_id is not None else None,
                     fire_id=fire_id, run_id=run_id, usage_owner_session_id=usage_owner_session_id,
                     mcp_isolation=mcp_isolation, content_root=content_root, _gate_reask=True,
+                    **({'usage_meter': usage_meter} if usage_meter is not None else {}),
                 )
                 repaired_text = (retry_dir / "last.txt").read_text(encoding="utf-8")
                 # A schema-valid prefix can still omit acceptance or manifest fields.

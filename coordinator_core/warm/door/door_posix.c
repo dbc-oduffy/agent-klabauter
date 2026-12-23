@@ -970,6 +970,12 @@ static int env_pair_append(buf_t *pairs, const char *name, size_t name_len,
 
 static int g_door_hook_mode = 0;
 
+/* The twin of door.c's relay state: set once stdin has been drained for a
+ * relayed name; every cold exit after that re-feeds these bytes. */
+static int g_relay_mode = 0;
+static const char *g_relay_payload = NULL;
+static size_t g_relay_payload_len = 0;
+
 /* Set once in `main` from argv; the leading door flags are stripped from the argv forwarded
  * onward, so this is the only record. */
 static int g_door_advisory = 0;
@@ -1153,6 +1159,7 @@ reaped:
         _exit(g_door_hook_mode ? 1 : DOOR_DEADLINE_EXIT_CODE);
     }
     if (g_wd_delivered) {
+        if (g_relay_mode) _exit(0);
         if (g_door_hook_mode) {
             wd_put(STDERR_FILENO, "door: stopped in the ");
             wd_put(STDERR_FILENO, leg);
@@ -1276,7 +1283,8 @@ static void door_log_fail_open(const char *cause) {
     int n = snprintf(line, sizeof line,
                      "ts=%s session=%s kind=%s deadline_ms=%d elapsed_ms=%lld op=%s door_pid=%ld class=%s leg=%s leg_ms=%lld %scause=%.160s stall_dir=%.380s\n",
                      ts, session[0] ? session : "-", door_hook_failure_kind_name(kind),
-                     !g_door_hook_mode ? DOOR_READ_DEADLINE_MS
+                     !g_door_hook_mode
+                         ? (g_relay_mode ? DOOR_RELAY_READ_DEADLINE_MS : DOOR_READ_DEADLINE_MS)
                          : g_hook_read_total_ms ? g_hook_read_total_ms : door_hook_read_deadline_ms(),
                      elapsed, g_hook_op[0] ? g_hook_op : "-", (long)getpid(),
                      irreversible ? "irreversible" : "recoverable", g_leg, leg_ms,
@@ -1544,6 +1552,8 @@ static int emit_post_delivery_failure(const char *detail, int argc, char **argv,
                          door_payload_is_irreversible(g_hook_payload, g_hook_payload_len);
     door_log_fail_open(detail);
     if (engine_root) snprintf(g_looked_in, sizeof g_looked_in, "%s", engine_root);
+    /* A repeat render is harmless, so relay mode goes cold rather than refusing. */
+    if (g_relay_mode) return fall_through(argc, argv, engine_root);
     if (g_door_hook_mode && g_hook_payload &&
         door_payload_is_irreversible(g_hook_payload, g_hook_payload_len)) {
         door_log_cold_leg_kill(1);
@@ -2158,11 +2168,45 @@ static int fall_through(int argc, char **argv, const char *engine_root) {
         }
     }
 
+    /* Stdin is already drained in relay mode: the child reads it from a pipe.
+     * It closes the write end, or it never sees EOF. */
+    int relay_pipe[2] = {-1, -1};
+    posix_spawn_file_actions_t relay_actions;
+    int relay_actions_ok = 0;
+    if (g_relay_mode) {
+        if (pipe(relay_pipe) == 0 && posix_spawn_file_actions_init(&relay_actions) == 0) {
+            relay_actions_ok =
+                posix_spawn_file_actions_adddup2(&relay_actions, relay_pipe[0], STDIN_FILENO) == 0 &&
+                posix_spawn_file_actions_addclose(&relay_actions, relay_pipe[0]) == 0 &&
+                posix_spawn_file_actions_addclose(&relay_actions, relay_pipe[1]) == 0;
+            if (!relay_actions_ok) posix_spawn_file_actions_destroy(&relay_actions);
+        }
+        if (!relay_actions_ok) {
+            door_log_fail_open("could not create the cold child's stdin pipe");
+            if (relay_pipe[0] >= 0) { close(relay_pipe[0]); close(relay_pipe[1]); }
+            if (attr_inited) posix_spawnattr_destroy(&attr);
+            free(spawn_argv);
+            return 1;
+        }
+    }
+
     pid_t pid = 0;
     door_wd_disarm();
-    int rc = posix_spawnp(&pid, PYTHON_BIN, NULL, attrp, spawn_argv, environ);
+    int rc = posix_spawnp(&pid, PYTHON_BIN, relay_actions_ok ? &relay_actions : NULL, attrp,
+                          spawn_argv, environ);
     if (attr_inited) posix_spawnattr_destroy(&attr);
     free(spawn_argv);
+    if (relay_actions_ok) {
+        posix_spawn_file_actions_destroy(&relay_actions);
+        close(relay_pipe[0]);
+        /* After the spawn: a payload larger than the pipe buffer needs a reader.
+         * A child that exits early fails this write (SIGPIPE is ignored here),
+         * which is not an error. */
+        if (rc == 0 && g_relay_payload_len > 0) {
+            (void)write_all_fd(relay_pipe[1], g_relay_payload, g_relay_payload_len);
+        }
+        close(relay_pipe[1]);
+    }
     if (rc != 0) {
         char detail[2 * PATH_MAX + 256];
         snprintf(detail, sizeof detail, "could not launch the fallback (python=%s, script=%s): %s",
@@ -2501,7 +2545,27 @@ int main(int argc, char **argv) {
      * The gate itself is one condition, no handle-kind conjunct (EM-selected
      * option (a), coordinator:apm finding 2) -- the declared name, exactly
      * as `door.c`'s twin gate reads it. */
-    if (!g_door_hook_mode &&
+    /* A relayed name is the exception to the gate below: its stdin is drained
+     * here, after every gate that leaves it untouched for Python, and sent warm
+     * in `params.stdin`. A drain error prints nothing. */
+    int relays_stdin = !g_door_hook_mode && g_own_basename_ok &&
+                       door_basename_relays_stdin(door_entrypoint_basename());
+    if (relays_stdin) {
+        door_enter_leg("stdin");
+        if (!buf_init(&stdin_payload, 4096) ||
+            door_drain_stdin_bounded(door_stdin_read_chunk, NULL, &stdin_payload,
+                                     DOOR_STDIN_MAX_BYTES) != DOOR_STDIN_READ_OK) {
+            door_log_fail_open("stdin could not be read for the relay");
+            free(engine_root);
+            return 0;
+        }
+        have_stdin_payload = 1;
+        g_relay_mode = 1;
+        g_relay_payload = stdin_payload.data;
+        g_relay_payload_len = stdin_payload.len;
+    }
+
+    if (!g_door_hook_mode && !relays_stdin &&
         (!g_own_basename_ok ||
          door_invocation_declares_stdin_read(
              door_entrypoint_basename(), argc, (const char *const *)argv))) {
@@ -2644,7 +2708,7 @@ int main(int argc, char **argv) {
     }
     req_ok &= buf_append_cstr(&req, "\"");
 
-    /* HOOK MODE'S PAYLOAD (door_core.h). Inside `params`, sibling of
+    /* THE DRAINED STDIN PAYLOAD, hook mode or relay mode. Inside `params`, sibling of
      * `argv`/`cwd` above -- an OP ARGUMENT, never transport metadata,
      * mirroring exactly where door.c places the same field. */
     if (req_ok && have_stdin_payload) {
@@ -2841,7 +2905,9 @@ int main(int argc, char **argv) {
     }
     door_enter_leg("read");
     int read_state = g_door_hook_mode ? read_hook_line(fd, &resp)
-                                      : read_line_bounded(fd, &resp, DOOR_READ_DEADLINE_MS);
+                                      : read_line_bounded(fd, &resp, g_relay_mode
+                                                                        ? DOOR_RELAY_READ_DEADLINE_MS
+                                                                        : DOOR_READ_DEADLINE_MS);
     close(fd);
 
     if (read_state != READ_GOT_LINE) {
@@ -2864,7 +2930,9 @@ int main(int argc, char **argv) {
             snprintf(detail, sizeof(detail),
                      "no response within %ums of delivery -- the door stopped "
                      "waiting, the engine did not stop working",
-                     (unsigned)(g_door_hook_mode ? g_hook_read_total_ms : DOOR_READ_DEADLINE_MS));
+                     (unsigned)(g_door_hook_mode ? g_hook_read_total_ms
+                                : g_relay_mode ? DOOR_RELAY_READ_DEADLINE_MS
+                                               : DOOR_READ_DEADLINE_MS));
         }
         int rc = emit_post_delivery_failure(detail, argc, argv, engine_root);
         free(engine_root);
@@ -2892,7 +2960,7 @@ int main(int argc, char **argv) {
             !(error_code == JSONRPC_POOL_NOT_STARTED &&
               door_invocation_is_replay_safe(door_entrypoint_basename(), argc,
                                              (const char *const *)argv)) &&
-            !g_precheck_armed && !g_door_hook_mode) {
+            !g_precheck_armed && !g_door_hook_mode && !g_relay_mode) {
             write_all_fd(STDOUT_FILENO, resp.data, line_len);
             write_all_fd(STDOUT_FILENO, "\n", 1);
             free(resp.data);
@@ -2903,6 +2971,16 @@ int main(int argc, char **argv) {
             return 1;
         }
         free(resp.data);
+
+        /* A failed render reaches here as a success envelope with no line. */
+        if (success && g_relay_mode && rf.exit_code != 0 && rf.stdout_buf.len == 0) {
+            free(rf.stdout_buf.data);
+            free(rf.stderr_buf.data);
+            free(error_message.data);
+            int rc = fall_through(argc, argv, engine_root);
+            free(engine_root);
+            return rc;
+        }
 
         if (success) {
             free(error_message.data);

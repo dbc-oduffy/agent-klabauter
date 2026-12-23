@@ -233,10 +233,30 @@ def status_line_cmd(config_dir: Path | None = None) -> str:
     return (settings_home() / "bin" / STATUS_LINE_SLOT).as_posix()
 
 
+def _is_status_line_exe(command: str) -> bool:
+    """True when `command` is only `bin/statusline.exe` under a coordinator settings home, bare or quoted."""
+    exe = command.replace("\\", "/").strip()
+    quoted = len(exe) > 1 and exe[0] in "\"'" and exe[-1] == exe[0]
+    if quoted:
+        quote, exe = exe[0], exe[1:-1]
+        if quote in exe:
+            return False
+    home, separator, name = exe.rpartition("/bin/")
+    if not separator or name.lower() != f"{STATUS_LINE_SLOT}.exe":
+        return False
+    # Unquoted words or operators may be a pipeline; only an exact settings_home() match proves one path.
+    one_path = quoted or not any(c.isspace() or c in "|&;<>`\"" for c in exe)
+    if one_path and home.rsplit("/", 1)[-1].lower() in (SETTINGS_DIR_NAME, LEGACY_SETTINGS_DIR_NAME):
+        return True
+    expanded = os.path.expandvars(os.path.expanduser(home))
+    return os.path.normcase(os.path.normpath(expanded)) == os.path.normcase(os.path.normpath(str(settings_home())))
+
+
 def _is_coordinator_status_line(command: str) -> bool:
     """True for the door slot or any older coordinator form, which is replaced in place, never relocated."""
     normalized = command.replace("\\", "/").strip()
-    return (normalized.endswith(f"/bin/{STATUS_LINE_SLOT}") or _RETIRED_STATUS_LINE_LAUNCHER in normalized
+    return (normalized.endswith(f"/bin/{STATUS_LINE_SLOT}") or _is_status_line_exe(command)
+            or _RETIRED_STATUS_LINE_LAUNCHER in normalized
             or ".coordinator-plugin-root" in normalized
             or ("coordinator" in normalized and "/bin/statusline.py" in normalized))
 

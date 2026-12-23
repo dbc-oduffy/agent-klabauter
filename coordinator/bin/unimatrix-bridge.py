@@ -114,8 +114,8 @@ def reason_of(error) -> "str | None":
     return None
 
 
-def pick_remote(lan, tunnel):
-    return _roster().pick_remote(lan, tunnel)
+def pick_remote(lan, tunnel, key=None):
+    return _roster().pick_remote(lan, tunnel, key=key)
 
 
 #: `unimatrix_far_addresses.Route.verification` values that may carry a frame: a host-key-verified LAN
@@ -312,21 +312,37 @@ def notify_sender(line, target, error) -> None:
     _tell_sender(line, f"Hand-off failed: your message to {target} was not handed to the far box ({error}).{tag}")
 
 
-def _tell_sender(line, text):
-    """Write `text` into the inbox of `line`'s sender, stamped from this bridge's endpoint; a failed write is logged."""
+def _tell_sender(line, text) -> None:
+    """Write `text` into the inbox of `line`'s sender, stamped from this bridge's endpoint.
+
+    A shared route's `notice_endpoint` maps the frame's `from` to the session behind it.
+    Every notice not written logs its endpoint, message id and reason."""
     try:
-        sender = json.loads(line).get("from", "").removeprefix("uds:")
+        sent = json.loads(line)
+        sender, msg_id = sent.get("from", "").removeprefix("uds:"), sent.get("msg_id")
     except (ValueError, AttributeError):
-        sender = ""
+        sender, msg_id = "", None
+
+    def lost(endpoint, reason) -> None:
+        _relay_log().write(f"sender notice not handed off: endpoint={endpoint or 'unknown'} "
+                           f"msg_id={msg_id or 'unknown'}: {reason}\n")
+
     if not sender:
-        _relay_log().write("sender notice: sender unknown\n")
+        lost("", "sender unknown")
         return
     frame = json.dumps({"from": "uds:" + _relay_config().endpoint, "message": text}).encode() + b"\n"
+    route = _shared_route.get()
+    lookup = getattr(route, "notice_endpoint", None)
+    endpoint = sender
     try:
-        route = _shared_route.get()
-        (route.deliver if route else write_local)(sender, frame)
+        if lookup:
+            endpoint = lookup(sender)
+            if not endpoint:
+                lost(sender, "sending session did not resolve")
+                return
+        (route.deliver if route else write_local)(endpoint, frame)
     except Exception as e:  # pywintypes.error is not an OSError subclass
-        _relay_log().write(f"sender notice not handed off: {e}\n")
+        lost(endpoint, e)
 
 
 def ack_sender(line, target, reached, reached_box, queued=False) -> None:
@@ -739,7 +755,7 @@ def _ssh_relay(command, data) -> "subprocess.CompletedProcess":
     cfg = _relay_config()
     label = "ssh"
     try:
-        remote, route_label = route_target(pick_remote(cfg.remote, getattr(cfg, "tunnel_remote", None)))
+        remote, route_label = route_target(pick_remote(cfg.remote, getattr(cfg, "tunnel_remote", None), key=cfg.key))
         label = route_label or ("ssh" if remote == cfg.remote else "tunnel")
         mux = _box_mux()
         channel = mux.for_remote(remote, key=cfg.key, extra=["-o", "ConnectTimeout=10"])

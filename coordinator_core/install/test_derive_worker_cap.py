@@ -128,7 +128,7 @@ def test_the_windows_load_path_feeds_the_cap(monkeypatch: pytest.MonkeyPatch) ->
     from coordinator_core.telemetry import host_sampler
 
     monkeypatch.setattr(host_sampler, "_IS_WINDOWS", True)
-    monkeypatch.setattr(host_sampler, "_windows_cpu_load", lambda: 0.75)
+    monkeypatch.setattr(host_sampler, "_windows_cpu_load", lambda: (0.75, 5.0))
     monkeypatch.setattr(host_sampler, "avail_mb", lambda: (32 * 1024, 64 * 1024))
     monkeypatch.setattr("os.cpu_count", lambda: 16)
     assert derive_cap() == 4

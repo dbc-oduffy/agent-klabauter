@@ -143,7 +143,8 @@ def level_stamp(clone: Path) -> None:
 
 def refresh_installs(clone: Path) -> dict:
     """Bring the settings-home installs level with `clone`: the Unimatrix installed copy (router and relays),
-    the installer copy under the Vibe home and the `coordinator-invoke` launcher. Each leg reports its own outcome; never raises."""
+    the installer copy under the Vibe home, the `coordinator-invoke` launcher and the stored engine floor
+    verdict. Each leg reports its own outcome; never raises."""
     out: dict = {}
     try:
         from coordinator_core._settings_home import settings_home
@@ -180,6 +181,13 @@ def refresh_installs(clone: Path) -> dict:
         out["launcher"] = f"stale: {still}" if still else ("rebuilt" if drift else "current")
     except (Exception, SystemExit) as exc:  # noqa: BLE001 -- a failed compile exits via SystemExit
         out["launcher"] = f"error: {type(exc).__name__}: {exc}"
+    try:
+        from coordinator_core.content_root import read_content_root
+        from coordinator_core.install import engine_floor_decide
+
+        out["engine_floor"] = engine_floor_decide.decide_engine_floor(read_content_root(), sys.executable).line
+    except Exception as exc:  # noqa: BLE001 -- the other legs' results must survive
+        out["engine_floor"] = f"error: {type(exc).__name__}: {exc}"
     return out
 
 

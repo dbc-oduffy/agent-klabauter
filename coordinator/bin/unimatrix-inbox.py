@@ -100,8 +100,8 @@ def _box_mux():
 
 
 
-def pick_remote(lan, tunnel):
-    return _roster().pick_remote(lan, tunnel)
+def pick_remote(lan, tunnel, key=None):
+    return _roster().pick_remote(lan, tunnel, key=key)
 
 
 def parse_args(argv):
@@ -259,7 +259,7 @@ def _run(a):
     (key_path,) = glob.glob(os.path.join(os.path.expanduser(SESSIONS), f"{a.pid}.*.key"))
     with open(key_path, encoding="utf-8") as fh:
         key = fh.read().strip()
-    remote = pick_remote(a.remote, a.tunnel_remote)
+    remote = pick_remote(a.remote, a.tunnel_remote, key=a.key)
     # The key goes over ssh stdin only, never argv or the log.
     p = _box_mux().for_remote(remote, key=a.key).subscribe(
         f"{'reply-inbox' if a.reply_inbox else 'inbox'} {a.name}", registration_payload(entry, key))
@@ -549,13 +549,14 @@ def mux_add_frame(name, pid, endpoint) -> "dict | None":
     return {"op": "add", "name": name, "entry": json.loads(entry), "key": key}
 
 
-def session_alive(pid, proc_start):
+def session_alive(pid, proc_start) -> bool:
     """True while `pid` is the process that registered with `proc_start`; a recycled pid is not it."""
     try:
         roster = _roster()
         if not roster.pid_alive(pid):
             return False
-        return proc_start is None or roster.proc_start(pid) == proc_start
+        return (proc_start is None
+                or roster._liveness().start_matches(pid, proc_start, proc_start_fn=roster.proc_start))
     except (OSError, subprocess.SubprocessError):
         return True  # an unreadable stamp never drops a live mirror
 
@@ -656,7 +657,7 @@ def mux_main(argv):
 
 
 def _mux_run(a):
-    remote = pick_remote(a.remote, a.tunnel_remote)
+    remote = pick_remote(a.remote, a.tunnel_remote, key=a.key)
     p = _box_mux().for_remote(remote, key=a.key).subscribe("inbox-mux", b"")
     usage = []
 

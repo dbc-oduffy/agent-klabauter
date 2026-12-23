@@ -3,8 +3,9 @@ PowerShell) hard-deny for box-degrading recursive searches.
 
 Denies root/large-tree grep storms and non-scoped rg/ripgrep/embedded
 `claude -n` searches. Ignore-bypass flags are denied even on scoped rg paths.
-Scoped searches, git grep and stdin filtering remain available. Stat-bounded:
-no tree walks, spawns no process. Never fails closed.
+Scoped searches, git grep and stdin filtering remain available. A `git grep`
+with no pathspec in a repo with a very large index gets advice, never a deny.
+Stat-bounded: no tree walks, spawns no process. Never fails closed.
 """
 
 from __future__ import annotations
@@ -52,6 +53,10 @@ _REDIR_ATTACHED = re.compile(r"^(?:\d*[<>]|&>)")
 _PREFILTER = re.compile(r"grep|rg|claude", re.IGNORECASE)
 
 
+class _Literal(str):
+    """A token whose first `<`, `>` or `&` was quoted or escaped: an argument, never a redirect."""
+
+
 def _strip_heredocs(text: str) -> str:
     out: list[str] = []
     end: str | None = None
@@ -73,15 +78,22 @@ def _segments(text: str) -> list[tuple[str, list[str]]]:
     tokens: list[str] = []
     cur: list[str] = []
     in_tok = False
+    literal = False
     quote = ""
     sep = ""
     i, n = 0, len(text)
 
     def end_tok() -> None:
-        nonlocal in_tok, cur
+        nonlocal in_tok, cur, literal
         if in_tok:
-            tokens.append("".join(cur))
-        cur, in_tok = [], False
+            tokens.append(_Literal("".join(cur)) if literal else "".join(cur))
+        cur, in_tok, literal = [], False, False
+
+    def add_literal(char: str) -> None:
+        nonlocal literal
+        if char in "<>&" and not any(x in "<>&" for x in cur):
+            literal = True
+        cur.append(char)
 
     def end_seg(new_sep: str) -> None:
         nonlocal tokens, sep
@@ -97,14 +109,14 @@ def _segments(text: str) -> list[tuple[str, list[str]]]:
                 quote = ""
             elif c == "\\" and quote == '"' and i + 1 < n and text[i + 1] in '"\\$`':
                 i += 1
-                cur.append(text[i])
+                add_literal(text[i])
             else:
-                cur.append(c)
+                add_literal(c)
         elif c in "'\"":
             quote, in_tok = c, True
         elif c == "\\" and i + 1 < n and text[i + 1] in _ESCAPED:
             i += 1
-            cur.append(text[i])
+            add_literal(text[i])
             in_tok = True
         elif c in " \t\r":
             end_tok()
@@ -162,6 +174,8 @@ def _drop_redirects(args: list[str]) -> list[str]:
     for t in args:
         if skip:
             skip = False
+        elif isinstance(t, _Literal):
+            out.append(t)
         elif _REDIR.match(t):
             skip = True
         elif _REDIR_ATTACHED.match(t):
@@ -447,6 +461,170 @@ def _check_text(command: str, cwd: str | None, depth: int = 0) -> tuple[str, str
     return None
 
 
+_LARGE_INDEX_BYTES = 25 * 1024 * 1024
+_GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env",
+                   "--super-prefix", "--attr-source"}
+_GIT_GREP_SHORT_ARG = set("efABCmO")
+_GIT_GREP_LONG_ARG = {"max-depth", "max-count", "threads", "context", "after-context",
+                      "before-context"}
+_CD_SUBSHELL = re.compile(r"(?<![^\s;&|$=])\(\s*(?:cd|pushd)\s(?:(?!grep)[^()])*\)")
+_ADVICE = ("`git grep` with no path reads every tracked file under its directory, which is slow in a repo this large. "
+           "Use example-retrieval-repo (`project_symbol`, `project_semantic_search`) for symbols and concepts, "
+           "or `git grep <pattern> -- <paths>` for literal text.")
+
+
+def _resolve_path(path: str, cwd: str | None) -> str | None:
+    """Absolute form of a literal path, or None when it cannot be known without running a shell."""
+    if not path or "$" in path or "`" in path:
+        return None
+    p = _norm(path)
+    if p == "~" or p.startswith("~/"):
+        p = os.path.expanduser(p)
+    if not os.path.isabs(p):
+        if not cwd:
+            return None
+        p = os.path.join(_norm(cwd), p)
+    return os.path.normpath(p)
+
+
+def _index_size(directory: str, git_dir: str | None) -> int:
+    """Bytes in the index of the repo holding `directory`; 0 when there is none to read."""
+    try:
+        if git_dir:
+            return os.path.getsize(os.path.join(git_dir, "index"))
+        if not os.path.isdir(directory):
+            return 0
+        while True:
+            dot = os.path.join(directory, ".git")
+            if os.path.isdir(dot):
+                return os.path.getsize(os.path.join(dot, "index"))
+            if os.path.isfile(dot):
+                with open(dot, encoding="utf-8") as handle:
+                    line = handle.readline(4096).strip()
+                if not line.startswith("gitdir:"):
+                    return 0
+                return os.path.getsize(os.path.join(directory, _norm(line[7:].strip()), "index"))
+            parent = os.path.dirname(directory)
+            if parent == directory:
+                return 0
+            directory = parent
+    except (OSError, ValueError):
+        return 0
+
+
+def _git_grep_positionals(args: list[str]) -> list[str] | None:
+    """Possible revisions or paths after the pattern; None on a `--` pathspec, a pathspec file or no pattern."""
+    before: list[str] = []
+    after: list[str] = []
+    pattern_given = False
+    dashed = False
+    i = 0
+    while i < len(args):
+        t = args[i]
+        i += 1
+        if dashed:
+            after.append(t)
+        elif t == "--":
+            dashed = True
+        elif t == "-" or not t.startswith("-"):
+            before.append(t)
+        elif t.startswith("--"):
+            name, eq, _ = t[2:].partition("=")
+            if name == "pathspec-from-file":
+                return None
+            if name in _GIT_GREP_LONG_ARG and not eq:
+                i += 1
+        else:
+            for j in range(1, len(t)):
+                if t[j] in _GIT_GREP_SHORT_ARG:
+                    pattern_given = pattern_given or t[j] in "ef"
+                    if j + 1 == len(t) and t[j] != "O":
+                        i += 1
+                    break
+    if not pattern_given:
+        if before:
+            before = before[1:]
+        elif after:
+            after = after[1:]
+        else:
+            return None
+    return None if after else before
+
+
+def _unscoped_large_git_grep(args: list[str], cwd: str | None) -> bool:
+    """True for a `git [global options] grep` with no pathspec in a repo with a very large index."""
+    run, git_dir, i = cwd, None, 0
+    while i < len(args) and args[i].startswith("-"):
+        name, eq, val = args[i].partition("=")
+        i += 1
+        if name in _GIT_VALUE_OPTS:
+            if not eq:
+                val = args[i] if i < len(args) else ""
+                i += 1
+            if name == "-C":
+                run = _resolve_path(val, run)
+            elif name == "--git-dir":
+                git_dir = val
+    if i >= len(args) or args[i] != "grep":
+        return False
+    revs = _git_grep_positionals(args[i + 1:])
+    if revs is None:
+        return False
+    directory = _resolve_path(run or "", None)
+    if directory is None:
+        return False
+    for rev in revs:
+        if (any(c in rev for c in "*?[$`") or rev.startswith(":") or ":" in rev.rstrip(":")
+                or os.path.exists(os.path.join(directory, _norm(rev)))):
+            return False
+    if git_dir is not None:
+        git_dir = _resolve_path(git_dir, directory)
+        if git_dir is None:
+            return False
+    return _index_size(directory, git_dir) > _LARGE_INDEX_BYTES
+
+
+def _wants_git_grep_advice(command: str, cwd: str | None, depth: int = 0) -> bool:
+    """True when any command in `command`, shell bodies included, earns the large-repo advice."""
+    text = re.sub(r"(?<=[ \t])[\\`]\r?\n", " ", _strip_heredocs(command))
+    text = _CD_SUBSHELL.sub(" ", text)  # its `cd` does not outlive the subshell
+    for _, tokens in _segments(text):
+        if len(tokens) > 2 and tokens[0].startswith("$") and tokens[1] == "=":
+            tokens = tokens[2:]
+        name, args = _head(tokens)
+        args = _drop_redirects(args)
+        if name in ("cd", "chdir", "sl", "set-location", "pushd", "push-location"):
+            dirs = [a for a in args if not a.startswith("-")]
+            cwd = _resolve_path(dirs[0], cwd) if dirs else None if args else os.path.expanduser("~")
+        elif name == "git":
+            if _unscoped_large_git_grep(args, cwd):
+                return True
+        elif name in _SHELLS and depth < 3:
+            for k, t in enumerate(args[:-1]):
+                if re.match(r"^-[A-Za-z]*c$", t) or t.lower() == "-command":
+                    body = " ".join(args[k + 1:]) if name in ("pwsh", "powershell") else args[k + 1]
+                    if _wants_git_grep_advice(body, cwd, depth + 1):
+                        return True
+                    break
+        elif name == "eval" and depth < 3:
+            if _wants_git_grep_advice(" ".join(args), cwd, depth + 1):
+                return True
+    return False
+
+
+def _advice_record() -> Any:
+    """Advisory record carrying `_ADVICE` verbatim. Imports lazily: hot-path budget."""
+    from coordinator_core.bash_guards._rewrite_support import _advisory_record
+    from coordinator_core.guard_messages.alternative_record import AdaptableOffer
+
+    return _advisory_record(
+        "guard-recursive-grep-repo-root",
+        _ADVICE,
+        (AdaptableOffer(template="git grep <pattern> -- <paths>", what_to_adapt="the pattern and the paths"),),
+        em_text=_ADVICE,
+    )
+
+
 def _deny_reason(label: str, command: str) -> str:
     snippet = " ".join(command.split())[:140]
     return (
@@ -490,7 +668,8 @@ def _deny_record(label: str, command: str) -> Any:
 
 
 def check(payload: Dict[str, Any]) -> Optional[Any]:
-    """The deny record for a grep storm, or None. Fails open on anything unparseable."""
+    """A deny record for a grep storm; else an advisory record for an unscoped `git grep`
+    in a very large repo; else None. Fails open on anything unparseable."""
     try:
         if (payload.get("tool_name") or "") not in MATCHERS:
             return None
@@ -502,7 +681,7 @@ def check(payload: Dict[str, Any]) -> Optional[Any]:
         cwd = cwd if isinstance(cwd, str) and cwd else os.getcwd()
         hit = _check_text(command, cwd)
         if not hit:
-            return None
+            return _advice_record() if _wants_git_grep_advice(command, cwd) else None
         return _deny_record(hit[0], hit[1])
     except Exception:  # noqa: BLE001 -- a guard that cannot parse allows
         return None

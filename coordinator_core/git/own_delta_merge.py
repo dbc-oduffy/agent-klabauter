@@ -8,6 +8,7 @@ from __future__ import annotations
 import difflib
 from bisect import bisect_left
 from collections import Counter
+from itertools import repeat
 from typing import List, Optional, Tuple
 
 _Edit = Tuple[int, int, Tuple[bytes, ...]]
@@ -22,6 +23,47 @@ _MAX_ANCHOR_DEPTH = 40
 
 class _OverBudget(Exception):
     """A gap between anchors is longer than MAX_GAP_LINES: the diff is not attempted."""
+
+
+_DENSE_PAIRS_PER_LINE = 32
+
+
+class _BlockMatcher(difflib.SequenceMatcher):
+    """SequenceMatcher(None, a, b, autojunk=False) with the same answers at bounded cost on repeated lines.
+
+    Stock find_longest_match visits every equal line pair, quadratic when few distinct lines repeat. Past
+    _DENSE_PAIRS_PER_LINE pairs per line it binary-searches the block length instead. The result must
+    stay stock's: the longest block, then the smallest start in a, then in b. That holds only with no
+    junk and no autojunk.
+    """
+
+    def __init__(self, a: List[bytes], b: List[bytes]) -> None:
+        super().__init__(None, a, b, autojunk=False)
+        ids: dict = {}
+        self._ea = "".join([chr(ids.setdefault(x, len(ids))) for x in a])
+        self._eb = "".join([chr(ids.setdefault(x, len(ids))) for x in b])
+
+    def find_longest_match(
+        self, alo: int = 0, ahi: Optional[int] = None, blo: int = 0, bhi: Optional[int] = None
+    ) -> difflib.Match:
+        ahi = len(self.a) if ahi is None else ahi
+        bhi = len(self.b) if bhi is None else bhi
+        pairs = sum(map(len, map(self.b2j.get, self.a[alo:ahi], repeat(()))))
+        if pairs <= _DENSE_PAIRS_PER_LINE * (ahi - alo + bhi - blo):
+            return super().find_longest_match(alo, ahi, blo, bhi)
+        ea, eb = self._ea, self._eb
+        size, start, longest = 0, alo, min(ahi - alo, bhi - blo)
+        while size < longest:
+            k = (size + longest + 1) // 2
+            blocks = {eb[j:j + k] for j in range(blo, bhi - k + 1)}
+            at = next((i for i in range(alo, ahi - k + 1) if ea[i:i + k] in blocks), None)
+            if at is None:
+                longest = k - 1
+            else:
+                size, start = k, at
+        if not size:
+            return difflib.Match(alo, blo, 0)
+        return difflib.Match(start, eb.find(ea[start:start + size], blo, bhi), size)
 
 
 def _anchors(base: List[bytes], other: List[bytes], a1: int, a2: int, b1: int, b2: int) -> List[Tuple[int, int]]:
@@ -77,7 +119,7 @@ def _diff(base: List[bytes], other: List[bytes], a1: int, a2: int, b1: int, b2: 
     budget[0] -= span
     if budget[0] < 0:
         raise _OverBudget
-    sm = difflib.SequenceMatcher(None, base[a1:a2], other[b1:b2], autojunk=False)
+    sm = _BlockMatcher(base[a1:a2], other[b1:b2])
     for tag, i1, i2, j1, j2 in sm.get_opcodes():
         if tag != "equal":
             out.append((a1 + i1, a1 + i2, tuple(other[b1 + j1:b1 + j2])))
@@ -235,8 +277,8 @@ def apply_own_delta(pre: bytes, post: bytes, head: bytes) -> Optional[bytes]:
     the result is post.
 
     Cost: None before any diff when pre, post or head exceeds MAX_FOLD_LINES (a larger file's path
-    is dropped by the caller, never merged). Worst measured input at the cap, alternating
-    blank/``return`` lines, is 2000 lines at 250ms process time, under the 500ms bar.
+    is dropped by the caller, never merged). Alternating blank/``return`` lines at MAX_MERGE_LINES
+    take about 10 ms of process time.
     """
     if pre == head:
         return post
@@ -268,6 +310,33 @@ def apply_own_delta(pre: bytes, post: bytes, head: bytes) -> Optional[bytes]:
         out.extend(lines)
         pos = i2
     out.extend(base[pos:])
+    return b"".join(out)
+
+
+def settle_over_landed(base: Optional[bytes], landed: bytes, own: bytes) -> bytes:
+    """`landed` plus every base->own hunk that collides with no base->landed hunk; a colliding one is dropped.
+
+    `landed` itself when there is no `base` or a side is over the size or budget cap. Unlike
+    `apply_own_delta` this never refuses, so the caller keeps `own` readable somewhere.
+    """
+    if base is None or too_large(base, landed, own):
+        return landed
+    lines = base.splitlines(keepends=True)
+    try:
+        theirs = _edits(lines, landed.splitlines(keepends=True))
+        ours = _edits(lines, own.splitlines(keepends=True))
+    except _OverBudget:
+        return landed
+    merged: List[_Edit] = list(theirs)
+    merged.extend(o for o in ours if o not in theirs and not any(_collide(o, t) for t in theirs))
+    merged.sort(key=lambda e: (e[0], e[1]))
+    out: List[bytes] = []
+    pos = 0
+    for i1, i2, replacement in merged:
+        out.extend(lines[pos:i1])
+        out.extend(replacement)
+        pos = i2
+    out.extend(lines[pos:])
     return b"".join(out)
 
 

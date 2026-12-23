@@ -3,7 +3,11 @@ import importlib.util
 import io
 import json
 import sys
+import time
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 BIN = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("inbox_fail_loud_t", BIN / "unimatrix-inbox.py")
@@ -58,6 +62,28 @@ def test_a_session_that_exits_is_dropped_on_the_next_poll_before_any_send(tmp_pa
     assert feed.reconcile()
     assert [f["op"] for f in frames(pipe)] == ["add", "drop"] and "dc" not in feed.sent
     assert feed.reconcile() and [f["op"] for f in frames(pipe)] == ["add", "drop"]  # parked: not re-added
+
+
+@pytest.mark.parametrize("recorded, kept", [
+    ("Wed Dec 23 02:30:00 2026", True),   # UTC rendering of the start
+    ("Tue Dec 22 21:30:00 2026", True),   # local rendering (UTC-5)
+    ("Wed Dec 23 03:30:00 2026", False),  # neither: a recycled pid
+])
+def test_mux_keeps_a_mac_session_stamped_in_either_rendering(tmp_path, monkeypatch, recorded, kept):
+    roster = inbox._roster()
+    core = roster._liveness()
+    monkeypatch.setattr(core, "sys", SimpleNamespace(**{**vars(sys), "platform": "darwin"}))
+    monkeypatch.setattr(core, "time", SimpleNamespace(**{**vars(time), "localtime": lambda e: time.gmtime(e - 18000)}))
+    monkeypatch.setattr(roster, "pid_alive", lambda pid: True)
+    monkeypatch.setattr(roster, "proc_start", lambda pid, platform=None: "Tue Dec 22 21:30:00 2026")
+    names = tmp_path / "names.json"
+    names.write_text(json.dumps({"dc": {"pid": 7, "endpoint": "ep"}}))
+    monkeypatch.setattr(inbox, "mux_add_frame",
+                        lambda n, pid, ep: {"op": "add", "name": n, "entry": {"procStart": recorded}, "key": "k"})
+    pipe = Pipe()
+    feed = inbox.MuxFeed(pipe, str(names))
+    assert feed.reconcile() and feed.reconcile()
+    assert [f["op"] for f in frames(pipe)] == (["add"] if kept else ["add", "drop"])
 
 
 def _muse_sessions(tmp_path, monkeypatch, names=("muse-a", "muse-b", "muse-c"), pid=1119390):

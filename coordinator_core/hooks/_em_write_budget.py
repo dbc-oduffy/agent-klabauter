@@ -894,6 +894,15 @@ def _live_run_advisory(rel: str, live: dict[str, frozenset[str] | None]) -> dict
 
 
 def hand_write_deny(payload: dict, session_id: str, file_path: str, host: str | None = None) -> dict | None:
+    """The deny or context-only advisory for a main-EM hand write, or None when admitted (contract on
+    `_judge_hand_write`), judged under one `warp_live.listing_scope` so session-wide lookups run once."""
+    from coordinator_core.warp_live import listing_scope
+
+    with listing_scope():
+        return _judge_hand_write(payload, session_id, file_path, host)
+
+
+def _judge_hand_write(payload: dict, session_id: str, file_path: str, host: str | None) -> dict | None:
     """The hard deny for a main-EM hand write to a product code path (a context-only advisory when the
     session's runs are all halted), or None when it is admitted:
     a subagent or inside-engine worker payload, a doc/data/bootstrap/out-of-repo/scratch/tmp path,

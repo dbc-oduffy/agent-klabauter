@@ -83,15 +83,17 @@ def captured_usage(path, receipt, artifact_dir):
     return responses
 
 
-def spawn_collector(identity, stdin, stdout):
+def spawn_collector(identity, stdin, stdout) -> subprocess.Popen:
     """Start this module as the reducer over a codex child's trace stream.
 
     Lives here, not in workflow.py: the collector is a plain Python parser that never runs codex, so the
     codex spawn-site ratchet (test_every_codex_spawn_site_shaped) must not see it as an unshaped child.
     """
+    from coordinator_core.win_portability import no_console_creationflags
+
     return subprocess.Popen(
         [sys.executable, "-I", str(Path(__file__)), json.dumps(identity)],
-        stdin=stdin, stdout=stdout, close_fds=True,
+        stdin=stdin, stdout=stdout, close_fds=True, **no_console_creationflags(),
     )
 
 

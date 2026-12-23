@@ -9,7 +9,9 @@ share one predicate.
 from __future__ import annotations
 
 import os
+import sys
 import time
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Optional
 
@@ -62,16 +64,18 @@ def native_live_run_ids(repo_root, session_id: str, prior_run_id: Optional[str] 
 
 def native_session_route_phase(repo_root: Path, session_id: str) -> RoutePhase | None:
     """Read one generation-bound headless receipt for this session and repository."""
-    from coordinator_core.ops._path_guard import safe_id
-    from coordinator_core.ops.dispatch_emit.ask_contract import SUBMITTER_FIELD, read_run_stage
-    from coordinator_core.ops.workflow_fire import fire
-    from coordinator_core.ops.workflow_fire.session_runs import _owned_fire
     from coordinator_core.tui_status.session_status import SessionStatusStore
 
     try:
         binding = SessionStatusStore().bound_run(session_id, repo_root)
         if binding is None:
             return None
+        # Imported only for a bound session: a cold hook must not pay for them.
+        from coordinator_core.ops._path_guard import safe_id
+        from coordinator_core.ops.dispatch_emit.ask_contract import SUBMITTER_FIELD, read_run_stage
+        from coordinator_core.ops.workflow_fire import fire
+        from coordinator_core.ops.workflow_fire.session_runs import _owned_fire
+
         owner, run_id, fire_id = binding
         if not safe_id(run_id):
             return None
@@ -188,9 +192,7 @@ def unbound_native_route_phase(
     repo_root: Path, session_id: str, engine_run_id: str | None,
 ) -> RoutePhase:
     """Resolve a native run when neither a bound receipt nor a harness run is available."""
-    from coordinator_core.ops.dispatch_emit import halted_run, run_token
-    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
-    from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_HALTED
+    from coordinator_core.ops.dispatch_emit import run_token
 
     prior_live = _live_indexed_native_fire(repo_root, session_id, engine_run_id) if engine_run_id else False
     if prior_live:
@@ -215,6 +217,11 @@ def unbound_native_route_phase(
         if live is None:
             unknown = unknown or run_id
     if engine_run_id:
+        # Imported only for a remembered run: a cold hook must not pay for them.
+        from coordinator_core.ops.dispatch_emit import halted_run
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+        from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_HALTED
+
         marker = halted_run._read(record_dir(repo_root, engine_run_id))
         if marker is not None and marker.get("status") == STATUS_HALTED:
             return RoutePhase(PHASE_HALTED, engine_run_id)
@@ -338,11 +345,21 @@ _FAILURE_RECORD_TTL_S = 6 * 3600
 _RECENT_FIRES = 16
 
 
-def _recent_headless_agent_files(base: Path, name: str, limit: int = 64) -> list:
-    """`name` under the agents of the newest headless fires (journal mtime), newest first.
+#: Set for one `_worker_receipts` call, so its backfill ranks and scans the fires once for every receipt name.
+_RANKED_FIRES: ContextVar[dict | None] = ContextVar("headless_ranked_fires", default=None)
 
-    trap: globbing every fire's agents stat'ed ~10k files (640ms) on every EM hook call; a live
-    worker's fire is among the newest, so only those are read."""
+
+def _newest_fires(base: Path) -> list:
+    memo = _RANKED_FIRES.get()
+    if memo is None:
+        return _rank_fires(base)
+    if base not in memo:
+        memo[base] = _rank_fires(base)
+    return memo[base]
+
+
+def _rank_fires(base: Path) -> list:
+    """The `_RECENT_FIRES` newest headless fire dirs under `base` (journal mtime), newest first."""
     fires = []
     with os.scandir(base) as entries:
         for entry in entries:
@@ -351,14 +368,56 @@ def _recent_headless_agent_files(base: Path, name: str, limit: int = 64) -> list
                     fires.append((os.stat(os.path.join(entry.path, "journal.jsonl")).st_mtime, entry.path))
                 except OSError:
                     fires.append((entry.stat().st_mtime, entry.path))
+    return [path for _mtime, path in sorted(fires, reverse=True)[:_RECENT_FIRES]]
+
+
+def _agent_entries(base: Path) -> dict:
+    """File name -> the `os.DirEntry` of each agent file of that name under the newest fires."""
+    memo = _RANKED_FIRES.get()
+    key = ("agents", base)
+    if memo is not None and key in memo:
+        return memo[key]
+    found: dict = {}
+    for fire in _newest_fires(base):
+        try:
+            with os.scandir(os.path.join(fire, "agents")) as agents:
+                for agent in agents:
+                    try:
+                        with os.scandir(agent.path) as entries:
+                            for entry in entries:
+                                found.setdefault(entry.name, []).append(entry)
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    if memo is not None:
+        memo[key] = found
+    return found
+
+
+def _recent_headless_agent_files(base: Path, name: str, limit: int = 64) -> list:
+    """`name` under the agents of the newest headless fires, newest first.
+
+    trap: globbing every fire's agents stat'ed ~10k files (640ms) on every EM hook call; a live
+    worker's fire is among the newest, so only those are read."""
+    memo = _RANKED_FIRES.get()
     files = []
-    for _mtime, fire in sorted(fires, reverse=True)[:_RECENT_FIRES]:
-        for path in Path(fire).glob(f"agents/*/{name}"):
-            try:
-                files.append((path.stat().st_mtime, path))
-            except OSError:
-                continue
+    for entry in _agent_entries(base).get(name, ()):
+        try:
+            stat, path = entry.stat(), Path(entry.path)
+        except OSError:
+            continue
+        if memo is not None:
+            memo["stat", path] = stat
+        files.append((stat.st_mtime, path))
     return [path for _mtime, path in sorted(files, reverse=True)[:limit]]
+
+
+def _listed_stat(path: Path) -> os.stat_result:
+    """The stat the agent-dir listing of this `_worker_receipts` call already holds, else a fresh one."""
+    memo = _RANKED_FIRES.get()
+    held = memo.get(("stat", path)) if memo is not None else None
+    return held if held is not None else path.stat()
 
 
 def _worker_receipts(base: Path, kind: str, key, name: str) -> list:
@@ -367,16 +426,45 @@ def _worker_receipts(base: Path, kind: str, key, name: str) -> list:
     are filled from one scan of the recent fires; no later call lists the fires dir."""
     from coordinator_core.session import worker_pointers
 
-    for _ in (0, 1):
-        artifact = worker_pointers.read_pointer(base, kind, key)
-        if artifact is not None:
-            return [artifact / name]
-        if not worker_pointers.backfill_once(base, lambda n: _recent_headless_agent_files(base, n)):
-            break
-    return []
+    token = _RANKED_FIRES.set({})
+    try:
+        for _ in (0, 1):
+            artifact = worker_pointers.read_pointer(base, kind, key)
+            if artifact is not None:
+                return [artifact / name]
+            if not worker_pointers.backfill_once(
+                    base, lambda n: _recent_headless_agent_files(base, n), stat_of=_listed_stat):
+                break
+        return []
+    finally:
+        _RANKED_FIRES.reset(token)
 
 
 def is_non_em_worker_payload(payload) -> bool:
+    """`_prove_non_em_worker`, asked once per identity inside a `warp_live.listing_scope`."""
+    warp_live = sys.modules.get("coordinator_core.warp_live")
+    scope = warp_live._LISTING_SCOPE.get() if warp_live else None
+    if scope is None:
+        return _prove_non_em_worker(payload)
+    try:
+        env = payload.get("env")
+        env_get = env.get if hasattr(env, "get") else lambda _name: None
+        key = ("is_non_em_worker_payload", repr((
+            payload.get("agent_id"), payload.get("session_id"), payload.get("cwd"),
+            [env_get(name) for name in _WORKER_ENV_KEYS])))
+    except Exception:
+        return False
+    if key not in scope:
+        scope[key] = _prove_non_em_worker(payload)
+    return scope[key]
+
+
+#: Every `payload["env"]` name `_prove_non_em_worker` reads.
+_WORKER_ENV_KEYS = (
+    "COORDINATOR_AGENT_WORKER", "COORDINATOR_AGENT_ROLE", "COORDINATOR_PARENT_SESSION_ID", "MUSE_SESSION_ID")
+
+
+def _prove_non_em_worker(payload) -> bool:
     """True when the hook payload is a subagent or inside-engine worker call: ``agent_id`` set, or
     ``payload["env"]`` carries a truthy ``COORDINATOR_AGENT_WORKER`` or a worker-role
     ``COORDINATOR_AGENT_ROLE``. Reads only the payload, never ``os.environ``. Zero spawns.

@@ -386,7 +386,8 @@ def run_with_bar(command: list[str], line_for: Callable[[int], str], *, env: Opt
     try:
         size_child()
         proc = subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave, close_fds=True, env=child_env,
-                                start_new_session=True, preexec_fn=become_controlling_terminal)
+                                start_new_session=True, preexec_fn=become_controlling_terminal,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except OSError:
         os.close(master)
         return None

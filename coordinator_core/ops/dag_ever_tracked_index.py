@@ -94,6 +94,7 @@ def _rebuild_ever_tracked_index(params: dict, repo_root: Path | None = None) -> 
     try:
         child = subprocess.Popen(
             [sys.executable, "-P", "-m", "coordinator_core.ever_tracked_index", "rebuild", "--repo", root],
+            creationflags=kwargs.pop("creationflags", 0),
             **kwargs,
         )
     except BaseException:

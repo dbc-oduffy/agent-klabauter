@@ -42,15 +42,45 @@ from typing import Any, Iterator, Optional
 
 from coordinator_core import launch_records as _launch_records_mod
 from coordinator_core.ops.dispatch_emit import run_token as _run_token
-from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, record_dir as _ask_record_dir
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_HALTED as _STATUS_HALTED
-from coordinator_core.ops.dispatch_emit.halted_run import (
-    HALTED_FILE as _HALTED_FILE, STATUS_CLOSED as _STATUS_CLOSED, STATUS_LANDED as _STATUS_LANDED,
-    STATUS_RESUMED as _STATUS_RESUMED, STATUS_SUPERSEDED as _STATUS_SUPERSEDED,
-)
 from coordinator_core.temp_layout import legacy_top_level_path, managed_tempdir
 
-_ENDED_STATUSES = (_STATUS_HALTED, _STATUS_LANDED, _STATUS_SUPERSEDED, _STATUS_CLOSED)
+# TRAP: `ask_contract` and `halted_run` load on first use, never at module import. The cold Bash hook
+# imports this module to learn that a session holds no run, which needs neither.
+
+
+def _ask_record_dir(repo_root: Path, run_id: str) -> Path:
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    return record_dir(repo_root, run_id)
+
+
+def _halted_marker_path(root: Path, run_id: str) -> Path:
+    from coordinator_core.ops.dispatch_emit.halted_run import HALTED_FILE
+
+    return _ask_record_dir(root, run_id) / HALTED_FILE
+
+
+def _ended_statuses() -> tuple[str, ...]:
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    return (_STATUS_HALTED, halted_run.STATUS_LANDED, halted_run.STATUS_SUPERSEDED, halted_run.STATUS_CLOSED)
+
+
+def __getattr__(name: str) -> Any:
+    """The lazily loaded run constants other modules read off this one."""
+    if name == "_ENDED_STATUSES":
+        return _ended_statuses()
+    if name in ("_HALTED_FILE", "_STATUS_CLOSED", "_STATUS_LANDED", "_STATUS_RESUMED", "_STATUS_SUPERSEDED"):
+        from coordinator_core.ops.dispatch_emit import halted_run
+
+        return getattr(halted_run, name[1:])
+    if name == "RUN_DIR_ROOT":
+        from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+
+        return RUN_DIR_ROOT
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 SUBMISSION_FILE = "submission.json"
 
@@ -85,6 +115,8 @@ _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 def _submission_path(repo_root: Path, run_id: str) -> Path:
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+
     return Path(repo_root) / RUN_DIR_ROOT / run_id / SUBMISSION_FILE
 
 
@@ -996,14 +1028,14 @@ def run_has_no_runner(
         root = Path(repo_root)
         if _fire_hosts_run(root, run_id):
             return False
-        marker_path = _ask_record_dir(root, run_id) / _HALTED_FILE
+        marker_path = _halted_marker_path(root, run_id)
         marker = _read_json(marker_path)
         if marker:
             status = marker.get("status")
             if status == _STATUS_HALTED:
                 causes = ("minted_without_dispatch", ABANDONED_AT_MINTED)
                 return any(marker.get(k) in causes for k in ("halted", halted_run.HALT_REASON_FIELD))
-            if status == _STATUS_RESUMED:
+            if status == halted_run.STATUS_RESUMED:
                 return _stage_minted(root, run_id) and not _launched_after(
                     root, run_id, marker_path.stat().st_mtime, record, _launch_dirs(tmpdir)
                 )
@@ -1017,15 +1049,19 @@ def _holds_ended_marker(root: Path, run_id: str) -> bool:
     """True when the run's record dir holds a `halted`, `landed`, `superseded` or `closed` marker:
     such a run is never working, whatever an unconsumed token says. A `resumed` marker is live
     again here; the index sweep and `live_footprints` use `run_is_over`."""
-    marker = _read_json(_ask_record_dir(root, run_id) / _HALTED_FILE)
-    return bool(marker) and marker.get("status") in _ENDED_STATUSES
+    marker = _read_json(_halted_marker_path(root, run_id))
+    return bool(marker) and marker.get("status") in _ended_statuses()
 
 
 def run_is_over(root: Path, run_id: str) -> bool:
     """True when a run holds no write claim: an ended marker, or a `resumed` one (a successor run
     owns the work). One `halted.json` read; an unreadable or absent marker answers False."""
-    marker = _read_json(_ask_record_dir(root, run_id) / _HALTED_FILE)
-    return bool(marker) and marker.get("status") in _ENDED_STATUSES + (_STATUS_RESUMED,)
+    marker = _read_json(_halted_marker_path(root, run_id))
+    if not marker:
+        return False
+    from coordinator_core.ops.dispatch_emit.halted_run import STATUS_RESUMED
+
+    return marker.get("status") in _ended_statuses() + (STATUS_RESUMED,)
 
 
 def _has_launch(record: dict, dirs: list[str]) -> bool:
@@ -1231,10 +1267,12 @@ def live_run_for_session(
     memo_key = ("live_run_for_session", str(root), session_id, transcript_path, tmpdir)
     if scope is not None and memo_key in scope:
         return scope[memo_key]
-    dirs = _launch_dirs(tmpdir)
     answer: Optional[str] = None
     stats: dict = {}
-    for record in _run_token.session_records(root, session_id):
+    records = _run_token.session_records(root, session_id)
+    # Resolved only when a record needs judging: most sessions hold none.
+    dirs = _launch_dirs(tmpdir) if records else []
+    for record in records:
         cache_key = (str(root), record["run_id"], session_id, transcript_path, tuple(dirs))
         if _not_live_cached(cache_key, stats):
             continue
@@ -1280,7 +1318,7 @@ def _liveness_inputs(
     record_dir = _ask_record_dir(root, run_id)
     paths = [
         str(_submission_path(root, run_id)),
-        str(record_dir / _HALTED_FILE),
+        str(_halted_marker_path(root, run_id)),
         str(record_dir / "run-stage.json"),
     ]
     sessions = {s for s in (record.get("session_id"), submission.get("session_id")) if isinstance(s, str)}

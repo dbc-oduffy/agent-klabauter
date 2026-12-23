@@ -35,8 +35,9 @@ def _set(ml, key, value):
     )
 
 
-def _as_live(ml, monkeypatch):
-    monkeypatch.setattr(ml, "_registry_dir_is_throwaway", lambda _d: False)
+def _as_live(ml, monkeypatch, reg: Path):
+    original = ml._is_throwaway_path
+    monkeypatch.setattr(ml, "_is_throwaway_path", lambda p: False if p == str(reg) else original(p))
 
 
 def _bytes(reg: Path):
@@ -58,7 +59,7 @@ def _system_temp_value() -> str:
     ],
 )
 def test_pytest_shapes_are_refused_for_a_live_registry(ml, reg, monkeypatch, capsys, value):
-    _as_live(ml, monkeypatch)
+    _as_live(ml, monkeypatch, reg)
     before = _bytes(reg)
     assert _set(ml, _KEY, value) == ml.EXIT_OPERATIONAL
     assert _KEY in capsys.readouterr().err
@@ -66,7 +67,7 @@ def test_pytest_shapes_are_refused_for_a_live_registry(ml, reg, monkeypatch, cap
 
 
 def test_system_temp_value_is_refused_for_a_live_registry(ml, reg, monkeypatch, capsys):
-    _as_live(ml, monkeypatch)
+    _as_live(ml, monkeypatch, reg)
     before = _bytes(reg)
     assert _set(ml, _KEY, _system_temp_value()) == ml.EXIT_OPERATIONAL
     err = capsys.readouterr().err
@@ -75,19 +76,19 @@ def test_system_temp_value_is_refused_for_a_live_registry(ml, reg, monkeypatch, 
 
 
 def test_a_plain_repo_path_still_sets(ml, reg, monkeypatch):
-    _as_live(ml, monkeypatch)
+    _as_live(ml, monkeypatch, reg)
     assert _set(ml, _KEY, "/srv/work/coordinator-content-repo") == 0
     assert "/srv/work/coordinator-content-repo" in _bytes(reg).decode()
 
 
 def test_other_keys_under_temp_still_set(ml, reg, monkeypatch):
-    _as_live(ml, monkeypatch)
+    _as_live(ml, monkeypatch, reg)
     assert _set(ml, "repos.other_repo", _system_temp_value()) == 0
     assert "leak-probe" in _bytes(reg).decode()
 
 
 def test_a_throwaway_value_into_a_throwaway_registry_still_sets(ml, reg):
-    assert ml._registry_dir_is_throwaway(str(reg))
+    assert ml._is_throwaway_path(str(reg))
     assert _set(ml, _KEY, _system_temp_value()) == 0
     assert "leak-probe" in _bytes(reg).decode()
 
@@ -96,7 +97,7 @@ def test_a_throwaway_value_is_refused_through_cmd_set_for_a_non_throwaway_regist
     ml, tmp_path, monkeypatch, capsys
 ):
     live = Path(tmp_path.anchor) / "no-such-live-registry-dir"
-    assert not ml._registry_dir_is_throwaway(str(live))
+    assert not ml._is_throwaway_path(str(live))
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(live))
     assert _set(ml, _KEY, _system_temp_value()) == ml.EXIT_OPERATIONAL
     assert _KEY in capsys.readouterr().err

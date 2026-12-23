@@ -13,7 +13,8 @@ mapped to its native exe). For Darwin codex exec --json, a profile installed by
 scripts/build_darwin_diagnostic_codex.py selects its diagnostic binary. PTY commands receive no
 diagnostic registration. An explicit --native-executable selects that executable.
 
-Resolves the child session id (--session-id, else COORDINATOR_SESSION_ID, else a fresh uuid4), writes
+Resolves the child session id (--session-id, else COORDINATOR_SESSION_ID, else a fresh uuid4; claude never
+takes COORDINATOR_SESSION_ID, and a resume takes the resumed session's full id), writes
 the grant for (session id, family), and hands the child COORDINATOR_SESSION_ID plus the grant token
 (COORDINATOR_ALLOW_HEADLESS_EM_TOKEN). Exit 2 on a refusal, 127 when the CLI is not on PATH.
 
@@ -30,9 +31,14 @@ principal and its live workspace registration against a host-selected session ID
 
 This is the only caller of write_headless_em_grant. It refuses when the calling env carries a worker
 marker, so a worker cannot mint itself an EM grant; agent-worker-launch.py never writes one.
-claude (both OSes) runs `claude --bg -n NAME` (or `claude --bg --resume ID`) captured in --cwd and prints
-{"name", "id", "session_id"} JSON, id being the one claude printed; it is never exec'd.
---prepare-only prints {argv, session_id, environment, exit_check} as JSON (the environment holds the token, and for
+claude (both OSes) runs `claude --bg --resume <session id> [-n NAME] --settings FILE` captured in --cwd and
+prints {"name", "id", "session_id"} JSON, id being the one claude printed; it is never exec'd. A new session is
+first created under its id with `claude -p --session-id` (--prepare-only names that argv "seed_argv", to run first).
+FILE is under <settings home>/state/headless-em-settings (mode 0600 on POSIX; on Windows it inherits the
+directory's ACL) and its env carries the id, the provider and the grant token, because a `--bg` session takes its
+env from the claude daemon. Resuming a session that has a `--bg` job passes no flags: claude keeps the job's saved
+options, and a notice on stderr says when those do not give the session its id or token.
+--prepare-only prints {argv, session_id, environment, exit_check[, seed_argv]} as JSON (the environment holds the token, and for
 codex on Windows a shaped PATH: real pwsh dir first, Store alias dirs dropped) and execs nothing;
 Windows non-prepare launches are refused because exec must not sit under python.exe.
 """
@@ -63,6 +69,11 @@ SESSION_ENV = "COORDINATOR_SESSION_ID"
 PROVIDER_ENV = "COORDINATOR_AGENT_PROVIDER"
 FAMILIES = ("codex", "agy", "grok", "claude", "mistral", "muse")
 BG_TIMEOUT_S = 60
+SEED_TIMEOUT_S = 150
+SEED_PROMPT = "This session is being started. Reply with the single word ok and use no tools."
+#: Session variables the spawned claude must not inherit from the caller.
+_CLAUDE_INHERITED = ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID",
+                     "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN")
 _BG_UUID = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
 _BG_ID = re.compile(r"\b(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{6,12})\b")
 
@@ -83,25 +94,244 @@ def _printed_id(text):
     return found[-1] if found else ""
 
 
-def _run_bg(argv, *, cwd, env, runner, name):
-    """Run `claude --bg` captured; print {name, id, session_id} JSON and return 0, else a refusal code."""
+class _LaunchRefused(ValueError):
+    """A claude launch whose session id cannot be settled."""
+
+
+def _claude_home(environ) -> Path:
+    override = environ.get("CLAUDE_CONFIG_DIR")
+    return Path(override) if override else Path.home() / ".claude"
+
+
+def _json_dict(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _entry_live(entry: dict) -> bool:
+    """Whether a registry entry's process is still running; a reused pid with another procStart is not."""
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    from _unimatrix.proc import entry_live
+
+    return entry_live(entry)
+
+
+def _claude_sessions(environ) -> list:
+    """(sessionId, name, job id, registry entry) rows from Claude's jobs, sessions and transcript state."""
+    home = _claude_home(environ)
+    rows = []
+    for path in home.glob("jobs/*/state.json"):
+        data = _json_dict(path)
+        rows.append((data.get("sessionId"), data.get("name"), path.parent.name, None))
+    for path in home.glob("sessions/*.json"):
+        data = _json_dict(path)
+        entry = None if data.get("unimatrixMirror") else data
+        rows.append((data.get("sessionId"), data.get("name"), data.get("jobId"), entry))
+    rows += [(path.stem, None, None, None) for path in home.glob("projects/*/*.jsonl")]
+    return [row for row in rows if isinstance(row[0], str) and _BG_UUID.fullmatch(row[0])]
+
+
+def _resumed_session_id(value: str, environ) -> str:
+    """The full id of the one session `value` (full id, short id, job id or name) names; refuses a live one."""
+    rows = _claude_sessions(environ)
+    found = {row[0] for row in rows if row[0] == value}
+    if not found:
+        found = {sid for sid, name, job, _ in rows
+                 if value in (name, job) or (re.fullmatch(r"[0-9a-f]{6,}", value) and sid.startswith(value))}
+    if len(found) != 1:
+        problem = "no session" if not found else f"{len(found)} sessions"
+        raise _LaunchRefused(f"--resume {value!r} matches {problem}; pass the full session id")
+    sid = found.pop()
+    for row_sid, _, _, entry in rows:
+        if row_sid == sid and entry and _entry_live(entry):
+            raise _LaunchRefused(f"session {sid} is already running (claude would start a copy); stop it first")
+    return sid
+
+
+def _saved_job(sid: str, environ) -> Optional[tuple]:
+    """(job id, name, saved flags) of the `--bg` job holding session `sid`, else None."""
+    paths = sorted(_claude_home(environ).glob("jobs/*/state.json"), key=lambda p: not sid.startswith(p.parent.name))
+    for path in paths:
+        data = _json_dict(path)
+        if sid in (data.get("sessionId"), data.get("resumeSessionId")):
+            return path.parent.name, data.get("name"), list(data.get("respawnFlags") or [])
+    return None
+
+
+def _saved_env(flags) -> dict:
+    """The env a job's saved `--settings` sets, or {}."""
+    for i, flag in enumerate(flags):
+        key, joined, value = str(flag).partition("=")
+        if key != "--settings":
+            continue
+        try:
+            given = str(value if joined else flags[i + 1])
+            text = given if given.lstrip().startswith("{") else Path(given).read_text(encoding="utf-8")
+            return dict(json.loads(text)["env"])
+        except (IndexError, KeyError, TypeError, ValueError, OSError):
+            return {}
+    return {}
+
+
+def _with_settings_file(argv, sid: str, env: dict, environ) -> list:
+    """`argv` with its inline `--settings` JSON, plus `env`, moved into a file (0600 on POSIX) named by path.
+
+    trap: the `--bg` job saves the path and reads it again on respawn, so the file is never removed here.
+    """
+    at = argv.index("--settings") + 1
+    settings = json.loads(argv[at])
+    settings["env"].update(env)
+    folder = Path(_settings_bin_dir(environ)).parent / "state" / "headless-em-settings"
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, temp = tempfile.mkstemp(dir=folder, suffix=".tmp")  # mkstemp creates 0600
+    path = folder / f"{sid}.json"
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(settings, fh)
+        os.replace(temp, path)
+    finally:
+        Path(temp).unlink(missing_ok=True)  # a failed write must not leave the token behind
+    return [*argv[:at], str(path), *argv[at + 1:]]
+
+
+def _claude_options(extra) -> tuple:
+    """Split the id-bearing options out of `extra`: (rest, --session-id value, --resume value, --settings value)."""
+    flags = {"--session-id": "session", "--resume": "resume", "-r": "resume", "--settings": "settings"}
+    rest, found = [], {}
+    args = iter(extra)
+    for arg in args:
+        flag, joined, value = arg.partition("=")
+        if flag in ("--continue", "-c", "--fork-session", "--from-pr", "--teleport"):
+            raise _LaunchRefused(f"{flag} leaves the session id unknown; pass --resume <full session id>")
+        if flag not in flags:
+            rest.append(arg)
+            continue
+        if not joined:
+            value = next(args, "")
+        if not value or (not joined and value.startswith("-")):
+            raise _LaunchRefused(f"{flag} needs a value")
+        if found.setdefault(flags[flag], value) != value:
+            raise _LaunchRefused(f"{flag} was given twice with different values")
+    return rest, found.get("session"), found.get("resume"), found.get("settings")
+
+
+def _claude_plan(cli, extra, *, session_id, name, resume, environ, mint, cwd=None) -> tuple:
+    """(session id, `--bg` argv, seed argv or None, saved env or None) for one claude launch.
+
+    Raises _LaunchRefused. `claude --bg` picks its own id and ignores `--session-id`, so a new session is
+    first created under the id by a one-turn print run, then backgrounded with `--resume`. A `--bg` session
+    also takes its env from the claude daemon, not from this process, so what the session must carry goes
+    through `--settings`.
+
+    trap: a session that already has a `--bg` job keeps that job's saved options, and `--resume` with any
+    flag starts a copy under a new id. Such a resume carries no flag; `saved env` is what the job's options
+    set, and is None for every other launch.
+    """
+    rest, extra_sid, extra_resume, settings = _claude_options(extra)
+    if resume and extra_resume and resume != extra_resume:
+        raise _LaunchRefused("--resume was given twice with different values")
+    if session_id and extra_sid and session_id != extra_sid:
+        raise _LaunchRefused("the two --session-id values differ; pass one")
+    resume, explicit = resume or extra_resume, session_id or extra_sid
+    if explicit and not _BG_UUID.fullmatch(explicit):
+        raise _LaunchRefused(f"--session-id {explicit!r} is not a lowercase uuid; pass one")
+    if resume:
+        sid = _resumed_session_id(resume, environ)
+        if explicit and explicit != sid:
+            raise _LaunchRefused(f"--session-id {explicit} is not the resumed session {sid}; drop --session-id")
+        job = _saved_job(sid, environ)
+        if job:
+            job_id, job_name, saved = job
+            flags = [a for a in rest if a.startswith("-")]
+            if settings:
+                flags.append("--settings")
+            if name and name != job_name:
+                flags.append("--name")
+            if flags:
+                raise _LaunchRefused(f"session {sid} keeps its saved options and claude would start a copy "
+                                     f"if given more; drop {', '.join(flags)} (or run `claude rm {job_id}`, "
+                                     f"which keeps the conversation)")
+            return sid, [cli, "--bg", "--resume", sid, *rest], None, _saved_env(saved)
+    else:
+        sid = explicit or str(mint())
+        if any(row[0] == sid for row in _claude_sessions(environ)):
+            raise _LaunchRefused(f"session {sid} already exists; pass --resume {sid}")
+    merged = {}
+    if settings:
+        try:
+            merged = json.loads(settings if settings.lstrip().startswith("{")
+                                else Path(cwd or "", settings).read_text(encoding="utf-8"))  # as claude would
+            merged = {**merged, "env": dict(merged.get("env") or {})}
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            raise _LaunchRefused(f"--settings cannot be read as a JSON object: {exc}") from exc
+    merged.setdefault("env", {}).update({SESSION_ENV: sid, PROVIDER_ENV: "claude"})
+    bg = [cli, "--bg", "--resume", sid, *(["-n", name] if name else []),
+          "--settings", json.dumps(merged), *rest]
+    if resume:
+        return sid, bg, None, None
+    model = next((rest[i + 1] for i, a in enumerate(rest[:-1]) if a == "--model"), None)
+    model = model or next((a.partition("=")[2] for a in rest if a.startswith("--model=")), None)
+    seed = [cli, "-p", "--session-id", sid, *(["--model", model] if model else []), SEED_PROMPT]
+    return sid, bg, seed, None
+
+
+def _run_bg(argv, *, cwd, env, runner, name, seed=None) -> int:
+    """Seed a new session when asked, run `claude --bg` captured, print {name, id, session_id} and return 0.
+
+    Returns a refusal code when either run fails or the started session is not `env`'s session id; a
+    session started under another id is stopped first. No message carries the EM token.
+    """
+    from coordinator_core.ops.workflow_fire.headless_em_grant import HEADLESS_EM_TOKEN_ENV
+
+    token = env.get(HEADLESS_EM_TOKEN_ENV)
+
+    def refuse(message: str) -> int:
+        # claude's own output can quote what the child was given, token included.
+        print(f"headless-em-launch: {message.replace(token, '<token>') if token else message}", file=sys.stderr)
+        return REFUSED
+
     kw = {"cwd": cwd, "env": env, "capture_output": True, "text": True, "timeout": BG_TIMEOUT_S,
-          "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+          "encoding": "utf-8", "errors": "replace", "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+    if seed:
+        try:
+            done = runner(seed, **{**kw, "timeout": SEED_TIMEOUT_S, "stdin": subprocess.DEVNULL})
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return refuse(f"creating the claude session failed: {exc}")
+        if done.returncode != 0:
+            return refuse(f"creating the claude session exited {done.returncode}: "
+                          f"{(done.stderr or done.stdout or '').strip()}")
     try:
         done = runner(argv, **kw)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        print(f"headless-em-launch: claude --bg failed: {exc}", file=sys.stderr)
-        return REFUSED
+        return refuse(f"claude --bg failed: {exc}")
     if done.returncode != 0:
-        print(f"headless-em-launch: claude --bg exited {done.returncode}: {(done.stderr or '').strip()}",
-              file=sys.stderr)
-        return REFUSED
+        return refuse(f"claude --bg exited {done.returncode}: {(done.stderr or '').strip()}")
     bg_id = _printed_id(done.stdout)
     if not bg_id:
-        print(f"headless-em-launch: claude --bg printed no session id: {(done.stdout or '').strip()!r}",
+        return refuse(f"claude --bg printed no session id: {(done.stdout or '').strip()!r}")
+    sid = env[SESSION_ENV]
+    started = _json_dict(_claude_home(env) / "jobs" / bg_id / "state.json").get("sessionId")
+    said = f"{done.stdout or ''}\n{done.stderr or ''}"
+    if name:  # whole token only: a short name must not eat letters out of "copy"
+        said = re.sub(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", "", said)
+    if (started and started != sid) or re.search(r"\bcopy\b", said) or (
+            seed and not started and not sid.startswith(bg_id)):
+        outcome = f"stop it with: claude stop {bg_id}"
+        if not sid.startswith(bg_id) or (started and started != sid):
+            try:
+                if runner([argv[0], "stop", bg_id], **kw).returncode == 0:
+                    outcome = "it was stopped"
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        print(f"headless-em-launch: claude --bg started {bg_id} as a copy or under another id, not session {sid}; "
+              f"{outcome}",
               file=sys.stderr)
         return REFUSED
-    print(json.dumps({"name": name, "id": bg_id, "session_id": env.get(SESSION_ENV)}))
+    print(json.dumps({"name": name, "id": bg_id, "session_id": sid}))
     return 0
 
 
@@ -499,7 +729,8 @@ def _spawn_muse_events(cmd, env) -> int:
     admission, held = _admit_launch("headless-em-launch-muse")
     if held:
         return 1
-    with subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE) as child:
+    with subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as child:
         _register_launch(admission, child)
         failure = 0
         try:
@@ -567,7 +798,8 @@ def _spawn_codex_events(cmd, env, *, allocation=None, issued_deadline=None) -> i
         from coordinator_core.warm.restricted_endpoint import diagnostic_spawn
         child_context = diagnostic_spawn(install[1], cmd, env)
     else:
-        child_context = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE)
+        child_context = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE,
+                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     with child_context as child:
         _register_launch(admission, child)
         try:
@@ -730,12 +962,12 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
            spawn_captured=_spawn_captured, issued_submit=None, issued_deadline_fd=None) -> int:
     """Write the grant and run the CLI with the token env; returns an exit code.
 
-    claude is not supervised: `claude --bg [-n NAME | --resume ID]` runs captured in `cwd` on both OSes and
-    the printed id is returned with the name. Any other family runs under `spawn(cmd, env)`; its code is
+    claude is not supervised: `claude --bg --resume <session id>` runs captured in `cwd` on both OSes, a new
+    session being created under that id first (`_claude_plan`). Any other family runs under `spawn(cmd, env)`; its code is
     returned, except 0 becomes EXIT_OPEN_RUNS while a run the session fired is non-terminal.
     """
     from coordinator_core.ops.workflow_fire.headless_em_grant import (
-        HEADLESS_EM_TOKEN_ENV, HeadlessEmGrantError, write_headless_em_grant)
+        HEADLESS_EM_TOKEN_ENV, HeadlessEmGrantError, headless_em_grant_matches, write_headless_em_grant)
 
     environ = os.environ if environ is None else environ
     platform = sys.platform if platform is None else platform
@@ -829,12 +1061,39 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
         except ScratchGrantRefused as exc:
             print(f"headless-em-launch: refused: {exc}", file=sys.stderr)
             return REFUSED
-    sid = (session_id or environ.get(SESSION_ENV) or "").strip() or str(mint())
-    try:
-        token = write_headless_em_grant(sid, family)
-    except HeadlessEmGrantError as exc:
-        print(f"headless-em-launch: refused: {exc}", file=sys.stderr)
-        return REFUSED
+    seed = saved_env = token = None
+    if family == "claude":
+        try:
+            sid, claude_cmd, seed, saved_env = _claude_plan(
+                cli, extra, session_id=(session_id or "").strip(), name=name, resume=resume,
+                environ=environ, mint=mint, cwd=cwd)
+        except _LaunchRefused as exc:
+            print(f"headless-em-launch: refused: {exc}", file=sys.stderr)
+            return REFUSED
+    else:
+        sid = (session_id or environ.get(SESSION_ENV) or "").strip() or str(mint())
+    if saved_env is not None:
+        # A woken job cannot be handed a new token: keep the grant its saved one already matches.
+        if saved_env.get(SESSION_ENV) == sid and headless_em_grant_matches(saved_env, sid, family):
+            token = saved_env[HEADLESS_EM_TOKEN_ENV]
+        else:
+            missing = "a current EM token" if saved_env.get(SESSION_ENV) == sid else f"{SESSION_ENV}={sid}"
+            print(f"headless-em-launch: notice: session {sid} wakes with its saved options, so its shell will "
+                  f"not carry {missing}; `claude rm {_saved_job(sid, environ)[0]}` (the conversation is kept), "
+                  "then resume, to set it",
+                  file=sys.stderr)
+    if token is None:
+        try:
+            token = write_headless_em_grant(sid, family)
+        except HeadlessEmGrantError as exc:
+            print(f"headless-em-launch: refused: {exc}", file=sys.stderr)
+            return REFUSED
+    if family == "claude" and saved_env is None:
+        try:
+            claude_cmd = _with_settings_file(claude_cmd, sid, {HEADLESS_EM_TOKEN_ENV: token}, environ)
+        except OSError as exc:
+            print(f"headless-em-launch: refused: the --settings file cannot be written: {exc}", file=sys.stderr)
+            return REFUSED
     if issued_submit is not None:
         from coordinator_core.ops.workflow_fire.host_submit import HostSubmit
         allocation = HostSubmit(authorized_params=authorized_params, workspace=cwd,
@@ -862,7 +1121,7 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
     elif family == "agy":
         cmd = [cli, *_agy_launch_args(extra, cwd, environ)]
     elif family == "claude":
-        cmd = [cli, "--bg", *(["--resume", resume] if resume else ["-n", name] if name else []), *extra]
+        cmd = claude_cmd
     elif family == "mistral":
         cmd = [cli, *_mistral_launch_args(extra, child), *extra]
     elif family == "muse":
@@ -895,10 +1154,12 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
         child["PATH"] = _with_settings_bin(base)
     if prepare_only:
         check = [sys.executable, str(Path(__file__).resolve()), "--exit-check", "--session-id", sid]
-        print(json.dumps({"argv": cmd, "session_id": sid, "environment": child, "exit_check": check}))
+        print(json.dumps({"argv": cmd, "session_id": sid, "environment": child, "exit_check": check,
+                          **({"seed_argv": seed} if seed else {})}))
         return 0
     if family == "claude":
-        return _run_bg(cmd, cwd=cwd, env={**environ, **child}, runner=runner, name=name)
+        base = {k: v for k, v in environ.items() if k.upper() not in _CLAUDE_INHERITED}
+        return _run_bg(cmd, cwd=cwd, env={**base, **child}, runner=runner, name=name, seed=seed)
     if family == "agy" and any(a == "-p" or a.startswith("--print") for a in cmd):
         from coordinator_core.codex_runner.agy_spawn_env import cleanup_agy_child, shape_agy_child
 

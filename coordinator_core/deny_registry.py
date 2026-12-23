@@ -293,6 +293,8 @@ ADVISORY_BY_RULING: Dict[str, str] = {
     "rewrite-sendmessage-peer-name": "peer-name rewrite; never denies",
     "nudge-executor-added-comment": "comment nudge; no side effect",
     "record-run-own-edit": "edit journal recorder; never a verdict",
+    "guard-abs-path-literal-on-write": "records an added absolute path to the friction log; never a verdict",
+    "guard-family-stage-prompt-preamble": "a vendor stage prompt missing its preamble; the call can be redone",
 }
 
 PendingFix = Dict[str, str]
@@ -324,6 +326,8 @@ OP_REFUSAL_CLASS: Dict[str, OpClass] = {
     _OPS + "dispatch_emit.ask_plan_blitz:AskPlanBlitzRefused": MALFORMED_REQUEST,
     _OPS + "dispatch_emit.ask_roadmap:AskPlanBlitzRefused": MALFORMED_REQUEST,
     _OPS + "dispatch_emit.ask_roadmap:AskComposeRefused": MALFORMED_REQUEST,
+    _OPS + "dispatch_emit.ask_compose_split:SplitRefused": MALFORMED_REQUEST,
+    _OPS + "dispatch_emit.ue_compose_gate:AskComposeRefused": MALFORMED_REQUEST,
     _OPS + "dispatch_emit.ask_fanout:_Refused": MALFORMED_REQUEST,
     _OPS + "dispatch_emit.requirements_ledger:LedgerRefused": MALFORMED_REQUEST,
     _OPS + "dispatch_emit.measured_rev:MeasuredRevRefused": MALFORMED_REQUEST,

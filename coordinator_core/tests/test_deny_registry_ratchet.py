@@ -194,11 +194,12 @@ def test_cross_repo_is_a_guard_only_class_and_the_foreign_repo_bumps_are_registe
 
 
 @pytest.mark.parametrize("guard", ["nudge-em-code-dispatch", "block-em-post-fire-product-write"])
-def test_em_hand_product_write_guards_are_registered_disruptive_and_not_advisory(guard: str) -> None:
-    assert dr.GUARD_DENY_CLASS[guard] == dr.DISRUPTIVE
-    assert dr.DISRUPTIVE not in dr.IRREVERSIBLE_CLASSES
-    assert guard not in dr.ADVISORY_BY_RULING
+def test_em_hand_product_write_guards_are_advisory_by_ruling_and_no_longer_a_deny_class(guard: str) -> None:
+    assert dr.guard_deny_class(guard) is None
+    assert guard in dr.ADVISORY_BY_RULING
     assert guard not in dr.PM_RULED_EXCEPTIONS
+    assert mp.resolved_level(guard) == "log"
+    assert mp.resolved_level(guard, subagent=True) == "log"
 
 
 def test_xs_lane_shell_write_is_advisory_by_ruling_and_no_longer_a_deny_class() -> None:

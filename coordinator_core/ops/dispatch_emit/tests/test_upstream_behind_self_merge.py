@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import upstream_behind
+from coordinator_core.ops.dispatch_emit.ask_contract import HALT_PLAN_FIELD
 from coordinator_core.ops.dispatch_emit.tests.test_upstream_behind import commit, git, give_upstream, origin_advances, world  # noqa: F401
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -109,6 +110,39 @@ def test_an_unrelated_dirty_path_does_not_block_the_merge_and_survives_it(world)
     assert (root / "elsewhere.txt").read_text(encoding="utf-8") == "dirty\n"
 
 
+_RECORD = "state/warp/r1/halted.json"
+
+
+def _record(reason: str, at: str) -> str:
+    return f'{{\n  "halted": "d",\n  "halted_at": "{at}",\n  "reason": "{reason}"\n}}\n'
+
+
+def _record_diverged(root: Path, base: Path) -> None:
+    _identity(root)
+    (root / _RECORD).parent.mkdir(parents=True, exist_ok=True)
+    _write_commit(root, _RECORD, _record("base", "2026-12-11T00:00:00+00:00"))
+    origin = give_upstream(root, base)
+    _write_commit(root, _RECORD, _record("mine", "2026-12-11T01:00:00+00:00"))
+    other = base / "other-record"
+    git(base, "clone", "-q", str(origin), str(other))
+    _write_commit(other, _RECORD, _record("theirs", "2026-12-11T02:00:00+00:00"))
+    git(other, "push", "-q", "origin", "HEAD")
+    git(root, "fetch", "-q", "origin")
+
+
+@pytest.mark.parametrize("dirty", [False, True])
+def test_a_ref_diverged_only_on_a_run_record_merges_even_when_the_record_is_dirty(world, dirty) -> None:
+    root, base = world
+    _record_diverged(root, base)
+    if dirty:
+        (root / _RECORD).write_text(_record("local dirt", "2026-12-11T03:00:00+00:00"), encoding="utf-8", newline="\n")
+
+    verdict = upstream_behind.check(root)
+
+    assert verdict.state == upstream_behind.MERGED, verdict
+    assert git(root, "rev-parse", "HEAD^2") == git(root, "rev-parse", "@{u}")
+
+
 def test_mutate_false_still_reports_diverged_and_never_merges(world) -> None:
     root, base = world
     _clean_diverged(root, base)
@@ -196,3 +230,136 @@ def test_a_gate_composed_while_diverged_bakes_no_land_ref_halt_and_the_live_fire
 
     git(root, "reset", "-q", "--hard", "@{u}")
     assert handler({"run_id": "run-x"}, root) == {"arm": "xs", "halt": None}
+
+
+_PLAN = "docs/plans/p.md"
+
+
+def _plan_record(reason: str, at: str) -> str:
+    return (
+        f'{{\n  "halted": "d",\n  "halted_at": "{at}",\n  "{HALT_PLAN_FIELD}": "{_PLAN}",\n'
+        f'  "reason": "{reason}"\n}}\n'
+    )
+
+
+def _record_and_plan_diverged(root: Path, base: Path) -> None:
+    _identity(root)
+    for rel in (_RECORD, _PLAN):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+    _write_commit(root, _PLAN, "# base\n")
+    _write_commit(root, _RECORD, _plan_record("base", "2026-12-11T00:00:00+00:00"))
+    origin = give_upstream(root, base)
+    _write_commit(root, _PLAN, "# mine\n")
+    _write_commit(root, _RECORD, _plan_record("mine", "2026-12-11T01:00:00+00:00"))
+    other = base / "other-plan"
+    git(base, "clone", "-q", str(origin), str(other))
+    _identity(other)
+    _write_commit(other, _PLAN, "# theirs\n")
+    _write_commit(other, _RECORD, _plan_record("theirs", "2026-12-11T02:00:00+00:00"))
+    git(other, "push", "-q", "origin", "HEAD")
+    git(root, "fetch", "-q", "origin")
+
+
+def test_a_dirty_plan_named_by_a_conflicted_record_does_not_block_the_merge(world) -> None:
+    root, base = world
+    _record_and_plan_diverged(root, base)
+    (root / _PLAN).write_text("# local dirt\n", encoding="utf-8", newline="\n")
+
+    verdict = upstream_behind.check(root)
+
+    assert verdict.state == upstream_behind.MERGED, verdict
+    assert git(root, "rev-parse", "HEAD^2") == git(root, "rev-parse", "@{u}")
+    assert (root / _PLAN).read_text(encoding="utf-8") == "# theirs\n"
+
+
+_DOC = "title\n\none\ntwo\nthree\nfour\nfive\nsix\n"
+_ORIGIN_DOC = _DOC.replace("two", "two origin")
+_LOCAL_DOC = _DOC.replace("two", "two local")
+
+
+def _named_plan_diverged(root: Path, base: Path, shape: str) -> None:
+    """``ours`` / ``origin``: both sides rewrite record and plan, that side newer. ``clean``: only origin changes the plan."""
+    _identity(root)
+    for rel in (_RECORD, _PLAN):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+    _write_commit(root, _PLAN, _DOC)
+    _write_commit(root, _RECORD, _plan_record("base", "2026-12-11T00:00:00+00:00"))
+    origin = give_upstream(root, base)
+    other = base / "other-named"
+    git(base, "clone", "-q", str(origin), str(other))
+    _identity(other)
+    if shape == "clean":
+        _write_commit(root, "mine.txt", "mine\n")
+    else:
+        hours = ("02", "01") if shape == "ours" else ("01", "02")
+        _write_commit(root, _PLAN, _LOCAL_DOC)
+        _write_commit(root, _RECORD, _plan_record("mine", f"2026-12-11T{hours[0]}:00:00+00:00"))
+        _write_commit(other, _RECORD, _plan_record("theirs", f"2026-12-11T{hours[1]}:00:00+00:00"))
+    _write_commit(other, _PLAN, _ORIGIN_DOC)
+    git(other, "push", "-q", "origin", "HEAD")
+    git(root, "fetch", "-q", "origin")
+
+
+@pytest.mark.parametrize("shape, dirt, expected, saved", [
+    ("ours", _LOCAL_DOC.replace("two", "two hand"), _LOCAL_DOC.replace("two", "two hand"), False),
+    ("ours", _LOCAL_DOC.replace("six", "six hand"), _LOCAL_DOC.replace("six", "six hand"), False),
+    ("origin", _LOCAL_DOC.replace("six", "six hand"), _ORIGIN_DOC.replace("six", "six hand"), False),
+    ("origin", _LOCAL_DOC.replace("two", "two hand"), _ORIGIN_DOC, True),
+    ("clean", _DOC.replace("six", "six hand"), _ORIGIN_DOC.replace("six", "six hand"), False),
+    ("clean", _DOC.replace("two", "two hand"), _ORIGIN_DOC, True),
+    ("clean", _DOC.replace("two", "two hand").replace("six", "six hand"), _ORIGIN_DOC.replace("six", "six hand"), True),
+])
+def test_a_dirty_halt_named_plan_merges_and_keeps_clear_hand_edits(world, monkeypatch, shape, dirt, expected, saved) -> None:
+    from coordinator_core.ops.dispatch_emit import merge_commit
+
+    root, base = world
+    _named_plan_diverged(root, base, shape)
+    (root / _PLAN).write_text(dirt, encoding="utf-8", newline="\n")
+    replies: list = []
+    real = merge_commit.commit_merge
+    monkeypatch.setattr(merge_commit, "commit_merge", lambda r, p: replies.append(real(r, p)) or replies[-1])
+
+    verdict = upstream_behind.check(root)
+
+    assert verdict.state == upstream_behind.MERGED, (verdict, replies)
+    assert git(root, "rev-parse", "HEAD^2") == git(root, "rev-parse", "@{u}")
+    assert (root / _PLAN).read_text(encoding="utf-8") == expected
+    assert git(root, "diff", "--cached", "--name-only") == ""
+    if saved:
+        losers = [e["losing_blob"] for e in verdict.run_records_resolved if e["path"] == _PLAN]
+        assert dirt.strip() in [git(root, "cat-file", "blob", sha) for sha in losers]
+
+
+def test_an_unrelated_dirty_file_beside_a_named_plan_keeps_the_ref_diverged(world) -> None:
+    root, base = world
+    _named_plan_diverged(root, base, "clean")
+    dirt = _DOC.replace("two", "two hand")
+    (root / _PLAN).write_text(dirt, encoding="utf-8", newline="\n")
+    (root / "mine.txt").write_text("unrelated dirt\n", encoding="utf-8", newline="\n")
+    head = git(root, "rev-parse", "HEAD")
+
+    verdict = upstream_behind.check(root)
+
+    assert verdict.state == upstream_behind.DIVERGED, verdict
+    assert git(root, "rev-parse", "HEAD") == head
+    assert (root / _PLAN).read_text(encoding="utf-8") == dirt
+    assert (root / "mine.txt").read_text(encoding="utf-8") == "unrelated dirt\n"
+
+
+def test_a_dirty_markdown_no_record_names_still_blocks_the_merge(world) -> None:
+    root, base = world
+    _record_and_plan_diverged(root, base)
+    other = base / "other-plan"
+    (other / "note.md").write_text("theirs\n", encoding="utf-8", newline="\n")
+    git(other, "add", "note.md")
+    git(other, "commit", "-q", "-m", "note")
+    git(other, "push", "-q", "origin", "HEAD")
+    git(root, "fetch", "-q", "origin")
+    (root / "note.md").write_text("local\n", encoding="utf-8", newline="\n")
+    head = git(root, "rev-parse", "HEAD")
+
+    verdict = upstream_behind.check(root)
+
+    assert verdict.state == upstream_behind.DIVERGED, verdict
+    assert git(root, "rev-parse", "HEAD") == head
+    assert (root / "note.md").read_text(encoding="utf-8") == "local\n"

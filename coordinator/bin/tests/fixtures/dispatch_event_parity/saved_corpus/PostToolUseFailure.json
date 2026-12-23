@@ -1,0 +1,1 @@
+{"hook_event_name": "PostToolUseFailure", "session_id": "c1-parity", "cwd": "/placeholder-rewritten-by-the-check", "tool_name": "Bash", "tool_input": {"command": "python3 s.py"}, "error": "No such file or directory", "transcript_path": "/nonexistent"}

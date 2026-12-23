@@ -1228,9 +1228,9 @@ def _own_box():
 
 def _live_inbox_took(path, expected_session_id, reached_session) -> bool:
     """trap: a write to a path the live roster row no longer advertises (stale or sibling endpoint) is not injection evidence."""
-    if not expected_session_id or reached_session != expected_session_id:
+    if not expected_session_id or not reached_session:  # `reached_session` may be a re-resolved successor of the addressed id
         return False
-    return any(d.get("sessionId") == expected_session_id and d.get("messagingSocketPath") == path
+    return any(d.get("sessionId") == reached_session and d.get("messagingSocketPath") == path
                for _, d, _ in entries())
 
 
@@ -2289,7 +2289,7 @@ def receive_keypin():
     return relayed_grant_peer.receive_key_pin
 
 
-def _receive_via_door(env, op="groupem.suite_grant_receive", wrap=True):
+def _receive_via_door(env, op="groupem.suite_grant_receive", wrap=True) -> dict:
     """Arrival check through the settings-home door; never raises.
 
     The forced command can run under a system python with no engine and no lib/ beside this copy.
@@ -2298,7 +2298,8 @@ def _receive_via_door(env, op="groupem.suite_grant_receive", wrap=True):
         home = _default_settings_home(os.environ.get("COORDINATOR_SETTINGS_HOME"))
         exe = home / "bin" / ("coordinator-invoke.exe" if os.name == "nt" else "coordinator-invoke")
         proc = subprocess.run([str(exe), op, json.dumps({"envelope": env} if wrap else env)],
-                              capture_output=True, text=True, timeout=30)
+                              capture_output=True, text=True, timeout=30,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except Exception as exc:
         return {"ok": False, "reason": f"door_unavailable:{type(exc).__name__}"}
     try:

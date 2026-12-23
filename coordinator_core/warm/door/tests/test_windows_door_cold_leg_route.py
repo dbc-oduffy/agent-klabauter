@@ -219,7 +219,7 @@ def test_the_gate_is_excluded_from_hook_mode():
 def test_an_unresolved_basename_takes_the_cold_leg_unconditionally():
     source = read(DOOR_WINDOWS_C)
     match = re.search(
-        r"if\s*\(\s*!g_door_hook_mode\s*&&\s*\(\s*!g_own_basename_ok\s*\|\|"
+        r"if\s*\(\s*!g_door_hook_mode\s*&&\s*!relays_stdin\s*&&\s*\(\s*!g_own_basename_ok\s*\|\|"
         r"\s*door_basename_declares_stdin_read_w\(",
         source,
     )

@@ -21,7 +21,7 @@ def _stub_ops(monkeypatch, table):
 
 
 def test_dispatch_event_unmatched_event_answers_no_advisory():
-    assert ed.dispatch_event({"hook_event_name": "SessionStart", "tool_name": "Bash"}) == {}
+    assert ed.dispatch_event({"hook_event_name": "NoSuchEvent", "tool_name": "Bash"}) == {}
     assert ed.dispatch_event({"hook_event_name": "PreToolUse", "tool_name": "Nope"}) == {}
 
 
@@ -120,22 +120,92 @@ def test_workflow_row_resolves_in_manifest_order():
     assert ed.ops_for("PreToolUse", "Workflow") == (
         "hooks.guard_brief_prescribed_method",
         "hooks.nudge_em_agent_dispatch",
+        "hooks.em_presubmit_advisory",
         "hooks.em_submit_injection",
+        "hooks.guard_corpus_first",
         "hooks.preuse_workflow_dispatch",
     )
     assert ed.ops_for("PreToolUse", "Agent") == (
         "hooks.guard_agent_route_admission",
+        "hooks.guard_ue_specialist_advisory",
         "hooks.guard_brief_prescribed_method",
         "hooks.nudge_em_agent_dispatch",
         "hooks.preuse_agent_dispatch",
+        "hooks.nudge_named_agent_report_delivery",
     )
     assert ed.ops_for("PreToolUse", "Monitor") == ("hooks.preuse_monitor_dispatch",)
+
+
+_REGISTERED_EVENTS = (
+    "SessionStart",
+    "Stop",
+    "SessionEnd",
+    "SubagentStart",
+    "SubagentStop",
+    "UserPromptExpansion",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "PreCompact",
+    "PostToolUseFailure",
+    "CwdChanged",
+    "ConfigChange",
+)
+
+
+def test_every_registered_event_resolves_to_an_op():
+    for event in _REGISTERED_EVENTS:
+        subject = {"SessionStart": "startup", "PreToolUse": "Bash"}.get(event, "Read")
+        assert ed.ops_for(event, subject), event
+
+
+def test_session_start_rows_match_on_source_not_tool_name(monkeypatch):
+    ran = []
+    ops = ed.ops_for("SessionStart", "compact")
+    assert ops == ("hooks.sessionstart_dispatch", "hooks.assert_em_role")
+    _stub_ops(monkeypatch, {op: (lambda e, op=op: ran.append(op)) for op in ops})
+    ed.dispatch_event({"hook_event_name": "SessionStart", "source": "compact"})
+    assert ran == list(ops)
+    assert ed.dispatch_event({"hook_event_name": "SessionStart", "tool_name": "startup"}) == {}
+    assert ran == list(ops)
+
+
+def test_post_shell_and_read_rows():
+    for tool in ("Bash", "PowerShell"):
+        assert ed.ops_for("PostToolUse", tool) == (
+            "hooks.postuse_subagent_compaction_warning",
+            "hooks.postuse_stop_family_dispatch",
+            "hooks.taskstop_launch_recorder",
+        )
+    assert ed.ops_for("PostToolUse", "Read") == ("hooks.postuse_subagent_compaction_warning",)
+
+
+def test_no_op_is_listed_twice_for_one_frame():
+    tools = {"", "mcp__project-rag__project_file"}
+    for row in ed.EVENT_TABLE:
+        tools.update(t for t in row.matcher.split("|") if t and "*" not in t)
+    for event in _REGISTERED_EVENTS:
+        for subject in tools:
+            listed = [op for row in ed.rows_for(event, subject) for op in row.ops]
+            assert len(listed) == len(set(listed)), (event, subject)
+
+
+def test_stop_composed_and_script_only_legs_have_no_row():
+    stop = ed.ops_for("Stop")
+    assert stop == ("hooks.stop_dispatch", "hooks.guard_turn_intent")
+    rowed = {op for row in ed.EVENT_TABLE for op in row.ops}
+    assert not rowed & {
+        "hooks.guard_manufactured_blocker",
+        "hooks.claude_external_registry",
+        "hooks.sessionstart_async_dispatch",
+        "hooks.session_start_codex_windowsapps_heal",
+    }
 
 
 def test_table_shape_and_ops_are_registered():
     assert ed.EVENT_TABLE
     for row in ed.EVENT_TABLE:
-        assert row.event in {"PreToolUse", "PostToolUse", "Stop"}
+        assert row.event in _REGISTERED_EVENTS
         re.compile(row.matcher)
         assert row.ops and all(op in OP_MODULE_MAP for op in row.ops)
         assert row.leg_class in {ed.BLOCKING, ed.RECONSTRUCTABLE}
@@ -155,24 +225,42 @@ def test_every_per_family_aggregator_is_seeded():
 def test_matcher_resolution_is_a_full_match_and_empty_matches_all():
     assert ed.ops_for("PreToolUse", "Bash") == (
         "hooks.preuse_bash_dispatch",
+        "hooks.guard_git_merge_dirty_tree",
+        "hooks.guard_editor_python_direct",
+        "hooks.em_presubmit_advisory",
         "hooks.em_submit_injection",
+        "hooks.preuse_python_thread_caps",
         "hooks.preuse_bash_bulk_cpu_priority",
     )
     assert ed.ops_for("PreToolUse", "PowerShell") == (  # no em_submit_injection
         "hooks.preuse_bash_dispatch",
+        "hooks.guard_git_merge_dirty_tree",
+        "hooks.em_presubmit_advisory",
+        "hooks.preuse_python_thread_caps",
         "hooks.preuse_bash_bulk_cpu_priority",
     )
     assert ed.ops_for("PreToolUse", "BashX") == ()
     assert ed.ops_for("PreToolUse", "Skill") == ("hooks.preuse_skill_dispatch",)
-    assert ed.ops_for("Stop", None) == ("hooks.stop_dispatch",)
-    assert ed.ops_for("Stop", "anything") == ("hooks.stop_dispatch",)
+    assert ed.ops_for("Stop", None) == ed.ops_for("Stop", "anything")
     assert ed.ops_for("SessionStart", "Bash") == ()
 
 
+def test_write_tools_count_the_probe_before_the_write_guards_run():
+    for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+        assert ed.ops_for("PreToolUse", tool) == (
+            "hooks.em_presubmit_advisory",
+            "hooks.preuse_write_dispatch",
+        )
+
+
 def test_post_agent_runs_ordered_legs_once():
-    ops = ed.ops_for("PostToolUse", "Agent")
-    assert ops == ("hooks.agent_postuse_dispatch", "hooks.postuse_advisory_dispatch")
-    assert len(ops) == len(set(ops))
+    assert ed.ops_for("PostToolUse", "Agent") == (
+        "hooks.postuse_subagent_compaction_warning",
+        "hooks.agent_postuse_dispatch",
+        "hooks.runtime_tripwire_em_check",
+        "hooks.postuse_advisory_dispatch",
+        "hooks.watchdog_undischarged_next_move",
+    )
 
 
 def test_merge_first_deny_wins_and_short_circuits():
@@ -258,7 +346,9 @@ def test_new_rows_resolve_in_manifest_order():
     )
     assert ed.ops_for("PreToolUse", "AskUserQuestion") == ("hooks.nudge_autonomous_askuserquestion",)
     assert ed.ops_for("PostToolUse", "Write") == (
+        "hooks.postuse_subagent_compaction_warning",
         "hooks.postuse_stop_family_dispatch",
+        "hooks.postuse_declaration_gate",
         "hooks.postuse_advisory_dispatch",
     )
     for tool in ("Bash", "PowerShell"):

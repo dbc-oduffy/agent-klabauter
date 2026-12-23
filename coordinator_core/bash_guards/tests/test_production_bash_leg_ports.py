@@ -1,7 +1,8 @@
-"""Deny and allow pins for the four production Bash guard legs ported into the native bash guard set."""
+"""Deny, advisory and allow pins for the four production Bash guard legs ported into the native bash guard set."""
 
 from __future__ import annotations
 
+import json
 import sys
 
 import pytest
@@ -67,6 +68,244 @@ def test_scoped_and_non_recursive_searches_are_allowed(tmp_path):
 
 def test_recursive_grep_ignores_non_command_tools(tmp_path):
     assert grep_guard.check(_payload("grep -rn needle .", "Read", _repo(tmp_path))) is None
+
+
+# quoted redirect characters -----------------------------------------------
+
+@pytest.fixture()
+def nested_repo(tmp_path):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "coordinator" / "hooks").mkdir(parents=True)
+    (tmp_path / "vendor" / "inner" / ".git").mkdir(parents=True)
+    return tmp_path
+
+
+@pytest.mark.parametrize("command", [
+    "rg -n -o '<foo>' coordinator/hooks",
+    "rg -n '<a href' coordinator/hooks",
+    'rg -n ">" coordinator/hooks',
+    "rg -n \\<foo coordinator/hooks",
+    "rg -n '&>x' coordinator/hooks",
+    "grep -rn '<foo>' coordinator/hooks",
+    "rg -n foo coordinator/hooks 2>/dev/null",
+    "rg -n foo coordinator/hooks > out.txt",
+])
+def test_redirect_characters_leave_a_scoped_search_allowed(nested_repo, command):
+    assert grep_guard.check(_payload(command, cwd=nested_repo)) is None
+
+
+@pytest.mark.parametrize("command", [
+    "rg '<foo>' vendor/inner",
+    "rg '<foo>' ..",
+    "grep -rn '<foo>' .",
+    "grep -rn X '>' . ",
+    "rg -n foo > out.txt vendor/inner",
+])
+def test_quoted_redirect_characters_do_not_hide_a_root_target(nested_repo, command):
+    _em_text(grep_guard.check(_payload(command, cwd=nested_repo)))
+
+
+# unscoped git grep in a very large repo -----------------------------------
+
+def _make_index(git_dir, size):
+    git_dir.mkdir(parents=True, exist_ok=True)
+    with open(git_dir / "index", "wb") as handle:
+        handle.truncate(size)
+
+
+@pytest.fixture()
+def big(monkeypatch, tmp_path):
+    """A repo whose index is above a lowered threshold, beside a small one."""
+    monkeypatch.setattr(grep_guard, "_LARGE_INDEX_BYTES", 100)
+    root = tmp_path / "big"
+    _make_index(root / ".git", 101)
+    (root / "src" / "deep").mkdir(parents=True)
+    (root / "README").write_text("r", encoding="utf-8")
+    _make_index(tmp_path / "small" / ".git", 100)
+    return root
+
+
+def _advised(command, cwd, tool="Bash"):
+    record = grep_guard.check(_payload(command, tool, cwd))
+    if record is None:
+        return False
+    assert isinstance(record, AlternativeRecord)
+    assert record.verdict_kind == "advisory"
+    assert "project-rag" in record.em_text and "git grep <pattern> -- <paths>" in record.em_text
+    return True
+
+
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
+@pytest.mark.parametrize("command", [
+    "git grep X",
+    "git.exe grep X",
+    "GIT.EXE grep -n X",
+    "git grep -n -i -C 3 X",
+    "git grep -C3 -e X --and -e Y",
+    "git grep -m 5 X",
+    "git grep --max-depth 0 -n coordinator",
+    "git grep -f README",
+    "git grep -e README",
+    "git grep -A README X",
+    "git grep -- X",
+    "git grep --cached X",
+    "git grep X --",
+    "git grep X HEAD",
+    "git grep X HEAD~3 main",
+    "git -c core.quotepath=off --no-pager grep X",
+    "git -P grep X",
+    "git grep X | head",
+    "git log --oneline | git grep X",
+    "echo hi && git grep X",
+    "git grep X; git grep Y",
+    "git grep X 2>/dev/null",
+    "git grep X > out.txt",
+    "bash -c 'git grep X'",
+    "pwsh -Command 'git grep X'",
+    "powershell -NoProfile -Command git grep X",
+    "eval 'git grep X'",
+    "$r = git grep X",
+    "& git grep X",
+])
+def test_large_repo_git_grep_is_advised(big, command, tool):
+    assert _advised(command, big, tool)
+
+
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
+@pytest.mark.parametrize("command", [
+    "git grep X -- src",
+    "git grep X -- .",
+    "git grep --cached X -- src",
+    "git grep X src",
+    "git grep X README",
+    "git grep X src\\deep",
+    "git grep -e X src",
+    "git grep X HEAD -- src",
+    "git grep X HEAD:src",
+    "git grep X '*.py'",
+    "git grep X ':(exclude)vendor'",
+    "git grep X \"$paths\"",
+    "git grep --pathspec-from-file=list.txt X",
+    "git grep X \\\n  -- src",
+    "git grep X `\n  -- src",
+    "git grep --help",
+    "git status | grep X",
+    "git log --grep X",
+    "git ls-files | xargs git grep X",
+    "echo 'git grep X'",
+    "git commit -m 'never run git grep X'",
+    "cat <<'EOF'\ngit grep X\nEOF",
+    "cd \"$SOMEWHERE\" && git grep X",
+    "git -C \"$SOMEWHERE\" grep X",
+    "git -C nonexistent grep X",
+    "cd nonexistent && git grep X",
+    "git -C ../small grep X",
+    "cd ../small && git grep X",
+])
+def test_large_repo_git_grep_stays_silent(big, command, tool):
+    assert grep_guard.check(_payload(command, tool, big)) is None
+
+
+@pytest.mark.parametrize("command", [
+    "git -C {big} grep X",
+    "git -C '{big}' grep X",
+    "git -C {parent} -C big grep X",
+    "cd {big} && git grep X",
+    "cd {big}/src; git grep X | head",
+    "Set-Location {big}; git grep X",
+    "Set-Location -Path {big}\nif ($true) {{ git grep X }}",
+    "bash -c 'cd {big} && git grep X'",
+    "git --git-dir={big}/.git grep X",
+])
+def test_advice_measures_the_repo_the_command_runs_in(big, command):
+    text = command.format(big=big.as_posix(), parent=big.parent.as_posix())
+    assert _advised(text, big.parent / "small")
+
+
+@pytest.mark.parametrize("command", [
+    "(cd ../big && ls); git grep X",
+    "root=$(cd ../big && pwd); git grep X",
+    "sl ../big; sl ../small; git grep X",
+])
+def test_a_directory_change_that_does_not_reach_the_grep_is_ignored(big, command):
+    assert not _advised(command, big.parent / "small")
+
+
+@pytest.mark.parametrize("command", [
+    "chdir ../big; git grep X",
+    "sl ../big; git grep X",
+    "Push-Location ../big; git grep X",
+    "pushd ../big; git grep X",
+    "(cd ../big && git grep X)",
+])
+def test_advice_follows_directory_aliases_and_a_subshell_grep(big, command):
+    assert _advised(command, big.parent / "small")
+
+
+def test_advice_from_below_the_root_and_with_backslash_dir(big):
+    assert _advised("git grep X", big / "src" / "deep")
+    assert _advised("git -C src\\deep grep X", big, "PowerShell")
+
+
+def test_advice_follows_a_linked_worktree_pointer(big, tmp_path):
+    git_dir = big / ".git" / "worktrees" / "wt"
+    _make_index(git_dir, 101)
+    linked = tmp_path / "wt"
+    linked.mkdir()
+    (linked / ".git").write_text(f"gitdir: {git_dir.as_posix()}\n", encoding="utf-8")
+    assert _advised("git grep X", linked)
+    _make_index(git_dir, 100)
+    assert not _advised("git grep X", linked)
+
+
+def test_no_advice_without_a_readable_index(big):
+    (big / ".git" / "index").unlink()
+    assert not _advised("git grep X", big)
+
+
+def test_advice_failure_is_silent(big, monkeypatch):
+    monkeypatch.setattr(grep_guard, "_index_size", lambda *a: 1 / 0)
+    assert not _advised("git grep X", big)
+
+
+def test_an_existing_deny_wins_over_the_advice(big):
+    _em_text(grep_guard.check(_payload("git grep X; grep -rn X .", cwd=big)))
+
+
+def test_advice_starts_no_process(big, monkeypatch):
+    import os
+    import subprocess
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("the advice path started a process")
+
+    monkeypatch.setattr(subprocess, "Popen", refuse)
+    monkeypatch.setattr(os, "system", refuse)
+    monkeypatch.setattr(os, "popen", refuse)
+    assert _advised("git grep X", big)
+
+
+def _dispatched(command, cwd):
+    out = dispatch.evaluate_payload_json(json.dumps(_payload(command, cwd=cwd)))
+    return (out or {}).get("hookSpecificOutput", {})
+
+
+def test_dispatcher_advises_without_denying_at_the_default_threshold(tmp_path):
+    assert grep_guard._LARGE_INDEX_BYTES == 25 * 1024 * 1024
+    _make_index(tmp_path / ".git", grep_guard._LARGE_INDEX_BYTES + 1)
+    spec = _dispatched("git grep needle", tmp_path)
+    assert spec.get("permissionDecision") != "deny"
+    assert "git grep <pattern> -- <paths>" in spec["additionalContext"]
+    assert "project-rag" in spec["additionalContext"]
+    assert "git grep <pattern> -- <paths>" not in _dispatched("git grep needle -- sub", tmp_path).get(
+        "additionalContext", "")
+
+
+def test_dispatcher_returns_a_later_guards_deny_over_the_advice(tmp_path):
+    _make_index(tmp_path / ".git", grep_guard._LARGE_INDEX_BYTES + 1)
+    spec = _dispatched("git grep needle; pytest -p adhoc_plugin tests/test_x.py", tmp_path)
+    assert spec["permissionDecision"] == "deny"
+    assert "adhoc_plugin" in spec["permissionDecisionReason"]
 
 
 # self clone ---------------------------------------------------------------

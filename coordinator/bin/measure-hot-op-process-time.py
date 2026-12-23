@@ -254,14 +254,12 @@ def run_door(op: str, timeout_s: float = OP_TIMEOUT_S, python: Optional[str] = N
                 "output": f"not admitted: {admission.reason}", "timed_out": False}
     posix = os.name != "nt"
     before = _children_cpu_ms_posix() if posix else 0.0
-    kwargs: dict = {}
-    if not posix:
-        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     seen: set = set()
     timed_out = False
     with tempfile.TemporaryFile() as out:
         started = time.perf_counter()
-        proc = subprocess.Popen(argv, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **kwargs)
+        proc = subprocess.Popen(argv, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         register_spawn(admission.key, admission.peak_gib, proc.pid)
         while proc.poll() is None:
             seen |= _descendant_pids(proc.pid)

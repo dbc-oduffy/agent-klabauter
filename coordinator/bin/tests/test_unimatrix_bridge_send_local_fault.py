@@ -50,12 +50,13 @@ def unset_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(bridge, "SESSIONS", str(sessions))
     bridge.cfg = types.SimpleNamespace(endpoint="/m.sock", key="k", remote="lan", tunnel_remote=None, port=None)
     bridge.log = open(tmp_path / "b.log", "a", encoding="utf-8")
-    monkeypatch.setattr(bridge, "pick_remote", lambda lan, tun: lan)
+    monkeypatch.setattr(bridge, "pick_remote", lambda lan, tun, key=None: lan)
     bridge.notices = []
     monkeypatch.setattr(bridge, "notify_sender", lambda line, target, error: bridge.notices.append(error))
     mux = bridge._box_mux()
     mux._FAR_PLATFORM.clear()
     monkeypatch.setattr(mux, "IS_WIN", False)
+    monkeypatch.setattr(mux._roster(), "lan_reachable", lambda *a: True)
     far = home / ".agent-coordinator-settings" / "unimatrix" / "control-far"
     far.mkdir(parents=True)
     (far / "lan.json").write_text(json.dumps({"platform": "linux"}))

@@ -1,4 +1,5 @@
-"""paths.build_root resolves canonical-first with per-key legacy fallback through run_scratch.configured and the machine-local CLI."""
+"""paths.build_root through run_scratch.configured (canonical-first, per-key legacy fallback) and
+through the machine-local CLI (retired legacy directory read only when an override names it)."""
 from __future__ import annotations
 
 import os
@@ -69,24 +70,24 @@ def test_legacy_home_env_build_root_only_in_canonical_cli(homes):
     assert result.stdout.strip() == "/builds-canonical"
 
 
-def test_legacy_only_key_resolves(homes, monkeypatch):
+def test_legacy_only_key_resolves_through_run_scratch_but_not_the_cli(homes, monkeypatch):
     _seed(homes, _CANON, None)
     _seed(homes, _LEGACY, "/builds-legacy")
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(homes / _CANON))
     assert run_scratch.configured(_KEY) == "/builds-legacy"
     result = _cli_get(homes, _CANON)
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "/builds-legacy"
+    assert result.returncode == 1, result.stderr
+    assert result.stdout.strip() == ""
 
 
-def test_canonical_beats_legacy_when_both_hold_the_key(homes, monkeypatch):
+def test_both_homes_hold_the_key_run_scratch_takes_canonical_cli_takes_the_override(homes, monkeypatch):
     _seed(homes, _CANON, "/builds-canonical")
     _seed(homes, _LEGACY, "/builds-legacy")
     _legacy_env(monkeypatch, homes)
     assert run_scratch.configured(_KEY) == "/builds-canonical"
     result = _cli_get(homes, _LEGACY)
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "/builds-canonical"
+    assert result.stdout.strip() == "/builds-legacy"
 
 
 def test_registry_dir_override_wins_over_both_homes(homes, monkeypatch):

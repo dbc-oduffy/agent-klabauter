@@ -143,8 +143,8 @@ def test_entrypoint_read_verbs_match_the_kernel_main_guard(entry) -> None:
 def test_entrypoint_reader_selection_canonical_unset_and_stale_legacy_env(
     entry, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], env_mode: str
 ) -> None:
-    """C6b Machine-a proof matrix: canonical .agent-coordinator-settings wins under
-    explicit canonical env, unset env, and inherited stale legacy COORDINATOR_SETTINGS_HOME."""
+    """Canonical and unset env read .agent-coordinator-settings. A stale COORDINATOR_SETTINGS_HOME
+    is used as given: only a non-`repos.*` key it lacks comes from the default directory."""
     monkeypatch.delenv("MACHINE_LOCAL_REGISTRY_DIR", raising=False)
     monkeypatch.setenv("CLAUDE_HOME", str(tmp_path))
     canonical_ml = tmp_path / ".agent-coordinator-settings" / "machine-local"
@@ -168,8 +168,12 @@ def test_entrypoint_reader_selection_canonical_unset_and_stale_legacy_env(
 
     assert entry.main(["get", "paths.scratch_root"]) == 0
     assert capsys.readouterr().out.strip() == "/scratch-fixture"
-    assert entry.main(["get", "repos.content_root"]) == 0
-    assert Path(capsys.readouterr().out.strip()) == content_dir
+    if env_mode == "stale_legacy":
+        assert entry.main(["get", "repos.content_root"]) == 1
+        assert capsys.readouterr().out == ""
+    else:
+        assert entry.main(["get", "repos.content_root"]) == 0
+        assert Path(capsys.readouterr().out.strip()) == content_dir
 
 
 

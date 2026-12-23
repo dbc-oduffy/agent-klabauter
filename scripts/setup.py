@@ -801,7 +801,8 @@ def _git_version_tuple(timeout: float = 10.0) -> tuple[int, ...] | None:
     engine has no hard git-version floor, only a soft one (see caller)."""
     try:
         proc = subprocess.run(
-            ["git", "--version"], timeout=timeout, capture_output=True, text=True, **_NO_CONSOLE,
+            ["git", "--version"], timeout=timeout, capture_output=True, text=True,
+            creationflags=_NO_CONSOLE["creationflags"],
         )
         if proc.returncode != 0:
             return None
@@ -974,7 +975,7 @@ def deps_importable(interpreter: str, import_names: list[str]) -> bool:
             timeout=10.0,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            **_NO_CONSOLE,
+            creationflags=_NO_CONSOLE["creationflags"],
         )
         return proc.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
@@ -1143,7 +1144,7 @@ def _is_externally_managed(interpreter: str, timeout: float = 10.0) -> bool:
             timeout=timeout,
             capture_output=True,
             text=True,
-            **_NO_CONSOLE,
+            creationflags=_NO_CONSOLE["creationflags"],
         )
         return proc.returncode == 0 and proc.stdout.strip() == "1"
     except (OSError, subprocess.TimeoutExpired):
@@ -6450,6 +6451,23 @@ def _device_plugin_root(repo_root: Path, args: Args) -> Optional[Path]:
         return None
 
 
+def run_engine_floor_decide(repo_root: Path, engine_py: str, args: Args) -> None:
+    """Run the plugin's floor decider once and print its line. Advisory: never raises, never fails the install."""
+    try:
+        from coordinator_core.install import engine_floor_decide
+
+        coord_path, source = _resolve_coordinator_claude_root(repo_root, args)
+        unusable = source.is_publish_mirror_rejected or source.is_unresolved
+        decision = engine_floor_decide.decide_engine_floor(None if unusable else coord_path, engine_py)
+    except Exception as exc:  # noqa: BLE001 -- advisory step
+        print(f"WARN [engine-floor] not decided: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return
+    if decision.status == engine_floor_decide.WARNING:
+        print(f"WARN [engine-floor] {decision.line}", file=sys.stderr)
+    else:
+        print(decision.line)
+
+
 def check_device_enrolment(agent_klabauter_root: Path, engine_py: str, *, plugin_root: Optional[Path] = None) -> int:
     """`--check` leg: the read-only `--enroll-device --check` under DEVICE_CHECK_TIMEOUT_S; 0 healthy, 1 on a
     detected host that is not enrolled, a failed check or a timeout. Writes nothing."""
@@ -6844,6 +6862,7 @@ def main(argv: list[str]) -> int:
         device_failed = not enroll_device_in_unimatrix(
             agent_klabauter_root_resolved, engine_py,
             skip_hosts=args.skip_hosts, plugin_root=_device_plugin_root(repo_root, args))
+        run_engine_floor_decide(repo_root, engine_py, args)
 
     if not args.register_only:
         _print_spotlight_advice(repo_root, agent_klabauter_root_resolved)

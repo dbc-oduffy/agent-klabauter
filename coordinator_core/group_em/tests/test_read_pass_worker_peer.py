@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -134,6 +135,20 @@ def test_agents_from_sessions_carries_worker_markers(tmp_path):
     agents = read_pass.agents_from_sessions(rows, "/r")
     assert agents[0]["role"] == "worker_leg" and agents[0]["parentSessionId"] == "p"
     assert "role" not in agents[1] and "parentSessionId" not in agents[1]
+
+
+def test_both_agent_builders_carry_the_session_age(monkeypatch):
+    rows = [{"session_id": "a", "cwd": "/r", "running_seconds": 5.0}, {"session_id": "b", "cwd": "/r"}]
+    built = read_pass.agents_from_sessions(rows, "/r")
+    assert built[0]["runningSeconds"] == 5.0 and "runningSeconds" not in built[1]
+
+    peers = [
+        SimpleNamespace(session_id="a", status="idle", cwd="/r", name=None, role="em", running_seconds=5.0),
+        SimpleNamespace(session_id="b", status="idle", cwd="/r", name=None, role="em"),
+    ]
+    monkeypatch.setattr(read_pass.peer_roster, "build_roster", lambda **_: peers)
+    fetched = read_pass.fetch_live_agents("/r")
+    assert fetched[0]["runningSeconds"] == 5.0 and "runningSeconds" not in fetched[1]
 
 
 def test_unresolvable_codex_shaped_key_is_not_worker_here(tmp_path):

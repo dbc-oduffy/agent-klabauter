@@ -650,7 +650,7 @@ def routed(bridge, monkeypatch, picks, responder):
             calls.append(command.split()[0])
             return responder(command, data)
 
-    def pick(lan, tunnel):
+    def pick(lan, tunnel, key=None):
         return queue.pop(0) if len(queue) > 1 else queue[0]
 
     def for_remote(remote, **kw):

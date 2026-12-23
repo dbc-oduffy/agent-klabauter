@@ -47,7 +47,10 @@ def verdict(
     try:
         if is_steering_or_read_only(cmd):
             return None
-        return _check(cmd, session_id, cwd, payload or {})
+        from coordinator_core.warp_live import listing_scope
+
+        with listing_scope():
+            return _check(cmd, session_id, cwd, payload or {})
     except Exception:  # noqa: BLE001 -- fail-open: the Edit/Write hook is the hard gate
         return None
 
@@ -964,7 +967,10 @@ def _check(
     if in_repo_writes and all(is_coordination_artifact(p) for p in in_repo_writes):
         body_writes = False
     plain_own_write = _is_git_stage_commit_only(cmd) or _reverts_only_own_writes(cmd, base, root, session_id)
-    if not plain_own_write:
+    # A handoff scaffold is markdown, so a command naming no in-repo `.md` can fill none: skip the run scan.
+    if not plain_own_write and any(
+        t.abs_path.lower().endswith(".md") and _rel_if_inside(t.abs_path, root) is not None for t in targets
+    ):
         owed = _ceremony_owed_paths(root, session_id)
         if owed and _fills_owed_scaffold(cmd, targets, real, redirected, root, owed, payload, session_id):
             _log(session_id, base)

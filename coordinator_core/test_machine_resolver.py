@@ -838,7 +838,7 @@ def test_registry_set_racing_a_concurrent_machine_local_set_keeps_both_keys(monk
 
     flat = mr.merged_flat_registry()
     assert raced and flat["repos.a"] == "/a" and flat["repos.b"] == "/b" and flat["repos.c"] == "/c"
-    assert sorted(p.name for p in reg_dir.iterdir() if (p.name.startswith(".") or p.suffix == ".tmp") and p.name != ".registry-write.lock") == []
+    assert sorted(p.name for p in reg_dir.iterdir() if (p.name.startswith(".") or p.suffix == ".tmp") and p.name != ".registry-write.os-lock") == []
 
 
 def test_registry_set_refused_write_raises_oserror_and_leaves_the_file_byte_identical(monkeypatch, tmp_path):

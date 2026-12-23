@@ -198,6 +198,7 @@ HARD_DENY_NAMES = [
 # Every advisory guard, alphabetical.
 ADVISORY_NAMES = [
     "block_published_engine_mirror_write",
+    "guard_abs_path_literal_on_write",
     "guard_concrete_path_citations",
     "nudge_authoring_leak",
     "nudge_baton_body_bar",

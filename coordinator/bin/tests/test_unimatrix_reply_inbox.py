@@ -59,11 +59,12 @@ def test_client_requests_only_the_explicitly_selected_mode(tmp_path: Path, monke
     sessions.mkdir()
     (sessions / "1.json").write_text('{"pid":1}')
     (sessions / "1.test.key").write_text("test-token")
-    commands = []
+    commands, picks = [], []
     process = SimpleNamespace(stdin=io.BytesIO(), stdout=io.BytesIO(), stderr=io.BytesIO(),
                               pid=123, wait=lambda: 0, poll=lambda: 0)
     monkeypatch.setattr(client, "SESSIONS", str(sessions))
-    monkeypatch.setattr(client, "pick_remote", lambda *args: "macmini")
+    monkeypatch.setattr(client, "pick_remote", lambda *args, **kwargs: picks.append(kwargs) or "macmini")
+    monkeypatch.setattr(client._box_mux()._roster(), "lan_reachable", lambda *a: True)
     monkeypatch.setattr(client.subprocess, "Popen", lambda command, **kwargs: commands.append(command) or process)
     arguments = ["1", "temporary", str(tmp_path / "log"), "--remote", "macmini"]
     try:
@@ -71,6 +72,7 @@ def test_client_requests_only_the_explicitly_selected_mode(tmp_path: Path, monke
     finally:
         client.log.close()
     assert commands[0][-1] == ("reply-inbox temporary" if opt_in else "inbox temporary")
+    assert picks == [{"key": commands[0][commands[0].index("-i") + 1]}]
 
 
 def relay_box(host):

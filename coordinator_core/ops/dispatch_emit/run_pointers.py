@@ -15,12 +15,12 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 import threading
 import time
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, Mapping, Optional, Sequence, Union
 
+from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.ops.dispatch_emit.engine_record_home import engine_record_dir
 
 POINTER_FILE = "coordinator-warp-run-pointers.json"
@@ -64,7 +64,9 @@ def _locked(path: Path) -> Iterator[None]:
 
     with _write_lock:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with locked_write.held_lock(path, timeout=LOCK_SECONDS):
+        # Trap: the lock key is realpath(target), and Windows realpath of a file being replaced varies, so two
+        # writers lock different sidecars. Key on a name that is never created.
+        with locked_write.held_lock(path.with_name(path.name + ".guard"), timeout=LOCK_SECONDS):
             yield
 
 
@@ -81,9 +83,8 @@ def _read_file(path: Path) -> Optional[dict]:
 
 
 def _write_file(path: Path, entries: dict) -> None:
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(json.dumps({"schema": SCHEMA, "entries": entries}, sort_keys=True), encoding="utf-8", newline="\n")
-    os.replace(tmp, path)
+    # A plain os.replace loses the write on Windows while anything holds the target open.
+    atomic_write_bytes(path, json.dumps({"schema": SCHEMA, "entries": entries}, sort_keys=True).encode("utf-8"), sweep=False)
     _cache.pop(str(path), None)
 
 
@@ -140,18 +141,48 @@ def drop(root: Union[str, Path], run_id: str, state: str) -> bool:
     return _mutate(root, lambda entries: entries[state].pop(run_id, None) and None)
 
 
+def _merged(entries: dict, listed: list) -> dict:
+    """A pruned copy of `entries` with each listed token it lacks. A token past its age limit is pruned again, so it
+    alone never counts as a change."""
+    out = {s: dict(entries[s]) for s in STATES}
+    for state, run_id, fields in listed:
+        out[state].setdefault(run_id, fields)
+    _prune(out, time.time())
+    return out
+
+
+def pointed(root: Union[str, Path]) -> set:
+    """`{(state, run_id)}` the pointer file holds now, unlocked and without reconciling; empty when it cannot be read.
+    A lister may leave these out: `reconcile` never overwrites them."""
+    path = pointer_path(root)
+    entries = None if path is None else _read_file(path)
+    return set() if entries is None else {(s, r) for s in STATES for r in entries[s]}
+
+
 def reconcile(root: Union[str, Path], lister: Lister) -> bool:
-    """Rebuild from one listing: add each listed token the file lacks, never overwriting an entry a put already wrote."""
+    """Rebuild from one listing: add each listed token the file lacks, never overwriting an entry a put already wrote.
+
+    Takes no lock and writes nothing when the file reads, holds every listed token and has no dirty marker."""
     path = pointer_path(root)
     if path is None:
         return False
+
+    def listing() -> list:
+        return [(s, r, _clean_fields(f)) for s, r, f in lister(Path(root)) if s in STATES]
+
     try:
-        listed = [(s, r, _clean_fields(f)) for s, r, f in lister(Path(root)) if s in STATES]
+        named = pointed(root)
+        listed = listing()
+        current = _read_file(path)
+        if current is not None and not _dirty_path(path).exists() and _merged(current, listed) == current:
+            _reconciled.add(str(path))
+            return True
         with _locked(path):
-            entries = _read_file(path) or _empty()
-            for state, run_id, fields in listed:
-                entries[state].setdefault(run_id, fields)
-            _prune(entries, time.time())
+            entries = _read_file(path)
+            if entries is None and named:
+                # The lister left out what the lost file named, so list again.
+                listed = listing()
+            entries = _merged(entries or _empty(), listed)
             _write_file(path, entries)
             with contextlib.suppress(OSError):
                 _dirty_path(path).unlink()

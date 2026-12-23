@@ -65,7 +65,7 @@ from __future__ import annotations
 import sys
 import os
 import contextlib
-import hashlib
+import errno
 import json
 import argparse
 import re
@@ -74,6 +74,7 @@ import subprocess
 import tempfile
 import datetime
 import difflib
+import hashlib
 import threading
 import time
 from collections.abc import Generator
@@ -157,6 +158,9 @@ def _arm_deadline(seconds: float) -> None:
 SCHEMA_EXPECTED = 1
 
 
+_SETTINGS_DIR_NAME = ".agent-coordinator-settings"
+
+
 def _settings_home() -> str:
     """Return the coordinator settings-home root path.
 
@@ -169,8 +173,7 @@ def _settings_home() -> str:
     Precedence (most-specific first):
       1. COORDINATOR_SETTINGS_HOME — explicit override (sandboxes/CI/XDG users).
          Non-empty; malformed/empty values are treated as unset.
-      2. ${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings (legacy .coordinator-claude-settings when only that
-         exists) — sibling to ~/.claude.
+      2. ${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings.
 
     Note: MACHINE_LOCAL_REGISTRY_DIR is a DEEPER registry-dir override handled
     in _registry_dir() (rung-1, above this function). This function resolves the
@@ -183,23 +186,12 @@ def _settings_home() -> str:
     RAG-bait: settings-home inline seam; COORDINATOR_SETTINGS_HOME; CLAUDE_HOME redirect
     """
     override = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    # Path.home(), not os.path.expanduser("~") -- both honour USERPROFILE on
-    # Windows, but expanduser silently returns the literal string "~" when
-    # every rung (USERPROFILE, HOMEDRIVE+HOMEPATH, HOME) is unset, which
-    # yields a cwd-relative settings-home and writes artifacts at the drive
-    # root. Path.home() raises RuntimeError in that case instead.
-    try:
-        home = os.environ.get("CLAUDE_HOME") or str(Path.home())
-    except RuntimeError:
-        if override:
-            return override
-        raise
-    new = os.path.join(home, ".agent-coordinator-settings")
-    legacy = os.path.join(home, ".coordinator-claude-settings")
     if override:
-        stale = os.path.normcase(os.path.normpath(override)) == os.path.normcase(os.path.normpath(legacy))
-        return new if stale and os.path.exists(new) else override
-    return legacy if not os.path.exists(new) and os.path.exists(legacy) else new
+        return override
+    # Path.home(), not os.path.expanduser("~"): expanduser silently returns the
+    # literal "~" when every home rung is unset; Path.home() raises instead.
+    home = os.environ.get("CLAUDE_HOME") or str(Path.home())
+    return os.path.join(home, _SETTINGS_DIR_NAME)
 
 
 class AmbiguousRepoMatch(Exception):
@@ -231,10 +223,10 @@ def _registry_dir() -> str:
 
 
 def _read_registry_dirs() -> list[str]:
-    """Registry dirs a per-key read tries in order: canonical, then legacy as fallback.
+    """Registry dirs a per-key read tries in order: the resolved dir, then the home default.
 
-    Inline mirror of coordinator_core._settings_home.read_registry_dirs: this module
-    is co-installed single-file. MACHINE_LOCAL_REGISTRY_DIR set means that one dir.
+    Inline copy, not an import, because this module is co-installed single-file. No
+    retired settings directory is tried. MACHINE_LOCAL_REGISTRY_DIR set means that one dir.
     """
     override = os.environ.get("MACHINE_LOCAL_REGISTRY_DIR")
     if override:
@@ -243,11 +235,7 @@ def _read_registry_dirs() -> list[str]:
         home = os.environ.get("CLAUDE_HOME") or str(Path.home())
     except RuntimeError:
         return [_registry_dir()]
-    ordered = [
-        _registry_dir(),
-        os.path.join(home, ".agent-coordinator-settings", "machine-local"),
-        os.path.join(home, ".coordinator-claude-settings", "machine-local"),
-    ]
+    ordered = [_registry_dir(), os.path.join(home, _SETTINGS_DIR_NAME, "machine-local")]
     seen: set[str] = set()
     out: list[str] = []
     for d in ordered:
@@ -907,6 +895,8 @@ def _print_key_miss(key: str, layers: list[dict]) -> None:
         print(f"  did you mean one of: {joined}?", file=sys.stderr)
 
 
+# A stored value of the form `${other.key}` or `${other.key}/rel/tail` names another
+# key's root plus a relative tail; readers expand it so a root is spelled once.
 _KEYREF_RE = re.compile(r"^\$\{([A-Za-z0-9_][A-Za-z0-9_.\-]*)\}((?:[/\\].*)?)$", re.DOTALL)
 _KEYREF_MAX_DEPTH = 8
 
@@ -1701,7 +1691,7 @@ def _load_storage_record(layers: list[dict]) -> dict[str, dict]:
         raise ValueError(f"malformed toml in {path}: {exc}") from exc
     except FileNotFoundError as exc:
         raise OSError(f"no storage record at {path}: set `storage_registry.path`, or check out a "
-                      f"branch of that repo carrying docs/fleet/storage-roots.toml") from exc
+                      "branch of that repo carrying docs/fleet/storage-roots.toml") from exc
     roots = data.get("roots", {})
     return {n: r for n, r in roots.items() if isinstance(r, dict)} if isinstance(roots, dict) else {}
 
@@ -1906,6 +1896,66 @@ def _external_collision_refusal(reg_dir: str, key: str, value: str) -> str | Non
     return None
 
 
+_DRIVE_ROOT_RE = re.compile(r"^[A-Za-z]:[\\/]*$")
+_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
+
+
+def _spelled_path(p: str) -> tuple[str, str]:
+    """(display, compare) forms of a path: `~` expanded, `\\` -> `/`, no trailing `/`;
+    compare is case-folded when it is drive-lettered (drive paths are case-insensitive)."""
+    if p.startswith("~"):
+        p = os.path.expanduser(p)
+    disp = p.replace("\\", "/")
+    disp = disp.rstrip("/") or "/"
+    cmp_ = disp.casefold() if _DRIVE_PREFIX_RE.match(disp) else disp
+    return disp, cmp_
+
+
+def _looks_absolute(v: str) -> bool:
+    return v.startswith(("~", "/", "\\")) or bool(_DRIVE_PREFIX_RE.match(v))
+
+
+def _absolute_path_refusal(reg_dir: str, key: str, value: str) -> str | None:
+    """Reason a write of `value` to `key` must be refused (None when it may proceed): the
+    value spells a bare drive root, or an absolute path under a `repos.*` root, where a
+    `${repos.<slug>}/tail` key reference names the same place without spelling the root.
+    `repos.*` root keys and external-workspace roots are where a root is spelled, so exempt."""
+    if key.startswith("repos.") or key.startswith(_EXTERNAL_NS + "."):
+        return None
+    v = value.strip()
+    if not v or v.startswith("${") or not _looks_absolute(v):
+        return None
+    if _DRIVE_ROOT_RE.match(v) or v in ("/", "\\"):
+        return (
+            f"refusing `set {key}`: '{value}' is a bare drive root. Name a key's root "
+            f"instead (`machine-local set {key} '${{repos.<slug>}}/<relative tail>'`)."
+        )
+    disp, cmp_ = _spelled_path(v)
+    best: tuple[str, str] | None = None
+    for layer in _build_resolution_layers(reg_dir):
+        for other, root in layer.items():
+            if not other.startswith("repos.") or not isinstance(root, str):
+                continue
+            root = root.strip()
+            if not root or root.startswith("${") or not _looks_absolute(root):
+                continue
+            r_disp, r_cmp = _spelled_path(root)
+            if len(r_cmp) <= 3 or r_cmp == "/":
+                continue
+            if cmp_ == r_cmp or cmp_.startswith(r_cmp + "/"):
+                if best is None or len(r_cmp) > len(best[1]):
+                    best = (other, r_cmp)
+    if best is None:
+        return None
+    tail = disp[len(best[1]):].lstrip("/")
+    ref = "${" + best[0] + "}" + (f"/{tail}" if tail else "")
+    return (
+        f"refusing `set {key}`: '{value}' spells an absolute path under the root of "
+        f"'{best[0]}', so it breaks when that repo moves. Use the key reference: "
+        f"`machine-local set {key} '{ref}'`."
+    )
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     """Implement: machine-local check — report registry keys shadowed by a concern file.
 
@@ -1960,7 +2010,7 @@ def cmd_dir(args: argparse.Namespace) -> int:
     return 0
 
 
-def _build_header_pats(prefix_parts):
+def _build_header_pats(prefix_parts: list[str]) -> tuple[re.Pattern[str], re.Pattern[str]]:
     table_path = ".".join(prefix_parts)
     quoted_segs = r'\s*\.\s*'.join(f'"{re.escape(p)}"' for p in prefix_parts)
     h_pat = re.compile(
@@ -2303,7 +2353,7 @@ def _restore_line_endings(old_bytes: bytes, new_content: str) -> bytes:
     """Encode new_content with each matched line's old ending; added lines take the dominant one (LF on a tie)."""
     old_parts = _split_line_parts(old_bytes.decode("utf-8"))
     new_text = new_content.replace("\r\n", "\n").replace("\r", "\n")
-    new_parts = [(b, e) for b, e in _split_line_parts(new_text)]
+    new_parts = _split_line_parts(new_text)
     crlf = sum(1 for _, e in old_parts if e == "\r\n")
     lf = sum(1 for _, e in old_parts if e == "\n")
     dominant = "\r\n" if crlf > lf else "\n"
@@ -2344,10 +2394,10 @@ def _lost_keys(old_text: str, new_content: str, removes: tuple[str, ...]) -> lis
         old_keys = _leaf_keys(tomllib.loads(old_text))
     except tomllib.TOMLDecodeError:
         return []
-    def _reshaped(k: str) -> bool:        # A scalar that became a table (or the reverse) is a changed shape, not a drop.
-        if any(n.startswith(k + ".") for n in new_keys):
-            return True
-        return any(k.startswith(n + ".") for n in new_keys)
+
+    def _reshaped(k: str) -> bool:
+        # A scalar that became a table (or the reverse) is a changed shape, not a drop.
+        return any(n.startswith(k + ".") or k.startswith(n + ".") for n in new_keys)
 
     return sorted(
         k for k in old_keys - new_keys
@@ -2377,11 +2427,17 @@ def _write_registry_file(
 ) -> int:
     """Durably replace target_path with new_content; the original survives any failure.
 
-    Refuses (returns 1, file untouched) content that is not TOML or that lacks a key the
-    on-disk file holds, except keys named in `removes` (a key or a table prefix the calling
-    verb deletes on purpose). The temp file is fsynced before the replace and, on POSIX, the
-    directory after it.
+    Refuses (returns 1, nothing written) when the on-disk file exists but cannot be read,
+    content that is not TOML, new file or not, or content that lacks a key the on-disk file
+    holds, except keys named in `removes` (a key or a table prefix the calling verb deletes
+    on purpose). The temp file is fsynced before the replace and, on POSIX, the directory
+    after it.
     """
+    try:
+        tomllib.loads(new_content)
+    except tomllib.TOMLDecodeError as exc:
+        print(f"machine-local: refusing to write {target_path}: new content is not valid TOML: {exc}", file=sys.stderr)
+        return 1
     tmp_path = target_path + f".tmp.{os.getpid()}"
     try:
         os.makedirs(os.path.dirname(target_path), exist_ok=True)
@@ -2389,28 +2445,23 @@ def _write_registry_file(
         if not is_new:
             try:
                 old_bytes = _read_bytes_shared(target_path)
-            except OSError:
+            except FileNotFoundError:
                 old_bytes = None
             if old_bytes is not None:
                 try:
                     old_text = old_bytes.decode("utf-8")
+                except UnicodeDecodeError:
+                    old_text = None
+                if old_text is not None:
                     lost = _lost_keys(old_text, new_content, tuple(removes))
-                except UnicodeDecodeError:
-                    lost = []
-                except tomllib.TOMLDecodeError as exc:
-                    print(f"machine-local: refusing to write {target_path}: new content is not valid TOML: {exc}", file=sys.stderr)
-                    return 1
-                if lost:
-                    print(
-                        f"machine-local: refusing to write {target_path}: it would drop "
-                        f"{len(lost)} existing key(s): {', '.join(lost)}. File left untouched.",
-                        file=sys.stderr,
-                    )
-                    return 1
-                try:
+                    if lost:
+                        print(
+                            f"machine-local: refusing to write {target_path}: it would drop "
+                            f"{len(lost)} existing key(s): {', '.join(lost)}. File left untouched.",
+                            file=sys.stderr,
+                        )
+                        return 1
                     payload = _restore_line_endings(old_bytes, new_content)
-                except UnicodeDecodeError:
-                    pass
         with open(tmp_path, "wb") as f:
             f.write(payload)
             f.flush()
@@ -2491,6 +2542,11 @@ def cmd_array_append(args: argparse.Namespace) -> int:
             "Literal-string TOML has no escape for single quote.",
             file=sys.stderr,
         )
+        return 1
+
+    refusal = _absolute_path_refusal(reg_dir, key, element)
+    if refusal:
+        print(f"machine-local: {refusal}", file=sys.stderr)
         return 1
 
     _target_file, target_path, content, is_new = _load_registry_target(reg_dir, args.write_global)
@@ -2606,7 +2662,7 @@ def cmd_array_append(args: argparse.Namespace) -> int:
         return 1
 
     if dry_run:
-        print(f"[dry-run] would {action} array '{key}' (append {element!r}) in {target_path}")
+        print(f"[dry-run] would have {action} array '{key}' (append {element!r}) in {target_path}")
         return 0
 
     rc = _write_registry_file(target_path, new_content, is_new)
@@ -2635,6 +2691,10 @@ def cmd_array_set(args: argparse.Namespace) -> int:
                 "Literal-string TOML has no escape for single quote.",
                 file=sys.stderr,
             )
+            return 1
+        refusal = _absolute_path_refusal(reg_dir, key, element)
+        if refusal:
+            print(f"machine-local: {refusal}", file=sys.stderr)
             return 1
 
     _target_file, target_path, content, is_new = _load_registry_target(reg_dir, args.write_global)
@@ -2738,7 +2798,7 @@ def cmd_array_set(args: argparse.Namespace) -> int:
         return 1
 
     if dry_run:
-        print(f"[dry-run] would {action} array '{key}' = {deduped!r} in {target_path}")
+        print(f"[dry-run] would have {action} array '{key}' = {deduped!r} in {target_path}")
         return 0
 
     rc = _write_registry_file(target_path, new_content, is_new)
@@ -2919,7 +2979,7 @@ def _toml_foreign(parsed: dict, name: str, segs: list) -> dict:
         if isinstance(cur, dict):
             cur.pop(path[-1], None)
 
-    def prune(d):
+    def prune(d: object) -> object:
         if not isinstance(d, dict):
             return d
         kept = {k: prune(v) for k, v in d.items()}
@@ -3041,6 +3101,11 @@ def _cmd_set_concern(args: argparse.Namespace) -> int:
         )
         return 1
 
+    refusal = _absolute_path_refusal(reg_dir, key, value)
+    if refusal:
+        print(f"machine-local: {refusal}", file=sys.stderr)
+        return 1
+
     registered = set()
     for p in (os.path.join(reg_dir, "registry.toml"),
               os.path.join(reg_dir, "registry.local.toml")):
@@ -3156,6 +3221,11 @@ def cmd_set(args: argparse.Namespace) -> int:
     if refusal:
         print(f"machine-local: {refusal}", file=sys.stderr)
         return EXIT_OPERATIONAL
+
+    refusal = _absolute_path_refusal(reg_dir, key, value)
+    if refusal:
+        print(f"machine-local: {refusal}", file=sys.stderr)
+        return 1
 
     if os.path.exists(target_path):
         content = _read_text_shared(target_path)
@@ -3285,7 +3355,7 @@ def cmd_set(args: argparse.Namespace) -> int:
         return 1
 
     if dry_run:
-        print(f"[dry-run] would {action} {key!r} = {value!r} in {target_path}")
+        print(f"[dry-run] would have {action} {key!r} = {value!r} in {target_path}")
         return 0
 
     if _write_registry_file(target_path, new_content, is_new) != 0:
@@ -3882,8 +3952,8 @@ def cmd_migrate_publish_mirrors(args: argparse.Namespace) -> int:
             "    'repo:deep_research_claude' → 'publish-mirror:deep_research_claude'\n"
             "    'repo:deep_research'        → 'publish-mirror:deep_research_claude'\n"
             "  Example:\n"
-            "    Before: coordinator-claude|mirror|repo:coordinator_claude|...\n"
-            "    After:  coordinator-claude|mirror|publish-mirror:coordinator_claude|..."
+            "    Before: agent-coordinator|mirror|repo:coordinator_claude|...\n"
+            "    After:  agent-coordinator|mirror|publish-mirror:coordinator_claude|..."
         )
 
     if not changed:
@@ -3922,9 +3992,10 @@ def cmd_replace(args: argparse.Namespace) -> int:
     Compare-and-swap of a whole registry file under the registry write lock: exits
     EXIT_STALE (5) unless the target's sha256 equals --expect-sha256 ("absent" = target
     must not exist), else writes FILE's content through _write_registry_file, which
-    refuses (rc 1, target untouched) a result that drops a key not named in --remove.
-    Registered in _MUTATING_COMMANDS, so main() holds _registry_write_lock across the
-    hash check and the write.
+    refuses (rc 1, target untouched) content that is not TOML or drops a key not named
+    in --remove. Listed in _MUTATING_COMMANDS, so main() holds the lock across the hash
+    check and the write. The absolute-path refusal does not apply: a whole-file rewrite
+    carries values that may predate that rule.
     """
     reg_dir = _registry_dir()
     target_path = os.path.join(reg_dir, "registry.toml" if args.write_global else "registry.local.toml")
@@ -3947,22 +4018,30 @@ def cmd_replace(args: argparse.Namespace) -> int:
     return _write_registry_file(target_path, new_content, is_new, removes=tuple(args.remove or ()))
 
 
-_MUTATING_COMMANDS = frozenset({"set", "unset", "retire-publisher", "array-append", "array-set", "migrate-publish-mirrors", "relocate-store", "replace"})
+_MUTATING_COMMANDS = frozenset({"replace", "set", "unset", "retire-publisher", "array-append", "array-set", "migrate-publish-mirrors", "relocate-store"})
 
 
 _LOCK_BYTE_OFFSET = 1 << 30
 _LOCK_PAUSE_ENV = "MACHINE_LOCAL_LOCK_TEST_PAUSE_AFTER_CHECK"
 
 
+_LOCK_CONTENDED_ERRNOS = frozenset({errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK})
+
+
 def _try_os_lock(fd: int) -> bool:
-    """Take the exclusive non-blocking OS lock on the lock file; False when another handle holds it."""
+    """Take the exclusive non-blocking OS lock on the lock file; False when another handle holds it.
+
+    Any other failure (a filesystem with no lock support) raises OSError.
+    """
     if os.name == "nt":
         import msvcrt
 
         os.lseek(fd, _LOCK_BYTE_OFFSET, os.SEEK_SET)
         try:
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-        except OSError:
+        except OSError as exc:
+            if exc.errno not in _LOCK_CONTENDED_ERRNOS:
+                raise
             return False
         finally:
             os.lseek(fd, 0, os.SEEK_SET)
@@ -3971,7 +4050,9 @@ def _try_os_lock(fd: int) -> bool:
 
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    except OSError as exc:
+        if exc.errno not in _LOCK_CONTENDED_ERRNOS:
+            raise
         return False
     return True
 
@@ -3988,38 +4069,168 @@ def _test_pause_after_failed_check() -> None:
         time.sleep(0.02)
 
 
-@contextlib.contextmanager
-def _registry_write_lock(timeout_s: float = 10.0) -> Generator[None, None, None]:
-    """Serialize registry read-modify-write across processes.
+_LEGACY_UNWRITTEN_GRACE_S = 2.0
+_LEGACY_MAX_AGE_S = 600.0
+_LEGACY_REMOVE_TRIES = 20
+_LOCK_POLL_S = 0.05
 
-    Trap: every mutating verb reads the whole file, edits, and os.replace()s it. Two sessions
-    setting different keys at once each write a copy lacking the other's key, so one entry
-    silently vanishes. The lock is an OS lock (msvcrt byte-range on Windows, flock elsewhere) on
-    a persistent .registry-write.lock that is never unlinked: the kernel drops a dead owner's
-    lock, so no process ever reclaims, ages or removes the file by pathname and a paused waiter
-    cannot erase a successor's lock. The file holds the owner's pid for diagnosis only.
+
+def _pid_alive(pid: int) -> bool:
+    """True when a process with this pid runs on this host; never signals it."""
+    if os.name == "nt":
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        handle = kernel32.OpenProcess(0x1000, False, ctypes.c_ulong(pid))
+        if not handle:
+            return ctypes.get_last_error() == 5  # access denied: it exists
+        try:
+            code = ctypes.c_ulong()
+            ok = kernel32.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code))
+            return not ok or code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(ctypes.c_void_p(handle))
+    try:
+        os.kill(pid, 0)
+    except (ProcessLookupError, OverflowError):
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _legacy_lock_owned(fd: int) -> bool:
+    """True when a live O_EXCL-protocol writer owns the open old-name lock file; False for a leftover."""
+    age = time.time() - os.fstat(fd).st_mtime
+    text = os.read(fd, 32).strip()
+    if not text.isdigit() or int(text) == 0:
+        return age < _LEGACY_UNWRITTEN_GRACE_S  # may be between create and pid write
+    pid = int(text)
+    # The age ceiling covers a dead writer's pid being reused by an unrelated process.
+    return pid != os.getpid() and age < _LEGACY_MAX_AGE_S and _pid_alive(pid)
+
+
+def _claim_legacy_lock(path: str) -> int | None:
+    """Own the old-name lock file, holding an OS lock on it; None while another writer has it.
+
+    A leftover is taken over in place rather than removed and re-created.
     """
-    lock_path = os.path.join(_registry_dir(), ".registry-write.lock")
-    os.makedirs(os.path.dirname(lock_path), exist_ok=True)
-    deadline = time.monotonic() + timeout_s
-    while True:
-        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR)
-        if _try_os_lock(fd):
-            break
-        os.close(fd)
-        _test_pause_after_failed_check()
-        if time.monotonic() > deadline:
-            raise SystemExit(f"machine-local: registry is locked by another writer ({lock_path}); retry")
-        time.sleep(0.05)
+    created = True
     try:
         try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR)
+        except FileExistsError:
+            created = False
+            fd = os.open(path, os.O_RDWR)
+    except FileNotFoundError:
+        return None
+    except PermissionError:
+        if os.name == "nt":  # delete pending; a lasting ACL denial also reads as contention
+            return None
+        raise
+    claimed = False
+    try:
+        if not _try_os_lock(fd) or (not created and _legacy_lock_owned(fd)):
+            return None
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
             os.ftruncate(fd, 0)
             os.write(fd, str(os.getpid()).encode())
         except OSError:
             pass
-        yield
+        if os.name != "nt":
+            # The previous owner may have unlinked the file between our open and our lock.
+            try:
+                if not os.path.samestat(os.fstat(fd), os.stat(path)):
+                    return None
+            except FileNotFoundError:
+                return None
+        claimed = True
+        return fd
     finally:
+        if not claimed:
+            os.close(fd)
+
+
+def _release_legacy_lock(fd: int, path: str) -> None:
+    """Remove the old-name lock file, unless another writer has since replaced it."""
+    if os.name != "nt":
+        try:
+            if os.path.samestat(os.fstat(fd), os.stat(path)):
+                os.remove(path)
+        except OSError:
+            pass
         os.close(fd)
+        return
+    os.close(fd)  # Windows cannot remove an open file
+    for _ in range(_LEGACY_REMOVE_TRIES):
+        try:
+            os.remove(path)
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            time.sleep(_LOCK_POLL_S)
+
+
+@contextlib.contextmanager
+def _registry_write_lock(timeout_s: float = 10.0) -> Generator[None, None, None]:
+    """Serialize registry read-modify-write across processes and across installed copies.
+
+    Trap: every mutating verb reads the whole file, edits, and os.replace()s it. Two sessions
+    setting different keys at once each write a copy lacking the other's key, so one entry
+    silently vanishes. Two locks are held, in this order:
+
+    - an OS lock (msvcrt byte-range on Windows, flock elsewhere) on the persistent, never
+      unlinked .registry-write.os-lock: excludes other copies of this protocol;
+    - .registry-write.lock, created O_EXCL with the owner's pid, OS-locked while held and
+      removed on release: O_EXCL copies wait on its existence, interim copies on its OS lock.
+
+    A leftover old-name file (dead pid, unwritten past a grace, or over 600 s old) is taken over.
+
+    Not excluded:
+    - an O_EXCL copy deletes any lock file over 60 s old, so a longer write here can be joined
+      (on Windows the delete fails while the file is open);
+    - two parties removing one leftover at once (an O_EXCL copy breaking a stale file) can each
+      end up writing;
+    - an interim copy that opened the old-name file just before release can lock the unlinked
+      file and write alongside the next writer (POSIX only);
+    - interim copies and O_EXCL copies do not exclude each other, and an interim copy leaves the
+      old name behind, so an O_EXCL copy fails until that file is over 60 s old or a copy of this
+      protocol removes it;
+    - pids are only meaningful on one host: a registry directory shared across hosts or pid
+      namespaces is unprotected.
+    """
+    reg_dir = _registry_dir()
+    primary_path = os.path.join(reg_dir, ".registry-write.os-lock")
+    legacy_path = os.path.join(reg_dir, ".registry-write.lock")
+    os.makedirs(reg_dir, exist_ok=True)
+    deadline = time.monotonic() + timeout_s
+    primary_fd = os.open(primary_path, os.O_CREAT | os.O_RDWR)
+    try:
+        primary_locked = False
+        while True:
+            contended = primary_path
+            try:
+                primary_locked = primary_locked or _try_os_lock(primary_fd)
+                if primary_locked:
+                    contended = legacy_path
+                    legacy_fd = _claim_legacy_lock(legacy_path)
+                    if legacy_fd is not None:
+                        break
+            except OSError as exc:
+                raise SystemExit(f"machine-local: cannot lock {contended}: {exc}") from exc
+            _test_pause_after_failed_check()
+            if time.monotonic() > deadline:
+                raise SystemExit(f"machine-local: registry is locked by another writer ({contended}); retry")
+            time.sleep(_LOCK_POLL_S)
+        try:
+            yield
+        finally:
+            _release_legacy_lock(legacy_fd, legacy_path)
+    finally:
+        os.close(primary_fd)
 
 
 def main() -> int:
@@ -4310,8 +4521,8 @@ def main() -> int:
         "dir": cmd_dir,
         "set": cmd_set,
         "unset": cmd_unset,
-        "retire-publisher": cmd_retire_publisher,
         "replace": cmd_replace,
+        "retire-publisher": cmd_retire_publisher,
         "array-append": cmd_array_append,
         "array-set": cmd_array_set,
         "migrate-publish-mirrors": cmd_migrate_publish_mirrors,
@@ -4348,7 +4559,13 @@ def _slot_dir() -> str:
 
 
 def _user_state_base() -> str:
-    """Per-user state dir for this OS; never the bare home root."""
+    """Per-user state dir for this OS; never the bare home root.
+
+    Trap: a spawn with a stripped environment (no LOCALAPPDATA) once fell back to `~` and
+    littered the user's home root with lock files. Every rung is a dedicated subdirectory
+    (or an env-named absolute dir); no rung is home itself. Raises RuntimeError when none
+    resolves.
+    """
     def _home() -> str:
         try:
             return str(Path.home())

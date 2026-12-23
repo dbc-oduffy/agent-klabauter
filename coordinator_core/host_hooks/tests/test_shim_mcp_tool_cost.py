@@ -170,6 +170,39 @@ def test_late_engine_deny_returned_while_the_import_thread_runs(monkeypatch, tmp
     assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
+def _slow_nag(monkeypatch, secs):
+    calls = []
+
+    def nag(host, event, engine_event, env):
+        calls.append(event.session_id)
+        time.sleep(secs)
+        return "use the engine"
+
+    monkeypatch.setattr(shim, "_compute_nag", nag)
+    return calls
+
+
+def test_a_slow_nag_runs_inside_the_engine_wait_not_after_it(monkeypatch, tmp_path):
+    calls = _slow_nag(monkeypatch, 0.14)
+    _slow_dial(monkeypatch, 0.9, {})
+    started = time.perf_counter()
+    out = shim.run("codex", _payload(_PLAIN, tmp_path))
+    elapsed = time.perf_counter() - started
+    assert "use the engine" in json.dumps(out) and len(calls) == 1
+    # After the wait it would take at least 0.30 + 0.14.
+    assert elapsed < shim.LATE_VERDICT_WALL_SECS + 0.13
+    assert shim.take_pending_nag()[2] == "use the engine"
+
+
+def test_a_nag_left_running_by_a_late_deny_never_reaches_a_later_call(monkeypatch, tmp_path):
+    calls = _slow_nag(monkeypatch, 0.4)
+    _slow_dial(monkeypatch, 0.2, _DENY)
+    out = shim.run("codex", _payload(_PLAIN, tmp_path))
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny" and len(calls) == 1
+    time.sleep(0.4)
+    assert shim.take_pending_nag() is None
+
+
 def _server():
     spec = importlib.util.spec_from_file_location(
         "_mcp_cost_server", _REPO / "coordinator" / "bin" / "unimatrix-codex-hook-mcp.py")

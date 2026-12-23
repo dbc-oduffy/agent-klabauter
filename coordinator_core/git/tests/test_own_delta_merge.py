@@ -1,8 +1,44 @@
 """apply_own_delta: the row's hunks land on HEAD, a peer's dirty hunks never ride along."""
-from coordinator_core.git.own_delta_merge import apply_own_delta
+from coordinator_core.git.own_delta_merge import apply_own_delta, settle_over_landed
 import pytest
 
 PRE = b'"""Doc."""\n\ndef f():\n    return 1\n'
+
+
+def test_settle_over_landed_keeps_clear_hunks_and_drops_colliding_ones() -> None:
+    base = b"one\ntwo\nthree\nfour\nfive\n"
+    landed = base.replace(b"two", b"TWO-landed")
+    own = base.replace(b"two", b"two-mine").replace(b"five", b"five-mine")
+    assert settle_over_landed(base, landed, own) == b"one\nTWO-landed\nthree\nfour\nfive-mine\n"
+
+
+def test_settle_over_landed_takes_landed_whole_without_a_base_or_over_the_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.git import own_delta_merge
+
+    assert settle_over_landed(None, b"landed\n", b"mine\n") == b"landed\n"
+    monkeypatch.setattr(own_delta_merge, "MAX_FOLD_LINES", 1)
+    assert settle_over_landed(b"a\nb\n", b"A\nb\n", b"a\nB\n") == b"A\nb\n"
+
+
+@pytest.mark.parametrize("dense_pairs_per_line", [0, None])
+def test_the_diff_opcodes_equal_stock_sequence_matcher_on_repetitive_inputs(
+    monkeypatch: pytest.MonkeyPatch, dense_pairs_per_line
+) -> None:
+    import difflib
+    import random
+
+    from coordinator_core.git import own_delta_merge as odm
+
+    if dense_pairs_per_line is not None:
+        monkeypatch.setattr(odm, "_DENSE_PAIRS_PER_LINE", dense_pairs_per_line)
+    rng = random.Random(20261222)
+    alphabet = [b"\n", b"    return\n", b"x\n", b"y\n"]
+    longest = 40 if dense_pairs_per_line == 0 else 300
+    for _ in range(400):
+        letters = alphabet[:rng.randint(2, 4)]
+        a, b = ([rng.choice(letters) for _ in range(rng.choice((0, rng.randint(1, longest))))] for _ in range(2))
+        stock = difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes()
+        assert odm._BlockMatcher(a, b).get_opcodes() == stock, (a, b)
 
 
 def test_over_cap_input_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:

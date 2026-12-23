@@ -204,7 +204,7 @@ def _staged_sizes(paths: list[str]) -> dict[str, int | None]:
             capture_output=True,
             shell=False,
             timeout=_BATCH_TIMEOUT_S,
-            **_NO_CONSOLE,
+            creationflags=_NO_CONSOLE["creationflags"],
         )
     except (subprocess.TimeoutExpired, OSError) as exc:
         return _unmeasured(sizes, type(exc).__name__)

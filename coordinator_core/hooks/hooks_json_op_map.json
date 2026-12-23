@@ -27,7 +27,7 @@
   {"event": "PreToolUse", "matcher": "Bash|PowerShell", "script": "guard-self-clone-into-repo.py", "op": "hooks.guard_self_clone_into_repo", "status": "port", "deny_key": null, "row": "C3"},
   {"event": "PreToolUse", "matcher": "Bash|PowerShell", "script": "guard-runaway-spawn.py", "op": "hooks.guard_runaway_spawn", "status": "port", "deny_key": null, "row": "C3"},
   {"event": "PreToolUse", "matcher": "Grep", "script": "guard-grep-tool-scope.py", "op": "hooks.guard_grep_tool_scope", "status": "port", "deny_key": null, "row": "C5"},
-  {"event": "PreToolUse", "matcher": "Bash|PowerShell", "script": "guard-git-merge-dirty-tree.py", "op": "hooks.guard_git_merge_dirty_tree", "status": "port", "deny_key": null, "row": "C4"},
+  {"event": "PreToolUse", "matcher": "Bash|PowerShell", "script": "guard-git-merge-dirty-tree.py", "op": "hooks.guard_git_merge_dirty_tree", "status": "ported", "deny_key": null, "row": "C4"},
   {"event": "PreToolUse", "matcher": "Bash|PowerShell", "script": "guard-msys-ps-wait.py", "op": "hooks.guard_msys_ps_wait", "status": "port", "deny_key": null, "row": "C4"},
   {"event": "PreToolUse", "matcher": "Bash|PowerShell", "script": "guard-family-stage-prompt-preamble.py", "op": "hooks.guard_family_stage_prompt_preamble", "status": "port", "deny_key": null, "row": "C6"},
   {"event": "PreToolUse", "matcher": "Bash|PowerShell", "script": "guard-codex-exec-windows-sandbox.py", "op": "hooks.guard_codex_exec_windows_sandbox", "status": "port", "deny_key": null, "row": "C4"},
@@ -65,11 +65,11 @@
   {"event": "PostToolUse", "matcher": "Agent", "script": "door_launch.py", "op": "hooks.runtime_tripwire_em_check", "status": "door-confirmed", "deny_key": null, "row": "C0"},
   {"event": "PostToolUse", "matcher": "Write|Edit|MultiEdit|NotebookEdit|Agent|Workflow", "script": "door_launch.py", "op": "hooks.postuse_advisory_dispatch", "status": "door-confirmed", "deny_key": null, "row": "C0"},
   {"event": "PostToolUse", "matcher": "Skill|Agent|Workflow", "script": "door_launch.py", "op": "hooks.watchdog_undischarged_next_move", "status": "door-confirmed", "deny_key": null, "row": "C0"},
-  {"event": "PostToolUse", "matcher": "mcp__project-rag__.*", "script": "example_retrieval_repo_abort_banner.py", "op": "hooks.example_retrieval_repo_abort_banner", "status": "port", "deny_key": null, "row": "C7"},
+  {"event": "PostToolUse", "matcher": "mcp__project-rag__.*", "script": "example_retrieval_repo_abort_banner.py", "op": "hooks.example_retrieval_repo_abort_banner", "status": "ported", "deny_key": null, "row": "C7"},
   {"event": "PreCompact", "matcher": null, "script": "context-pressure-precompact.py", "op": "hooks.context_pressure_precompact", "status": "exists", "deny_key": null, "row": "C8"},
   {"event": "PostToolUseFailure", "matcher": null, "script": "postusefailure-cross-repo-memo-remediate.py", "op": "hooks.postusefailure_cross_repo_memo_remediate", "status": "exists", "deny_key": null, "row": "C8"},
   {"event": "PostToolUseFailure", "matcher": null, "script": "postusefailure-path-fault-advisory.py", "op": "hooks.postusefailure_path_fault_advisory", "status": "port", "deny_key": null, "row": "C7"},
-  {"event": "PostToolUseFailure", "matcher": "mcp__project-rag__.*", "script": "example_retrieval_repo_abort_banner.py", "op": "hooks.example_retrieval_repo_abort_banner", "status": "port", "deny_key": null, "row": "C7"},
+  {"event": "PostToolUseFailure", "matcher": "mcp__project-rag__.*", "script": "example_retrieval_repo_abort_banner.py", "op": "hooks.example_retrieval_repo_abort_banner", "status": "ported", "deny_key": null, "row": "C7"},
   {"event": "CwdChanged", "matcher": null, "script": "nudge-cross-repo-cwd-boundary.py", "op": "hooks.nudge_cross_repo_cwd_boundary", "status": "exists", "deny_key": null, "row": "C8"},
   {"event": "ConfigChange", "matcher": null, "script": "guard-config-change-hookstack-selfdefence.py", "op": "hooks.guard_config_change_hookstack_selfdefence", "status": "exists", "deny_key": null, "row": "C9"}
  ]

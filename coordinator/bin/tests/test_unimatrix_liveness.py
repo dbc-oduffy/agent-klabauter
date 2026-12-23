@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from typing import TYPE_CHECKING
@@ -155,8 +156,51 @@ def test_entry_live_proc_start_oserror_is_not_staleness(monkeypatch: pytest.Monk
         raise OSError("unreadable")
     monkeypatch.setattr(lv, "proc_start", boom)
     assert lv.entry_live({"pid": os.getpid(), "procStart": "anything"})
+    assert not lv.supervisor_live({"pid": os.getpid(), "procStart": "anything"})
     monkeypatch.setattr(lv, "pid_alive", lambda pid: False)
     assert not lv.entry_live({"pid": os.getpid(), "procStart": "anything"})
+
+
+LOCAL_START = "Tue Dec 22 21:30:00 2026"
+UTC_START = "Wed Dec 23 02:30:00 2026"
+
+
+@pytest.fixture
+def mac_utc_minus_5(monkeypatch: pytest.MonkeyPatch):
+    """The darwin rule in a UTC-5 zone on any host; the live pid's start renders locally as LOCAL_START."""
+    core = lv._proc()
+    monkeypatch.setattr(core, "sys", SimpleNamespace(**{**vars(sys), "platform": "darwin"}))
+    monkeypatch.setattr(core, "time", SimpleNamespace(**{**vars(time), "localtime": lambda e: time.gmtime(e - 18000)}))
+    for mod in (lv, core):
+        monkeypatch.setattr(mod, "pid_alive", lambda pid: True)
+        monkeypatch.setattr(mod, "proc_start", lambda pid, platform=None: LOCAL_START)
+    return core
+
+
+@pytest.mark.parametrize("recorded, same", [
+    (UTC_START, True),
+    (LOCAL_START, True),
+    ("Wed Dec 23 01:30:00 2026", False),  # four hours off: not this zone's offset
+    ("Tue Dec 22 16:30:00 2026", False),  # the offset applied the wrong way
+    ("Tue Dec 23 02:30:00 2026", False),  # wrong weekday: not a rendering of any instant
+    ("Mon Jan  1 00:00:00 2001", False),
+    ("someone-else", False),
+])
+def test_darwin_accepts_only_the_local_or_utc_rendering(mac_utc_minus_5, recorded, same) -> None:
+    rec = {"pid": 4242, "procStart": recorded}
+    for mod in (lv, mac_utc_minus_5):
+        assert mod.holder_proven_dead(rec) is not same
+        assert mod.entry_live(rec) is same
+        assert mod.supervisor_live(rec) is same
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_start_match_is_exact_off_darwin(mac_utc_minus_5, monkeypatch: pytest.MonkeyPatch, platform) -> None:
+    monkeypatch.setattr(mac_utc_minus_5.sys, "platform", platform)
+    for mod in (lv, mac_utc_minus_5):
+        assert mod.entry_live({"pid": 4242, "procStart": LOCAL_START})
+        assert not mod.entry_live({"pid": 4242, "procStart": UTC_START})
+        assert not mod.supervisor_live({"pid": 4242, "procStart": UTC_START})
 
 
 def test_stamp_fresh_accepts_only_a_recent_integer_stamp() -> None:

@@ -559,3 +559,8 @@ convert to UTF-8, starts the command. No `--` or no command: one stderr line, ex
 that cannot start gets the "guard did not run" answer, exit 0. A `DOOR_PRIVATE_REQUIRED` build refuses the
 mode through `private_not_delivered`. Same contract as `README-posix.md`; `tests/test_when_applies.py` runs
 against the rebuilt image.
+
+A `file_path` rule is matched on every OS both as sent and with `\` read as `/`, repeated `/` collapsed and `/./`
+reduced to `/`. The `external-workspace` probe rules a write out only when no folder of its `file_path` is named
+like a registered external workspace root (spelled or resolved) in the settings home's `machine-local/`
+registry files; a registry it cannot read for certain starts the command.

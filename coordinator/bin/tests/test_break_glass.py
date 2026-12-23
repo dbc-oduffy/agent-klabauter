@@ -354,7 +354,7 @@ def test_repair_registry_pollution_strips_only_polluted_keys_and_leaves_no_tmp(t
     text = (reg / "registry.local.toml").read_text(encoding="utf-8")
     assert "leaked" not in text
     assert 'good = "/Users/alice/X/real"' in text and "[publish.mirrors.m]" in text
-    assert sorted(p.name for p in reg.iterdir()) == ["registry.local.toml"]
+    assert sorted(p.name for p in reg.iterdir() if p.name != ".registry-write.os-lock") == ["registry.local.toml"]
 
 
 def test_repair_registry_pollution_refused_write_leaves_registry_byte_identical(tmp_path, monkeypatch):

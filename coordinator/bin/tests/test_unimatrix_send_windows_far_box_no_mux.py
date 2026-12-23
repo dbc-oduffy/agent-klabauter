@@ -74,7 +74,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     bridge.cfg = types.SimpleNamespace(endpoint="/m.sock", key="k", remote="lan", tunnel_remote=None, port=None)
     bridge.log = open(tmp_path / "b.log", "a", encoding="utf-8")
-    monkeypatch.setattr(bridge, "pick_remote", lambda lan, tun: lan)
+    monkeypatch.setattr(bridge, "pick_remote", lambda lan, tun, key=None: lan)
     monkeypatch.setattr(bridge, "notify_sender", lambda line, target, error: None)
     mux = bridge._box_mux()
     monkeypatch.setattr(mux, "IS_WIN", False)

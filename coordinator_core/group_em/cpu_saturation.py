@@ -62,6 +62,37 @@ def _pct_txt(value: Any) -> str:
     return "?" if n is None else f"{n:.0f}"
 
 
+_STORM_KINDS_MAX = 5
+_STORM_KIND_CHARS = 60
+
+
+def _word(value: Any) -> str:
+    return (" ".join(value.split()) if isinstance(value, str) else "") or "?"
+
+
+def _storm_txt(storm: Any) -> str:
+    try:
+        if not isinstance(storm, dict):
+            return "storm: unmeasured"
+        raw = storm.get("kinds")
+        kinds = []
+        for k in (raw if isinstance(raw, (list, tuple)) else ())[:_STORM_KINDS_MAX]:
+            k = k if isinstance(k, dict) else {}
+            count = _num(k.get("count"))
+            kinds.append(
+                f"{_word(k.get('kind'))[:_STORM_KIND_CHARS]} x{'?' if count is None else f'{count:.0f}'} "
+                f"{_pct_txt(k.get('cpu_pct'))}% {_word(k.get('session'))}@{_word(k.get('repo'))}"
+            )
+        rate = _num(storm.get("starts_per_s"))
+        return (
+            f"storm: {_pct_txt(storm.get('window_s'))}s starts>={'?' if rate is None else f'{rate:.1f}'}/s "
+            f"short-lived={_pct_txt(storm.get('short_lived_pct'))}% kernel={_pct_txt(storm.get('kernel_pct'))}% "
+            f"unattributed={_pct_txt(storm.get('unattributed_pct'))}% kinds: {', '.join(kinds) or 'none'}"
+        )
+    except Exception:
+        return "storm: unmeasured"
+
+
 def saturation_line(
     alias: str,
     busy: Optional[float],
@@ -69,10 +100,14 @@ def saturation_line(
     top: Any,
     load5: Optional[float] = None,
     cores: Optional[int] = None,
+    *,
+    storm: Any = None,
 ) -> str:
     """One `SATURATION` wake line naming the box, its measured load and its top processes. `top` is a
     list of `{name|comm, pid, cpu|pct|pcpu, session, repo}` dicts or preformatted strings; anything
-    else renders as none. Unknown busy, load5 or cores render `?`; busy over 100 stays as measured."""
+    else renders as none. Unknown busy, load5 or cores render `?`; busy over 100 stays as measured.
+    `storm` is a `proc_storm.sample` dict, rendered before `top:`; None adds nothing and any other
+    value renders `storm: unmeasured`."""
     parts = []
     for p in top if isinstance(top, (list, tuple)) else ():
         if isinstance(p, dict):
@@ -91,6 +126,7 @@ def saturation_line(
     return (
         f"SATURATION box={alias} busy={busy_txt} load5={'?' if load_n is None else f'{load_n:.1f}'} "
         f"cores={'?' if core_n is None else f'{core_n:.0f}'} ticks={ticks} "
+        f"{'' if storm is None else _storm_txt(storm) + ' '}"
         f"top: {', '.join(parts) or 'none'} -- decide what to kill"
     )
 

@@ -135,6 +135,18 @@ FORWARDING_SET: Tuple[EnvEntry, ...] = (
     _entry("COORDINATOR_AGENT_VENDOR", CALLER),
     _entry("COORDINATOR_AGENT_MODEL", CALLER),
     _entry("COORDINATOR_AGENT_SESSION", CALLER),
+    # Status line render inputs: the caller's terminal, gauge choice, compaction
+    # window and host state dirs, never the engine's.
+    _entry("COLUMNS", CALLER),
+    _entry("NO_COLOR", CALLER),
+    _entry("COORDINATOR_STATUSLINE_GAUGE", CALLER),
+    _entry("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", CALLER),
+    _entry("CLAUDE_CODE_AUTO_COMPACT_WINDOW", CALLER),
+    _entry("AGY_AUTO_COMPACT_WINDOW", CALLER),
+    _entry("AGY_BRAIN_DIR", CALLER),
+    _entry("ANTIGRAVITY_APP_DATA_DIR", CALLER),
+    _entry("GROK_HOME", CALLER),
+    _entry("CODEX_HOME", CALLER),
 )
 
 

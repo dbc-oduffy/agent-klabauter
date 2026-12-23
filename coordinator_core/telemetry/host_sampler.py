@@ -250,14 +250,13 @@ docs/plans/2026-09-27-load-aware-workflow-admission.md C1):
 
     Windows CPU for ``read_load`` reuses ``_windows_cpu_pct``'s two-
     ``GetSystemTimes``-snapshot delta arithmetic but avoids paying that
-    snapshot's gap sleep on every call: ``_windows_cpu_load`` holds the
-    previous snapshot at module scope and, when it is between 0.25s and 60s
-    old (the common case on a warm, repeatedly-polled pool worker), computes
-    the delta against it with NO sleep at all, refreshing the held snapshot
-    every call. Outside that age window it falls back to a fresh two-
-    snapshot pair (the existing ``_WINDOWS_CPU_SAMPLE_GAP_SECS`` wall-time
-    sleep) -- paid at most once per worker per minute of idleness, never in
-    the steady-state polling path ``read_load`` exists to serve cheaply.
+    snapshot's gap sleep on every call: ``_windows_cpu_load`` holds recent
+    snapshots at module scope and computes the delta against the newest one
+    at least 5s old, so a burst of reads still averages over 5s or more.
+    While the process is younger than that it uses its oldest held snapshot.
+    With nothing held between 0.25s and 60s old it takes a fresh two-snapshot
+    pair (the ``_WINDOWS_CPU_SAMPLE_GAP_SECS`` sleep). It never sleeps to
+    fill the window; ``cpu_window_s`` reports the span really measured.
 """
 
 from __future__ import annotations
@@ -369,6 +368,10 @@ _WINDOWS_CPU_SAMPLE_GAP_SECS = 0.05
 # reflect current load, so a fresh pair is taken instead.
 _WINDOWS_LOAD_SNAPSHOT_MIN_AGE_S = 0.25
 _WINDOWS_LOAD_SNAPSHOT_MAX_AGE_S = 60.0
+# The span a reading averages over once the process has held a snapshot that long.
+_WINDOWS_LOAD_WINDOW_MIN_S = 5.0
+# Reads closer together than this share one held snapshot, which bounds the list.
+_WINDOWS_LOAD_SNAPSHOT_SPACING_S = 1.0
 
 # os.name, not platform.system() -- see coordinator_core.atomic_append's own
 # identical rationale (platform.system() costs ~28ms on Windows resolving
@@ -463,49 +466,50 @@ def _windows_cpu_pct() -> Optional[float]:
         return None
 
 
-# Module-held (monotonic_ts, snapshot) pair for _windows_cpu_load's
+# Module-held (monotonic_ts, snapshot) pairs, oldest first, for _windows_cpu_load's
 # held-snapshot fast path -- see module docstring's "read_load()" section.
-_windows_last_load_snapshot: Optional[tuple] = None
+_windows_load_snapshots: list = []
+
+
+def _busy_fraction(first: tuple, second: tuple) -> Optional[float]:
+    pct = _cpu_pct_from_snapshots(first, second)
+    return None if pct is None else max(0.0, min(1.0, pct / 100.0))
 
 
 def _windows_cpu_load(
     snapshot_fn=None, sleep=time.sleep, monotonic=time.monotonic
-) -> Optional[float]:
-    """Busy fraction [0.0, 1.0] of Windows CPU ticks, for read_load().
+) -> tuple[Optional[float], Optional[float]]:
+    """``(busy fraction [0.0, 1.0], seconds it averages over)`` of Windows CPU ticks, for read_load().
 
-    Uses a module-held previous GetSystemTimes snapshot when it is
-    0.25s-60s old -- no per-call sleep in that (common, warm-pool-worker)
-    case. Outside that window, falls back to a fresh two-snapshot pair (the
-    existing gap sleep, wall time, at most once per worker per minute of
-    idleness). Refreshes the held snapshot on every read. Never raises.
+    See module docstring's "read_load()" section for which snapshot is the
+    base. ``(None, None)`` when unreadable. Never raises.
     ``snapshot_fn``/``sleep``/``monotonic`` are injectable seams so tests
     exercise this branch on every host, not just Windows.
     """
-    global _windows_last_load_snapshot
+    global _windows_load_snapshots
     try:
         snap = snapshot_fn or _windows_get_system_times
         now = monotonic()
         cur = snap()
         if cur is None:
-            return None
-        prev = _windows_last_load_snapshot
-        if prev is not None:
-            prev_ts, prev_snap = prev
-            age = now - prev_ts
-            if _WINDOWS_LOAD_SNAPSHOT_MIN_AGE_S <= age <= _WINDOWS_LOAD_SNAPSHOT_MAX_AGE_S:
-                pct = _cpu_pct_from_snapshots(prev_snap, cur)
-                _windows_last_load_snapshot = (now, cur)
-                return None if pct is None else max(0.0, min(1.0, pct / 100.0))
+            return None, None
+        held = [h for h in _windows_load_snapshots if 0.0 <= now - h[0] <= _WINDOWS_LOAD_SNAPSHOT_MAX_AGE_S]
+        full = [h for h in held if now - h[0] >= _WINDOWS_LOAD_WINDOW_MIN_S]
+        base = full[-1] if full else held[0] if held else None
+        if base is not None and now - base[0] >= _WINDOWS_LOAD_SNAPSHOT_MIN_AGE_S:
+            kept = held[held.index(base):]
+            if now - kept[-1][0] >= _WINDOWS_LOAD_SNAPSHOT_SPACING_S:
+                kept.append((now, cur))
+            _windows_load_snapshots = kept
+            return _busy_fraction(base[1], cur), now - base[0]
+        _windows_load_snapshots = held or [(now, cur)]
         sleep(_WINDOWS_CPU_SAMPLE_GAP_SECS)
         second = snap()
         if second is None:
-            _windows_last_load_snapshot = (now, cur)
-            return None
-        pct = _cpu_pct_from_snapshots(cur, second)
-        _windows_last_load_snapshot = (monotonic(), second)
-        return None if pct is None else max(0.0, min(1.0, pct / 100.0))
+            return None, None
+        return _busy_fraction(cur, second), _WINDOWS_CPU_SAMPLE_GAP_SECS
     except Exception:
-        return None
+        return None, None
 
 
 def _windows_memory_mb() -> tuple:
@@ -778,15 +782,19 @@ def read_load() -> dict:
     ``_MAX_READ_LOAD_COST_MS`` for the cost ratchet this is measured
     against.
 
-    Returns ``{"cpu_load": float|None, "mem_avail_mb": int|None,
+    Returns ``{"cpu_load": float|None, "cpu_method": str|None,
+    "cpu_window_s": float|None, "cpu_count": int, "sampled_at": float (epoch),
+    "mem_avail_mb": int|None,
     "mem_total_mb": int|None, "platform": "linux"|"darwin"|"windows"|
     "other", "read_cost_ms": float}``.
     """
     t_start = time.perf_counter()
+    cpu_method, cpu_window_s = "loadavg_1m", 60.0
     try:
         if _IS_WINDOWS:
             platform_name = "windows"
-            cpu_load = _windows_cpu_load()
+            cpu_method = "system_times_delta"
+            cpu_load, cpu_window_s = _windows_cpu_load()
         elif sys.platform == "darwin":
             platform_name = "darwin"
             cpu_load = _posix_cpu_load()
@@ -806,6 +814,10 @@ def read_load() -> dict:
     read_cost_ms = (time.perf_counter() - t_start) * 1000.0
     return {
         "cpu_load": cpu_load,
+        "cpu_method": None if cpu_load is None else cpu_method,
+        "cpu_window_s": None if cpu_load is None else cpu_window_s,
+        "cpu_count": os.cpu_count() or 1,
+        "sampled_at": time.time(),
         "mem_avail_mb": avail,
         "mem_total_mb": total_mb,
         "platform": platform_name,

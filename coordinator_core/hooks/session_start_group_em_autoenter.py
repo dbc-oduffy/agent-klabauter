@@ -56,13 +56,15 @@ def _detached_kwargs() -> dict:
 
 
 def _spawn_detached(script: Path) -> None:
+    kwargs = _detached_kwargs()
     subprocess.Popen(
         [sys.executable, str(script)],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         close_fds=True,
-        **_detached_kwargs(),
+        creationflags=kwargs.pop("creationflags", 0),
+        **kwargs,
     )
 
 

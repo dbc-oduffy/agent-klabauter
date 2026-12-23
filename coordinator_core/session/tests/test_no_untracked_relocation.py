@@ -788,6 +788,8 @@ _ALLOWED: Dict[Tuple[str, str, str, str, str, int], str] = {
     ('coordinator_core', 'warm/tests/test_push_cadence_memo_push_pending.py', '_retire_root', 'Path.rename', "world['recv'].rename(current)", 1): _TMP_FIXTURE_REASON,
     ('coordinator_core', 'warm/tests/test_warm_recovery_hold_nonenroll.py', 'test_the_warm_drain_of_a_transiently_missing_root_keeps_the_queued_ask_and_creates_no_directory', 'Path.rename', 'moved.rename(root)', 1): _TMP_FIXTURE_REASON,
     ('coordinator_core', 'warm/tests/test_warm_recovery_hold_nonenroll.py', 'test_the_warm_drain_of_a_transiently_missing_root_keeps_the_queued_ask_and_creates_no_directory', 'Path.rename', 'root.rename(moved)', 1): _TMP_FIXTURE_REASON,
+    ('bin', 'tests/test_unimatrix_router_discovery_cost.py', 'go', 'os.replace', 'os.replace(replacement, changed)', 1): _TMP_FIXTURE_REASON,
+    ('bin', 'tests/test_unimatrix_vibe_delivery_status.py', 'test_a_replaced_or_shrunk_journal_rebuilds_the_receipts', 'Path.replace', 'replacement.replace(journal)', 1): _TMP_FIXTURE_REASON,
 }
 
 _METHODS = {"move", "rename", "replace"}

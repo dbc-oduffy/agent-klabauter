@@ -7,6 +7,9 @@ Beside it, `print_log.jsonl` is the append-only ledger of every distinct print: 
 `{path, sha, at, window_start}` line each, where `window_start` (epoch seconds, or null) is the
 earliest instant the write can have happened. Order between two runs' prints of one block is read
 from it, never from `write_prints.json`.
+
+Agent bindings live in each run's `agent_runs.json`, which is the truth. A per-checkout append-only binding
+log under the engine record dir is the hint that finds an agent's runs without reading every run record dir.
 """
 
 from __future__ import annotations
@@ -26,6 +29,13 @@ PRINT_LOG_FILE = "print_log.jsonl"
 AGENT_RUNS_FILE = "agent_runs.json"
 RESUMED_FILE = "resumed_live.json"
 BOUND_SCAN_LIMIT = 200
+BINDING_LOG = "bindings.jsonl"
+BINDING_COMPLETE = "complete"
+BINDING_DIRTY_PREFIX = "dirty-"
+BINDING_LOCK = "bindings.lock"
+BINDING_LOG_TAIL_BYTES = 4 * 1024 * 1024
+BINDING_LOCK_WAIT_S = 0.05
+_BINDING_LINE_HEAD = b'{"agent": '
 #: invariant: a write is logged within WINDOW_SLACK_S of happening, so a peer print older than `window_start` came first.
 WINDOW_SLACK_S = 1.0
 TAIL_POLL_S = 0.2
@@ -115,19 +125,192 @@ def _peer_edit_since_last_print(root: Path, run_id: str, rel: str, tool_input: o
     return kept_work.blob_sha(text.replace(new, old, 1).encode("utf-8")) != prior
 
 
-def _bound_agents(root: Path, run_id: str) -> frozenset:
-    """Agent ids bound to `run_id` in its record dir's `agent_runs.json`; empty when absent or unreadable."""
+def _read_agents(root: Path, run_id: str) -> frozenset:
+    """`_bound_agents` that raises OSError or ValueError instead of answering empty."""
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
-    try:
-        data = json.loads((record_dir(root, run_id) / AGENT_RUNS_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return frozenset()
+    data = json.loads((record_dir(root, run_id) / AGENT_RUNS_FILE).read_text(encoding="utf-8"))
     return frozenset(a for a in data if isinstance(a, str)) if isinstance(data, dict) else frozenset()
 
 
+def _bound_agents(root: Path, run_id: str) -> frozenset:
+    """Agent ids bound to `run_id` in its record dir's `agent_runs.json`; empty when absent or unreadable."""
+    try:
+        return _read_agents(root, run_id)
+    except (OSError, ValueError):
+        return frozenset()
+
+
+def _binding_dir(root: Path) -> Optional[Path]:
+    """This checkout's binding-log folder under the engine record dir; None without a git dir. Creates nothing."""
+    import hashlib
+
+    from coordinator_core.ops.dispatch_emit.engine_record_home import engine_record_dir
+
+    base = engine_record_dir(Path(root))
+    if base is None:
+        return None
+    checkout = os.path.normcase(str(Path(root).resolve()))
+    return base / f"bindings-{hashlib.sha256(checkout.encode('utf-8')).hexdigest()[:16]}"
+
+
+def _binding_line(run_id: str, agent_id: str) -> bytes:
+    return (json.dumps({"agent": agent_id, "run": run_id}, sort_keys=True) + "\n").encode("utf-8")
+
+
+def _parse_binding(line: bytes) -> Optional[str]:
+    """The run id of one whole log line, else None for a torn or malformed one."""
+    try:
+        run_id = json.loads(line)["run"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return run_id if isinstance(run_id, str) else None
+
+
+def _framed(line: bytes) -> bool:
+    """Cheap shape check of a log line: a torn line that the next append ran into fails it."""
+    return line.startswith(_BINDING_LINE_HEAD) and line.endswith(b"}") and line.count(b"{") == 1
+
+
+def _append_bindings(folder: Path, pairs: list, *, repair: bool = False) -> bool:
+    """Append one line per `(run_id, agent_id)` under the log lock; False when the lock is not taken. `repair`
+    first rewrites a log holding torn lines without them. Raises OSError when the write fails."""
+    folder.mkdir(parents=True, exist_ok=True)
+    lock = folder / BINDING_LOCK
+    if not _take_lock(lock, BINDING_LOCK_WAIT_S):
+        return False
+    try:
+        log = folder / BINDING_LOG
+        data = b"".join(_binding_line(run_id, agent_id) for run_id, agent_id in pairs)
+        if repair and log.exists():
+            old = log.read_bytes()
+            lines = old.split(b"\n")
+            good = [line for line in lines[:-1] if _framed(line) and _parse_binding(line) is not None]
+            if lines[-1] or len(good) != len(lines) - 1:
+                tmp = folder / f"{BINDING_LOG}.{os.getpid()}.{threading.get_ident()}.tmp"
+                tmp.write_bytes(b"".join(line + b"\n" for line in good) + data)
+                os.replace(tmp, log)
+                return True
+        with open(log, "ab") as handle:
+            handle.write(data)
+        return True
+    finally:
+        try:
+            lock.unlink()
+        except OSError:
+            pass
+
+
+def _mark_dirty(folder: Path) -> None:
+    """Leave a uniquely named marker so no reader trusts a log missing a binding; if that fails, withdraw
+    the complete marker. Never raises."""
+    try:
+        import uuid
+
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{BINDING_DIRTY_PREFIX}{uuid.uuid4().hex}").touch()
+    except OSError:
+        try:
+            (folder / BINDING_COMPLETE).unlink()
+        except OSError:
+            pass
+
+
+def _logged_runs(root: Path, agent_id: str) -> Optional[list]:
+    """The newest `BOUND_SCAN_LIMIT` runs the binding log names for `agent_id`, unconfirmed; None when the
+    log cannot be trusted (absent, incomplete, dirty, torn or unreadable). Never raises."""
+    try:
+        folder = _binding_dir(root)
+        if folder is None or not (folder / BINDING_COMPLETE).is_file():
+            return None
+        if any(name.startswith(BINDING_DIRTY_PREFIX) for name in os.listdir(folder)):
+            return None
+        with open(folder / BINDING_LOG, "rb") as handle:
+            start = max(0, handle.seek(0, os.SEEK_END) - BINDING_LOG_TAIL_BYTES)
+            handle.seek(max(0, start - 1))
+            lines = handle.read().split(b"\n")[:-1]  # trap: an unterminated last line is still being written
+        if start:
+            lines = lines[1:]
+        needle = _BINDING_LINE_HEAD + json.dumps(agent_id).encode("utf-8") + b", "
+        runs: dict = {}
+        for line in reversed(lines):
+            if not _framed(line):
+                return None
+            if len(runs) < BOUND_SCAN_LIMIT and line.startswith(needle):
+                run_id = _parse_binding(line)
+                if run_id is None:
+                    return None
+                runs.setdefault(run_id)
+        return list(runs)
+    except Exception:  # noqa: BLE001 -- an unusable log means the full scan
+        return None
+
+
+def _scan_bindings(root: Path) -> Tuple[list, bool]:
+    """`([(run_id, agent ids)], clean)` for the `BOUND_SCAN_LIMIT` runs with the newest `agent_runs.json`, newest
+    first. It stats every run record dir. `clean` is False when a file could not be read for a passing reason."""
+    from coordinator_core.ops._path_guard import safe_id
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    stamped, found, clean = [], [], True
+    try:
+        children = list(record_dir(root, "x").parent.iterdir())
+    except FileNotFoundError:
+        children = []
+    for child in children:
+        try:
+            stamped.append(((child / AGENT_RUNS_FILE).stat().st_mtime, child.name))
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            clean = False
+    stamped.sort(key=lambda pair: pair[0], reverse=True)
+    for _, name in stamped[:BOUND_SCAN_LIMIT]:
+        if not safe_id(name):
+            continue
+        try:
+            found.append((name, _read_agents(root, name)))
+        except (FileNotFoundError, ValueError):
+            continue
+        except OSError:
+            clean = False
+    return found, clean
+
+
+def rebuild_binding_log(root: Path) -> list:
+    """Scan the run record dirs, then write what the scan found into this checkout's binding log and mark it
+    complete, so later `candidate_runs` calls do not scan. Returns the scan, `[(run_id, agent ids)]` newest
+    first. A log write that fails leaves the log unmarked and never raises; a failing scan does raise."""
+    try:
+        folder = _binding_dir(root)
+        # invariant: listed before the scan, so a marker left during it survives this build.
+        markers = [] if folder is None or not folder.is_dir() else [
+            folder / name for name in os.listdir(folder) if name.startswith(BINDING_DIRTY_PREFIX)
+        ]
+    except Exception:  # noqa: BLE001 -- the settings-home resolver can raise RuntimeError
+        folder, markers = None, []
+    found, clean = _scan_bindings(Path(root))
+    if folder is None:
+        return found
+    try:
+        pairs = [(run_id, agent_id) for run_id, agents in reversed(found) for agent_id in sorted(agents)]
+        if clean and _append_bindings(folder, pairs, repair=True):
+            (folder / BINDING_COMPLETE).touch()
+            for marker in markers:
+                marker.unlink(missing_ok=True)
+        else:
+            (folder / BINDING_COMPLETE).unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001 -- the next lookup scans again
+        try:
+            (folder / BINDING_COMPLETE).unlink(missing_ok=True)
+        except OSError:
+            pass
+    return found
+
+
 def _bind(root: Path, run_id: str, agent_id: str) -> None:
-    """Add `agent_id` to the run's `agent_runs.json`; atomic replace."""
+    """Add `agent_id` to the run's `agent_runs.json`; atomic replace. A new binding is appended to the binding
+    log first, and a failed append leaves a dirty marker once the file is written."""
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
     target = record_dir(root, run_id) / AGENT_RUNS_FILE
@@ -136,10 +319,20 @@ def _bind(root: Path, run_id: str, agent_id: str) -> None:
     held = _take_lock(lock)
     try:
         merged = {a: True for a in _bound_agents(root, run_id)}
+        folder, logged = None, True
+        if agent_id not in merged:
+            # invariant: the line lands before the replace, so no binding exists without one.
+            try:
+                folder = _binding_dir(root)
+                logged = folder is None or _append_bindings(folder, [(run_id, agent_id)])
+            except Exception:  # noqa: BLE001 -- the log never stops the bind
+                logged = False
         merged[agent_id] = True
         tmp = target.with_name(f"{AGENT_RUNS_FILE}.{os.getpid()}.{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(merged, sort_keys=True), encoding="utf-8", newline="\n")
         os.replace(tmp, target)
+        if not logged and folder is not None:
+            _mark_dirty(folder)
     finally:
         if held:
             try:
@@ -148,10 +341,10 @@ def _bind(root: Path, run_id: str, agent_id: str) -> None:
                 pass
 
 
-def _take_lock(lock: Path) -> bool:
-    """Create `lock` exclusively, spinning up to ~1s; a lock older than 2s is a dead holder's and is broken.
-    False when not taken (the caller proceeds unlocked rather than drop the binding)."""
-    deadline = time.monotonic() + 1.0
+def _take_lock(lock: Path, wait: float = 1.0) -> bool:
+    """Create `lock` exclusively, spinning up to ~`wait` seconds; a lock older than 2s is a dead holder's and is
+    broken. False when not taken."""
+    deadline = time.monotonic() + wait
     while True:
         try:
             os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
@@ -280,12 +473,14 @@ def _session_owns(root: Path, record: dict, session_id: str) -> bool:
 def candidate_runs(root: Path, session_id: str, agent_id: str, run_link: Optional[str] = None) -> list:
     """`[(run_id, why)]` for the runs a write by `agent_id` may belong to: the linked run, every live run the
     session owns, and the newest runs whose `agent_runs.json` binds the agent. `why` is `not live` for a run
-    with no live token record and `ambiguous` for a live one. Empty when the agent is of no known run. Never raises."""
+    with no live token record and `ambiguous` for a live one. Empty when the agent is of no known run. Never raises.
+
+    The bound runs come from this checkout's binding log, each confirmed against the run's own file. The first
+    call in a checkout with no trustworthy log pays one scan of every run record dir (`rebuild_binding_log`)."""
     found: dict = {}
     try:
         from coordinator_core.ops._path_guard import safe_id
         from coordinator_core.ops.dispatch_emit import run_token
-        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
         records = list(run_token.live_records(Path(root)))
         live = {r["run_id"] for r in records}
@@ -294,17 +489,13 @@ def candidate_runs(root: Path, session_id: str, agent_id: str, run_link: Optiona
                 found[record["run_id"]] = "ambiguous"
         if isinstance(run_link, str) and safe_id(run_link):
             found.setdefault(run_link, "ambiguous" if run_link in live else "not live")
-        parent = record_dir(Path(root), "x").parent
-        stamped = []
-        for p in parent.iterdir():
-            try:
-                stamped.append(((p / AGENT_RUNS_FILE).stat().st_mtime, p))
-            except OSError:
-                continue
-        stamped.sort(key=lambda pair: pair[0], reverse=True)
-        for _, p in stamped[:BOUND_SCAN_LIMIT]:
-            if agent_id in _bound_agents(Path(root), p.name):
-                found.setdefault(p.name, "ambiguous" if p.name in live else "not live")
+        logged = _logged_runs(Path(root), agent_id)
+        if logged is None:
+            bound = [run_id for run_id, agents in rebuild_binding_log(Path(root)) if agent_id in agents]
+        else:
+            bound = [r for r in logged if safe_id(r) and agent_id in _bound_agents(Path(root), r)]
+        for run_id in bound:
+            found.setdefault(run_id, "ambiguous" if run_id in live else "not live")
     except Exception:  # noqa: BLE001 -- partial candidates still name a miss
         pass
     return sorted(found.items())

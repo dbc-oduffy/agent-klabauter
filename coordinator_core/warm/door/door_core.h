@@ -295,6 +295,14 @@ int door_leading_flag_count(int argc, const char *const *argv);
  * would then no longer be honest about. */
 int door_basename_declares_stdin_read(const char *basename);
 
+/* 1 only for the stdin-reading name whose payload the door drains and sends warm
+ * in `params.stdin`, re-feeding the same bytes to the cold child on any fallback.
+ * In that relay mode stdout carries only a rendered line, never an envelope. */
+int door_basename_relays_stdin(const char *basename);
+
+/* Relay-mode read bound, the wait before the line is rendered cold instead. */
+#define DOOR_RELAY_READ_DEADLINE_MS 500
+
 /* The invocation-level form of the gate above, which both doors call:
  * `door_basename_declares_stdin_read`, narrowed by `door_core.c ::
  * door_stdin_subcommand_scoped` to the single subcommand that reads stdin

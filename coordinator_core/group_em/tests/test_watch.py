@@ -53,6 +53,9 @@ def _no_real_remote_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def _quiet_host_memory(monkeypatch: pytest.MonkeyPatch) -> None:
     """A tick never reads this host's RAM or process table; memory cases patch these seams."""
+    from coordinator_core.group_em import proc_storm
+
+    monkeypatch.setattr(proc_storm, "sample", lambda *a, **k: None)
     monkeypatch.setattr(watch, "_memory_floor_mb", lambda: None)
     monkeypatch.setattr(watch, "_process_census", lambda: None)
     monkeypatch.setattr(watch, "_reap_orphans", lambda: [])
@@ -1358,17 +1361,158 @@ def test_cli_once_windows_box_fires_from_the_spawn_free_sampler_and_never_runs_p
     monkeypatch.setattr(
         capacity_probe, "_top_cpu", lambda: [{"pid": 4, "comm": "UnrealEditor", "pcpu": 800.0, "session": "w1", "repo": "game"}]
     )
+    calls = _stub_storm(monkeypatch, _STORM)
     out = []
     for i in range(3):
         _Clock.now_s = _T0 + 120 * i
         out.append(_once(tmp_path, capsys))
+        assert len(calls) == (1 if i == 2 else 0)
     assert out[2] == [
-        "SATURATION box=machine-a busy=97% load5=? cores=24 ticks=3 top: UnrealEditor[4](800%) w1@game -- decide what to kill"
+        f"SATURATION box=machine-a busy=97% load5=? cores=24 ticks=3 {_STORM_TXT} "
+        "top: UnrealEditor[4](800%) w1@game -- decide what to kill"
     ]
     assert json.loads(open(watch.parked_state_path(str(tmp_path)), encoding="utf-8").read())["load"]["cpu"] == {
         "idle": 1,
         "total": 2,
     }
+
+
+_STORM = {
+    "window_s": 3.0,
+    "starts_per_s": 53.0,
+    "short_lived_pct": 23.0,
+    "kernel_pct": 51.0,
+    "unattributed_pct": 16.0,
+    "kinds": [{"kind": "git.exe status", "count": 120, "cpu_pct": 9.0, "session": "8c9b80f1", "repo": "agent-klabauter"}],
+}
+_STORM_TXT = (
+    "storm: 3s starts>=53.0/s short-lived=23% kernel=51% unattributed=16% "
+    "kinds: git.exe status x120 9% 8c9b80f1@agent-klabauter"
+)
+
+
+def _stub_storm(monkeypatch: pytest.MonkeyPatch, result: object) -> list:
+    """Replace the sampler; an exception instance is raised. Returns the list of calls made."""
+    from coordinator_core.group_em import proc_storm
+
+    calls: list = []
+
+    def _sample(*a: object, **k: object) -> object:
+        calls.append(1)
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    monkeypatch.setattr(proc_storm, "sample", _sample)
+    return calls
+
+
+def _windows_box(monkeypatch: pytest.MonkeyPatch, host: str = "Windows") -> "_Fleet":
+    """A local box at 97% busy by the OS counter whose live processes sum to almost nothing."""
+    import itertools
+
+    from coordinator_core.group_em import capacity_probe, fleet_live, gpu_sample
+
+    fleet = _Fleet(monkeypatch)
+    monkeypatch.setattr(fleet_live, "box_alias", lambda *a, **k: "machine-a")
+    monkeypatch.setattr(gpu_sample, "host_system", lambda: host)
+    monkeypatch.setattr(watch.box_load, "cpu_busy_pct", lambda prev, **k: (97.0, {}))
+    monkeypatch.setattr(watch.box_load, "core_count", lambda: 24)
+    live = [{"pid": 4, "comm": "idle", "pcpu": 1.0}]
+    monkeypatch.setattr(capacity_probe, "_top_cpu", lambda: live)
+    monkeypatch.setattr(watch.box_load, "top_attributed", lambda *a, **k: live)
+    clock = itertools.count(_T0, 120.0)
+    monkeypatch.setattr(watch.time, "time", lambda: next(clock))
+    return fleet
+
+
+def _win_line(storm: str) -> str:
+    return (
+        f"SATURATION box=machine-a busy=97% load5=? cores=24 ticks=3 {storm}"
+        "top: idle[4](1%) -- decide what to kill"
+    )
+
+
+def _held(tmp_path: Path) -> list[str]:
+    stream = io.StringIO()
+    with mock.patch.object(watch, "_measure_snapshot_ms", return_value=(1.0, [])):
+        watch.main(str(tmp_path), caller_session_id="c", stream=stream, sleep_fn=lambda _s: None, max_iterations=3)
+    return [l for l in stream.getvalue().splitlines() if l.startswith("SATURATION")]
+
+
+def test_held_loop_storm_box_still_fires_and_carries_the_storm_segment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Live-process sums miss processes that already ended, so a storm box fires on the OS counter."""
+    _windows_box(monkeypatch)
+    calls = _stub_storm(monkeypatch, _STORM)
+    assert _held(tmp_path) == [_win_line(f"{_STORM_TXT} ")]
+    assert len(calls) == 1
+
+
+def test_until_event_windows_line_carries_the_storm_segment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _windows_box(monkeypatch)
+    calls = _stub_storm(monkeypatch, _STORM)
+    stream = io.StringIO()
+    watch.until_event(
+        str(tmp_path), caller_session_id="w", group_em_session_id="c", stream=stream, sleep_fn=lambda _s: None,
+        max_iterations=3,
+    )
+    assert stream.getvalue().splitlines() == [_win_line(f"{_STORM_TXT} ")]
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("result", [None, RuntimeError("sampler")])
+def test_a_failed_storm_sample_keeps_the_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, result: object
+) -> None:
+    _windows_box(monkeypatch)
+    _stub_storm(monkeypatch, result)
+    assert _held(tmp_path) == [_win_line("storm: unmeasured ")]
+
+
+def test_a_linux_or_remote_row_never_samples(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.group_em import capacity_record
+
+    _windows_box(monkeypatch, host="Linux")
+    calls = _stub_storm(monkeypatch, _STORM)
+    ats = iter(range(3))
+    monkeypatch.setattr(
+        capacity_record,
+        "saturated_boxes",
+        lambda *a, **k: [{**_far_row("mini", _T0 + 120 * next(ats)), "os": "Windows", "cpu_pct": 97.0}],
+    )
+    lines = _held(tmp_path)
+    assert [l.split()[1] for l in lines] == ["box=machine-a", "box=mini"]
+    assert not any("storm:" in l for l in lines)
+    assert calls == []
+
+
+def test_between_ticks_keeps_a_record_written_during_the_sample(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.group_em import proc_storm
+
+    _windows_box(monkeypatch)
+    repo = str(tmp_path)
+    watch.save_prev_parked(repo, {})
+    for _ in range(2):
+        assert watch._saturation_between_ticks(repo, 120.0) == []
+
+    def _concurrent_wake(*a: object, **k: object) -> dict:
+        watch.save_prev_parked(
+            repo, {"peer": True}, peers={"peer": {"name": "n"}}, load=watch._load_prev_record(repo)["load"]
+        )
+        return _STORM
+
+    monkeypatch.setattr(proc_storm, "sample", _concurrent_wake)
+    assert watch._saturation_between_ticks(repo, 120.0) == [_win_line(f"{_STORM_TXT} ")]
+    record = watch._load_prev_record(repo)
+    assert record["parked"] == {"peer": True}
+    assert record["peers"] == {"peer": {"name": "n"}}
+    assert record["load"]["boxes"]
 
 
 def test_cli_once_reports_the_local_box_once_despite_an_alias_row(
@@ -4104,6 +4248,93 @@ def _local_poll(prev_parked, agents, prev_names=None, registry=None, alive=(), *
         watch.session_registry, "pid_alive", side_effect=lambda pid: pid in alive
     ):
         return _gone_poll(prev_parked, agents, prev_names=prev_names, **kwargs)
+
+
+_YOUNG_T0 = datetime(2026, 9, 1, 12, 5, 0, tzinfo=timezone.utc)
+
+
+def _young_ticks(
+    tmp_path: Path,
+    *,
+    name: str | None = "w-1a2b",
+    name_source: str | None = "derived",
+    seen=(5.0,),
+    external: bool = False,
+    activity: float | None = None,
+    blip: bool = False,
+    strip_born: bool = False,
+):
+    """Real ticks for one session beside a live peer, the carried record round-tripped through disk.
+
+    `seen` is its `runningSeconds` on each tick it is present; `activity` is its last transcript
+    instant in seconds after birth. Returns `(lines, notes, sweeps)`.
+    """
+    path = None if external else tmp_path / "young.json"
+    row = watch.session_registry.RegistryRow("young", name or "", 77, "/", "idle", path, name_source)
+    born = _YOUNG_T0.timestamp() - seen[0]
+    epoch = None if activity is None else born + activity
+    young = {**_agent("young", name=name), "runningSeconds": seen[0]}
+    rosters = [[_agent("peer-1"), {**young, "runningSeconds": age}] for age in seen]
+    rosters += [[_agent("peer-1")]] + ([[_agent("peer-1"), young]] if blip else [[_agent("peer-1")]] * 3)
+    lines: list[str] = []
+    sweeps: list[str] = []
+    parked: dict = {}
+    notes = None
+    with mock.patch.object(watch.box_registry, "local_box_id", return_value=_LOCAL), mock.patch.object(
+        watch.read_pass.box_registry, "local_box_id", return_value=_LOCAL
+    ), mock.patch.object(watch.session_registry, "read_rows", return_value=[row]), mock.patch.object(
+        watch.session_registry, "pid_alive", return_value=True
+    ), mock.patch.object(
+        watch.read_pass, "transcript_activity_epoch", return_value=(epoch, False)
+    ), mock.patch.object(
+        watch, "_rehome_dead_session", side_effect=lambda repo, sid, *a, **k: (sweeps.append(sid), (False, None))[1]
+    ):
+        for tick, roster in enumerate(rosters):
+            (parked, _d, notes, _io), emitted = _gone_poll(
+                parked, roster, prev_names=notes, now=_YOUNG_T0 + timedelta(seconds=10 * tick)
+            )
+            lines += emitted
+            if strip_born and "young" in notes:
+                notes["young"].pop("born", None)
+            watch.save_prev_parked(str(tmp_path), parked, peers=notes)
+            parked = watch.load_prev_parked(str(tmp_path))
+            notes = watch.load_prev_peers(str(tmp_path))
+    return [line for line in lines if line.startswith("GONE")], notes, sweeps
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [{}, {"name": None, "name_source": None}, {"activity": 30.0}],
+    ids=["derived-name", "empty-name", "activity-inside-first-minute"],
+)
+def test_an_unregistered_session_that_lived_seconds_leaves_without_a_gone_line(tmp_path: Path, kwargs) -> None:
+    lines, notes, sweeps = _young_ticks(tmp_path, **kwargs)
+    assert lines == []
+    assert notes["young"]["gone_reported"] is True
+    assert "young" in sweeps
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"name": "agent-klabauter-gem", "name_source": None},
+        {"strip_born": True},
+        {"seen": (55.0, 65.0)},
+        {"external": True},
+        {"activity": 61.0},
+    ],
+    ids=["registered-name", "no-born", "seen-past-60s", "external-row", "activity-past-60s"],
+)
+def test_a_young_departure_without_the_full_evidence_still_emits_one_gone(tmp_path: Path, kwargs) -> None:
+    lines, notes, _sweeps = _young_ticks(tmp_path, **kwargs)
+    assert len(lines) == 1 and "young" in lines[0]
+    assert notes["young"]["gone_reported"] is True
+
+
+def test_a_one_tick_blip_of_a_young_session_is_silent_and_leaves_no_tombstone(tmp_path: Path) -> None:
+    lines, notes, _sweeps = _young_ticks(tmp_path, blip=True)
+    assert lines == []
+    assert "gone_reported" not in notes["young"] and "absent_ticks" not in notes["young"]
 
 
 def test_a_read_missing_every_prior_local_key_emits_no_gone_and_carries_the_map() -> None:

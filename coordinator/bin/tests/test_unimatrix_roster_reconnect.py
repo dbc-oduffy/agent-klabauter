@@ -33,6 +33,7 @@ def drive(mod, monkeypatch, tmp_path, outcomes, reap=None):
     (links / "example-fleet-pro.json").write_text(json.dumps({"state": "up"}), encoding="utf-8")
     monkeypatch.setattr(mod, "inbound_names", lambda: set())
     synced = []
+    monkeypatch.setattr(mod, "sync_shared", lambda *a, **k: False)  # no router here: the per-bridge fallback
     monkeypatch.setattr(mod, "sync", lambda *a, **k: synced.append(1))
     monkeypatch.setattr(mod, "reap_unbacked_agy_faces", lambda *a, **k: None)
     monkeypatch.setattr(mod, "reap_orphaned_mirrors", reap or (lambda *a, **k: None))
@@ -69,6 +70,14 @@ def drive(mod, monkeypatch, tmp_path, outcomes, reap=None):
     with pytest.raises(Stop):
         mod.main([str(log), "--remote", "example-fleet-pro", "--key", "k"])
     return log.read_text(encoding="utf-8"), sleeps, synced, fetched
+
+
+def test_pick_remote_keeps_a_routed_lan_alias_and_takes_the_tunnel_when_neither_answers() -> None:
+    mod = load()
+    down = dict(reachable=lambda a: False, key="k")
+    routed = mod.pick_remote("box-lan", "box-wg", route=lambda a, key=None: "kim@192.0.2.7", **down)
+    assert routed == "box-lan"
+    assert mod.pick_remote("box-lan", "box-wg", route=lambda a, key=None: None, **down) == "box-wg"
 
 
 def test_far_down_for_n_cycles_then_back_relinks_without_a_trigger(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

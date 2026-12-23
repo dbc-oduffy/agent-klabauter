@@ -128,9 +128,14 @@ def _folder_hex_projection(row) -> str:
 
 
 def _process_key(row) -> str:
-    """Memo key `proc:<pid>@<cwd>` of the live process a session row belongs to, else "" (a resume keeps both)."""
+    """Memo key of the live process a session row belongs to, else "" (a resume keeps it).
+
+    `proc:<pid>:<procStart>@<cwd>` when the row records procStart, else `proc:<pid>@<cwd>`."""
     pid, cwd = row.get("pid"), str(row.get("cwd") or "")
-    return f"proc:{pid}@{cwd}" if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and cwd else ""
+    if not (isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and cwd):
+        return ""
+    started = row.get("procStart")
+    return f"proc:{pid}:{started}@{cwd}" if started else f"proc:{pid}@{cwd}"
 
 
 def minted_name(row, memo=None) -> str:
@@ -150,9 +155,14 @@ def minted_name(row, memo=None) -> str:
     if not _is_claude_row(row) or row.get("nameSource") in (None, "derived"):
         return name
     projection = _folder_hex_projection(row)
-    for key in (str(row.get("sessionId") or ""), _process_key(row)):
+    process_key = _process_key(row)
+    for key in (str(row.get("sessionId") or ""), process_key):
         remembered = memo.get(key) if isinstance(memo, dict) and key else None
-        if isinstance(remembered, str) and safe_alias(remembered) and not _minted_for_another_session(remembered, row, projection):
+        if not (isinstance(remembered, str) and safe_alias(remembered)):
+            continue
+        # invariant: only a procStart-stamped process key proves the same process; a bare pid can be recycled.
+        same_process = key == process_key and bool(row.get("procStart"))
+        if same_process or not _minted_for_another_session(remembered, row, projection):
             return remembered
     return projection or name
 

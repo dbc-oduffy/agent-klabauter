@@ -355,6 +355,12 @@ def _bounded_glob(directory: Path, deadline_ms: float, *, reap: bool = False, st
     thread per file) cost every landing and hook ~2s CPU over ~300 dead records. `reap` deletes
     those expired files in the same pass, so the legacy dir drains instead of being statted forever;
     only the unclaimed dir reaps (a claimed record's expiry is `_claim_expirable`'s call)."""
+    try:
+        os.stat(directory)
+    except FileNotFoundError:
+        return []  # the usual legacy dir: no worker thread to start and wait on
+    except OSError:
+        pass
     box: list[list[Path] | OSError] = []
     done = threading.Event()
 
@@ -1513,21 +1519,34 @@ def _list_records(repo_root: Path, *, claimed: bool, strict: bool = False) -> li
     return records
 
 
+def _record_names(directory: Path) -> set:
+    """Stems of `directory`'s `*.json` files, by name alone; empty when it cannot be listed."""
+    try:
+        return {name[:-5] for name in os.listdir(directory) if name.endswith(".json")}
+    except OSError:
+        return set()
+
+
 def _pointer_lister(root: Path) -> list[tuple]:
-    """Every live, claimed and spent record on disk as `(state, run_id, fields)`: the one listing a root's pointer
-    file is rebuilt from, legacy-home records included (those are noted in `_LEGACY_ONLY`, and expired unclaimed
-    legacy files are reaped)."""
+    """Every live, claimed and spent record on disk the pointer file does not name yet, as `(state, run_id, fields)`:
+    the one listing a root's pointer file is rebuilt from. A named record is not opened. Legacy-home records are
+    included (those the new root lacks are noted in `_LEGACY_ONLY`, and expired unclaimed legacy files are reaped)."""
     home = _record_home(root)
     if home is None:
         return []
+    known = run_pointers.pointed(root)
     out: list[tuple] = []
     for state, sub in (("live", ()), ("claimed", (_CLAIMED,)), ("spent", (_SPENT,))):
         claimed = state == "claimed"
-        listed, _failed = _scan_signed((home / _DIR).joinpath(*sub))
-        seen = set()
-        for stem, _sig, record in listed:
-            seen.add(stem)
-            out.append((state, stem, _ptr_fields(record)))
+        directory = (home / _DIR).joinpath(*sub)
+        seen = _record_names(directory)
+        unnamed = {str(directory / f"{stem}.json"): stem for stem in sorted(seen) if (state, stem) not in known}
+        fetched = _read_batch(list(unnamed)) if unnamed else {}
+        for key, stem in unnamed.items():
+            if key in fetched:
+                out.append((state, stem, _ptr_fields(fetched[key])))
+            else:
+                seen.discard(stem)
         common = legacy_record_dir(root) if state != "spent" else None
         if common is None:
             continue

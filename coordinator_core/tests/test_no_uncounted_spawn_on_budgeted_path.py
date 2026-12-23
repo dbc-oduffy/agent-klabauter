@@ -1837,6 +1837,15 @@ _BUDGETED_ENTRYPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
         ("_handler",),
     ),
     "hooks.session_start_thread_caps": ("coordinator_core/hooks/session_start_thread_caps.py", ("_handler",)),
+    "hooks.em_engine_nag": ("coordinator_core/hooks/em_engine_nag.py", ("_handler",)),
+    "hooks.session_start_codex_windowsapps_heal": (
+        "coordinator_core/hooks/session_start_codex_windowsapps_heal.py",
+        ("_handler",),
+    ),
+    "hooks.em_presubmit_advisory": ("coordinator_core/hooks/em_presubmit_advisory.py", ("_handler",)),
+    "hooks.guard_corpus_first": ("coordinator_core/hooks/guard_corpus_first.py", ("_handler",)),
+    "hooks.example_retrieval_repo_abort_banner": ("coordinator_core/hooks/postuse_rag_abort_banner.py", ("_handler",)),
+    "hooks.preuse_python_thread_caps": ("coordinator_core/hooks/preuse_python_thread_caps.py", ("_handler",)),
     "hooks.userpromptexpansion_dispatch": (
         "coordinator_core/hooks/userpromptexpansion_dispatch.py",
         ("_handler",),
@@ -8802,6 +8811,7 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     "fleet.prune_closed_bugs": 3,
     "goal.kr2_two_repo_rate": 1,
     "hooks.guard_terminal_review": 1,
+    "hooks.guard_git_merge_dirty_tree": 1,
     "hooks.handoff_segment_inject": 2,
     "hooks.mise_autofire": 1,
     "hooks.pickup_autofire": 1,

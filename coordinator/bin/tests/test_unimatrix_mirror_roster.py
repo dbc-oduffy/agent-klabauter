@@ -1,6 +1,7 @@
 """Behavior pins for the vendored unimatrix mirror-all, roster and reshape scripts."""
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -1120,7 +1121,7 @@ def test_relay_send_addresses_the_far_session_by_stored_far_pid(tmp_path: Path, 
     bridge.cfg = types.SimpleNamespace(endpoint="/m.sock", key="k", remote="lan", tunnel_remote=None, port=None)
     bridge.log = open(tmp_path / "b.log", "a", encoding="utf-8")
     argvs = []
-    monkeypatch.setattr(bridge, "pick_remote", lambda lan, tun: lan)
+    monkeypatch.setattr(bridge, "pick_remote", lambda lan, tun, key=None: lan)
     monkeypatch.setattr(bridge.subprocess, "run", lambda argv, **kw: argvs.append(argv) or subprocess.CompletedProcess(argv, 0, b'{"ok": true}\n', b""))
 
     class Conn:
@@ -1135,8 +1136,9 @@ def test_relay_send_addresses_the_far_session_by_stored_far_pid(tmp_path: Path, 
     bridge.relay_send(Conn())
     digest = hashlib.sha256(far_socket.encode("utf-8")).hexdigest()[:16]
     name_digest = hashlib.sha256(b"far").hexdigest()[:16]
-    # argvs[0]: a bare-ok reply is then reconciled by a `receipts` call, which comes second.
-    assert argvs[0][-1] == f"send-session {expect} {digest} {name_digest} sid-far"
+    # sends[0]: a bare-ok reply is then reconciled by a `receipts` call, which comes second.
+    sends = [argv for argv in argvs if "-G" not in argv]  # route lookup asks `ssh -G` first
+    assert sends[0][-1] == f"send-session {expect} {digest} {name_digest} sid-far"
 
 
 def test_roster_sync_unmirrors_a_vanished_far_session(sessions, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1809,11 +1811,13 @@ def test_a_client_that_stayed_up_stable_seconds_resets_the_backoff(tmp_path: Pat
     assert mirror_all._STATE["fails"] == {}
 
 
-def test_relay_inbox_exits_3_on_a_pipe_host_and_the_code_matches_the_supervisor() -> None:
+def test_relay_inbox_exits_3_on_a_pipe_host_and_the_code_matches_the_supervisor(monkeypatch) -> None:
+    monkeypatch.setattr(sys, "stdin", io.StringIO('{}\n\n'))
     relay = importlib.util.module_from_spec(importlib.util.spec_from_file_location("unimatrix_relay_c4", BIN / "unimatrix-relay.py"))
     relay.__spec__.loader.exec_module(relay)
     assert relay.UNSUPPORTED_HOST_RC == 3 == load("mirror-all").UNSUPPORTED_HOST_RC
     relay.endpoint_kind = lambda: "pipe"
+    relay.pipe_host_ready = lambda: False  # a pipe host that cannot serve, on every machine
     with pytest.raises(SystemExit) as e:
         relay.inbox("x")
     assert e.value.code == 3

@@ -6,6 +6,7 @@ matches the pathname: a datagram receiver substituted at the same pathname
 could receive datagrams. Preserve host custody of the private directory.
 """
 
+from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 import errno
 import json
@@ -19,6 +20,8 @@ import sys
 import time
 
 import psutil
+
+from coordinator_core.win_portability import no_console_creationflags
 
 
 class _DiagnosticsBusy(BlockingIOError):
@@ -240,7 +243,7 @@ def _serve_spawned(listener, control, parent, stopped, serve=None):
 
 
 @contextmanager
-def diagnostic_spawn(directory, argv, env, *, serve_submit=None, before_spawn=None):
+def diagnostic_spawn(directory, argv, env, *, serve_submit=None, before_spawn=None) -> Iterator:
     """Host side of native exec --json. Only the spawned native parent can nominate its pipe child."""
     import subprocess
     import threading
@@ -256,13 +259,13 @@ def diagnostic_spawn(directory, argv, env, *, serve_submit=None, before_spawn=No
             if serve_submit is not None:
                 raise RuntimeError("issued submit endpoint already in use")
             print("headless-em-launch: diagnostic endpoint busy; starting without diagnostics", file=sys.stderr)
-            with subprocess.Popen(argv, env=env, stdout=subprocess.PIPE) as child:
+            with subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, **no_console_creationflags()) as child:
                 yield child
             return
         control = stack.enter_context(_listen(directory / "spawn.sock"))
         if before_spawn is not None:
             before_spawn()
-        with subprocess.Popen(argv, env=env, stdout=subprocess.PIPE) as child:
+        with subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, **no_console_creationflags()) as child:
             stopped = threading.Event()
             thread = threading.Thread(target=_serve_spawned, args=(data, control, psutil.Process(child.pid), stopped, serve_submit))
             thread.start()

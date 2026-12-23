@@ -1,7 +1,12 @@
 """Roster lines carry the box's engine identity; the near-box mirror keeps it."""
 import importlib.util
 import json
+import sys
+import time
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 BIN = Path(__file__).resolve().parents[1]
 
@@ -62,6 +67,42 @@ def test_unstamped_box_still_reports_key(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(relay, "_engine_roots", lambda: iter([tmp_path / "engine"]))
     rows = run_roster(relay, tmp_path, monkeypatch, capsys)
     assert "engine_sha" in rows[0] and rows[0]["engine_sha"] is None
+
+
+@pytest.mark.parametrize("recorded, printed", [
+    ("Wed Dec 23 02:30:00 2026", True),
+    ("Wed Dec 23 03:30:00 2026", False),
+])
+def test_roster_exports_a_mac_session_stamped_in_utc(tmp_path, monkeypatch, capsys, recorded, printed):
+    make_box(tmp_path, monkeypatch)
+    relay = load("relay_u", "unimatrix-relay.py")
+    core = relay._liveness()
+    monkeypatch.setattr(core, "sys", SimpleNamespace(**{**vars(sys), "platform": "darwin"}))
+    monkeypatch.setattr(core, "time", SimpleNamespace(**{**vars(time), "localtime": lambda e: time.gmtime(e - 18000)}))
+    monkeypatch.setattr(core, "pid_alive", lambda pid: True)
+    monkeypatch.setattr(core, "proc_start", lambda pid, platform=None: "Tue Dec 22 21:30:00 2026")
+    sess = tmp_path / "sess"
+    sess.mkdir()
+    row = {"pid": 4242, "procStart": recorded, "messagingSocketPath": "/s"}
+    (sess / "4242.json").write_text(json.dumps(row))
+    (sess / "4242.h.key").write_text("k")
+    monkeypatch.setattr(relay, "SESS", str(sess))
+    relay.roster()
+    out = [json.loads(ln) for ln in capsys.readouterr().out.splitlines()]
+    assert [r["entry"]["pid"] for r in out] == ([4242] if printed else [])
+
+
+@pytest.mark.parametrize("client, box", [("192.0.2.7", "box-a"), ("192.0.2.8", None)])
+def test_a_push_is_labelled_by_the_box_whose_ssh_alias_dials_the_client(tmp_path, monkeypatch, client, box):
+    """The alias names no host, so only the address ssh dials for it can attribute the client."""
+    relay = load("relay_box", "unimatrix-relay.py")
+    roster = load("roster_box", "unimatrix-roster.py")
+    monkeypatch.setattr(roster, "ssh_fields", lambda alias: {"hostname": "192.0.2.7"})
+    row = {"unimatrixRemote": "box-a-lan", "unimatrixBox": "box-a",
+           roster.REMOTE_IP_FIELD: roster.remote_ip("box-a-lan")}
+    monkeypatch.setattr(relay, "entries", lambda: [(1, row, "k")])
+    monkeypatch.setattr(relay, "_is_own_address", lambda c: False)
+    assert relay.client_box(client) == ((box, "box-a-lan") if box else (None, "192-0-2-8"))
 
 
 def _entries_in(relay, tmp_path, monkeypatch, files):

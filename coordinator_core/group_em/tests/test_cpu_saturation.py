@@ -44,6 +44,46 @@ def test_saturation_line_names_box_and_top() -> None:
     assert "busy=412%" in cs.saturation_line("a", 412.0, 3, None)
 
 
+_BARE = "SATURATION box=a busy=97% load5=? cores=? ticks=3 {}top: none -- decide what to kill"
+
+
+def _storm_line(*storm):
+    return cs.saturation_line("a", 97.0, 3, None, storm=storm[0]) if storm else cs.saturation_line("a", 97.0, 3, None)
+
+
+def test_saturation_line_storm_absent_leaves_line_unchanged() -> None:
+    assert _storm_line() == _BARE.format("")
+    assert _storm_line(None) == _BARE.format("")
+
+
+def test_saturation_line_storm_segment_precedes_top() -> None:
+    kind = {"kind": "git.exe status", "count": 120, "cpu_pct": 9.2, "session": "8c9b80f1", "repo": "agent-klabauter"}
+    storm = {"window_s": 3.0, "starts_per_s": 53.0, "short_lived_pct": 23.4, "kernel_pct": 51, "unattributed_pct": 16,
+             "kinds": [kind] * 6}
+    entry = "git.exe status x120 9% 8c9b80f1@agent-klabauter"
+    assert _storm_line(storm) == _BARE.format(
+        "storm: 3s starts>=53.0/s short-lived=23% kernel=51% unattributed=16% kinds: "
+        + ", ".join([entry] * 5) + " ")
+
+
+def test_saturation_line_storm_missing_or_bad_fields_and_empty_kinds() -> None:
+    blank = "storm: ?s starts>=?/s short-lived=?% kernel=?% unattributed=?% kinds: "
+    assert _storm_line({}) == _BARE.format(blank + "none ")
+    assert _storm_line({"starts_per_s": "x", "kernel_pct": True, "kinds": []}) == _BARE.format(blank + "none ")
+    assert _storm_line({"kinds": [{"count": "3"}]}) == _BARE.format(blank + "? x? ?% ?@? ")
+
+
+def test_saturation_line_storm_kind_names_stay_one_line_and_cut() -> None:
+    line = _storm_line({"kinds": [{"kind": "py\n\t " + "k" * 80}]})
+    assert "\n" not in line and "\t" not in line
+    assert f"kinds: py {'k' * 57} x?" in line
+
+
+def test_saturation_line_storm_non_dict_is_unmeasured_and_never_raises() -> None:
+    for bad in (False, "x", 0, [], {"window_s": 10**400}):
+        assert _storm_line(bad) == _BARE.format("storm: unmeasured ")
+
+
 def _row(box_id="mini", sampled_at=1000.0, load5=38.0, cores=10, os="Darwin", cpu_pct=None, stale=False, local=None):
     return {"box_id": box_id, "alias": box_id, "stale": stale, "sampled_at": sampled_at, "os": os,
             "cpu_pct": cpu_pct, "load5": load5, "cores": cores, "top_cpu": [], **({"local": local} if local is not None else {})}

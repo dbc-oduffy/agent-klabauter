@@ -6390,8 +6390,9 @@ class Router:
                     loop.call_soon_threadsafe(custody.set_result, verdict)
 
                 # Freeze the selected destination while the roster refreshes this route.
-                task = asyncio.create_task(asyncio.to_thread(
-                    bridge.relay_payload, raw, answer, SimpleNamespace(**vars(route))))
+                frozen = SimpleNamespace(**vars(route))
+                frozen.notice_endpoint = self._notice_lookup(raw, frozen.entry)
+                task = asyncio.create_task(asyncio.to_thread(bridge.relay_payload, raw, answer, frozen))
                 self.tasks.add(task)
                 task.add_done_callback(self.tasks.discard)
                 done, _ = await asyncio.wait((custody, task), return_when=asyncio.FIRST_COMPLETED)
@@ -6583,13 +6584,54 @@ class Router:
         binding = self.transport_origins.get(name) if isinstance(name, str) else None
         if not isinstance(binding, dict) or name in self.transport_sources:
             return ""
-        source_id, source = binding.get("source_id"), binding.get("source")
-        if not (isinstance(source, str) and source and source_id and len(source_id) > 2 and source_id[2]):
+        return self._pinned_endpoint(binding.get("source"), binding.get("source_id"), rows=rows)
+
+    def _pinned_endpoint(self, name, identity, *, rows=None, by_target=False) -> str:
+        """Endpoint of the live session called `name` whose session id `identity` carries, else "".
+
+        `by_target` matches a row on its `target` before its `sessionId`, as a transport identity is minted."""
+        if not (isinstance(name, str) and name and identity and len(identity) > 2 and identity[2]):
             return ""
-        pinned = [r for r in (self._session_rows() if rows is None else rows) if r.get("sessionId") == source_id[2]]
+        pinned = [r for r in (self._session_rows() if rows is None else rows)
+                  if ((by_target and r.get("target")) or r.get("sessionId")) == identity[2]]
         if not pinned:
             return ""
-        return self.resolve_sender(source, rows=pinned)
+        return self.resolve_sender(name, rows=pinned)
+
+    def _notice_lookup(self, raw, entry) -> Callable[[str], str]:
+        """For a mirror frame `raw`, a lookup from its `from` endpoint to the endpoint its sender notice belongs at.
+
+        invariant: face bindings are captured now, while the frame is served, because a saved origin can be evicted
+        before the far leg ends. A `from` that is no transport face is returned unchanged. A face answers the end of
+        its binding that is not the session mirrored by `entry`, and "" when that end is not exactly one or does not
+        resolve: a notice never goes to a guessed session."""
+        senders = set()
+        for line in raw.split(b"\n"):
+            try:
+                sender = json.loads(line).get("from")
+            except (ValueError, AttributeError):
+                continue
+            if isinstance(sender, str):
+                senders.add(sender.removeprefix("uds:"))
+        faces = {}
+        for name in {*self.transport_sources, *self.transport_origins, *self.transport_released}:
+            endpoint = self.endpoint_of(name)
+            if endpoint in senders:
+                binding = self.transport_origins.get(name)
+                faces[endpoint] = dict(binding) if isinstance(binding, dict) else {}
+        mirrored = {entry.get("target"), entry.get("sessionId")} - {None, ""}
+
+        def lookup(endpoint) -> str:
+            binding = faces.get(endpoint)
+            if binding is None:
+                return endpoint
+            ends = [(binding.get(end), binding.get(end + "_id")) for end in ("source", "destination")]
+            far = [bool(identity and len(identity) > 2 and identity[2] in mirrored) for _, identity in ends]
+            if far.count(True) != 1:
+                return ""
+            return self._pinned_endpoint(*ends[far.index(False)], by_target=True)
+
+        return lookup
 
     def _did_you_mean(self, name, rows) -> str:
         """`; did you mean <registered name>` when `name` is a near-miss of exactly one registered session name, else ''."""
@@ -6852,6 +6894,7 @@ class Router:
             self.log("RELAY-REFUSED", to, self.last_refusal or "no live session")
             return {**target, "peers": sorted(self.peers)}
         far, reached = self.last_resolved_far, self.last_resolved_row
+        session_id = self._session_id_at(rows, endpoint)
         endpoint, refusal = self.relay_route(endpoint, to)
         if refusal:
             return {"ok": False, "error": refusal}
@@ -6897,7 +6940,7 @@ class Router:
             elif named:
                 frame = routable_from(frame, self.stamp_address(source, False, rows=rows))  # frame["from"] stays the face
             frame = _contract().stamp(frame, transport, "transport", origin, os.getpid(), from_box=box)
-            await self._deliver_as_peer(transport, endpoint, frame)
+            endpoint = await self._deliver_to_session(transport, to, endpoint, frame, session_id)
         except Exception as exc:
             return {"ok": False, "error": f"transport delivery to {to} failed: {exc}"}
         finally:
@@ -7017,12 +7060,56 @@ class Router:
                 raise ValueError("outbound frame must originate from this face")
             await asyncio.to_thread(deliver, endpoint, _wire_frame(frame) + b"\n", self.sessions_dir)
             return
-        response = await asyncio.to_thread(request_line, face,
-            {"op": "deliver", "endpoint": endpoint, "frame": frame}, 15,
-            _roster().authenticated_data(face, b"", self.sessions_dir))
+        try:
+            response = await asyncio.to_thread(request_line, face,
+                {"op": "deliver", "endpoint": endpoint, "frame": frame}, 15,
+                _roster().authenticated_data(face, b"", self.sessions_dir))
+        except (FileNotFoundError, ConnectionRefusedError) as exc:
+            exc.own_face = face  # the sender's face is missing, not the target
+            raise
         if not response.get("ok"):
             raise (FileNotFoundError if response.get("endpoint_missing") else OSError)(
                 response.get("error", "face hand-off failed"))
+
+    @staticmethod
+    def _session_id_at(rows, endpoint) -> str:
+        """The one session id the `rows` holding `endpoint` carry, else ""."""
+        found = {r.get("target") or r.get("sessionId") for r in rows if r.get("messagingSocketPath") == endpoint}
+        found.discard(None)
+        return found.pop() if len(found) == 1 else ""
+
+    async def _deliver_to_session(self, peer, to, endpoint, frame, session_id) -> str:
+        """Write `frame` to the session `to` at `endpoint` and return the endpoint written.
+
+        A missing or refusing target is resolved again and tried once more, only at a different endpoint that the
+        same `session_id` holds; no other error is retried, since the frame may have been written."""
+        try:
+            await self._deliver_as_peer(peer, endpoint, frame)
+            return endpoint
+        except (FileNotFoundError, ConnectionRefusedError) as exc:
+            if getattr(exc, "own_face", None):
+                raise OSError(f"sender face {exc.own_face} is missing: {exc}") from exc
+            missing = exc
+        if not session_id:
+            raise OSError(f"no live endpoint for {to} at {endpoint}: {missing}") from missing
+        saved = (self.last_refusal, self.last_resolved_far, self.last_resolved_row, self.last_transport_identity)
+        try:
+            rows = self._session_rows()
+            found = self.resolve_send_target(to, rows=rows).get("endpoint", "")
+        finally:
+            (self.last_refusal, self.last_resolved_far,
+             self.last_resolved_row, self.last_transport_identity) = saved
+        fresh, refusal = "", ""
+        if found and self._session_id_at(rows, found) == session_id:
+            fresh, refusal = self.relay_route(found, to)
+        if not fresh or fresh == endpoint:
+            raise OSError(f"no live endpoint for {to} at {endpoint}: {refusal or missing}") from missing
+        try:
+            await self._deliver_as_peer(peer, fresh, frame)
+        except (FileNotFoundError, ConnectionRefusedError) as exc:
+            raise OSError(f"no live endpoint for {to} at {fresh}: {exc}") from exc
+        self.log("SEND-RE-RESOLVED", peer, "->", to, frame["msg_id"], "from", endpoint, "to", fresh)
+        return fresh
 
     async def _peer_send_to_session(self, peer, to, text) -> dict:
         """A peer's own addressed send to a Claude session `to`; marks the peer's open turn as answered."""
@@ -7040,6 +7127,7 @@ class Router:
             self.log("RELAY-REFUSED", to, self.last_refusal or "no live session")
             return {**target, "peers": sorted(self.peers)}
         far, reached = self.last_resolved_far, self.last_resolved_row
+        session_id = self._session_id_at(self._session_rows(), ep)
         ep, refusal = self.relay_route(ep, to)
         if refusal:
             return {"ok": False, "error": refusal}
@@ -7055,7 +7143,7 @@ class Router:
         frame = routable_from(frame, self.stamp_address(peer, far))  # local senders too; frame["from"] stays the face
         frame = _contract().stamp(frame, peer, p["vendor"], p["target"], os.getpid(), from_box=box)
         try:
-            await self._deliver_as_peer(peer, ep, frame)
+            await self._deliver_to_session(peer, to, ep, frame, session_id)
         except Exception as e:
             self.log("POST-FAILED", peer, "->", to, type(e).__name__, e)
             return {"ok": False, "error": f"delivery to {to} failed: {e}"}

@@ -1279,7 +1279,7 @@ def test_register_hardware_concern_writes_through_replace_verb_and_keeps_every_k
 
     text = live.read_text(encoding="utf-8")
     assert '"hardware"' in text and '"unreal"' in text and 'keep = "/x"' in text
-    assert sorted(p.name for p in reg.iterdir() if p.name != ".registry-write.lock") == ["registry.toml"]
+    assert sorted(p.name for p in reg.iterdir() if p.name != ".registry-write.os-lock") == ["registry.toml"]
     before = live.read_bytes()
     substrate._register_hardware_concern(live, _REAL_PLUGIN_ROOT)
     assert live.read_bytes() == before

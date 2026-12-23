@@ -45,9 +45,10 @@ def test_named_sanctioned_agent_type_keeps_pinned_tier(sanctioned) -> None:
     assert workflow._resolve_launch("muse", {"agentType": "executor"})[0] == 1
 
 
-def test_native_muse_model_id_still_raises_for_unnamed(sanctioned) -> None:
+def test_native_muse_model_id_runs_unnamed_at_the_worker_tier(sanctioned) -> None:
+    assert workflow._resolve_launch("muse", {"model": "muse-wonder-1.0"}) == (2, "muse-wonder-1.0")
     with pytest.raises(workflow.AgentFailed):
-        workflow._resolve_launch("muse", {"model": "muse-wonder-1.0"})
+        workflow._resolve_launch("muse", {"model": "muse-no-such-model"})
 
 
 def test_mapped_model_and_stamp_agree_on_reroute(sanctioned) -> None:

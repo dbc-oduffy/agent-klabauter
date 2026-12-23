@@ -22,9 +22,10 @@ PATCH = Path(__file__).with_name("darwin-private-diagnostics.patch")
 MANAGED_ROLE_PATCH = Path(__file__).with_name("darwin-private-managed-em-role.patch")
 # Upstream's release tag changed workspace versions without refreshing Cargo.lock.
 RESOLVED_LOCK = "05c5b672b121ec8aac65a2a5d642a6a0a3cb37bfe08d491f62a1808a7c08ad1f"
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
-def build(source, settings, directory, config, *, host_submit=False, managed_em_role_hooks=None):
+def build(source, settings, directory, config, *, host_submit=False, managed_em_role_hooks=None) -> None:
     if sys.platform != "darwin":
         raise SystemExit("darwin-only endpoint")
     if directory.is_symlink() or directory.stat().st_uid != os.getuid() or directory.stat().st_mode & 0o077:
@@ -33,8 +34,10 @@ def build(source, settings, directory, config, *, host_submit=False, managed_em_
     if len(os.fsencode(directory / "diagnostic.sock")) >= 104:
         raise SystemExit("socket pathname exceeds 103 bytes")
     git = ["git", "-C", str(source)]
-    if (subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip() != BASE
-            or subprocess.check_output([*git, "status", "--porcelain", "--untracked-files=all"])):
+    if (subprocess.check_output([*git, "rev-parse", "HEAD"], text=True, stdin=subprocess.DEVNULL,
+                                creationflags=_NO_WINDOW).strip() != BASE
+            or subprocess.check_output([*git, "status", "--porcelain", "--untracked-files=all"],
+                                       stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)):
         raise SystemExit("a clean dedicated checkout of " + BASE + " is required")
     managed_hooks = None
     if managed_em_role_hooks is not None:
@@ -49,7 +52,7 @@ def build(source, settings, directory, config, *, host_submit=False, managed_em_
     patches = [str(PATCH)]
     if managed_hooks is not None:
         patches.append(str(MANAGED_ROLE_PATCH))
-    subprocess.run([*git, "apply", *patches], check=True)
+    subprocess.run([*git, "apply", *patches], check=True, stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
     workspace = source / "codex-rs"
     env = {**os.environ, "CODEX_BUILD_PRIVATE_DIAGNOSTIC_DIRECTORY": str(directory)}
     env.pop("CODEX_BUILD_HOST_SUBMIT_V1", None)
@@ -67,7 +70,7 @@ def build(source, settings, directory, config, *, host_submit=False, managed_em_
     subprocess.run(
         [*cargo, "build", "--offline", "--locked", "-j2",
          "-p", "codex-cli", "--bin", "codex", "-p", "codex-code-mode-host", "--bin", "codex-code-mode-host"],
-        cwd=workspace, env=env, check=True,
+        cwd=workspace, env=env, check=True, stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW,
     )
     target = Path(env.get("CARGO_TARGET_DIR", "target"))
     binaries = workspace / target / "debug"
@@ -81,7 +84,8 @@ def build(source, settings, directory, config, *, host_submit=False, managed_em_
     if host_submit:
         door = Path(__file__).resolve().parents[1] / "coordinator_core/warm/door"
         subprocess.run(["cc", "-O2", "-std=c11", f'-DPYTHON_BIN="{sys.executable}"', "-o", str(generation / "coordinator-invoke"),
-                        str(door / "door_posix.c"), str(door / "door_core.c")], check=True)
+                        str(door / "door_posix.c"), str(door / "door_core.c")], check=True, stdin=subprocess.DEVNULL,
+                       creationflags=_NO_WINDOW)
     (generation / "socket-directory").write_text(str(directory))
     with tempfile.TemporaryDirectory(dir=root) as staging:
         link = Path(staging) / "current"

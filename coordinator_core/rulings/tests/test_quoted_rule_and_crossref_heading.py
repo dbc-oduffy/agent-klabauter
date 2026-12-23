@@ -98,8 +98,39 @@ def test_a_live_open_questions_ask_beside_quoted_material_still_refuses(text, tm
     assert out["unnamed_deferrals"]
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The synthesis documents ... under **Limitations** and **Open Questions**, for the PM. "
+        "Those findings are present in the synthesis.\n",
+        "Findings sit in **Open Questions** of the synthesis, for the PM.\n",
+        "Covered under Limitations and Open Questions, for the PM.\n",
+    ],
+    ids=["exact-sentence", "emphasised", "list-of-names"],
+)
+def test_naming_an_open_questions_section_is_no_deferral(text, tmp_path):
+    out = _run(text, tmp_path)
+    assert out["unnamed_deferrals"] == [], out
+    assert out["verdict"] == "pass"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Open questions: which backend wins, for the PM.\n",
+        "**Open Questions**: which backend wins, for the PM.\n",
+        "**Open Questions:** which backend wins, for the PM.\n",
+        "An open question remains for the PM.\n",
+    ],
+)
+def test_a_live_open_questions_ask_is_still_unnamed(text, tmp_path):
+    out = _run(text, tmp_path)
+    assert out["verdict"] == "refuse"
+    assert out["unnamed_deferrals"]
+
+
 def test_open_questions_as_a_deferral_still_refuses(tmp_path):
-    out = _run("Open questions: which backend wins.\n", tmp_path)
+    out = _run("Open questions: which backend wins, for the PM.\n", tmp_path)
     assert out["verdict"] == "refuse"
     assert out["unnamed_deferrals"]
 

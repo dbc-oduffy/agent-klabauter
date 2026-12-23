@@ -106,8 +106,8 @@ def world(tmp_path, monkeypatch, mux):
     for b in brokers:
         b.stopped.set()
     for b in brokers:
-        if b._proc is not None and b._proc.poll() is None:
-            b._proc.terminate()
+        for carrier in list(b._carriers.values()):
+            carrier.terminate()
 
 
 def lines(log):
@@ -157,9 +157,11 @@ def test_a_usage_line_arriving_after_stdout_closes_still_degrades_the_broker(mux
     p = Slow()
     p.stderr = slow_stderr()
     b = mux.Broker("farbox", "key", "farbox", "home")
-    drain = threading.Thread(target=b._drain_stderr, args=(p, b._stderr), daemon=True)
+    carrier = mux._Carrier("farbox")
+    carrier.proc = p
+    drain = threading.Thread(target=b._drain_stderr, args=(p, carrier.stderr), daemon=True)
     drain.start()
-    b._read_replies(p, drain)
+    b._read_replies(carrier, drain)
     assert b.degraded is True
 
 
@@ -173,9 +175,11 @@ def test_a_carrier_ending_without_a_usage_line_stays_a_fault_and_is_not_retried(
 
     p = Dead()
     b = mux.Broker("farbox", "key", "farbox", "home")
-    drain = threading.Thread(target=b._drain_stderr, args=(p, b._stderr), daemon=True)
+    carrier = mux._Carrier("farbox")
+    carrier.proc = p
+    drain = threading.Thread(target=b._drain_stderr, args=(p, carrier.stderr), daemon=True)
     drain.start()
-    b._read_replies(p, drain)
+    b._read_replies(carrier, drain)
     assert b.degraded is False
 
 
@@ -388,8 +392,154 @@ def test_an_unreachable_name_with_no_list_or_no_answering_address_keeps_the_name
 def test_a_verified_address_is_cached_so_the_next_dial_does_not_probe_again(mux):
     ch, probed, read = _fallback(mux, answering={"192.0.2.2"})
     again = mux.for_remote("me@farbox.local", key="k", ip_hosts={}, direct=True, mux_options=lambda h: [],
-                           connect=lambda h: False, read_key=lambda n: read.append(n) or "", verify=lambda t: probed.append(t))
+                           connect=lambda h: h == "192.0.2.2", read_key=lambda n: read.append(n) or "",
+                           verify=lambda t: probed.append(t))
     assert again.host == "me@192.0.2.2" and len(read) == 1 and probed == ["me@192.0.2.2"]
+
+
+def test_a_dead_cached_route_is_resolved_again_in_the_same_call(mux):
+    _fallback(mux, answering={"192.0.2.2"})
+    kw = dict(key="k", read_key=lambda n: "192.0.2.2, 192.0.2.3", verify=lambda t: ("ok", ""))
+    assert mux.verified_route("me@farbox.local", connect=lambda h: h == "192.0.2.3", **kw) == "me@192.0.2.3"
+    assert mux.verified_route("me@farbox.local", connect=lambda h: False, **kw) is None
+
+
+def test_only_an_address_dialled_for_a_named_box_is_checked_strictly(mux):
+    assert "StrictHostKeyChecking=yes" in mux.ssh_argv("farbox", "k", "me@192.0.2.2")
+    for box, host in (("farbox", "me@farbox.local"), ("192.0.2.2", "me@192.0.2.2"), ("fe80--1", "fe80::1")):
+        assert "StrictHostKeyChecking=accept-new" in mux.ssh_argv(box, "k", host)
+
+
+def test_the_default_alias_test_is_the_ssh_endpoint_not_the_literal_name(mux, monkeypatch):
+    mux._VERIFIED.clear()
+    asked = []
+    monkeypatch.setattr(mux._roster(), "lan_reachable", lambda h: asked.append(h) or True)
+    assert mux.verified_route("me@farbox", key="k", read_key=lambda n: pytest.fail("read the list")) is None
+    assert asked == ["me@farbox"]
+
+
+def test_a_caller_that_saw_the_alias_fail_skips_the_second_connect(mux):
+    mux._VERIFIED.clear()
+    connected = []
+    found = mux.verified_route("me@farbox", key="k", alias_answers=lambda h: False,
+                               connect=lambda h: connected.append(h) or True,
+                               read_key=lambda n: "192.0.2.2", verify=lambda t: ("ok", ""))
+    assert found == "me@192.0.2.2" and connected == ["192.0.2.2"]
+
+
+def test_a_failure_with_one_key_does_not_hide_a_route_another_key_verifies(mux, monkeypatch):
+    mux._VERIFIED.clear()
+    far = mux._far_addresses()
+    monkeypatch.setattr(far, "make_verify", lambda box, key, **kw: lambda t: ("ok" if key == "good" else "unreachable", ""))
+    kw = dict(connect=lambda h: h == "192.0.2.2", read_key=lambda n: "192.0.2.2")
+    assert mux.verified_route("me@farbox", key="bad", **kw) is None
+    assert mux.verified_route("me@farbox", key="good", **kw) == "me@192.0.2.2"
+
+
+def test_a_bare_alias_dials_the_address_as_its_ssh_user(mux, monkeypatch):
+    mux._VERIFIED.clear()
+    kw = dict(key="k", connect=lambda h: h == "192.0.2.2", read_key=lambda n: "192.0.2.2", verify=lambda t: ("ok", ""))
+    monkeypatch.setattr(mux._roster(), "ssh_fields", lambda alias: {"user": "kim"})
+    assert mux.verified_route("farbox", **kw) == "kim@192.0.2.2"
+    mux._VERIFIED.clear()
+
+    def broken(alias):
+        raise OSError("no ssh")
+
+    monkeypatch.setattr(mux._roster(), "ssh_fields", broken)
+    assert mux.verified_route("farbox", **kw) == "192.0.2.2"
+
+
+def test_address_verification_stops_at_the_total_budget(mux, monkeypatch):
+    mux._VERIFIED.clear()
+    monkeypatch.setattr(mux._roster(), "FAR_ADDRESS_BUDGET_SECONDS", 0)
+    assert mux.verified_route("me@farbox", key="k", connect=lambda h: h != "farbox",
+                              read_key=lambda n: "192.0.2.2", verify=lambda t: pytest.fail("probed")) is None
+
+
+@pytest.fixture
+def two_hosts(world, mux, monkeypatch):
+    """A served broker whose fake carrier log names each dialled host; `ask(host)` sends one request to it."""
+    monkeypatch.setenv("UNIMATRIX_TEST_ALLOWED_BOXES", "farbox 192.0.2.2")
+    script = world.log.parent / "fake_ssh.py"
+    broker = mux.Broker("farbox", str(world.key), "farbox", world.home,
+                        argv_factory=lambda: [sys.executable, str(script)])
+    world.brokers.append(broker)
+
+    def ask(host, cmd="roster"):
+        return broker.handle({"cmd": cmd, "data": "", "host": host})
+
+    return types.SimpleNamespace(broker=broker, ask=ask, log=world.log)
+
+
+def test_requests_alternating_between_two_hosts_start_one_carrier_each(two_hosts):
+    hosts = ["farbox", "192.0.2.2"] * 3
+    assert [two_hosts.ask(h)["rc"] for h in hosts] == [0] * 6
+    assert lines(two_hosts.log) == ["carrier", "carrier"]
+    assert sorted(two_hosts.broker._carriers) == ["192.0.2.2", "farbox"]
+
+
+def test_an_idle_other_host_carrier_is_retired_and_a_busy_one_is_kept(two_hosts, mux):
+    broker = two_hosts.broker
+    assert two_hosts.ask("farbox")["rc"] == 0
+    first = broker._carriers["farbox"]
+    first.last_use -= broker.restart_floor
+    broker._pending[-1] = {"event": threading.Event(), "result": None, "carrier": first}
+    assert two_hosts.ask("192.0.2.2")["rc"] == 0 and broker._carriers["farbox"] is first and first.alive()
+    del broker._pending[-1]
+    assert two_hosts.ask("192.0.2.2")["rc"] == 0 and list(broker._carriers) == ["192.0.2.2"]
+    first.proc.wait(timeout=5)
+
+
+def test_a_request_in_flight_on_one_host_survives_a_request_to_another(mux, monkeypatch):
+    b = mux.Broker("farbox", "key", "farbox", "home", argv_factory=lambda: ["unused"], restart_floor=0.0)
+    old, new = mux._Carrier("farbox"), mux._Carrier("192.0.2.2")
+    slot = {"event": threading.Event(), "result": None, "carrier": old}
+    b._pending[1] = slot
+    new.proc = types.SimpleNamespace(stdout=iter([b'{"id": 1, "rc": 9}\n']), wait=lambda: 0)
+    b._read_replies(new)
+    assert slot["result"] is None and not slot["event"].is_set()
+    old.proc = types.SimpleNamespace(stdout=iter([b'{"id": 1, "rc": 0}\n']), wait=lambda: 0)
+    b._read_replies(old)
+    assert slot["result"] == {"id": 1, "rc": 0} and slot["event"].is_set()
+
+
+@pytest.mark.parametrize("host", ["-oProxyCommand=x", "realbox"])
+def test_the_broker_refuses_a_new_host_it_must_not_dial(two_hosts, host):
+    reply = two_hosts.ask(host)
+    assert reply["rc"] == 255 and lines(two_hosts.log) == [] and two_hosts.broker._carriers == {}
+
+
+@pytest.mark.parametrize("record,host,direct", [
+    ({}, "192.0.2.2", True), ({}, "farbox", False), ({"follows_host": True}, "192.0.2.2", False)])
+def test_a_broker_that_cannot_follow_the_host_is_bypassed_for_a_route(mux, monkeypatch, tmp_path, record, host, direct):
+    sent, argvs = [], []
+
+    class Sock:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def sendall(self, data):
+            sent.append(json.loads(data.split(b"\n")[1]))
+
+        def recv(self, n):
+            return json.dumps({"rc": 0, "stdout": "", "stderr": ""}).encode() + b"\n"
+
+    monkeypatch.setattr(mux.socket, "create_connection", lambda *a, **k: Sock())
+    monkeypatch.setattr(mux.subprocess, "run", lambda a, **kw: argvs.append(a) or subprocess.CompletedProcess(a, 0, b"", b""))
+    ch = mux.BrokerChannel("farbox", "k", host, tmp_path)
+    monkeypatch.setattr(ch, "_lock", lambda: {"port": 1, "token": "t", **record})
+    assert ch.run("roster").returncode == 0
+    assert (len(argvs), len(sent)) == ((1, 0) if direct else (0, 1))
+    assert argvs[0][-2] == host if direct else sent[0]["host"] == host
+
+
+def test_a_served_broker_publishes_that_it_follows_the_request_host(world, mux):
+    assert world.chan().run("roster", b"").returncode == 0
+    assert mux.read_lock(mux.lock_path(world.home, "farbox"))["follows_host"] is True
 
 
 def test_a_test_home_refuses_a_real_box_and_a_foreign_key_and_spawns_nothing(world, mux):
@@ -410,6 +560,7 @@ def test_the_roster_poll_dials_by_name_with_the_host_key_alias(monkeypatch):
     monkeypatch.setattr(roster, "ensure_key_loaded", lambda *a, **k: None)
     monkeypatch.setattr(roster, "_is_win", lambda platform=None: False)
     monkeypatch.setattr(roster, "mux_options", lambda remote, key=None: [])
+    monkeypatch.setattr(roster._box_mux()._roster(), "lan_reachable", lambda alias: True)
     roster._roster_once("example-fleet-pro", "k", None)
     assert "HostKeyAlias=example-fleet-pro" in seen[0] and seen[0][-2:] == ["example-fleet-pro", "roster"]
 
@@ -445,7 +596,7 @@ def test_an_inbox_client_given_an_unmapped_ip_remote_with_no_membership_connects
     _inbox_sessions(tmp_path, client, monkeypatch)
     client._box_mux()
     monkeypatch.setattr(sys.modules["unimatrix_box_mux"], "member_ip_hosts", lambda: {})
-    monkeypatch.setattr(client, "pick_remote", lambda *a: "me@192.168.0.116")
+    monkeypatch.setattr(client, "pick_remote", lambda *a, **k: "me@192.168.0.116")
     argv = []
     proc = SimpleNamespace(stdin=io.BytesIO(), stdout=io.BytesIO(), stderr=io.BytesIO(), pid=7, wait=lambda: 0, poll=lambda: 0)
     monkeypatch.setattr(client.subprocess, "Popen", lambda cmd, **kw: argv.append(cmd) or proc)
@@ -461,7 +612,7 @@ def test_an_inbox_startup_exception_is_logged_before_it_propagates(tmp_path, mon
     client = _inbox_client()
     _inbox_sessions(tmp_path, client, monkeypatch)
 
-    def boom(*a):
+    def boom(*a, **k):
         raise OSError("no route to far box")
 
     monkeypatch.setattr(client, "pick_remote", boom)
@@ -655,6 +806,7 @@ def bridge(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "SESSIONS", str(sessions))
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     monkeypatch.setattr(mod._box_mux(), "IS_WIN", False)
+    monkeypatch.setattr(mod._box_mux()._roster(), "lan_reachable", lambda alias: True)
     mod.cfg = types.SimpleNamespace(endpoint="/tmp/cc-socks/mirror.sock", key="k", remote="farbox", port=None)
     mod.log = open(tmp_path / "bridge.log", "a", encoding="utf-8")
     mod.written = []
@@ -703,7 +855,7 @@ def _ssh_capture(monkeypatch):
 
 def test_the_bridge_relay_given_an_unmapped_ip_remote_dials_the_ip_and_raises_no_ip_literal_refusal(bridge, monkeypatch):
     monkeypatch.setattr(bridge._box_mux(), "member_ip_hosts", lambda: {})
-    monkeypatch.setattr(bridge, "pick_remote", lambda *a: "me@192.168.0.116")
+    monkeypatch.setattr(bridge, "pick_remote", lambda *a, **k: "me@192.168.0.116")
     calls = _ssh_capture(monkeypatch)
     r = bridge._ssh_relay("capabilities", b"")
     assert r.returncode == 0 and "IpLiteral" not in r.stderr.decode()
@@ -713,8 +865,9 @@ def test_the_bridge_relay_given_an_unmapped_ip_remote_dials_the_ip_and_raises_no
 def test_the_mirror_all_stale_mark_given_an_unmapped_ip_remote_dials_the_ip_and_raises_no_ip_literal_refusal(monkeypatch):
     mirror_all = _load(BIN / "unimatrix-mirror-all.py", "unimatrix_mirror_all_under_test")
     monkeypatch.setattr(mirror_all._box_mux(), "member_ip_hosts", lambda: {})
+    monkeypatch.setattr(mirror_all._box_mux(), "IS_WIN", False)
     monkeypatch.setattr(mirror_all, "_roster", lambda: types.SimpleNamespace(
-        pick_remote=lambda *a: "me@192.168.0.116", mux_options=lambda h, k: []))
+        pick_remote=lambda *a, **k: "me@192.168.0.116", mux_options=lambda h, k: []))
     calls = _ssh_capture(monkeypatch)
     r = mirror_all._send_stale_mark(types.SimpleNamespace(remote="me@192.168.0.116", key="k"), "stale x")
     assert r.returncode == 0

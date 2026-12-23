@@ -49,11 +49,12 @@ def _registry_reads(roster, monkeypatch, tmp_path, runs):
     monkeypatch.setattr(roster, "tree_kill_many", lambda pids: None)
     monkeypatch.setattr(roster, "_signal_pid", lambda pid, sig: None)  # survivor SIGKILL must not reach a real pid
     monkeypatch.setattr(roster.signal, "signal", lambda *args: None)
-    monkeypatch.setattr(roster.os, "listdir", observe_registry)
     for home, config in runs:
         monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
-        with pytest.raises(RegistryObserved):
+        # `roster.os` is the global module: the stub must be gone before pytest's own teardown lists dirs.
+        with monkeypatch.context() as patch, pytest.raises(RegistryObserved):
+            patch.setattr(roster.os, "listdir", observe_registry)
             roster.main([str(home / "roster.log"), "--remote", "operator@far", "--key", str(home / "relay-key")])
     return reads
 

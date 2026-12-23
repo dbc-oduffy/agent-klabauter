@@ -3881,6 +3881,7 @@ WRITE_GUARD_ROWS: List[WriteGuardRow] = [
     WriteGuardRow("block_dev_repo_sentinel_write", "control", False, _wg_benign),
     # A recorder that never returns an envelope: no firing row exists by design.
     WriteGuardRow("record_run_own_edit", "control", False, _wg_benign),
+    WriteGuardRow("guard_abs_path_literal_on_write", "control", False, _wg_benign),
     WriteGuardRow("block_dev_side_mirror_wiki", "fire", True, _wg_dev_side_mirror_wiki_fire),
     WriteGuardRow("block_dev_side_mirror_wiki", "control", False, _wg_benign),
     WriteGuardRow("block_disarm_marker_sentinel_write", "fire", True, _wg_disarm_marker_fire),

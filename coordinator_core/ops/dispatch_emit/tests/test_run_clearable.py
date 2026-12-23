@@ -188,10 +188,11 @@ def test_crlf_blob_matches_its_lf_commit(repo: Path) -> None:
 
 
 def test_kept_record_blobs_are_checked(repo: Path) -> None:
+    sha = blob_sha(b"other\n")
     _run(repo, "r", {
         "halted.json": _marker(),
-        "kept.json": {"chunks": {"C1": {"paths": {"src/a.py": blob_sha(b"other\n")}}}},
-        f"withheld-blobs/{blob_sha(b'other' + bytes([10]))}": b"other\n",
+        "kept.json": {"chunks": {"C1": {"paths": {"src/a.py": sha}}}},
+        f"withheld-blobs/{sha}": b"other\n",
     })
     assert _verdict(repo, "r").reason == "unlanded-blob"
 
@@ -291,6 +292,26 @@ def test_handler_pages_cover_every_run_once(repo: Path, monkeypatch: pytest.Monk
         params["after"] = reply["next_after"]
     assert seen == ids
     assert held == [{"run_id": "open", "reason": "not-ended", "paths": []}]
+
+
+def test_a_page_holds_at_most_page_max_runs(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(run_clearable, "PAGE_BUDGET_SECONDS", 1000.0)
+    ids = [f"r{n:03}" for n in range(run_clearable.PAGE_MAX_RUNS + 1)]
+    for run_id in ids:
+        _run(repo, run_id, {"halted.json": _marker()})
+    reply = run_clearable._handler({}, repo_root=repo / ".git")
+    assert reply["examined"] == run_clearable.PAGE_MAX_RUNS
+    assert reply["next_after"] == ids[-2]
+
+
+def test_a_landed_commit_is_charged_against_the_page_budget(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(run_clearable, "PAGE_BUDGET_SECONDS", 1000.0)
+    monkeypatch.setattr(run_clearable, "LANDED_SHA_CHARGE_SECONDS", 10000.0)
+    sha = _commit(repo, {"src/a.py": b"held\n"})
+    for run_id in ("r0", "r1"):
+        _run(repo, run_id, {"halted.json": _marker(sha=sha), **_evicted("src/a.py", b"held\n")})
+    reply = run_clearable._handler({}, repo_root=repo / ".git")
+    assert reply["examined"] == 1 and reply["next_after"] == "r0"
 
 
 def test_handler_counts_held_narrows_and_refuses(repo: Path) -> None:

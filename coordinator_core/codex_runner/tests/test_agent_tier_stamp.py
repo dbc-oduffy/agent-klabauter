@@ -145,3 +145,18 @@ def test_claude_model_accepts_a_column_alias_and_refuses_a_full_id():
     assert (tier, model) == resolve("claude", workflow._TIER_OF_ALIAS["sonnet"])
     with pytest.raises(workflow.AgentFailed, match="explicit known Workflow tier"):
         workflow._resolve_launch("claude", {"model": "claude-opus-4-1"})
+
+
+@pytest.mark.parametrize("family", ["codex", "grok", "claude", "agy", "muse", "mistral"])
+@pytest.mark.parametrize("agent_type", ["coordinator:executor", "coordinator:staff-eng"])
+def test_the_model_dispatch_emit_writes_for_a_family_launches_on_that_family(family, agent_type):
+    from coordinator_core.ops.dispatch_emit.em_family import family_model
+
+    model = family_model(family, agent_type)
+    assert workflow._resolve_launch(family, {"model": model})[1] == model
+
+
+@pytest.mark.parametrize("family,model", [("claude", "gpt-6.2-sol"), ("codex", "grok-4.7"), ("grok", "gpt-6.2-sol")])
+def test_another_familys_model_is_still_refused(family, model):
+    with pytest.raises(workflow.AgentFailed, match="explicit known Workflow tier"):
+        workflow._resolve_launch(family, {"model": model})

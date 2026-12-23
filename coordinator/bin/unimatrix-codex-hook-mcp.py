@@ -5,7 +5,8 @@ Codex runs a `command` hook through the session's PowerShell (`pwsh -NoProfile -
 plus a python and a conhost on every firing. An `mcp_tool` hook is a call on this already-running
 stdio server instead: PreToolUse calls unimatrix-host-guard in process, PostToolUse drains held
 messages, and lifecycle consumers use coordinator-external-session's warm round trip. Each body loads
-once, and again when its file changes.
+once, and again when its file changes; the engine modules they import are dropped and imported again
+after an install changes any of them.
 
 An mcp_tool input template cannot carry an optional field, so the subagent marker `agent_id` is
 restored here from the call's `_meta.threadId` (else the transcript file's thread id): Codex gives a
@@ -87,6 +88,7 @@ _THREAD_RE = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
 _POST_TOOL_ENGINE_CONSUMERS = re.compile(r"close_agent|multi_agent_v1close_agent|mcp__project[-_]rag__.*")
 _MODULES: dict = {}
 _STAMPS: dict = {}
+_ENGINE_STAMPS: dict = {}  # engine module name -> (file, its stamp when first seen loaded)
 _DEGRADED_TTL_S = 60
 _DEGRADED_MAX_THREADS = 256
 _DEGRADED_UNTIL: OrderedDict[str | None, float] = OrderedDict()
@@ -121,6 +123,46 @@ def _changed(name: str, filename: str) -> bool:
     seen, now = _STAMPS.get(name), (stat.st_mtime_ns, stat.st_size)
     _STAMPS[name] = now
     return seen is not None and seen != now
+
+
+def _engine_modules() -> dict:
+    """{module name: file} of every loaded engine module: `coordinator_core` and this folder's `lib`."""
+    lib, found = str(HERE / "lib"), {}
+    for name, module in list(sys.modules.items()):
+        path = getattr(module, "__file__", None)
+        if path and (name.partition(".")[0] == "coordinator_core" or os.path.dirname(path) == lib):
+            found[name] = path
+    return found
+
+
+def _file_stamp(path: str) -> tuple | None:
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    return stat.st_mtime_ns, stat.st_size
+
+
+def _stamp_engine_modules() -> None:
+    """Record the file stamp of each engine module loaded since the last call; runs before the answer is written."""
+    for name, path in _engine_modules().items():
+        if name not in _ENGINE_STAMPS:
+            _ENGINE_STAMPS[name] = (path, _file_stamp(path))
+
+
+def _drop_changed_engine() -> bool:
+    """Forget every loaded engine module when an install changed the file of any; True when it did.
+
+    trap: without this a session opened before an install runs the new guard script on the old engine until it ends."""
+    if _STUCK and _STUCK[0].is_alive():
+        return False
+    if not any(now is not None and now != seen
+               for path, seen in _ENGINE_STAMPS.values() for now in (_file_stamp(path),)):
+        return False
+    for name in _engine_modules():
+        sys.modules.pop(name, None)
+    _ENGINE_STAMPS.clear()
+    return True
 
 
 def _load(name: str, filename: str) -> Any:
@@ -424,6 +466,7 @@ def serve(stdin, stdout, engine_root: str | None) -> None:
         if reply is None:
             _finish_unsettled(False)
             continue
+        _stamp_engine_modules()
         try:
             stdout.write(json.dumps(reply) + "\n")
             stdout.flush()
@@ -431,7 +474,7 @@ def serve(stdin, stdout, engine_root: str | None) -> None:
             _finish_unsettled(False)
             raise
         _finish_unsettled("result" in reply)
-        if not prefetched and message.get("method") == "initialize":
+        if _drop_changed_engine() or (not prefetched and message.get("method") == "initialize"):
             prefetched = True
             _start_prefetch(engine_root)
 

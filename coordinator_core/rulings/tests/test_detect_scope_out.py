@@ -77,6 +77,66 @@ def test_negated_application_still_flags(root, tmp_path, line):
     assert _prep(f"# Plan\n\n{line}\n", root)["status"] != "PASS"
 
 
+ATTRIBUTED = [
+    f"{RID} says no RunPod work is never started first.",
+    f"{RID} states that the slice is not optional.",
+    f"{RID} holds that a red is not_measured, never red.",
+    f"{RID} requires that no gate is skipped without the narrow slice.",
+    f"`{RID}` says the cell is not red but not_measured.",
+    f"- The ruling ({RID}) says an unmeasured cell is not_measured, never red.",
+    f"{RID} says a red is unmeasured and is never red.",
+    f"{RID} says an unmeasured cell is not_measured (never red).",
+    f"{RID} says an unmeasured cell is not_measured — never red.",
+    f"{RID} says an unmeasured cell is not_measured; it is never red.",
+    f"{RID} says the report is never refused.",
+    f"{RID} says the run never stops and the repo is never relitigated.",
+    f"{RID} says a wrong refusal is never silent and a stale verdict is never reused.",
+    f"{RID} says an unmeasured cell is not_measured - never red.",
+    f"{RID} states the repo is never public.",
+]
+REJECTED_ATTRIBUTION = [
+    f"{RID} says never skip the slice, which is wrong.",
+    f"{RID} says never skip the slice; wrong.",
+    f"{RID} says never skip the slice, disregard it.",
+    f"{RID} says never skip the slice, which is obsolete.",
+    f"{RID} says never skip the slice. That is outdated.",
+    f"{RID} says never skip the slice (obsolete).",
+    f"{RID} says never skip the slice, but the run skips it.",
+    f"{RID} says never skip the slice, and it no longer holds.",
+    f"{RID} says the slice is shared, but we do not follow it.",
+    f"{RID} says the slice comes first, and this run will not do that.",
+    f"{RID} requires a slice, which does not apply here.",
+    f"{RID} states a slice comes first; we are not doing this.",
+    f"{RID} says never skip it, we will not follow that.",
+    f"{RID} says never skip it, but we go straight to RunPod.",
+    f"{RID} says never skip the slice. We will not follow {RID}.",
+    f"{RID} says a slice comes first (not applied here).",
+    f"We will not follow it. {RID} says never skip the slice.",
+    f"We do not accept what `{RID}` says.",
+    f"{RID} no longer holds.",
+    f"{RID} holds no longer.",
+    f"{RID} does not say the slice is optional.",
+    f"{RID} says never skip it, but we override it.",
+    f"{RID} says never skip the slice, not done.",
+    f"{RID} requires a slice, which does not apply.",
+    f"{RID} says never skip the slice; we will not follow that. {RID} says never skip it.",
+]
+
+
+@pytest.mark.parametrize("line", ATTRIBUTED)
+def test_attributed_content_with_negation_passes(root, tmp_path, line):
+    assert detect(line, [R], tmp_path)["verdict"] == "pass"
+    assert _prep(f"# Plan\n\n{line}\n", root)["status"] == "PASS"
+
+
+@pytest.mark.parametrize("line", REJECTED_ATTRIBUTION)
+def test_rejected_attribution_still_flags(root, tmp_path, line):
+    out = detect(line, [R], tmp_path)
+    assert out["verdict"] == "refuse"
+    assert "cited_with_negation" in out["reasons"][RID]
+    assert _prep(f"# Plan\n\n{line}\n", root)["status"] != "PASS"
+
+
 @pytest.mark.parametrize(
     "text, key, reason",
     [

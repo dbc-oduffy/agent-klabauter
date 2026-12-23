@@ -172,8 +172,13 @@ def test_delegated_worker_cannot_select_a_private_engine_build(tmp_path, monkeyp
 def test_submit_forwards_execution_configuration_without_putting_it_in_script_args(tmp_path, monkeypatch):
     from coordinator_core.hooks import _engine_ask_gates
     from coordinator_core.ops import engine_ask_submit
-    from coordinator_core.ops.workflow_fire import op
+    from coordinator_core.ops.workflow_fire import authority, op
     calls = []
+    sid = '11111111-1111-4111-8111-111111111111'
+    monkeypatch.setenv('COORDINATOR_SESSION_ID', sid)
+    monkeypatch.setenv('CODEX_THREAD_ID', sid)
+    monkeypatch.setattr(authority, 'caller_principal', lambda *a: authority.Principal(sid, 'em', {}))
+    monkeypatch.setattr(engine_ask_submit, '_registered_host', lambda s: {'provider': 'codex', 'role': 'em'})
     monkeypatch.setattr(_engine_ask_gates, 'submit_ask', lambda **kw: {
         'run_id': 'ask-fixture', 'script_path': str(tmp_path / 'run.mjs'), 'sha256': 'a' * 64})
     monkeypatch.setattr(op, '_workflow_fire', lambda params, repo: calls.append(params) or {'fire_id': 'b' * 32})

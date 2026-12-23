@@ -33,8 +33,13 @@ them would force the explanation to be deleted in order to satisfy the guard. Wi
 new spawn shapes; never narrow a category, and never add a baseline entry for a new file --
 route the launch through `win_portability.no_console_creationflags()` instead.
 
-Scope excludes test trees (a regression test's job is to name the defect) and
-`spawn_policy/windowless.py`-style sites are baseline entries, not exemptions.
+An exception (`_EXCEPTIONS`) is one (path, category, source-line needle, reason) row. It is
+only for a site where suppressing the console breaks the program, or where nothing is launched.
+A background launch is always fixed at the call, never excepted.
+
+Scope excludes test trees (a regression test's job is to name the defect).
+`spawn_policy/windowless.py`-style sites already in the baseline stay baseline entries; a new
+site that qualifies for an exception goes in `_EXCEPTIONS`.
 """
 
 from __future__ import annotations
@@ -246,14 +251,117 @@ def _live_modules() -> list[Path]:
     return sorted(out)
 
 
+# ---------------------------------------------------------------------------
+# Per-site exceptions: (repo-relative path, category, needle in the hit's source line, reason).
+# ---------------------------------------------------------------------------
+_INTERACTIVE = (
+    "Interactive child that shares the operator's console. CREATE_NO_WINDOW would move it to a "
+    "hidden console and its screen would draw to nothing (see `_hide_child_consoles` in "
+    "coordinator_core/__init__.py)."
+)
+_DATA_ONLY = "Names the word as data to match or print; launches nothing."
+
+_EXCEPTIONS: tuple[tuple[str, str, str, str], ...] = (
+    ("coordinator/bin/agy-coordinator.py", "raw_spawn",
+     "return subprocess.run(argv, stdin=sys.stdin", _INTERACTIVE),
+    ("coordinator/bin/grok-coordinator.py", "raw_spawn",
+     "child = subprocess.Popen(argv, **stdio)", _INTERACTIVE),
+    ("coordinator/bin/grok-coordinator.py", "raw_spawn",
+     "return subprocess.call([grok_binary(), *extra]",
+     _INTERACTIVE + " Version and help text go to the operator's console."),
+    ("coordinator/bin/grok-coordinator.py", "pythonw",
+     'exe.name.replace("pythonw", "python")', "Maps away from pythonw; never launches it."),
+    ("coordinator/bin/muse-coordinator.py", "raw_spawn",
+     "return subprocess.call(command)", _INTERACTIVE),
+    ("coordinator/bin/unimatrix-codex-launch.py", "raw_spawn",
+     "return subprocess.call([codex, *args]", _INTERACTIVE),
+    ("coordinator/bin/unimatrix-emergency.py", "raw_spawn",
+     "return subprocess.run(argv).returncode",
+     _INTERACTIVE + " Here it is ssh on this process's stdio."),
+    ("coordinator/bin/vibe-coordinator.py", "raw_spawn",
+     "return subprocess.run(argv, **_redirected_streams())", _INTERACTIVE),
+    ("coordinator_core/install/host_sampler_scheduler.py", "pythonw",
+     'sibling = exe.with_name("pythonw.exe")',
+     "Task Scheduler starts it, so no creation flag can be passed, and python.exe there opens a "
+     "focus-stealing console."),
+    ("coordinator_core/__init__.py", "create_new_console",
+     "own_console = subprocess.CREATE_NEW_CONSOLE",
+     "Mask that detects a caller's flag; never passed to a spawn."),
+    ("coordinator_core/hooks/preuse_python_thread_caps.py", "start_process",
+     r'r"\b(?:python(?:3',
+     "A name looked for in the command text a guard reads; nothing is launched."),
+    ("coordinator_core/hooks/preuse_python_thread_caps.py", "start_process",
+     'if name != "start-process"',
+     "A name looked for in the command text a guard reads; nothing is launched."),
+    ("coordinator_core/hooks/preuse_python_thread_caps.py", "start_process",
+     'if command in {"nohup", "setsid"',
+     "A name looked for in the command text a guard reads; nothing is launched."),
+    ("coordinator_core/hooks/preuse_python_thread_caps.py", "start_process",
+     'if name in ("start-process", "start")',
+     "A name looked for in the command text a guard reads; nothing is launched."),
+    ("coordinator/bin/lib/box_memory_host.py", "pythonw",
+     "_RUNNER_IMAGES = frozenset(", _DATA_ONLY + " Process image names."),
+    ("coordinator_core/group_em/capacity_probe.py", "explorer",
+     '"pwsh.exe", "explorer.exe"', _DATA_ONLY + " Process image names."),
+    ("coordinator_core/group_em/cpu_saturation.py", "explorer",
+     '"svchost.exe", "explorer.exe"', _DATA_ONLY + " Process image names."),
+    ("coordinator_core/install/owned_services.py", "pythonw",
+     "_GENERIC_SCRIPT = re.compile(", _DATA_ONLY + " Pattern for command lines."),
+    ("coordinator_core/install/owned_services.py", "pythonw",
+     "_INTERPRETER = re.compile(", _DATA_ONLY + " Pattern for command lines."),
+    ("coordinator_core/bash_guards/block_kill_by_port_or_tree.py", "start_process",
+     "a pid recorded at spawn", _DATA_ONLY + " Guard message text."),
+    ("coordinator_core/bash_guards/check_test_suite_invocation.py", "start_process",
+     r're.search(r"\bstart-process\b"', _DATA_ONLY + " Guard pattern."),
+    ("coordinator_core/bash_guards/guard_subagent_heavy_ue_launch.py", "start_process",
+     '"call", "start", "start-process", "env"', _DATA_ONLY + " Guard word list."),
+    ("coordinator_core/bash_guards/guard_xs_lane_shell_write.py", "difftool",
+     '"difftool"', _DATA_ONLY + " Guard word list."),
+    ("coordinator_core/bash_guards/refuse_unrecordable_detached_spawn.py", "start_process",
+     "COMMAND_WORDS = (", _DATA_ONLY + " Guard word list."),
+    ("coordinator_core/hooks/production_leg_ledger.py", "start_process",
+     'LegRule("guard-runaway-spawn"', _DATA_ONLY + " Rule match text."),
+    ("coordinator_core/host_hooks/cold_chain.py", "start_process",
+     "_DETACH_MARKS = (", _DATA_ONLY + " Guard word list."),
+    ("coordinator_core/ops/_spawn_ledger.py", "start_process",
+     "_DETACH_WORD_RE = re.compile(", _DATA_ONLY + " Pattern."),
+    ("coordinator_core/ops/_spawn_ledger.py", "start_process",
+     "_START_PROCESS_NAMES = frozenset(", _DATA_ONLY + " Word list."),
+    ("coordinator_core/ops/_spawn_ledger.py", "start_process",
+     "(?:nohup|setsid|disown|start-process|saps)", _DATA_ONLY + " Pattern."),
+)
+
+
+def _apply_exceptions(
+    rel: str,
+    text: str,
+    hits: list[tuple[str, int]],
+    exceptions: tuple[tuple[str, str, str, str], ...] = _EXCEPTIONS,
+) -> list[tuple[str, int]]:
+    """Hits of one module minus those a row matches by path, category and needle in the hit's line."""
+    lines = text.splitlines()
+    return [
+        (cat, lineno)
+        for cat, lineno in hits
+        if not any(
+            path == rel and category == cat and needle in lines[lineno - 1]
+            for path, category, needle, _ in exceptions
+        )
+    ]
+
+
 @lru_cache(maxsize=1)
 def _census() -> dict[str, dict[str, int]]:
-    """{relpath: {category: count}} for every live module with at least one hit."""
+    """{relpath: {category: count}} for every live module with at least one unexcepted hit."""
     census: dict[str, dict[str, int]] = {}
     for path in _live_modules():
-        counts = Counter(cat for cat, _ in _scan_path(path))
+        hits = _scan_path(path)
+        if not hits:
+            continue
+        rel = path.relative_to(_REPO_ROOT).as_posix()
+        counts = Counter(cat for cat, _ in _apply_exceptions(rel, path.read_text(encoding="utf-8"), hits))
         if counts:
-            census[path.relative_to(_REPO_ROOT).as_posix()] = dict(counts)
+            census[rel] = dict(counts)
     return census
 
 
@@ -529,6 +637,42 @@ def test_root_conftest_environment_is_live_when_the_root_conftest_loaded() -> No
         import _winapi
 
         assert getattr(_winapi.CreateProcess, "_console_less_default", False)
+
+
+def test_exception_rows_have_a_reason_and_a_known_category() -> None:
+    for rel, cat, needle, reason in _EXCEPTIONS:
+        assert reason.strip(), f"{rel}: {needle!r} has no reason"
+        assert cat in _CATEGORIES, f"{rel}: unknown category {cat}"
+
+
+@pytest.mark.parametrize("row", _EXCEPTIONS, ids=lambda r: f"{r[0]}:{r[1]}:{r[2]}")
+def test_each_exception_row_matches_exactly_one_live_hit(row: tuple[str, str, str, str]) -> None:
+    """A row that matches nothing is stale; one that matches two hits is too broad."""
+    rel, category, needle, _ = row
+    path = _REPO_ROOT / rel
+    lines = path.read_text(encoding="utf-8").splitlines()
+    matched = [n for cat, n in _scan_path(path) if cat == category and needle in lines[n - 1]]
+    assert len(matched) == 1, f"{rel}: {category} {needle!r} matches lines {matched}"
+
+
+_EXCEPTED_CALL = "import subprocess\nsubprocess.call(command)\n"
+_ONE_ROW = (("pkg/mod.py", "raw_spawn", "subprocess.call(command)", "synthetic"),)
+
+
+def test_an_exception_drops_its_own_line_only_in_its_own_file() -> None:
+    hits = scan_source(_EXCEPTED_CALL)
+    assert _apply_exceptions("pkg/mod.py", _EXCEPTED_CALL, hits, _ONE_ROW) == []
+    assert _apply_exceptions("pkg/other.py", _EXCEPTED_CALL, hits, _ONE_ROW) == hits
+
+
+def test_a_second_launch_in_an_excepted_path_is_still_reported() -> None:
+    text = _EXCEPTED_CALL + "subprocess.run(['git'])\n"
+    assert _apply_exceptions("pkg/mod.py", text, scan_source(text), _ONE_ROW) == [("raw_spawn", 3)]
+
+
+def test_another_category_on_the_excepted_line_is_still_reported() -> None:
+    text = "import subprocess\nsubprocess.call(command); e = 'EDITOR'\n"
+    assert _apply_exceptions("pkg/mod.py", text, scan_source(text), _ONE_ROW) == [("editor", 2)]
 
 
 def test_baseline_categories_are_known() -> None:

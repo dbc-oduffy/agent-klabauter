@@ -525,6 +525,17 @@ def evaluate(
         subagent = bool(payload.get("agent_id"))
         applicable = [g for g in applicable if guard_deny_class(g.name, subagent=subagent)]
 
+    from coordinator_core import warp_live
+
+    # Trap: a launch record or token a guard writes is not seen by a later guard of the same evaluation.
+    with warp_live.listing_scope():
+        return _guard_phases(applicable, payload, aggregate=aggregate, deny_only=deny_only)
+
+
+def _guard_phases(
+    applicable: List[_Guard], payload: Dict[str, Any], *, aggregate: bool, deny_only: bool
+) -> Optional[Dict[str, Any] | List[Dict[str, Any]]]:
+    """`evaluate`'s hard-deny then advisory phases over the already-filtered guards."""
     # --- hard-deny phase (first non-None wins), PRIORITY order ---------------
     hard = sorted(
         (g for g in applicable if g.cls == "hard-deny"),

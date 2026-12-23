@@ -4,7 +4,11 @@ One adapter the session-start, sweep and dispatch sites share: it reads
 Example-retrieval-repo's stale-or-absent verdict, and when the index is stale or absent it
 queues example-retrieval-repo's own remedy as a detached background spawn. Advisory and
 fail-open: no path here raises into a caller or denies work. No fetch or index
-code lives here; the remedy command is whatever example-retrieval-repo's verdict names.
+code lives here; the remedy's arguments are whatever example-retrieval-repo's verdict names.
+
+Both the verdict and the remedy run the served example-retrieval-repo folder
+(``served_rag_root``), which replaces the program part of the remedy argv.
+Without a valid served folder the registered root and the reply argv are used.
 
 Invariants:
   * The verdict is read from a cache under the settings home and never computed
@@ -33,11 +37,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Callable, Optional, Sequence
 
 from coordinator_core.win_portability import lower_child_priority
@@ -93,6 +98,59 @@ class FreshnessRefusal(Exception):
     def __init__(self, key: str, detail: str = "") -> None:
         self.key = key
         super().__init__(f"missing settings-home key {key}" + (f": {detail}" if detail else ""))
+
+
+class ServedRemedyUnavailable(Exception):
+    """The remedy argv's program part cannot be told apart from its arguments, or no
+    interpreter resolves for the served folder; nothing may be spawned."""
+
+
+def served_rag_root() -> Optional[Path]:
+    """The resolved folder ``<settings-home>/example-retrieval-repo/serve/CURRENT`` names, when it lies
+    under ``serve/`` and holds ``project_rag_cli.py``; otherwise None. Never raises."""
+    try:
+        from coordinator_core._settings_home import settings_home
+
+        serve = Path(settings_home()) / _RAG_NAME / "serve"
+        name = (serve / "CURRENT").read_text(encoding="utf-8-sig").strip()
+        if not name:
+            return None
+        root = (serve / name).resolve()
+        if serve.resolve() not in root.parents or not (root / "project_rag_cli.py").is_file():
+            return None
+    except Exception:  # noqa: BLE001 -- any unreadable pointer falls back to the registered root
+        return None
+    return root
+
+
+def _remedy_args(argv: Sequence[str]) -> Optional[list[str]]:
+    """The arguments following the program part of ``argv``, or None when they cannot be told apart.
+
+    PureWindowsPath splits on both separators, so a path from either OS reads the same."""
+    names = [PureWindowsPath(a).name.lower() for a in argv[:2]]
+    for i, name in enumerate(names):
+        if name == "project_rag_cli.py":
+            return list(argv[i + 1:]) or None
+    # A single executable is followed directly by a subcommand word; an interpreter is not one.
+    if len(argv) < 2 or re.fullmatch(r"(python[\d.]*w?|py)(\.exe)?", names[0]):
+        return None
+    return list(argv[1:]) if re.fullmatch(r"[a-z][a-z0-9-]*", argv[1]) else None
+
+
+def _served_remedy(remedy: Sequence[str]) -> list[str]:
+    """``remedy`` with its program part run from the served folder; unchanged without one."""
+    root = served_rag_root()
+    if root is None:
+        return list(remedy)
+    args = _remedy_args(remedy)
+    if args is None:
+        raise ServedRemedyUnavailable(f"cannot tell the program from the arguments in {list(remedy)}")
+    from coordinator_core.install.rag_fleet_registration import detect_example_retrieval_repo
+
+    rag = detect_example_retrieval_repo()
+    if rag is None:
+        raise ServedRemedyUnavailable("no example-retrieval-repo interpreter resolves for the served folder")
+    return [rag.interpreter, str(root / "project_rag_cli.py"), *args]
 
 
 def _unknown(source: str) -> FreshnessVerdict:
@@ -345,9 +403,10 @@ def queue_refresh(
     marker_root: Optional[Path] = None,
     now: Optional[float] = None,
 ) -> bool:
-    """Spawn ``remedy`` detached unless a live marker exists. Returns True when
-    a spawn happened. Raises FreshnessRefusal on an unresolvable settings home
-    and lets a spawn failure propagate (the marker is removed first)."""
+    """Spawn ``remedy``, run from the served folder when one is valid, detached unless a
+    live marker exists. Returns True when a spawn happened. Raises FreshnessRefusal on an
+    unresolvable settings home, ServedRemedyUnavailable when the served folder cannot be
+    applied, and lets a spawn failure propagate (the marker is removed first)."""
     if not remedy:
         return False
     held = hold_reason()
@@ -356,7 +415,12 @@ def queue_refresh(
         return False
     stamp = time.time() if now is None else now
     path = _marker_path(repo_root, marker_root)
-    return _spawn_once(path, remedy, repo_root, spawn_fn or default_spawn_fn, stamp, MARKER_TTL_SECONDS)
+    # Checked before the rewrite: _served_remedy loads example-retrieval-repo's pin reader in-process.
+    if _marker_live(path, stamp):
+        return False
+    return _spawn_once(
+        path, _served_remedy(remedy), repo_root, spawn_fn or default_spawn_fn, stamp, MARKER_TTL_SECONDS
+    )
 
 
 def _slugs_for(repo_root: str) -> list[str]:
@@ -435,6 +499,9 @@ def queue_cached_remedy(
         if verdict.state not in ("stale", "absent"):
             return False
         return queue_refresh(repo_root, verdict.remedy, spawn_fn=spawn_fn, marker_root=marker_root, now=stamp)
+    except ServedRemedyUnavailable as exc:
+        print(f"{_RAG_NAME} refresh not queued: {exc}", file=sys.stderr)
+        return False
     except Exception:  # noqa: BLE001 -- fail open
         return False
 
@@ -489,17 +556,19 @@ def fetch_and_cache(
     run_fn: Optional[Callable[..., "subprocess.CompletedProcess"]] = None,
     now: Optional[float] = None,
 ) -> str:
-    """Worker body: run ``project_rag_cli.py freshness-verdict --cwd <repo>`` (closed argv,
-    shell=False) and atomically write the reply to the cache. Returns ``written`` or a
-    ``failed: ...`` reason; a nonzero exit or non-JSON stdout writes nothing."""
+    """Worker body: run ``project_rag_cli.py freshness-verdict --cwd <repo>`` from the served
+    folder, else the registered root (closed argv, shell=False) and atomically write the
+    reply to the cache. Returns ``written`` or a ``failed: ...`` reason; a nonzero exit or
+    non-JSON stdout writes nothing."""
     from coordinator_core.install.rag_fleet_registration import detect_example_retrieval_repo
 
     rag = detect_example_retrieval_repo()
     if rag is None:
         return "failed: cli_unresolved"
     cache = _marker_path(repo_root, marker_root, ".verdict.json")
-    argv = [rag.interpreter, str(rag.root / "project_rag_cli.py"), "freshness-verdict", "--cwd", repo_root]
-    kwargs: dict = {"stdin": subprocess.DEVNULL, "capture_output": True, "text": True, "cwd": str(rag.root),
+    root = served_rag_root() or rag.root
+    argv = [rag.interpreter, str(root / "project_rag_cli.py"), "freshness-verdict", "--cwd", repo_root]
+    kwargs: dict = {"stdin": subprocess.DEVNULL, "capture_output": True, "text": True, "cwd": str(root),
                     "timeout": VERDICT_TIMEOUT_SECONDS, "shell": False}
     if os.name == "nt":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
@@ -550,7 +619,7 @@ def freshness_precondition(
         return {"state": state, "refresh_queued": False, "message": f"{_RAG_NAME} index {state}"}
     try:
         queued = queue_refresh(repo_root, verdict.remedy, spawn_fn=spawn_fn, marker_root=marker_root, now=now)
-    except FreshnessRefusal as exc:
+    except (FreshnessRefusal, ServedRemedyUnavailable) as exc:
         return {"state": state, "refresh_queued": False, "message": f"{_RAG_NAME} index {state}; refresh not queued: {exc}"}
     except Exception as exc:  # noqa: BLE001 -- spawn failure fails open
         return {"state": state, "refresh_queued": False, "message": f"{_RAG_NAME} index {state}; refresh spawn failed: {exc}"}

@@ -12,7 +12,17 @@ A path theirs changed whose worktree differs from HEAD is folded: ``sync_landed_
 ours=worktree, base=old HEAD, theirs=new commit into the worktree before ``update-ref``, then the
 index entry moves to the new commit. A path that cannot be folded, or whose index entry already
 differs from HEAD, refuses ``dirty-target`` with no index or worktree change.
-Reply (ok): ``{ok, commit, parents, synced: {checked_out, removed, folded}}``.
+Run records are the exception (``run_record_merge.resolve_set``: cross-box records and the plan a winning
+halt names). A conflict set larger than ``conflicted`` by resolvable records alone is resolved by the engine.
+A dirty ``halted.json``, and any staged or unfoldable record, is resolved from its worktree bytes against
+the new commit's bytes, written to worktree and index, and listed in ``synced.folded``. A staged record
+whose index differs from its worktree still refuses ``dirty-target``.
+A dirty plan that cannot be folded, and that the engine settled in this merge or a halt record committed in the
+new commit names, keeps the worktree hunks that overlap no landed hunk (unstaged) and takes the landed text
+where they overlap; its whole worktree bytes are the losing blob. Any other dirty plan refuses ``dirty-target``.
+A losing blob of worktree bytes is referenced by no commit, so ``git gc`` prunes it once it ages out.
+Reply (ok): ``{ok, commit, parents, synced: {checked_out, removed, folded}}``, plus
+``run_records_resolved: [{path, losing_blob}]`` when the engine resolved any path.
 Reply (refused): ``{ok: false, refused, detail}``, ``refused`` one of ``bad-params``, ``head-moved``,
 ``conflict-set-changed`` (detail ``{new, gone}``), ``resolved-missing``, ``conflict-marker``,
 ``dirty-target`` (detail ``{unfoldable, staged, hunks}``; ``hunks[path]`` lists ``{base_lines, run, head}``
@@ -25,8 +35,10 @@ No test step, no hooks: the reflog line is written explicitly.
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import shutil
 from pathlib import Path, PurePosixPath
 from typing import Iterable, Optional
 
@@ -126,9 +138,209 @@ def _read_resolved(resolved: Path, conflicted: list):
     return missing, marked
 
 
-def _build_commit(repo: _Repo, common_dir: Path, resolved: Path, tree: str, conflicted: list,
-                  old: str, theirs: str, message: str):
-    """``(new sha, None)`` from a private index, or ``(None, failure text)``. HEAD is not touched."""
+def _read_blobs(repo: _Repo, names: list) -> dict:
+    """``{name: (blob sha, bytes)}`` for each ``<commit>:<path>`` name that has a blob, in one ``cat-file --batch`` spawn."""
+    res = repo.git(["cat-file", "--batch"], input="".join(f"{n}\n" for n in names).encode("utf-8"), binary=True)
+    out: dict = {}
+    if not res.ok:
+        return out
+    raw, pos = res.stdout_bytes, 0
+    for name in names:
+        end = raw.find(b"\n", pos)
+        if end < 0:
+            break
+        header, pos = raw[pos:end], end + 1
+        if header.endswith(b" missing"):
+            continue
+        sha, kind, size = header.rsplit(b" ", 2)
+        data, pos = raw[pos : pos + int(size)], pos + int(size) + 1
+        if kind == b"blob":
+            out[name] = (sha.decode("ascii"), data)
+    return out
+
+
+def _losing_blob(merged: bytes, ours: tuple, theirs: tuple) -> str:
+    """The blob sha of the side ``merged`` did not take; each side is ``(sha, bytes)``."""
+    from coordinator_core.ops.dispatch_emit.halted_run import HALT_HISTORY_FIELD
+
+    if merged == ours[1]:
+        return theirs[0]
+    if merged == theirs[1]:
+        return ours[0]
+
+    def current(data: bytes) -> dict:
+        return {k: v for k, v in json.loads(data.decode("utf-8")).items() if k != HALT_HISTORY_FIELD}
+
+    return theirs[0] if current(merged) == current(ours[1]) else ours[0]
+
+
+def _resolve_committed(repo: _Repo, old: str, theirs: str, paths: list) -> Optional[tuple]:
+    """``({rel: bytes}, [{path, losing_blob}])`` resolving conflicted ``paths``, or ``None`` when any is neither a run record nor a plan one names."""
+    from coordinator_core.ops.dispatch_emit import run_record_merge
+
+    sides: dict = {}
+
+    def read_sides(rels: list) -> dict:
+        blobs = _read_blobs(repo, [f"{commit}:{rel}" for rel in rels for commit in (old, theirs)])
+        for rel in rels:
+            sides[rel] = (blobs.get(f"{old}:{rel}"), blobs.get(f"{theirs}:{rel}"))
+        return {rel: tuple(side and side[1] for side in sides[rel]) for rel in rels}
+
+    merged = run_record_merge.resolve_set(paths, read_sides)
+    if merged is None:
+        return None
+    return merged, [{"path": rel, "losing_blob": _losing_blob(merged[rel], *sides[rel])} for rel in sorted(merged)]
+
+
+def engine_resolved_plans(root: Path, ours: str, theirs: str) -> set:
+    """The plan paths a merge of ``theirs`` into ``ours`` conflicts on and the engine resolves; empty otherwise."""
+    from coordinator_core.ops.dispatch_emit import run_record_merge
+
+    repo = _Repo(root)
+    computed = _merge_tree(repo, ours, theirs)
+    got = computed and _resolve_committed(repo, ours, theirs, computed[1])
+    return {p for p in got[0] if not run_record_merge.is_run_record(p)} if got else set()
+
+
+def halt_named_plans(root: Path, candidates: Iterable[str], commits: list) -> set:
+    """The ``.md`` ``candidates`` that are the plan field of a ``halted.json`` committed in any of ``commits``.
+
+    No spawn when there is no candidate. Only records whose text mentions a candidate are read.
+    """
+    from coordinator_core.ops.dispatch_emit import run_record_merge
+    from coordinator_core.ops.dispatch_emit.ask_contract import HALT_PLAN_FIELD
+    from coordinator_core.ops.dispatch_emit.halted_run import HALTED_FILE
+    from coordinator_core.session.record_homes import home_rel
+
+    wanted = sorted({p for p in candidates if p.endswith(".md")})
+    if not wanted:
+        return set()
+    repo = _Repo(root)
+    hits: list = []
+    for chunk in _chunks(wanted):
+        # A JSON writer may have escaped non-ASCII, so both spellings are searched.
+        needles = sorted({n for p in chunk for n in (p, json.dumps(p)[1:-1])})
+        patterns = [arg for needle in needles for arg in ("-e", needle)]
+        res = repo.git(["grep", "-l", "-z", "-F", *patterns, *commits, "--", home_rel("warp")], binary=True)
+        if res.returncode in (0, 1):
+            hits.extend(_nul_split(res.stdout_bytes))
+    records = sorted({
+        hit for hit in hits
+        if PurePosixPath(hit).name == HALTED_FILE and run_record_merge.is_run_record(hit.partition(":")[2])
+    })
+    if not records:
+        return set()
+    named = set()
+    for _sha, data in _read_blobs(repo, records).values():
+        try:
+            record = json.loads(data.decode("utf-8"))
+        except ValueError:
+            continue
+        plan = record.get(HALT_PLAN_FIELD) if isinstance(record, dict) else None
+        if isinstance(plan, str):
+            named.add(plan)
+    return named & set(wanted)
+
+
+def _settle_plans(repo: _Repo, old: str, new: str, plans: list) -> Optional[tuple]:
+    """``({rel: bytes}, {rel: worktree bytes}, {rel: (sha, bytes) in new})`` for dirty ``plans``, else ``None``.
+
+    Worktree hunks that overlap no landed hunk are kept; where they overlap, the landed text applies.
+    A plan absent from ``new`` or the worktree, or whose check-in form is unknown, refuses.
+    """
+    from coordinator_core.git.commit import checkin_form
+    from coordinator_core.git.own_delta_merge import settle_over_landed
+
+    blobs = _read_blobs(repo, [f"{commit}:{rel}" for rel in plans for commit in (old, new)])
+    merged: dict = {}
+    before: dict = {}
+    committed: dict = {}
+    for rel in plans:
+        target, landed = repo.root / rel, blobs.get(f"{new}:{rel}")
+        try:
+            data = None if target.is_symlink() else _current_bytes(target)
+        except OSError:
+            data = None
+        own = None if data is None else checkin_form(repo.root, rel, data)
+        if own is None or landed is None:
+            return None
+        base = blobs.get(f"{old}:{rel}")
+        out = settle_over_landed(base and base[1], landed[1], own)
+        if own != data and b"\r\n" in data:
+            out = out.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+        merged[rel], before[rel], committed[rel] = out, data, landed
+    return merged, before, committed
+
+
+def _resolve_dirty(repo: _Repo, old: str, new: str, paths: list, contested: set) -> Optional[tuple]:
+    """``({rel: bytes}, [{path, losing_blob}], {rel: worktree bytes}, settled plans)`` for dirty run records, else ``None``.
+
+    Ours is the worktree, theirs the new commit. The worktree originals are stored as blobs, so a losing side stays readable.
+    A plan whose record is not in ``paths``, and that is in ``contested`` (engine-resolved in this merge) or
+    named by a halt record in ``new``, is settled hunk by hunk (``_settle_plans``), as is a plan in ``paths``
+    that the winning record takes from ``new``.
+    """
+    from coordinator_core.ops.dispatch_emit import run_record_merge
+
+    before: dict = {}
+    committed: dict = {}
+
+    def read_sides(rels: list) -> dict:
+        blobs = _read_blobs(repo, [f"{new}:{rel}" for rel in rels])
+        for rel in rels:
+            try:
+                before[rel] = _current_bytes(repo.root / rel)
+            except OSError:
+                before[rel] = None
+            committed[rel] = blobs.get(f"{new}:{rel}")
+        return {rel: (before[rel], committed[rel] and committed[rel][1]) for rel in rels}
+
+    merged = run_record_merge.resolve_set(paths, read_sides)
+    settled: list = []
+    if merged is None:
+        plans = [p for p in paths if not run_record_merge.is_run_record(p)]
+        named = halt_named_plans(repo.root, [p for p in plans if p not in contested], [new])
+        settled = sorted(p for p in plans if p in contested or p in named)
+        if not settled:
+            return None
+        merged = run_record_merge.resolve_set([p for p in paths if p not in settled], read_sides)
+        if merged is None:
+            return None
+    else:
+        # A plan the winning record takes from `new` still keeps its clear hand edits.
+        settled = sorted(
+            p for p in merged
+            if not run_record_merge.is_run_record(p) and merged[p] == committed[p][1] != before[p]
+        )
+    merged.update({rel: data for rel, data in before.items() if rel in merged and data == committed[rel][1]})
+    if settled:
+        got = _settle_plans(repo, old, new, settled)
+        if got is None:
+            return None
+        merged.update(got[0])
+        before.update(got[1])
+        committed.update(got[2])
+    rels = sorted(merged)
+    stdin = "\n".join(str(repo.root / rel) for rel in rels).encode("utf-8")
+    hashed = repo.git(["hash-object", "-w", "--no-filters", "--stdin-paths"], input=stdin)
+    shas = hashed.stdout.split()
+    if not hashed.ok or len(shas) != len(rels):
+        return None
+    losers = [
+        {"path": rel,
+         "losing_blob": sha if rel in settled else _losing_blob(merged[rel], (sha, before[rel]), committed[rel])}
+        for rel, sha in zip(rels, shas)
+    ]
+    return merged, losers, before, set(settled)
+
+
+def _build_commit(repo: _Repo, common_dir: Path, sources: dict, tree: str,
+                  old: str, theirs: str, message: str) -> tuple:
+    """``(new sha, None)`` from a private index, or ``(None, failure text)``. HEAD is not touched.
+
+    ``sources`` maps each conflicted repo-relative path to the file holding its resolved bytes.
+    """
+    conflicted = sorted(sources)
     index = common_dir / f"commit-merge-{os.getpid()}.index"
     env = {**repo.shared_env, "GIT_INDEX_FILE": str(index)}
     try:
@@ -143,7 +355,7 @@ def _build_commit(repo: _Repo, common_dir: Path, resolved: Path, tree: str, conf
                 meta, _, name = entry.partition("\t")
                 modes[name] = meta.split(" ", 1)[0]
         if conflicted:
-            stdin = "\n".join(str(resolved / rel) for rel in conflicted).encode("utf-8")
+            stdin = "\n".join(str(sources[rel]) for rel in conflicted).encode("utf-8")
             hashed = repo.git(["hash-object", "-w", "--no-filters", "--stdin-paths"], env=env, input=stdin)
             shas = hashed.stdout.split()
             if not hashed.ok or len(shas) != len(conflicted):
@@ -202,11 +414,15 @@ def _restore_bytes(repo: _Repo, snapshot: dict, rels: Iterable[str]) -> list:
     return skipped
 
 
-def _restore(repo: _Repo, old: str, synced: dict, status: dict, snapshot: dict) -> list:
-    """Return the synced paths to ``old``: index for all, worktree for checked-out, removed and folded ones; returns the folded paths left alone."""
+def _restore(repo: _Repo, old: str, synced: dict, status: dict, snapshot: dict, staged_entries: bytes = b"") -> list:
+    """Return the synced paths to ``old``: index for all, worktree for checked-out, removed and folded ones; returns the folded paths left alone.
+
+    ``staged_entries`` (``ls-files -s -z`` output) puts back index entries that differed from ``old``."""
     touched = synced["checked_out"] + synced["removed"] + synced["folded"]
     if touched:
         repo.over_paths(["reset", "-q", old], touched)
+    if staged_entries:
+        repo.git(["update-index", "-z", "--index-info"], input=staged_entries)
     skipped = _restore_bytes(repo, snapshot, synced["folded"])
     added = [p for p in synced["checked_out"] if status.get(p) == "A"]
     for rel in added:
@@ -264,12 +480,25 @@ def _fold_dirty(repo: _Repo, dirty: list, entries: dict, snapshot: dict) -> tupl
     return folded, sorted([*outcome.refused, *unfoldable]), {p: list(h) for p, h in outcome.conflicts.items()}
 
 
-def _sync_shared(repo: _Repo, old: str, new: str) -> tuple:
+def _halt_records(paths: set) -> set:
+    """The ``halted.json`` run records in ``paths``; a line fold of these can drop a halt, so they never take it."""
+    if not paths:
+        return set()
+    from coordinator_core.ops.dispatch_emit import run_record_merge
+    from coordinator_core.ops.dispatch_emit.halted_run import HALTED_FILE
+
+    return {p for p in paths if PurePosixPath(p).name == HALTED_FILE and run_record_merge.is_run_record(p)}
+
+
+def _sync_shared(repo: _Repo, old: str, new: str, records: dict) -> tuple:
     """Move the shared index/worktree from ``old`` to ``new`` for the paths the merge changes.
 
     Returns ``(synced, status, staged_before, snapshot, failure)``; ``failure`` is ``None`` on success,
     a ``dirty-target`` refusal dict, or a failure text. A dirty path is folded by ``sync_landed_paths``
-    before any index or clean-path step runs; ``snapshot`` holds the bytes to put back.
+    before any index or clean-path step runs; ``snapshot`` holds the bytes to put back. A staged or
+    unfoldable run record or settleable plan is resolved instead. ``records`` supplies ``contested``
+    (the conflict paths the engine resolved) and receives ``resolved`` (the reply entries) and
+    ``staged_entries`` (the index entries to put back on a later refusal).
     """
     synced = {"checked_out": [], "removed": [], "folded": []}
     snapshot: dict = {}
@@ -283,9 +512,12 @@ def _sync_shared(repo: _Repo, old: str, new: str) -> tuple:
         return synced, status, set(), snapshot, "diff --cached old failed"
     staged_before = set(_nul_split(cached.stdout_bytes))
     left_staged = [p for p in changed if p in staged_before]
+    staged_refusal = _refuse("dirty-target", {"unfoldable": [], "staged": left_staged})
     if left_staged:
-        return synced, status, staged_before, snapshot, _refuse(
-            "dirty-target", {"unfoldable": [], "staged": left_staged})
+        from coordinator_core.ops.dispatch_emit import run_record_merge
+
+        if not all(run_record_merge.is_run_record(p) or p.endswith(".md") for p in left_staged):
+            return synced, status, staged_before, snapshot, staged_refusal
     if not changed:
         return synced, status, staged_before, snapshot, None
     dirty_runs = repo.over_paths(["diff", "--name-only", "-z", old], changed, binary=True)
@@ -293,15 +525,39 @@ def _sync_shared(repo: _Repo, old: str, new: str) -> tuple:
         return synced, status, staged_before, snapshot, "diff old failed"
     dirty = {p for r in dirty_runs for p in _nul_split(r.stdout_bytes)}
     dirty |= {p for p in changed if status[p] == "A" and os.path.lexists(repo.root / p)}
-    folded, unfoldable, hunks = _fold_dirty(repo, sorted(dirty), entries, snapshot)
-    if unfoldable:
-        skipped = _restore_bytes(repo, snapshot, folded)
-        return synced, status, staged_before, snapshot, _refuse(
-            "dirty-target", {"unfoldable": unfoldable, "staged": [], "hunks": hunks,
-                             **({"restore_skipped": skipped} if skipped else {})})
-    synced["folded"] = folded
+    dirty -= set(left_staged)
+    halts = _halt_records(dirty)
+    folded, unfoldable, hunks = _fold_dirty(repo, sorted(dirty - halts), entries, snapshot)
+    unfoldable = sorted([*unfoldable, *halts])
+    problem = sorted([*left_staged, *unfoldable])
+    resolution, staged_entries = None, b""
+    if problem:
+        resolution = _resolve_dirty(repo, old, new, problem, records["contested"])
+        if resolution is not None and left_staged:
+            listed = repo.over_paths(["ls-files", "-s", "-z"], left_staged, binary=True)
+            staged_entries = b"".join(r.stdout_bytes for r in listed or [])
+            unstaged = repo.over_paths(["diff", "--name-only", "-z"], left_staged, binary=True)
+            # Index bytes that differ from the worktree are a third side the rule never read.
+            if len(_nul_split(staged_entries)) != len(left_staged) or unstaged is None or any(
+                r.stdout_bytes for r in unstaged
+            ):
+                resolution = None
+        if resolution is None:
+            skipped = _restore_bytes(repo, snapshot, folded)
+            if left_staged:
+                if skipped:
+                    staged_refusal["detail"]["restore_skipped"] = skipped
+                return synced, status, staged_before, snapshot, staged_refusal
+            return synced, status, staged_before, snapshot, _refuse(
+                "dirty-target", {"unfoldable": unfoldable, "staged": [], "hunks": hunks,
+                                 **({"restore_skipped": skipped} if skipped else {})})
+    merged, losers, before, settled = resolution or ({}, [], {}, set())
+    for rel in merged:
+        snapshot[rel] = [before[rel], None]
+    records.update(resolved=losers, staged_entries=staged_entries)
+    synced["folded"] = [*folded, *sorted(merged)]
     for rel in changed:
-        if rel in dirty:
+        if rel in dirty or rel in merged:
             continue
         synced["removed" if status[rel] == "D" else "checked_out"].append(rel)
     steps = (
@@ -312,6 +568,17 @@ def _sync_shared(repo: _Repo, old: str, new: str) -> tuple:
     for key, args in steps:
         if synced[key] and repo.over_paths(args, synced[key]) is None:
             return synced, status, staged_before, snapshot, f"{args[0]} failed"
+    if merged:
+        for rel, data in merged.items():
+            try:
+                (repo.root / rel).write_bytes(data)
+            except OSError:
+                return synced, status, staged_before, snapshot, f"write failed: {rel}"
+            snapshot[rel][1] = data
+        # A settled plan's index entry stays at `new`; its kept hand edits are unstaged dirt.
+        staged = sorted(set(merged) - settled)
+        if repo.over_paths(["update-index", "--add"], staged) is None:
+            return synced, status, staged_before, snapshot, "update-index failed"
     return synced, status, staged_before, snapshot, None
 
 
@@ -349,21 +616,36 @@ def commit_merge(root: Path, params: dict) -> dict:
     if computed is None:
         return _refuse("bad-params", "merge-tree could not compute the merge")
     tree, actual = computed
+    engine, losers = {}, []
     if actual != conflicted:
-        return _refuse("conflict-set-changed", {
-            "new": [p for p in actual if p not in conflicted], "gone": [p for p in conflicted if p not in actual],
-        })
+        extra = [p for p in actual if p not in conflicted]
+        gone = [p for p in conflicted if p not in actual]
+        got = _resolve_committed(repo, old, theirs, extra) if extra and not gone else None
+        if got is None:
+            return _refuse("conflict-set-changed", {"new": extra, "gone": gone})
+        engine, losers = got
     missing, marked = _read_resolved(resolved, conflicted)
     if missing:
         return _refuse("resolved-missing", missing)
     if marked:
         return _refuse("conflict-marker", marked)
 
-    new, failure = _build_commit(repo, git_common, resolved, tree, conflicted, old, theirs, message)
+    sources = {rel: resolved / rel for rel in conflicted}
+    private = git_common / f"commit-merge-{os.getpid()}.resolved"
+    try:
+        if engine:
+            private.mkdir(exist_ok=True)
+        for number, (rel, data) in enumerate(engine.items()):
+            sources[rel] = private / str(number)
+            sources[rel].write_bytes(data)
+        new, failure = _build_commit(repo, git_common, sources, tree, old, theirs, message)
+    finally:
+        shutil.rmtree(private, ignore_errors=True)
     if new is None:
         return _refuse("sync-failed", failure)
 
-    synced, status, staged_before, snapshot, failure = _sync_shared(repo, old, new)
+    records: dict = {"resolved": [], "staged_entries": b"", "contested": set(engine)}
+    synced, status, staged_before, snapshot, failure = _sync_shared(repo, old, new, records)
     refusal = None
     if isinstance(failure, dict):
         return failure
@@ -372,16 +654,21 @@ def commit_merge(root: Path, params: dict) -> dict:
         if not after.ok:
             failure = "diff --cached new failed"
         else:
-            extra = sorted(set(_nul_split(after.stdout_bytes)) - staged_before)
+            extra = sorted(set(_nul_split(after.stdout_bytes)) - staged_before
+                           - {entry["path"] for entry in records["resolved"]})
             if extra:
                 refusal = _refuse("unexpected-staged", extra)
     if failure is None and refusal is None:
         subject = message.strip().splitlines()[0]
         moved = repo.git(["update-ref", "-m", f"commit (merge): {subject}", "HEAD", new, old])
         if moved.ok:
-            return {"ok": True, "commit": new, "parents": [old, theirs], "synced": synced}
+            reply = {"ok": True, "commit": new, "parents": [old, theirs], "synced": synced}
+            resolved_records = losers + records["resolved"]
+            if resolved_records:
+                reply["run_records_resolved"] = resolved_records
+            return reply
         refusal = _refuse("head-moved", moved.stderr.strip())
-    skipped = _restore(repo, old, synced, status, snapshot)
+    skipped = _restore(repo, old, synced, status, snapshot, records["staged_entries"])
     out = refusal or _refuse("sync-failed", failure)
     if skipped:
         out["detail"] = {"cause": out.get("detail"), "restore_skipped": skipped}

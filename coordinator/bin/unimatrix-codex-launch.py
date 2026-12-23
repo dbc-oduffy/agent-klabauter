@@ -11,6 +11,10 @@ expected model; it never touches the shared daemon. On Windows an interactive la
 app-server for its own launch directory: one detached app-server per directory on a loopback ws port
 (recorded under the Codex home, cap applied at daemon start), started in that directory so its threads
 record it as their cwd.
+On Windows a resume with no explicit effort gets no launcher profile, so Codex restores the recorded
+model and effort. An explicit effort on `resume <session id>` is applied alongside that session's
+last recorded model, and is dropped with a notice when the model cannot be established. A model the
+caller names (option or own profile) stands in for the recorded one, on any form of resume.
 On Windows a launch first rewrites config paths a Codex app update deleted, and attaches to a live
 app-server only if it started under the Codex package the config names now (or the config names
 none); a replaced server is left running.
@@ -26,6 +30,7 @@ unix://<sock>`. Registration happens in the SessionStart hook, not here.
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -40,6 +45,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from types import ModuleType
 
 HERE = Path(__file__).resolve().parent
@@ -47,6 +53,7 @@ READY_SECONDS = 20
 EXPECTED_MODEL_ENV = "COORDINATOR_CODEX_EXPECTED_MODEL"
 EFFORT_KEY = "model_reasoning_effort"
 _EFFORT_VALUES = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
+_SESSION_ID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
 
 def _session_server() -> "ModuleType":
@@ -375,9 +382,72 @@ def _effort_profile_source(source, effort):
     raise ValueError(f"cannot replace {EFFORT_KEY} in caller profile")
 
 
+def _names_model_option(options) -> bool:
+    """True when the caller's options choose a model."""
+    return "model" in _config_keys(options, compact=True) or any(
+        arg == "--model" or arg.startswith("--model=") or (arg.startswith("-m") and not arg.startswith("--"))
+        for arg in options)
+
+
+def _recorded_model(args, home) -> str | None:
+    """The model the session `resume` names by id last ran on, or None when that is not established."""
+    options = args[:args.index("--")] if "--" in args else args
+    positionals = []
+    words = iter(options)
+    for arg in words:
+        if arg in _VALUE_OPTIONS:
+            next(words, None)
+        elif not arg.startswith("-"):
+            positionals.append(arg)
+    if "--last" in options or len(positionals) < 2 or not _SESSION_ID.fullmatch(positionals[1]):
+        return None
+    try:
+        path = load_sibling("unimatrix-peer-codex").rollout_path(positionals[1], home)
+        if path is None:
+            return None
+        # Not splitlines(): JSON strings may hold raw U+2028, which it would break a row on.
+        lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
+    except OSError:
+        return None
+    for line in reversed(lines):
+        if '"turn_context"' not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("type") == "turn_context":
+            payload = row.get("payload")
+            model = payload.get("model") if isinstance(payload, dict) else None
+            return model if isinstance(model, str) and model else None
+    return None
+
+
+def _resume_without_effort(args, why) -> list[str]:
+    """A resume's args minus the caller's effort; says so on stderr when there was one to drop."""
+    end = args.index("--") if "--" in args else len(args)
+    options = args[:end]
+    kept = []
+    i = 0
+    while i < end:
+        value, consumed = _option_value(options, i, "-c", "--config")
+        if consumed and value.partition("=")[0].strip() == EFFORT_KEY:
+            i += consumed
+            continue
+        consumed = consumed or (2 if options[i] in _VALUE_OPTIONS else 1)
+        kept.extend(options[i:i + consumed])
+        i += consumed
+    if len(kept) != len(options):
+        print(f"unimatrix-codex-launch: reasoning effort not applied to this resume ({why}); "
+              "resuming without it", file=sys.stderr)
+    return [*kept, *args[end:]]
+
+
 @contextmanager
-def _interactive_effort_profile(args):
-    """Yield runtime-client args with a private effort profile, cleaned up after the client exits."""
+def _interactive_effort_profile(args) -> "Iterator[list[str]]":
+    """Yield runtime-client args with a private effort profile, cleaned up after the client exits.
+
+    A resume gets a profile only for an explicit effort, and it then names the model to keep."""
     end = args.index("--") if "--" in args else len(args)
     options = args[:end]
     if first_positional(args) in _NON_INTERACTIVE or _ALWAYS_EMBEDDED.intersection(options):
@@ -415,12 +485,20 @@ def _interactive_effort_profile(args):
                 consumed = 2 if options[i] in _VALUE_OPTIONS else 1
             forwarded.extend(options[i:i + consumed])
         i += consumed
+    resume = is_resume(args)
+    if resume and effort is None:
+        yield args
+        return
     configured_home = os.environ.get("CODEX_HOME")
     home = Path(configured_home) if configured_home else Path.home() / ".codex"
     if configured_home and not home.is_dir():
-        yield [*em_effort_options(args), *args]
+        if resume:
+            yield _resume_without_effort(args, "CODEX_HOME is not a directory")
+        else:
+            yield [*em_effort_options(args), *args]
         return
     source = ""
+    caller_settings = {}
     if profile is not None:
         try:
             source = (home / f"{profile}.config.toml").read_text(encoding="utf-8")
@@ -432,7 +510,15 @@ def _interactive_effort_profile(args):
         if effort is None and EFFORT_KEY in caller_settings:
             yield args
             return
+    model = None
+    if resume and "model" not in caller_settings and not _names_model_option(options):
+        model = _recorded_model(args, home)
+        if model is None:
+            yield _resume_without_effort(args, "the session's recorded model is not established")
+            return
     content = _effort_profile_source(source, effort or "medium")
+    if model is not None:
+        content = f"model = {json.dumps(model, ensure_ascii=False)}\n{content}"
     home.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".unimatrix-effort-", dir=home) as staging:
         name = Path(staging).name.removeprefix(".")
@@ -602,7 +688,10 @@ def main(argv=None) -> int:
             try:
                 client_args = stack.enter_context(_interactive_effort_profile(args))
             except (OSError, ValueError):
-                client_args = [*em_effort_options(args), *args]
+                if is_resume(args):
+                    client_args = _resume_without_effort(args, "the private profile could not be written")
+                else:
+                    client_args = [*em_effort_options(args), *args]
             return _windows_launch(codex, client_args, session_server)
     # POSIX replaces the host PID with Codex for private-server registration and lifetime.
     if positional not in _NON_INTERACTIVE - {"exec", "e", "review"}:

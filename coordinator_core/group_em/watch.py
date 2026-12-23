@@ -71,6 +71,9 @@ record was rewritten all read identical here, so the line says "absent from
 this repo's roster", never "the session is dead". The one thing it does
 assert is the actionable half: that name will not resolve for a send.
 
+A local harness session last seen at most 60 s old, with no name or only a derived one and no
+transcript activity past 60 s of age, leaves without a GONE line.
+
 A BROKEN READ MUST NOT REPORT THE WHOLE FLEET GONE. `fetch_live_agents`
 degrades an unreadable registry to `[]`, which a differ reads as a
 simultaneous mass exit -- the single worst false positive this line can
@@ -132,7 +135,8 @@ Group-EM's send-cooldown's job, not this module's writer's.
 SATURATION: every poll form (`--once`, `--until-event`, the held loop) judges this box and every
 fleet-snapshot box through `_saturation_tick` and emits one `SATURATION box=...` line, naming the
 heaviest processes with session@repo, when a box's busy streak reaches `box.saturation_ticks`. The
-tick makes no ssh call and the G-EM decides any kill.
+tick makes no ssh call and the G-EM decides any kill. A fired line for the local Windows box also
+carries a `storm:` segment from `proc_storm.sample`, which holds that tick for its window.
 
 THE PARKED LINE STATES WHAT WAS OBSERVED AND ASKS -- IT NEVER ASSERTS. A
 verdict here can never buy certainty (a peer that ended its turn awaiting its
@@ -428,6 +432,9 @@ _GONE_STAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 #: How long a "GONE already reported" tombstone outlives its session's last
 #: departure in the carried peer notes; bounds the persisted record's growth.
 _GONE_TOMBSTONE_TTL_SECONDS = remote_roster.ENDED_TTL_S
+
+#: A local session that lived no longer than this and registered no name leaves without a GONE line.
+_SHORT_LIVED_SESSION_S = 60.0
 
 
 def _roster_kwargs(box_wide: bool) -> dict[str, bool]:
@@ -1440,6 +1447,17 @@ def _gone_line(
     )
 
 
+def _short_lived_unregistered(session_id: str, note: Mapping[str, Any]) -> bool:
+    """True when a young session's prior `note` shows no registered name and no activity past its first 60 s; no `born` is False."""
+    born = note.get("born")
+    if not isinstance(born, (int, float)):
+        return False
+    if note.get("name") and note.get("name_source") != "derived":
+        return False
+    epoch = read_pass.transcript_activity_epoch(session_id, str(note.get("cwd") or ""))[0]
+    return epoch is None or epoch <= born + _SHORT_LIVED_SESSION_S
+
+
 class WatchCallerUnresolvedError(RuntimeError):
     """Raised when no caller session id was passed and none resolves from the harness or session registry."""
 
@@ -1603,6 +1621,18 @@ def poll_once(
         }
         for sid in cur_parked
     }
+    for sid, note in peer_notes.items():
+        peer = agents_by_id.get(sid, {})
+        running = peer.get("runningSeconds")
+        if (
+            _box_of(sid, local_id) != local_id
+            or not isinstance(running, (int, float))
+            or running > _SHORT_LIVED_SESSION_S
+        ):
+            continue
+        row = _registry_row(sid)
+        if row is not None and row.path is not None:
+            note.update(born=now_epoch - running, cwd=peer.get("cwd"), name_source=row.name_source)
     # A box whose snapshot could not be read this tick says nothing about its sessions:
     # carry each at its prior value so the differ sees no departure and the next
     # tick diffs against the last good read of that box.
@@ -1697,6 +1727,8 @@ def poll_once(
             peer_notes[session_id] = {**prior, "absent_ticks": 1}
             continue
         peer_notes.setdefault(session_id, {"gone_reported": True, "gone_at": now_epoch})
+        if _box_of(session_id, local_id) == local_id and _short_lived_unregistered(session_id, prior):
+            continue
         last_seen = prior.get("last_seen")
         emit(
             _gone_line(
@@ -1974,6 +2006,17 @@ def _saturation_local_top(row: dict) -> list:
     return box_load.top_attributed()
 
 
+def _saturation_storm() -> Any:
+    """The local Windows storm sample, or False when it could not be measured."""
+    try:
+        from coordinator_core.group_em import proc_storm
+
+        result = proc_storm.sample()
+        return False if result is None else result
+    except Exception:
+        return False
+
+
 def _saturation_tick(
     prev: Any,
     emit: Callable[[str], None],
@@ -2012,7 +2055,10 @@ def _saturation_tick(
             capacity_record.TTL_S if max_gap_s is None else max_gap_s,
         )
         for row in fired:
-            top = _saturation_local_top(row) if row.get("box_id") == local["box_id"] else row.get("top_cpu")
+            is_local = row.get("box_id") == local["box_id"]
+            # Sample before the top-process read, so that read's own load stays out of the window.
+            storm = _saturation_storm() if is_local and row.get("os") == "Windows" else None
+            top = _saturation_local_top(row) if is_local else row.get("top_cpu")
             emit(
                 cpu_saturation.saturation_line(
                     str(row.get("alias") or row.get("box_id")),
@@ -2021,6 +2067,7 @@ def _saturation_tick(
                     top,
                     row.get("load5"),
                     row.get("cores"),
+                    storm=storm,
                 )
             )
         return {"boxes": boxes, "cpu": cpu_state}
@@ -2034,11 +2081,15 @@ def _saturation_between_ticks(repo_root: str, tick_interval_seconds: float) -> l
     try:
         kick_fleet_refresh()
         buffer = io.StringIO()
-        record = _load_prev_record(repo_root)
         state = _saturation_tick(
-            record.get("load"), _emit_for(buffer), None, _saturation_gap_s(tick_interval_seconds)
+            _load_prev_record(repo_root).get("load"),
+            _emit_for(buffer),
+            None,
+            _saturation_gap_s(tick_interval_seconds),
         )
         if state is not None:
+            # Re-read: a fired sample takes seconds, and a concurrent wake may have written meanwhile.
+            record = _load_prev_record(repo_root)
             record["load"] = state
             watch_heartbeat.write_atomic(parked_state_path(repo_root), record)
         return [line for line in buffer.getvalue().splitlines() if line.strip()]

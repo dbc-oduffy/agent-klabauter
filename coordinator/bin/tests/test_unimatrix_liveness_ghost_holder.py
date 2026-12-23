@@ -1,6 +1,9 @@
 """Pins for holder_proven_dead: the one definition of a corpse registry row, shared with entry_live."""
 import importlib.util
+import sys
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,6 +20,22 @@ def _load():
 
 
 lv = _load()
+
+
+@pytest.mark.parametrize("recorded, dead", [
+    ("Wed Dec 23 02:30:00 2026", False),
+    ("Tue Dec 22 21:30:00 2026", False),
+    ("Wed Dec 23 03:30:00 2026", True),
+])
+def test_utc_stamped_mac_holder_is_not_a_corpse(monkeypatch, recorded, dead):
+    core = lv._proc()
+    monkeypatch.setattr(core, "sys", SimpleNamespace(**{**vars(sys), "platform": "darwin"}))
+    monkeypatch.setattr(core, "time", SimpleNamespace(**{**vars(time), "localtime": lambda e: time.gmtime(e - 18000)}))
+    monkeypatch.setattr(lv, "pid_alive", lambda pid: True)
+    monkeypatch.setattr(lv, "proc_start", lambda pid, platform=None: "Tue Dec 22 21:30:00 2026")
+    d = {"pid": 4242, "procStart": recorded}
+    assert lv.holder_proven_dead(d) is dead
+    assert lv.entry_live(d) is not dead
 
 
 @pytest.fixture

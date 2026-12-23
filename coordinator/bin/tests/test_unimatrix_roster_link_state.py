@@ -20,6 +20,12 @@ class Stop(Exception):
     pass
 
 
+@pytest.fixture(autouse=True)
+def channel_alias_answers(monkeypatch):
+    """The box channel's own alias test spawns `ssh -G`; keep it out of the faked subprocess.run."""
+    monkeypatch.setattr(load()._box_mux()._roster(), "lan_reachable", lambda alias: True)
+
+
 def run_main(mod, monkeypatch, tmp_path, outcomes, down_msg="roster rc=255: down", fetch=None):
     """Drive main() through `outcomes` (True = the connect probe answers, False = it fails with `down_msg`), then stop."""
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
@@ -142,6 +148,70 @@ def drive_default_path(mod, monkeypatch, tmp_path, win, fail_first=False):
     with pytest.raises(Stop):
         mod.main([str(tmp_path / "roster.log"), "--remote", "example-fleet-pro", "--key", "k"])
     return argvs, dials
+
+
+def test_alias_down_with_a_route_reads_up_and_names_it():
+    mod = load()
+    ok, why = mod.link_probe("lan", "tun", resolve=lambda a: (f"{a}.example", 22), connect=_refuse,
+                             key="k", route=lambda alias, key=None: f"kim@192.0.2.7 {alias} {key}")
+    assert ok and why == "via verified route kim@192.0.2.7 lan k"
+
+
+def test_alias_down_with_no_route_and_no_tunnel_reads_down():
+    mod = load()
+    ok, why = mod.link_probe("lan", resolve=lambda a: (f"{a}.example", 22), connect=_refuse,
+                             route=lambda alias, key=None: None)
+    assert not ok and "lan.example:22" in why
+
+
+def test_an_alias_that_answers_never_asks_for_a_route():
+    mod = load()
+    ok = mod.link_probe("lan", resolve=lambda a: (a, 22), connect=lambda ep, timeout: type("S", (), {"close": lambda s: None})(),
+                        route=lambda *a: pytest.fail("asked for a route"))
+    assert ok == (True, "")
+
+
+def test_a_box_with_no_address_list_resolves_no_key_and_no_route(monkeypatch):
+    mod = load()
+    monkeypatch.setattr(mod._box_mux(), "machine_local_value", lambda name: "")
+    monkeypatch.setattr(mod, "default_key", lambda: pytest.fail("resolved a key"))
+    monkeypatch.setattr(mod._box_mux(), "verified_route", lambda *a, **k: pytest.fail("asked"), raising=False)
+    assert mod.alias_route("farbox") is None
+
+
+@pytest.mark.parametrize("recorded,identity,given,expected", [
+    ("/k/recorded", "/k/identity", None, "/k/recorded"), ("", "/k/identity", None, "/k/identity"),
+    ("", None, None, "/k/default"), ("/k/recorded", "/k/identity", "/k/given", "/k/given")])
+def test_alias_route_key_order_and_skips_the_second_connect(monkeypatch, recorded, identity, given, expected):
+    mod = load()
+    values = {"unimatrix.addresses.farbox": "192.0.2.7", "unimatrix.keys.farbox": recorded}
+    monkeypatch.setattr(mod._box_mux(), "machine_local_value", lambda name: values.get(name, ""))
+    monkeypatch.setattr(mod, "alias_identity", lambda alias, fields: identity)
+    monkeypatch.setattr(mod, "default_key", lambda: "/k/default")
+    seen = []
+
+    def verified_route(remote, *, key, alias_answers=None):
+        seen.append((remote, key, alias_answers(remote)))
+        return "kim@192.0.2.7"
+
+    monkeypatch.setattr(mod._box_mux(), "verified_route", verified_route, raising=False)
+    assert mod.alias_route("farbox", given) == "kim@192.0.2.7"
+    assert seen == [("farbox", expected if given else mod.os.path.expanduser(expected), False)]
+
+
+def test_an_unreadable_route_is_no_route(monkeypatch):
+    mod = load()
+    monkeypatch.setattr(mod._box_mux(), "machine_local_value", lambda name: "192.0.2.7")
+
+    def broken(*a, **k):
+        raise OSError("no ssh")
+
+    monkeypatch.setattr(mod._box_mux(), "verified_route", broken, raising=False)
+    assert mod.alias_route("farbox", "k") is None
+
+
+def _refuse(ep, timeout):
+    raise OSError("refused")
 
 
 def test_posix_poll_multiplexes_every_tick_over_one_connection(monkeypatch, tmp_path):

@@ -384,20 +384,70 @@ class MutateAbort(Exception):
 # Internal helpers
 # ---------------------------------------------------------------------------
 
+_MAX_LINK_HOPS = 40
+
+
+def _on_disk_name(parent: str, name: str) -> str:
+    """Windows: *name* as *parent*'s listing spells it; *name* unchanged when it lists no match."""
+    try:
+        names = os.listdir(parent)
+    except OSError:
+        return name
+    if name in names:
+        return name
+    folded = name.lower()
+    for entry in names:
+        if entry.lower() == folded:
+            return entry
+    if "~" in name:
+        # An 8.3 alias is not listed; only resolving the file names it.
+        return os.path.basename(os.path.realpath(os.path.join(parent, name)))
+    return name
+
+
+def _key_path(target: str) -> str:
+    """Canonical path of *target* that does not come from resolving an open *target*, so replacing it changes nothing.
+
+    A symlink or junction is followed by reading it; then the parent is resolved and the final name joined.
+    The exception is a Windows name holding `~` that the parent does not list (see `_on_disk_name`)."""
+    path = target
+    for _ in range(_MAX_LINK_HOPS):
+        parent, name = os.path.split(path)
+        if not name and parent != path:
+            path = parent
+            continue
+        if name in ("", ".", ".."):
+            return os.path.realpath(path)
+        parent = os.path.realpath(parent or os.curdir)
+        candidate = os.path.join(parent, name)
+        try:
+            # Not `islink`: it is False for a junction.
+            link = os.readlink(candidate)
+        except (OSError, ValueError):
+            link = ""
+        if link.startswith("\\\\?\\"):
+            link = "\\\\" + link[8:] if link.startswith("\\\\?\\UNC\\") else link[4:]
+        # A volume mount point reads back as `Volume{...}`, which is not a path.
+        if not link or link.startswith("Volume{"):
+            return os.path.join(parent, _on_disk_name(parent, name)) if os.name == "nt" else candidate
+        path = os.path.join(parent, link)
+    return os.path.realpath(target)
+
+
 def _lock_key(target: Path) -> str:
     """Return a stable hex identifier for the canonical form of *target*.
 
-    Uses sha1(os.path.realpath(target)) so that symlinks, relative paths, and
-    extra slashes all resolve to the same key.  The 40-char hex fits comfortably
-    in any filesystem path without truncation.
+    sha1 of `_key_path(target)`, so symlinks, junctions and relative spellings
+    resolve to one key whether or not the target can be opened right now. For an
+    existing file named as on disk this equals sha1(realpath(target)), so an
+    older installed engine takes the same lock.
     """
     # Function-local: this module sits on `coordinator_core.ipc`'s cold-start
     # import path, which is measured against a module-count ceiling
     # (`coordinator_core/benchmarks/import-budget-manifest.json`). Do not hoist.
     import hashlib
 
-    real = os.path.realpath(str(target))
-    return hashlib.sha1(real.encode()).hexdigest()
+    return hashlib.sha1(_key_path(str(target)).encode()).hexdigest()
 
 
 def _lock_dir_path(anchor_root: Path) -> Path:
@@ -902,7 +952,7 @@ def locked_rmw(
 
     Algorithm
     ---------
-    1. Canonicalise key: sha1(os.path.realpath(target)).
+    1. Canonicalise key: `_lock_key(target)` (stable while the target is replaced).
     2. Lock sidecar: _lock_dir_path(repo_root) / "<sha1>.lock", i.e.
        <main checkout>/.coordinator-local/locks (bare repo: <common dir>/coordinator-locks).
        (repo_root is the caller's repo; git_common_dir resolves worktrees transparently.)
@@ -983,8 +1033,8 @@ def locked_rmw(
         try:
             # --- Read ---
             # Resolve symlinks so reads and writes go to the canonical file,
-            # not through the symlink.  _lock_key already used realpath, so
-            # the lock sidecar is already keyed to this same canonical path.
+            # not through the symlink.  _lock_key follows links too, so the
+            # lock sidecar is keyed to this same canonical file.
             from pathlib import Path
 
             target_path = Path(os.path.realpath(str(target)))

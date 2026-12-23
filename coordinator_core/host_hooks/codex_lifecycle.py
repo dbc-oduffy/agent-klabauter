@@ -83,10 +83,11 @@ def refresh_status_detached(payload: dict, event: str) -> bool:
     env = dict(os.environ)
     env["PYTHONPATH"] = root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     try:
+        kwargs = _detach_kwargs()
         proc = subprocess.Popen(
             [sys.executable, "-m", "coordinator_core.codex_status.hook", "--event", event],
             cwd=root, env=env, stdin=subprocess.PIPE, text=True, encoding="utf-8", stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, close_fds=True, **_detach_kwargs())
+            stderr=subprocess.DEVNULL, close_fds=True, creationflags=kwargs.pop("creationflags", 0), **kwargs)
         pipe = proc.stdin
         if pipe is None:
             return False

@@ -42,11 +42,12 @@ def bridge(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "SESSIONS", str(sessions))
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     monkeypatch.setattr(mod._box_mux(), "IS_WIN", False)
+    monkeypatch.setattr(mod._box_mux()._roster(), "lan_reachable", lambda *a: True)
     mod.cfg = types.SimpleNamespace(endpoint=MIRROR, key="k", remote="me@farbox", port=None, tunnel_remote=None)
     mod.log = open(tmp_path / "bridge.log", "a", encoding="utf-8")
     mod.written = []
     monkeypatch.setattr(mod, "write_local", lambda ep, data: mod.written.append((ep, data)))
-    monkeypatch.setattr(mod, "pick_remote", lambda lan, tun: lan)
+    monkeypatch.setattr(mod, "pick_remote", lambda lan, tun, key=None: lan)
     mod.sessions = sessions
     yield mod
     mod.log.close()

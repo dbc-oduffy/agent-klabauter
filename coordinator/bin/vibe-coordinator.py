@@ -240,8 +240,9 @@ def start_status_follower() -> bool:
         return False
     companion = os.path.join(os.path.dirname(os.path.realpath(__file__)), "vibe-status-companion.py")
     kwargs: dict = {}
+    follower_flags = 0
     if os.name == "nt":
-        kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)  # popup-intentional-last-resort: the follower shares Vibe's console
+        follower_flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)  # popup-intentional-last-resort: the follower shares Vibe's console
     else:
         kwargs["process_group"] = 0
     try:
@@ -252,7 +253,7 @@ def start_status_follower() -> bool:
         follower = subprocess.Popen(
             [sys.executable, companion,"--owner-pid", str(os.getpid()), "--follow-tty"],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            close_fds=True, **kwargs,
+            close_fds=True, creationflags=follower_flags, **kwargs,
         )
         spawn_admission.register_spawn(admission, follower)
     except Exception:

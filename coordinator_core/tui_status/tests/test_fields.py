@@ -195,6 +195,19 @@ def test_format_parts_reports_the_context_slot_and_sheds_lead_optional_last_firs
     assert fields.format_parts("me", 40, 1.5, columns=3)[1] is None
 
 
+def test_served_columns_come_from_the_environment_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    monkeypatch.setattr(os, "get_terminal_size", lambda fd=1: os.terminal_size((80, 24)))
+    monkeypatch.delenv("COLUMNS", raising=False)
+    monkeypatch.delenv("COORDINATOR_SERVED_ENTRYPOINT", raising=False)
+    assert fields.terminal_columns() == 80
+    monkeypatch.setenv("COORDINATOR_SERVED_ENTRYPOINT", "statusline")
+    assert fields.terminal_columns() is None
+    monkeypatch.setenv("COLUMNS", "42")
+    assert fields.terminal_columns() == 42
+
+
 def test_format_line_unknown_slots_never_zero_or_full() -> None:
     line = format_line(None, None, None)
     assert line == "unknown · unknown"

@@ -20,6 +20,7 @@ import uuid
 from coordinator_core.ops._path_guard import safe_id
 from coordinator_core.ops.workflow_fire import backend_preflight, fire, intended_stop, peer_delivery
 from coordinator_core.ops.workflow_fire.backends import check as check_backend
+from coordinator_core.ops.workflow_fire.budget_ledger import BudgetLedger
 from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV, publish_host_fire, read_host_fire, stamp_fire_ownership
 from coordinator_core.ops.workflow_fire.session_runs import OWNER_REFRESH_FAILED, OWNER_REFRESH_FILE, journal_phase_event
 from coordinator_core.ops.workflow_fire.wait import (
@@ -2393,6 +2394,14 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
     terminal = False
     error = None
     private = None
+    ledger = BudgetLedger()
+    # invariant: the key exists before any thread serialises `record`; later writes only replace its value.
+    record['budget'] = {**ledger.snapshot(), 'total': None}
+
+    def publish_budget() -> None:
+        record['budget'] = {**ledger.snapshot(), 'total': None}
+        journal({'type': 'budget', **record['budget']})
+
     try:
         script = Path(record['script_path'])
         if hashlib.sha256(script.read_bytes()).hexdigest() != record['script_sha256']:
@@ -2428,7 +2437,8 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
         args_path.write_text(json.dumps(record.get('args', {})), encoding='utf-8')
         with (artifacts / 'runtime.stderr').open('w', encoding='utf-8') as stderr:
             process = subprocess.Popen([shutil.which('node'), str(Path(__file__).with_name('runtime.mjs')), str(script), str(args_path),
-                                        '--expected-sha', record['script_sha256'], '--backend', record['backend'], *private_flag],
+                                        '--expected-sha', record['script_sha256'], '--backend', record['backend'],
+                                        '--budget', json.dumps(ledger.snapshot()), *private_flag],
                                        cwd=record['repo_root'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                        stderr=stderr, text=True, encoding='utf-8', **kwargs)
             timer_budget = _remaining_work() if bound is not None else max(.1, deadline - time.monotonic())
@@ -2735,7 +2745,7 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                             repo_root=Path(record['repo_root']), artifact_dir=agent_dir,
                             backend=record['backend'], timeout_s=remaining,
                             parent_session_id=record.get('caller_session_id'),
-                            request_id=request_id, fire_id=record['fire_id'],
+                            request_id=request_id, fire_id=record['fire_id'], usage_meter=ledger,
                             **({'run_id': record['run_id']} if record.get('run_id') else {}),
                             **({'usage_owner_session_id': record['usage_owner_session_id']}
                                if record.get('usage_owner_session_id') else {}),
@@ -2809,6 +2819,10 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                             halt_outcome.setdefault('refused', 'halt-worker-refused')
                         record['halt_commit_outcome'] = halt_outcome
                         checkpoint()
+                    if event['type'] == 'agent':
+                        # Taken under input_lock so snapshots stay in order on the wire and in the record.
+                        publish_budget()
+                        reply['budget'] = {k: v for k, v in record['budget'].items() if k != 'total'}
                     if process.poll() is None:
                         if product_request:
                             refused_product = product_refusal if 'error' not in reply else None
@@ -2893,7 +2907,8 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                 terminal, error = False, None
                 process = subprocess.Popen(
                     [shutil.which('node'), str(Path(__file__).with_name('runtime.mjs')),
-                     staged_binding['script_path'], str(args_path), '--staged-sha', twin_sha, '--backend', record['backend'], *private_flag],
+                     staged_binding['script_path'], str(args_path), '--staged-sha', twin_sha, '--backend', record['backend'],
+                     '--budget', json.dumps(ledger.snapshot()), *private_flag],
                     cwd=record['repo_root'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=stderr, text=True, encoding='utf-8', **kwargs)
                 stage_budget = _remaining_work() if bound is not None else max(.1, deadline - time.monotonic())
@@ -2986,7 +3001,11 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
         if not cancelled:
             _halt_failed_fire(record, result, record['error'], driven_runs)
         try:
-            checkpoint()
+            ledger.close()
+            try:
+                publish_budget()
+            finally:
+                checkpoint()
         except Exception:  # noqa: BLE001 -- the halt marker is already written; the exit must still propagate
             pass
         raise
@@ -3006,6 +3025,8 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                               outcome_basis='private engine cleanup failed')
                 record['private_engine_cleanup'] = {'closed': False, 'error': str(exc)}
                 journal({'type': 'private-engine-cleanup-failed', 'error': str(exc)})
+    ledger.close()
+    publish_budget()
     record.update(state='exited', ended_at=time.time(), status_checked_at=time.time(),
                   _annotation_version=fire._ANNOTATION_VERSION)
     record['notify_owner_released'] = True

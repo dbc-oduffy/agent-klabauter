@@ -28,6 +28,7 @@ import re
 import sys
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Optional, Tuple
 
@@ -84,6 +85,8 @@ HALT_FIRE_FIELD = "fire_id"
 #: `halted.json` key listing earlier current halts (oldest first), each a full prior record without its own history.
 HALT_HISTORY_FIELD = "history"
 HALT_HISTORY_MAX = 20
+#: `halted.json` key holding the UTC ISO-8601 time of the record's last write.
+HALTED_AT_FIELD = "halted_at"
 #: Halt-record field carrying the test-leg's flagged fixture edits (key `HALT_FIXTURE_EDITS_KEY` in `test-leg.json`).
 HALT_FIXTURE_EDITS_FIELD = "fixture_edits"
 HALT_FIXTURE_EDITS_KEY = "flagged_fixture_edits"
@@ -630,6 +633,8 @@ def _write(record_dir: Path, payload: dict, *, mirror: bool = True) -> Path:
         edits = _fixture_edits(record_dir, leg)
         if edits:
             payload = {**payload, HALT_FIXTURE_EDITS_FIELD: edits}
+    # Set fresh, never kept: callers write `{**marker, ...}`, and a carried stamp would rank a rewrite as older.
+    payload = {**payload, HALTED_AT_FIELD: datetime.now(timezone.utc).isoformat(timespec="microseconds")}
     atomic_write_bytes(target, (json.dumps(payload, indent=2) + "\n").encode("utf-8"))
     call_io_scope.invalidate(path=target)
     from coordinator_core.ops.dispatch_emit import halted_withheld_index

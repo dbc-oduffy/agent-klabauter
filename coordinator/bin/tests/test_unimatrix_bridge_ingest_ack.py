@@ -46,6 +46,7 @@ def bridge(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "SESSIONS", str(sessions))
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     monkeypatch.setattr(mod._box_mux(), "IS_WIN", False)
+    monkeypatch.setattr(mod._box_mux()._roster(), "lan_reachable", lambda *a: True)
     mod.cfg = types.SimpleNamespace(endpoint="/m.sock", key="k", remote="farbox", port=None)
     mod.log = open(tmp_path / "bridge.log", "a", encoding="utf-8")
     mod.notices = []
@@ -215,7 +216,7 @@ def test_every_recorded_row_names_the_mirror_box_and_the_ssh_leg(bridge, monkeyp
 
 def test_the_tunnel_leg_is_labelled_tunnel(bridge, monkeypatch):
     bridge.cfg.tunnel_remote = "tun"
-    monkeypatch.setattr(bridge, "pick_remote", lambda lan, tunnel: tunnel)
+    monkeypatch.setattr(bridge, "pick_remote", lambda lan, tunnel, key=None: tunnel)
     far(monkeypatch, lambda cmd, data: cp(0, ack_replies(data)))
     send(bridge, "a")
     assert rows(bridge)[0]["transport"] == "tunnel"

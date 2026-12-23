@@ -544,22 +544,38 @@ def test_a_mirror_named_x_carrying_the_siblings_identity_is_refused(tmp_path, fa
     assert all(("target mismatch" in e) or ("endpoint is" in e) for e in errors), errors
 
 
-def test_a_row_whose_ref_does_not_match_the_live_session_at_its_pipe_is_never_delivered_to(tmp_path, far, relay, bridge, monkeypatch):
+def test_a_row_with_a_stale_ref_and_the_siblings_endpoint_reaches_the_unique_holder_of_the_name(tmp_path, far, relay, bridge, monkeypatch):
     """The live G-EM is [38d698] on pid 100; the near row named X carries ref [639e3e] and X's sibling's endpoint."""
     world = World(far)
     rows = default_rows(world)
     rows[X].update(sessionId=SID_X_STALE, macSocketPath=world.ep[Y], farPid=PID_Y)
     run = send(tmp_path, monkeypatch, relay, bridge, world, rows, X)
-    assert_refused(run, world, "target mismatch")
-    assert SID_X_STALE in run.outcomes[0]["error"]
+    assert_reaches_only(run, world, X)
 
 
-def test_a_row_with_a_stale_ref_and_the_live_endpoint_is_never_delivered_to(tmp_path, far, relay, bridge, monkeypatch):
+def test_a_row_with_a_stale_ref_and_the_live_endpoint_reaches_the_unique_holder_of_the_name(tmp_path, far, relay, bridge, monkeypatch):
     world = World(far)
     rows = default_rows(world)
     rows[X]["sessionId"] = SID_X_STALE
     run = send(tmp_path, monkeypatch, relay, bridge, world, rows, X)
-    assert_refused(run, world, "target mismatch")
+    assert_reaches_only(run, world, X)
+
+
+def test_a_re_resolved_send_is_not_confirmed_when_the_live_row_no_longer_advertises_the_written_path(tmp_path, far, relay, bridge, monkeypatch):
+    world = World(far)
+
+    class Moved(list):
+        def append(self, data):
+            super().append(data)
+            world.registry[0] = (PID_X, world.entry(X, SID_X, endpoint=world.ep[X] + "-next"), "x.key")
+
+    world.inbox[X] = Moved()
+    rows = default_rows(world)
+    rows[X]["sessionId"] = SID_X_STALE
+    run = send(tmp_path, monkeypatch, relay, bridge, world, rows, X)
+    assert len(world.inbox[X]) == 1
+    assert run.exit_code == 1 and "unconfirmed" in run.stderr, run.stderr
+    assert not any(o.get("injected") for o in run.outcomes)
 
 
 def test_the_stale_ref_row_is_refused_when_the_pipe_is_served_by_the_sibling_too(tmp_path, far, relay, bridge, monkeypatch):

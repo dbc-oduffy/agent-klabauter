@@ -338,8 +338,13 @@ def _rewrite_spool(path, data, keep):
     return True
 
 
-PARENT_POLL_SECS = float(os.environ.get("AGY_LEG_POLL_SECS") or 5)
+PARENT_POLL_SECS = 5.0
 _STARTED = None  # time.time() at main() entry: the session's age origin, never this process's start
+
+
+def _parent_poll_secs() -> float:
+    """Seconds between checks that the session still lives; $AGY_LEG_POLL_SECS overrides the default."""
+    return float(os.environ.get("AGY_LEG_POLL_SECS") or PARENT_POLL_SECS)
 
 
 def _liveness() -> "types.ModuleType":
@@ -567,7 +572,7 @@ def _bind_unix(sock):
     srv.bind(sock)
     os.chmod(sock, 0o600)
     srv.listen(4)
-    srv.settimeout(PARENT_POLL_SECS)
+    srv.settimeout(_parent_poll_secs())
     return srv, _sock_inode(sock)
 
 
@@ -604,7 +609,7 @@ def main(sock) -> None:
             drain()  # second pass: lines a client queued while the pipe was still binding
         while t.is_alive():
             stamp_proc_start()
-            time.sleep(PARENT_POLL_SECS)
+            time.sleep(_parent_poll_secs())
             if session_gone():
                 _log_gone()
                 return

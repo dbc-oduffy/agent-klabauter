@@ -23,7 +23,7 @@ from coordinator_core.win_portability import no_console_creationflags
 pytestmark = [pytest.mark.spawns_process, pytest.mark.warm_tier]
 
 _DOOR_DIR = Path(__file__).resolve().parents[1]
-_LEGS = "guard-runaway-spawn,guard-git-merge-dirty-tree"
+_LEGS = "guard-runaway-spawn,guard-family-stage-prompt-preamble"
 _RECORDER = (
     "import os, sys\n"
     "data = sys.stdin.buffer.read()\n"
@@ -109,7 +109,7 @@ def test_skipped_payload_starts_nothing(run, tmp_path):
     assert not py_started
 
 
-@pytest.mark.parametrize("command", ["python3 x.py", "git merge topic"])
+@pytest.mark.parametrize("command", ["python3 x.py", "codex exec topic"])
 def test_applicable_payload_starts_command_with_stdin_intact(run, command):
     payload = _bash(command)
     proc, started, _ = run(payload)

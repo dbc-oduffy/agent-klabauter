@@ -141,7 +141,7 @@ def _bridge_with_far_mirror(monkeypatch, tmp_path, far_pid=None):
 def test_bridge_relay_dials_the_picked_alias(monkeypatch, tmp_path):
     bridge, mux = _bridge_with_far_mirror(monkeypatch, tmp_path)
     for lan_up, expect in ((True, "lan"), (False, "wg")):
-        monkeypatch.setattr(bridge, "pick_remote", lambda lan, tun, up=lan_up: lan if up else tun)
+        monkeypatch.setattr(bridge, "pick_remote", lambda lan, tun, key=None, up=lan_up: lan if up else tun)
         bridge.relay_send(_Conn())
         assert mux.calls[-1][0] == expect
     bridge.log.close()
@@ -151,7 +151,7 @@ def test_bridge_relay_dials_the_picked_alias(monkeypatch, tmp_path):
 def test_bridge_relay_send_reaches_the_far_relay_on_either_platform(monkeypatch, tmp_path, is_win):
     bridge, mux = _bridge_with_far_mirror(monkeypatch, tmp_path, far_pid=77)
     monkeypatch.setattr(bridge, "IS_WIN", is_win)
-    monkeypatch.setattr(bridge, "pick_remote", lambda lan, tun: lan)
+    monkeypatch.setattr(bridge, "pick_remote", lambda lan, tun, key=None: lan)
     bridge.relay_send(_Conn())
     bridge.log.close()
     # A bare-ok fake reply makes the bridge follow up with a `receipts` read; only the send is pinned here.
@@ -316,7 +316,7 @@ def test_inbox_client_logs_the_far_refusal_reason(monkeypatch, tmp_path):
     ssh.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(inbox, "SESSIONS", str(sessions))
-    monkeypatch.setattr(inbox, "pick_remote", lambda lan, tunnel: lan)
+    monkeypatch.setattr(inbox, "pick_remote", lambda lan, tunnel, key=None: lan)
     logfile = tmp_path / "inbox.log"
     with pytest.raises(SystemExit) as exited:
         inbox.main(["5", "n", str(logfile), "--remote", "far", "--key", "k"])

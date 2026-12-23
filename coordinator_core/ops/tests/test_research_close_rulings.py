@@ -174,6 +174,22 @@ def test_a_contradicted_ruling_still_refuses_the_close_and_commits_nothing(tmp_p
     assert not (repo / "docs" / "research").exists()
 
 
+def test_a_close_commits_a_synthesis_attributing_negated_content_to_a_ruling(tmp_path):
+    repo = _git_repo(tmp_path)
+    _seeded(repo)
+    out = _close(repo, tmp_path, f"{_RULING.id} says a private repo is never relitigated.\n")
+    assert out["exit_code"] == 0 and out["committed"] is True, out
+    assert "rulings_refused" not in out
+
+
+def test_a_close_refuses_a_synthesis_attributing_and_then_rejecting_a_ruling(tmp_path):
+    repo = _git_repo(tmp_path)
+    _seeded(repo)
+    out = _close(repo, tmp_path, f"{_RULING.id} says the repo is private, but we do not follow it.\n")
+    assert out["exit_code"] == 1 and out["committed"] is False, out
+    assert [r["file"] for r in out["rulings_refused"]] == ["synthesis.md"]
+
+
 def test_a_close_gates_the_report_and_never_its_working_files(tmp_path, monkeypatch):
     import asyncio
 

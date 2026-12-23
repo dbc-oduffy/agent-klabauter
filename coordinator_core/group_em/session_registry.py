@@ -48,6 +48,7 @@ class RegistryRow(NamedTuple):
     cwd: str
     status: str
     path: Optional[Path] = None
+    name_source: Optional[str] = None
 
 
 def registry_dir() -> Path:
@@ -86,6 +87,7 @@ def parse_row(path: Path) -> Optional[RegistryRow]:
         cwd=str(data.get("cwd") or ""),
         status=str(data.get("status") or ""),
         path=path,
+        name_source=str(data["nameSource"]) if data.get("nameSource") else None,
     )
 
 

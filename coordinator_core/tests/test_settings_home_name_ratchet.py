@@ -79,9 +79,15 @@ def test_legacy_only_allowlist_entries_are_live():
 _STATES = ("new_only", "legacy_only", "both", "neither", "stale_legacy_override", "other_override")
 
 
-def _expected(state: str, base: Path) -> str:
+def _expected(group: str, state: str, base: Path) -> str:
     new, legacy = base / NEW_NAME, base / LEGACY_NAME
-    if state in ("new_only", "both", "neither", "stale_legacy_override"):
+    # `machine_local` has retired the legacy directory: never a default, an override used as given.
+    if group == "machine_local":
+        if state == "legacy_only":
+            return str(new)
+        if state == "stale_legacy_override":
+            return str(legacy)
+    if state in("new_only", "both", "neither", "stale_legacy_override"):
         return str(new)
     if state == "legacy_only":
         return str(legacy)
@@ -180,6 +186,6 @@ def test_resolver_copy_agrees_with_the_interface_states(group, tmp_path):
     got = json.loads(done.stdout.strip().splitlines()[-1])
     assert set(got) == set(_STATES)
     for state in _STATES:
-        want = os.path.normcase(os.path.normpath(_expected(state, scratch / state)))
+        want = os.path.normcase(os.path.normpath(_expected(group, state, scratch / state)))
         have = os.path.normcase(os.path.normpath(got[state]))
         assert have == want, f"{group} / {state}: resolved {got[state]!r}, rule says {want!r}"

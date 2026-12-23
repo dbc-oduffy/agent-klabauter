@@ -44,7 +44,17 @@
     X(CLAUDECODE) \
     X(COORDINATOR_AGENT_VENDOR) \
     X(COORDINATOR_AGENT_MODEL) \
-    X(COORDINATOR_AGENT_SESSION)
+    X(COORDINATOR_AGENT_SESSION) \
+    X(COLUMNS) \
+    X(NO_COLOR) \
+    X(COORDINATOR_STATUSLINE_GAUGE) \
+    X(CLAUDE_AUTOCOMPACT_PCT_OVERRIDE) \
+    X(CLAUDE_CODE_AUTO_COMPACT_WINDOW) \
+    X(AGY_AUTO_COMPACT_WINDOW) \
+    X(AGY_BRAIN_DIR) \
+    X(ANTIGRAVITY_APP_DATA_DIR) \
+    X(GROK_HOME) \
+    X(CODEX_HOME)
 
 /* Name PREFIXES forwarded from the caller's whole environment: every
  * variable whose name starts with one of these, non-empty, rides `_env`

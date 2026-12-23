@@ -3,7 +3,9 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -188,6 +190,21 @@ def test_transport_face_without_bindings_has_no_witness():
 def test_unstamped_record_with_live_foreign_pid_is_not_judged():
     rec = {"pid": os.getpid() + 0, "sessionId": f"peer-x-{os.getpid()}", "vendor": "mistral"}
     assert rl.peer_gone(rec, live_router_pids={ROUTER + 1}) is None
+
+
+@pytest.mark.parametrize("stamp, gone", [
+    ("Wed Dec 23 02:30:00 2026", False),
+    ("Tue Dec 22 21:30:00 2026", False),
+    ("Wed Dec 23 03:30:00 2026", True),
+])
+def test_transport_face_over_a_utc_stamped_mac_end(monkeypatch, stamp, gone):
+    monkeypatch.setattr(proc, "sys", SimpleNamespace(**{**vars(sys), "platform": "darwin"}))
+    monkeypatch.setattr(proc, "time", SimpleNamespace(**{**vars(time), "localtime": lambda e: time.gmtime(e - 18000)}))
+    monkeypatch.setattr(proc, "pid_alive", lambda pid: True)
+    monkeypatch.setattr(proc, "proc_start", lambda pid, platform=None: "Tue Dec 22 21:30:00 2026")
+    rows = [_session_row("s1", os.getpid(), stamp), _session_row("s2", os.getpid(), stamp)]
+    assert rl.peer_gone(_transport(None), live_router_pids=ROUTERS,
+                        transport_bindings=_binding("s1", "s2"), session_rows=rows) is gone
 
 
 def _mirror(**extra):

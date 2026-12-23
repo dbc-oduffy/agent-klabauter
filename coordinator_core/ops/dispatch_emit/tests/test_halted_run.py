@@ -39,6 +39,7 @@ def test_round_trip(tmp_path: Path) -> None:
     written = json.loads(p.read_text())
     written.pop(hr.HALT_ENGINE_FIELD, None)
     assert written.pop(hr.HALT_WRITER_FIELD)
+    assert written.pop(hr.HALTED_AT_FIELD)
     refire = written.pop("next_action")
     assert refire["kind"] == "refire" and "dispatch.resume_paused" not in written["resume_command"]
     assert written == {
@@ -537,6 +538,7 @@ def test_marker_without_base_is_byte_identical_and_with_base_carries_it(tmp_path
         assert marker.pop("resume_command") == halt_pauses.recovery_command_for(
             tmp_path, path.parent.name, SIZING, halted="x")
         marker.pop("next_action")
+        marker.pop(hr.HALTED_AT_FIELD)
         return marker
 
     a = hr.write_halt_marker(_dir(tmp_path, "20261016T010000-aaaaaa"), halted="x", sizing_rel=SIZING)
@@ -711,7 +713,9 @@ def test_reopen_red_writes_a_marker_when_absent(tmp_path: Path) -> None:
     d = _dir(tmp_path, "20261016T010000-dddddd")
     d.mkdir(parents=True)
     path = hr.reopen_red(d, "c" * 40, ["t1", "t2"])
-    assert json.loads(path.read_text()) == {
+    written = json.loads(path.read_text())
+    assert written.pop(hr.HALTED_AT_FIELD)
+    assert written == {
         "status": "halted", "halted": hr.HALT_POST_LAND_TRIPWIRE_RED, "sha": "c" * 40, "reds": ["t1", "t2"],
         "reason": hr.halt_reason_for(hr.HALT_POST_LAND_TRIPWIRE_RED), "test_leg": NO_LEG_STAMP,
     }

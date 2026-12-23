@@ -2,15 +2,17 @@
 PostToolUse warm-engine op.
 
 Port of: coordinator-content-repo coordinator/hooks/scripts/postuse-subagent-compaction-warning.py.
-Warns a subagent (payload carries `agent_id`) once per band when its transcript-tail
-context size nears the auto-compaction threshold. Advisory only: any failure returns
-no advisory.
+Warns a subagent (payload carries `agent_id`) once per band when its own transcript-tail
+context size nears the auto-compaction threshold, and appends an `ok` row to the WebSearch
+spend ledger on every WebSearch call. Any failure returns no advisory. The answer is
+unstamped, matching the script's.
 
 Divergence from DoE: the compaction threshold inputs
 (CLAUDE_CODE_AUTO_COMPACT_WINDOW, CLAUDE_AUTOCOMPACT_PCT_OVERRIDE) are read from
-`payload["env"]`, then the `env` block of `<claude_home>/settings.json`
-(`claude_home` = `payload["env"]["CLAUDE_HOME"]`, else `~/.claude`). `os.environ`
-is never read: the engine's process env belongs to no session.
+`payload["env"]`, then the `env` block of the user settings.json
+(`payload["env"]["CLAUDE_CONFIG_DIR"]`, else `<CLAUDE_HOME>/.claude`, else `~/.claude`).
+`os.environ` is never read for them: the engine's process env belongs to no session.
+The executor context ceiling message is engine-only.
 
 The marker path is identical to DoE's on purpose: while both copies are live, a
 warning from either suppresses the other.
@@ -24,11 +26,11 @@ import json
 import os
 import re
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from coordinator_core._hook_envelope import no_advisory, payload_of
 from coordinator_core._settings_home import settings_home
-from coordinator_core.hooks._envelope import context_only
 from coordinator_core.hooks._payload import field
 from coordinator_core.ipc import register_op
 from coordinator_core.ops.dispatch_emit.executor_economy import CONTEXT_CEILING_TOKENS, ceiling_message
@@ -46,8 +48,8 @@ _PCT_ENV = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"
 _WINDOW_ENV = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
 
 MESSAGE = (
-    "Context compaction is near for this subagent (~{pct}% of auto-compaction, ~{tokens} tokens). "
-    "Write your forward log now: decisions, files touched, what remains."
+    "Compaction near (~{pct}%, ~{tokens} tokens). Write your forward log now: "
+    "decisions, files touched, what remains."
 )
 
 
@@ -70,9 +72,13 @@ def _env_blocks(payload: dict) -> tuple[dict, dict, dict]:
     if not isinstance(penv, dict):
         penv = {}
     home = penv.get("CLAUDE_HOME")
-    claude_home = Path(home) / ".claude" if isinstance(home, str) and home else Path.home() / ".claude"
+    config_dir = penv.get("CLAUDE_CONFIG_DIR")
+    if isinstance(config_dir, str) and config_dir:
+        config = Path(config_dir)
+    else:
+        config = (Path(home) if isinstance(home, str) and home else Path.home()) / ".claude"
     try:
-        settings = json.loads((claude_home / "settings.json").read_text(encoding="utf-8"))
+        settings = json.loads((config / "settings.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         settings = None
     settings = settings if isinstance(settings, dict) else {}
@@ -105,14 +111,13 @@ def _threshold_tokens(model_window: float, payload: dict, model: str | None = No
         return value if value is not None else _number(senv.get(name))
 
     window_setting = configured(_WINDOW_ENV)
-    per_model = None
     if window_setting is None:
         per_model = _model_window_setting(settings, model)
         if isinstance(per_model, str) and per_model.strip().lower() == "auto":
             window_setting = model_window
         else:
             window_setting = _number(per_model)
-    if window_setting is None and per_model is None:
+    if window_setting is None:
         window_setting = _number(settings.get("autoCompactWindow"))
     window = min(window_setting or model_window, model_window)
     budget = window - _BUFFER_TOKENS
@@ -196,10 +201,54 @@ def _ceiling_advisory(payload: dict, agent_id: str, transcript: str, tokens: int
     return ceiling_message(tokens)
 
 
+def _agent_transcript(parent: object, agent_id: str) -> str | None:
+    """The subagent's own transcript under `<parent stem>/subagents/`; a subagent payload's
+    `transcript_path` is the parent session's, so it is never read itself."""
+    if not isinstance(parent, str) or not parent:
+        return None
+    root = Path(parent).with_suffix("") / "subagents"
+    name = f"agent-{_safe(agent_id)}.jsonl"
+    direct = root / name
+    if direct.is_file():
+        return str(direct)
+    try:
+        return next((str(p) for p in root.glob(f"*/*/{name}")), None)
+    except OSError:
+        return None
+
+
+def _record_websearch(payload: dict) -> None:
+    """Append one `ok` row to the WebSearch spend ledger; never raises."""
+    try:
+        session_id = payload.get("session_id")
+        if payload.get("tool_name") != "WebSearch" or not isinstance(session_id, str) or not session_id:
+            return
+        row = {
+            "v": 1,
+            "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "session_id": session_id,
+            "agent_id": payload.get("agent_id"),
+            "outcome": "ok",
+            "cwd": payload.get("cwd"),
+        }
+        line = (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8")
+        path = settings_home() / "state" / "websearch-ledger.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0), 0o644)
+        try:
+            os.write(fd, line)
+        finally:
+            os.close(fd)
+    except Exception:
+        return
+
+
 def _evaluate(payload: dict) -> str | None:
     agent_id = payload.get("agent_id")
-    transcript = payload.get("agent_transcript_path") or payload.get("transcript_path")
-    if not isinstance(agent_id, str) or not agent_id or not isinstance(transcript, str):
+    if not isinstance(agent_id, str) or not agent_id:
+        return None
+    transcript = payload.get("agent_transcript_path") or _agent_transcript(payload.get("transcript_path"), agent_id)
+    if not isinstance(transcript, str):
         return None
     tokens, model = _context_tokens(Path(transcript))
     if tokens is None:
@@ -216,13 +265,14 @@ def _evaluate(payload: dict) -> str | None:
         return None
     if not _write_marker(agent_id, str(band)):
         return None
-    return MESSAGE.format(pct=round(ratio * 100), tokens=f"{tokens / 1000:.0f}k")
+    return MESSAGE.format(pct=min(100, round(ratio * 100)), tokens=f"{tokens / 1000:.0f}k")
 
 
 @register_op("hooks.postuse_subagent_compaction_warning")
 def _handler(params: dict, repo_root=None) -> dict:
     payload = payload_of(params)
     try:
+        _record_websearch(payload)
         if not field(payload, "agent_id"):
             return no_advisory()
         text = _evaluate(payload)
@@ -230,4 +280,4 @@ def _handler(params: dict, repo_root=None) -> dict:
         return no_advisory()
     if not text:
         return no_advisory()
-    return context_only("PostToolUse", text)
+    return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}

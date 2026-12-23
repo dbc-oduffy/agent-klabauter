@@ -20,11 +20,11 @@ from coordinator_core.ipc import register_op
 OP_NAME = "dispatch.clearable_runs"
 
 #: Process time the handler spends gathering records before it returns a page.
-PAGE_BUDGET_SECONDS = 0.15
+PAGE_BUDGET_SECONDS = 0.08
 #: Charged against the page budget per distinct landed commit gathered: its tree walk runs after the gathering.
 LANDED_SHA_CHARGE_SECONDS = 0.02
 #: Runs a page holds at most: the driver checks also run after the gathering.
-PAGE_MAX_RUNS = 200
+PAGE_MAX_RUNS = 100
 
 CLEARABLE = "clearable"
 NOT_ENDED = "not-ended"
@@ -319,6 +319,15 @@ def _unlanded(root: Path, runs: list, heads: dict) -> dict:
     return {run_id: sorted({rel for rel, _sha in left}) for run_id, (_run, left) in open_.items() if left}
 
 
+def _registry_scan(root: Path, owners: dict) -> Optional[object]:
+    """The fire-registry scan, or None when unreadable; made once per `owners`."""
+    from coordinator_core.ops.workflow_fire import session_runs
+
+    if None not in owners:
+        owners[None] = session_runs._scan_registry(root)[0]
+    return owners[None]
+
+
 def _driver_verdict(root: Path, run: _Run, owners: dict) -> Verdict:
     """The verdict of a `halted` run that holds nothing: clearable only when terminal with no driver.
 
@@ -332,9 +341,10 @@ def _driver_verdict(root: Path, run: _Run, owners: dict) -> Verdict:
         if not marker.get(halted_run.HALT_FIRE_FIELD):
             from coordinator_core.ops.workflow_fire import session_runs
 
-            if not owners:
-                owners[None] = session_runs.fire_records_by_run(root)
-            owner = owners[None].get(run.run_id)
+            scan = _registry_scan(root, owners)
+            owner = None
+            if scan is not None and run.run_id in scan.by_run:
+                owner = session_runs._ownership(root, run.run_id, scan)
             if owner is None or owner.fire_id is None:
                 return _keep(DRIVER_UNKNOWN)
             marker = {**marker, halted_run.HALT_FIRE_FIELD: owner.fire_id}
@@ -365,9 +375,12 @@ def _run_ids(root: Path) -> list:
 
 def _verdicts(root: Path, names: list, deadline: Optional[float] = None) -> dict:
     """Verdicts for a prefix of `names`: all of them, or those gathered by `deadline` (process time), at least one."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+
     out: dict = {}
     pending: list = []
     landed: set = set()
+    owners: dict = {}
     for name in names:
         if deadline is not None and out and (
             len(out) >= PAGE_MAX_RUNS
@@ -379,6 +392,12 @@ def _verdicts(root: Path, names: list, deadline: Optional[float] = None) -> dict
             pending.append(got)
             if got.blobs and got.landed_sha:
                 landed.add(got.landed_sha)
+            # Scan here, not after gathering, so its cost counts against the page's deadline.
+            if deadline is not None and got.marker is not None and not got.marker.get(halted_run.HALT_FIRE_FIELD):
+                try:
+                    _registry_scan(root, owners)
+                except Exception:  # noqa: BLE001 -- `_driver_verdict` retries and keeps the run
+                    pass
             out[name] = None
         else:
             out[name] = got
@@ -386,7 +405,6 @@ def _verdicts(root: Path, names: list, deadline: Optional[float] = None) -> dict
     heads = _head_shas(root, pending) if pending else {}
     ended = [run for run in pending if run.evidence is None or run.evidence in heads]
     held = _unlanded(root, ended, heads) if ended else {}
-    owners: dict = {}
     for run in pending:
         if run.evidence is not None and run.evidence not in heads:
             out[run.run_id] = _keep(NOT_ENDED)

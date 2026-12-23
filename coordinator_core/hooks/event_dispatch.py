@@ -1,9 +1,9 @@
 """coordinator_core.hooks.event_dispatch — contract for `hooks.dispatch_event`: one op frame per
 tool-call event, replacing one cold process per matching hook registration.
 
-`EVENT_TABLE` rows are (event, matcher regex, ordered hook ops, advisory flag, leg class). It is
-seeded from the existing per-family aggregators, which stay registered and are the bodies a row
-calls; no leg is re-folded here. `merge_envelopes` is the one merge rule, production's
+`EVENT_TABLE` rows are (event, matcher regex, ordered hook ops, advisory flag, leg class), one
+per plugin registration an op serves, in the plugin manifest's order. A per-family aggregator stays
+registered and is the body its row calls; no leg is re-folded here. `merge_envelopes` is the one merge rule, production's
 `_inproc_dispatch._absorb`/`_compose`: contexts and systemMessages join with one newline and keep
 their own stamps, the last `updatedInput` wins, and a deny ends the chain keeping what was gathered.
 
@@ -35,8 +35,8 @@ RECONSTRUCTABLE = "reconstructable"
 class EventRow:
     """One hooks.json registration collapsed into the table.
 
-    `matcher` is a `re.fullmatch` regex over the tool name; the empty string matches every tool
-    (and an event with no tool). `ops` run in order. `advisory` is True only when no op in the row
+    `matcher` is a `re.fullmatch` regex over the event's matcher subject (`matcher_subject`); the
+    empty string matches every subject, including none. `ops` run in order. `advisory` is True only when no op in the row
     can deny; `leg_class` is the row's strongest class.
     """
 
@@ -46,77 +46,135 @@ class EventRow:
     advisory: bool
     leg_class: str
 
-    def matches(self, event: str, tool_name: Optional[str]) -> bool:
+    def matches(self, event: str, subject: Optional[str]) -> bool:
         if event != self.event:
             return False
         if not self.matcher:
             return True
-        return re.fullmatch(self.matcher, tool_name or "") is not None
+        return re.fullmatch(self.matcher, subject or "") is not None
 
 
+def _deny_row(event: str, matcher: str, *ops: str) -> EventRow:
+    return EventRow(event, matcher, ops, False, BLOCKING)
+
+
+def _advise_row(event: str, matcher: str, *ops: str) -> EventRow:
+    return EventRow(event, matcher, ops, True, RECONSTRUCTABLE)
+
+
+_ANY_START = "startup|resume|clear|compact|fork"
+_RAG_TOOLS = "mcp__project-rag__.*"
+
+#: Not rows, on purpose. The frame blocks the session, so the async legs
+#: (`hooks.sessionstart_async_dispatch`, `hooks.session_start_codex_windowsapps_heal`) keep their
+#: own async registration, `hook-run --stdin-hook hooks.<op>`. `hooks.claude_external_registry`
+#: must run in a child of the session, so it stays a script.
+#: `hooks.guard_manufactured_blocker`, and on Stop the tripwire and watchdog ops, are composed by
+#: `hooks.stop_dispatch`; a row for any of them would run a leg twice.
 EVENT_TABLE: Tuple[EventRow, ...] = (
-    EventRow("PreToolUse", "Bash|PowerShell", ("hooks.preuse_bash_dispatch",), False, BLOCKING),
-    EventRow("PreToolUse", "AskUserQuestion", ("hooks.nudge_autonomous_askuserquestion",), True, RECONSTRUCTABLE),
-    EventRow("PreToolUse", "Agent", ("hooks.guard_agent_route_admission",), False, BLOCKING),
-    EventRow("PreToolUse", "Agent|Workflow", ("hooks.guard_brief_prescribed_method",), False, BLOCKING),
-    EventRow("PreToolUse", "Agent|Workflow", ("hooks.nudge_em_agent_dispatch",), True, RECONSTRUCTABLE),
-    EventRow("PreToolUse", "Agent", ("hooks.preuse_agent_dispatch",), False, BLOCKING),
-    EventRow("PreToolUse", "Read|Grep|Glob", ("hooks.preuse_search_dispatch",), False, BLOCKING),
-    EventRow(
+    _deny_row("PreToolUse", "Bash|PowerShell", "hooks.preuse_bash_dispatch"),
+    _advise_row("PreToolUse", "Bash|PowerShell", "hooks.guard_git_merge_dirty_tree"),
+    _deny_row("PreToolUse", "Agent", "hooks.guard_agent_route_admission"),
+    _advise_row("PreToolUse", "Agent", "hooks.guard_ue_specialist_advisory"),
+    _deny_row("PreToolUse", "Agent|Workflow", "hooks.guard_brief_prescribed_method"),
+    _advise_row("PreToolUse", "Agent|Workflow", "hooks.nudge_em_agent_dispatch"),
+    # The op gates itself on the route table's tool names, so any MCP tool may reach it.
+    _advise_row("PreToolUse", "Bash|mcp__.*", "hooks.guard_editor_python_direct"),
+    _deny_row("PreToolUse", "Read|Grep|Glob", "hooks.preuse_search_dispatch"),
+    _advise_row(
         "PreToolUse",
-        "Read|Grep|Bash|Workflow",
-        ("hooks.em_submit_injection",),
-        True,
-        RECONSTRUCTABLE,
+        "Read|Grep|Glob|Bash|PowerShell|Workflow|Write|Edit|MultiEdit|NotebookEdit",
+        "hooks.em_presubmit_advisory",
     ),
-    EventRow("PreToolUse", "Monitor", ("hooks.preuse_monitor_dispatch",), True, RECONSTRUCTABLE),
-    EventRow("PreToolUse", "SendMessage", ("hooks.preuse_sendmessage_dispatch",), False, BLOCKING),
-    EventRow(
+    _advise_row("PreToolUse", "Read|Grep|Bash|Workflow", "hooks.em_submit_injection"),
+    _advise_row(
+        "PreToolUse",
+        f"WebSearch|WebFetch|Workflow|{_RAG_TOOLS}|mcp__example_retrieval_repo__.*",
+        "hooks.guard_corpus_first",
+    ),
+    _deny_row("PreToolUse", "Agent", "hooks.preuse_agent_dispatch"),
+    _advise_row("PreToolUse", "Monitor", "hooks.preuse_monitor_dispatch"),
+    _deny_row("PreToolUse", "SendMessage", "hooks.preuse_sendmessage_dispatch"),
+    _advise_row(
         "PreToolUse",
         "SendMessage",
-        ("hooks.block_group_em_agent_cap_grant", "hooks.rewrite_sendmessage_peer_name"),
-        True,
-        RECONSTRUCTABLE,
+        "hooks.block_group_em_agent_cap_grant",
+        "hooks.rewrite_sendmessage_peer_name",
     ),
-    EventRow("PreToolUse", "Skill", ("hooks.preuse_skill_dispatch",), True, RECONSTRUCTABLE),
-    EventRow("PreToolUse", "Workflow", ("hooks.preuse_workflow_dispatch",), False, BLOCKING),
-    EventRow(
+    _advise_row("PreToolUse", "Agent", "hooks.nudge_named_agent_report_delivery"),
+    _advise_row("PreToolUse", "Skill", "hooks.preuse_skill_dispatch"),
+    _deny_row("PreToolUse", "Workflow", "hooks.preuse_workflow_dispatch"),
+    _deny_row("PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "hooks.preuse_write_dispatch"),
+    _deny_row("PreToolUse", "EnterWorktree|ExitWorktree", "hooks.block_worktree_tool"),
+    _advise_row("PreToolUse", "AskUserQuestion", "hooks.nudge_autonomous_askuserquestion"),
+    _advise_row(
         "PreToolUse",
-        "Write|Edit|MultiEdit|NotebookEdit",
-        ("hooks.preuse_write_dispatch",),
-        False,
-        BLOCKING,
+        "TaskList|TaskGet|TaskOutput|ListAgents|ReadNotifications",
+        "hooks.flag_em_poll_in_flight",
     ),
-    EventRow("PreToolUse", "Bash|PowerShell", ("hooks.preuse_bash_bulk_cpu_priority",), True, RECONSTRUCTABLE),
-    EventRow(
-        "PostToolUse",
-        "Write|Edit|MultiEdit",
-        ("hooks.postuse_stop_family_dispatch",),
-        True,
-        RECONSTRUCTABLE,
+    _advise_row("PreToolUse", "TaskStop", "hooks.taskstop_reaper"),
+    # Thread caps before priority: the priority op must see the capped command.
+    _advise_row("PreToolUse", "Bash|PowerShell", "hooks.preuse_python_thread_caps"),
+    _advise_row("PreToolUse", "Bash|PowerShell", "hooks.preuse_bash_bulk_cpu_priority"),
+    _advise_row("PostToolUse", "", "hooks.postuse_subagent_compaction_warning"),
+    _advise_row(
+        "PostToolUse", "Write|Edit|MultiEdit|Bash|PowerShell", "hooks.postuse_stop_family_dispatch"
     ),
-    EventRow("PostToolUse", "Agent", ("hooks.agent_postuse_dispatch",), True, RECONSTRUCTABLE),
-    EventRow("PostToolUse", "ExitPlanMode", ("hooks.plan_persistence_check",), True, RECONSTRUCTABLE),
-    EventRow(
+    _advise_row("PostToolUse", "Write|Edit|MultiEdit", "hooks.postuse_declaration_gate"),
+    _advise_row("PostToolUse", "Bash|PowerShell", "hooks.taskstop_launch_recorder"),
+    _advise_row("PostToolUse", "AskUserQuestion", "hooks.record_askuserquestion_answer"),
+    _advise_row("PostToolUse", "ExitPlanMode", "hooks.plan_persistence_check"),
+    _advise_row("PostToolUse", "Agent", "hooks.agent_postuse_dispatch"),
+    _advise_row("PostToolUse", "Agent", "hooks.runtime_tripwire_em_check"),
+    _advise_row(
         "PostToolUse",
         "Write|Edit|MultiEdit|NotebookEdit|Agent|Workflow",
-        ("hooks.postuse_advisory_dispatch",),
-        True,
-        RECONSTRUCTABLE,
+        "hooks.postuse_advisory_dispatch",
     ),
-    EventRow("Stop", "", ("hooks.stop_dispatch",), False, BLOCKING),
+    _advise_row("PostToolUse", "Skill|Agent|Workflow", "hooks.watchdog_undischarged_next_move"),
+    _advise_row("PostToolUse", _RAG_TOOLS, "hooks.example_retrieval_repo_abort_banner"),
+    _advise_row("SessionStart", _ANY_START, "hooks.sessionstart_dispatch"),
+    _advise_row("SessionStart", _ANY_START, "hooks.assert_em_role"),
+    _advise_row("SessionStart", "startup|resume|clear", "hooks.session_start_group_em_autoenter"),
+    _advise_row("SessionStart", "startup|resume|clear", "hooks.example_retrieval_repo_detect"),
+    _advise_row("SessionStart", "startup|resume|clear|fork", "hooks.session_start_thread_caps"),
+    _deny_row("Stop", "", "hooks.stop_dispatch"),
+    _deny_row("Stop", "", "hooks.guard_turn_intent"),
+    _advise_row("SessionEnd", "", "hooks.sessionend_archive_session"),
+    _advise_row("SubagentStart", "", "hooks.track_dispatched_agents"),
+    _advise_row("SubagentStart", "", "hooks.subagent_start_unreal_training_notice"),
+    _advise_row("SubagentStart", "", "hooks.workflow_step_dispatch"),
+    _advise_row("SubagentStop", "", "hooks.subagent_zero_tool_use_detect"),
+    _advise_row("SubagentStop", "", "hooks.workflow_step_dispatch"),
+    _advise_row("UserPromptExpansion", "", "hooks.userpromptexpansion_dispatch"),
+    _advise_row("UserPromptSubmit", "", "hooks.runtime_tripwire_em_check"),
+    _advise_row("UserPromptSubmit", "", "hooks.em_engine_nag"),
+    _advise_row("UserPromptSubmit", "", "hooks.em_submit_injection"),
+    _advise_row("PreCompact", "", "hooks.context_pressure_precompact"),
+    _advise_row("PostToolUseFailure", "", "hooks.postusefailure_cross_repo_memo_remediate"),
+    _advise_row("PostToolUseFailure", "", "hooks.postusefailure_path_fault_advisory"),
+    _advise_row("PostToolUseFailure", _RAG_TOOLS, "hooks.example_retrieval_repo_abort_banner"),
+    _advise_row("CwdChanged", "", "hooks.nudge_cross_repo_cwd_boundary"),
+    _advise_row("ConfigChange", "", "hooks.guard_config_change_hookstack_selfdefence"),
 )
 
 
-def rows_for(event: str, tool_name: Optional[str] = None) -> Tuple[EventRow, ...]:
-    """The table rows matching this event and tool, in table order."""
-    return tuple(row for row in EVENT_TABLE if row.matches(event, tool_name))
+def matcher_subject(event: dict) -> str:
+    """The payload field a row's matcher is tested against: `source` for SessionStart, else
+    `tool_name`."""
+    key = "source" if event.get("hook_event_name") == "SessionStart" else "tool_name"
+    return event.get(key) or ""
 
 
-def ops_for(event: str, tool_name: Optional[str] = None) -> Tuple[str, ...]:
-    """The ordered, de-duplicated ops one frame runs for this event and tool."""
+def rows_for(event: str, subject: Optional[str] = None) -> Tuple[EventRow, ...]:
+    """The table rows matching this event and matcher subject, in table order."""
+    return tuple(row for row in EVENT_TABLE if row.matches(event, subject))
+
+
+def ops_for(event: str, subject: Optional[str] = None) -> Tuple[str, ...]:
+    """The ordered, de-duplicated ops one frame runs for this event and matcher subject."""
     seen: dict[str, None] = {}
-    for row in rows_for(event, tool_name):
+    for row in rows_for(event, subject):
         for op in row.ops:
             seen.setdefault(op, None)
     return tuple(seen)
@@ -289,7 +347,7 @@ def _chain(event: dict) -> dict:
 
     name = event.get("hook_event_name") or ""
     envelopes: list[Any] = []
-    for op in ops_for(name, event.get("tool_name")):
+    for op in ops_for(name, matcher_subject(event)):
         check_deadline(op)
         with leg(op):
             out = _shape(name, _call_op(op, event), op)
@@ -305,12 +363,12 @@ def _chain(event: dict) -> dict:
 
 def dispatch_event(event: dict) -> dict:
     """Contract: `event` is the flat hook payload (`hook_event_name`, `tool_name`, ...); returns the
-    merged envelope of every op `ops_for(hook_event_name, tool_name)` names, run in table order under
-    one `run_phased` frame and stopping at the first deny. A deadline stop answers the held deny,
-    else `no_advisory()`."""
+    merged envelope of every op `ops_for(hook_event_name, matcher_subject(event))` names, run in
+    table order under one `run_phased` frame and stopping at the first deny. A deadline stop answers
+    the held deny, else `no_advisory()`."""
     from coordinator_core.hooks._preuse_phases import run_phased
 
-    if not isinstance(event, dict) or not ops_for(event.get("hook_event_name") or "", event.get("tool_name")):
+    if not isinstance(event, dict) or not ops_for(event.get("hook_event_name") or "", matcher_subject(event)):
         return no_advisory()
     return run_phased(OP_NAME, event, _chain)
 

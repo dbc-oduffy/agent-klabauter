@@ -38,6 +38,13 @@ def test_parse_row_reads_sessionid_key(tmp_path: Path) -> None:
     )
 
 
+def test_parse_row_reads_name_source_and_defaults_to_none(tmp_path: Path) -> None:
+    path = _write_row(tmp_path, "s1", name="peer")
+    assert sr.parse_row(path).name_source is None
+    path.write_text(json.dumps({"sessionId": "s1", "name": "w-1", "nameSource": "derived"}), encoding="utf-8")
+    assert sr.parse_row(path).name_source == "derived"
+
+
 def test_parse_row_accepts_legacy_session_id_key(tmp_path: Path) -> None:
     path = _write_row(tmp_path, "s2", key="session_id")
     row = sr.parse_row(path)

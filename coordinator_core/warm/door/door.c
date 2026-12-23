@@ -37,11 +37,13 @@
  * over DOOR_PARAMS_FILE_FLAG; door_core.h's own docstring has the full
  * incident and spells the flag once, where it is defined) and the invoked
  * entrypoint's own basename being one of the ones that reads stdin
- * directly (`door_basename_declares_stdin_read_w`, over C2's shared
- * table in door_core.c) -- both because a warm pool worker's `sys.stdin`
+ * directly (`door_basename_declares_stdin_read_w`, over C2's shared table
+ * in door_core.c) -- both because a warm pool worker's `sys.stdin`
  * is `None` (`warm/server.py :: _suppress_pool_worker_consoles`) and
  * nothing this door forwards across the wire can stand in for the
- * caller's own piped bytes.
+ * caller's own piped bytes. One exception to the second: a name
+ * `door_basename_relays_stdin` accepts has its stdin drained, sent warm and
+ * re-fed to the cold child.
  *
  * PM RULING (2026-08-21): a live op must never silently execute the authoring engine
  * (the live working tree) -- the published engine, or a loud failure, are
@@ -775,6 +777,13 @@ static int quote_arg_w(buf_t *out_u8, const wchar_t *arg) {
  * call site and any added later without a second edit. */
 static int g_door_hook_mode = 0;
 
+/* Set once stdin has been drained for a relayed name (door_core.h ::
+ * door_basename_relays_stdin). Every cold exit after that must re-feed these
+ * bytes, and nothing but a rendered line may reach stdout. */
+static int g_relay_mode = 0;
+static const char *g_relay_payload = NULL;
+static size_t g_relay_payload_len = 0;
+
 /* Set once in `main` from argv (`--advisory` anywhere, per `door_argv_declares_advisory`); the
  * argv forwarded onward has its leading door flags stripped, so this is the only record. */
 static int g_door_advisory = 0;
@@ -1018,6 +1027,7 @@ static void door_wd_expire(void) {
         ExitProcess(g_door_hook_mode ? 1 : DOOR_DEADLINE_EXIT_CODE);
     }
     if (g_wd_delivered) {
+        if (g_relay_mode) ExitProcess(0);
         if (g_door_hook_mode) {
             snprintf(msg, sizeof msg,
                      "door: stopped in the %s leg after the request was delivered; the op may have "
@@ -1907,6 +1917,23 @@ static int fall_through(int argc, wchar_t **wargv, const wchar_t *engine_root_w)
     si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
     ZeroMemory(&pi, sizeof(pi));
 
+    /* Stdin is already drained in relay mode: the child reads it from a pipe.
+     * The write end stays uninherited, or the child never sees EOF. */
+    HANDLE relay_r = NULL, relay_w = NULL;
+    if (g_relay_mode) {
+        SECURITY_ATTRIBUTES sa;
+        ZeroMemory(&sa, sizeof(sa));
+        sa.nLength = sizeof(sa);
+        sa.bInheritHandle = TRUE;
+        if (!CreatePipe(&relay_r, &relay_w, &sa, 0)) {
+            door_log_fail_open("could not create the cold child's stdin pipe");
+            free(cmdline_w);
+            return 1;
+        }
+        SetHandleInformation(relay_w, HANDLE_FLAG_INHERIT, 0);
+        si.hStdInput = relay_r;
+    }
+
     /* An interactive launcher (agy-coordinator, grok-coordinator, ...) execs a
      * TUI that must draw on THIS console: CREATE_NO_WINDOW would hand the
      * child a private hidden conhost the TUI renders into, invisible to the
@@ -1917,9 +1944,18 @@ static int fall_through(int argc, wchar_t **wargv, const wchar_t *engine_root_w)
     BOOL spawned = CreateProcessW(
         NULL, cmdline_w, NULL, NULL, TRUE, cold_flags, NULL, NULL, &si, &pi);
     free(cmdline_w);
+    if (relay_r) CloseHandle(relay_r);
+    if (relay_w) {
+        /* After the spawn: a payload larger than the pipe buffer needs a reader.
+         * A child that exits early fails this write, which is not an error. */
+        if (spawned && g_relay_payload_len > 0) {
+            (void)write_all(relay_w, g_relay_payload, g_relay_payload_len);
+        }
+        CloseHandle(relay_w);
+    }
 
     if (!spawned) {
-        
+
         wchar_t detail_w[MAX_PATH * 4 + 256];
         swprintf(detail_w, sizeof detail_w / sizeof detail_w[0],
                  L"could not launch the fallback (python=%s, script=%s)",
@@ -2054,7 +2090,7 @@ static int fall_through_and_free(int argc, wchar_t **wargv, wchar_t *engine_root
  * while the pipe is open and the server process alive; both sit under DoE `hooks.json`'s
  * `"timeout": 15`. DOOR_READ_DEADLINE_MS stays for every non-hook caller. */
 static int door_read_deadline_ms_for_mode(void) {
-    if (!g_door_hook_mode) return DOOR_READ_DEADLINE_MS;
+    if (!g_door_hook_mode) return g_relay_mode ? DOOR_RELAY_READ_DEADLINE_MS : DOOR_READ_DEADLINE_MS;
     return g_hook_read_total_ms ? (int)g_hook_read_total_ms : door_hook_read_deadline_ms();
 }
 
@@ -2277,6 +2313,8 @@ static int emit_post_delivery_failure(const char *detail, int argc, wchar_t **wa
                          door_payload_is_irreversible(g_hook_payload, g_hook_payload_len);
     door_log_fail_open(detail);
     door_note_looked_in(engine_root_w);
+    /* A repeat render is harmless, so relay mode goes cold rather than refusing. */
+    if (g_relay_mode) return fall_through(argc, wargv, engine_root_w);
     if (g_door_hook_mode && g_hook_payload &&
         door_payload_is_irreversible(g_hook_payload, g_hook_payload_len)) {
         door_log_cold_leg_kill(1);
@@ -2794,7 +2832,7 @@ static int door_when_applies_main(int argc, wchar_t **wargv) {
     PROCESS_INFORMATION pi;
     ZeroMemory(&si, sizeof(si));
     si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESTDHANDLES;
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_FORCEOFFFEEDBACK;
     si.hStdInput = in_r;
     si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
     si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
@@ -2995,6 +3033,29 @@ int main(void) {
         return fall_through_and_free(argc, wargv, engine_root_w);
     }
 
+    /* A relayed name is the exception to the gate below: its stdin is drained
+     * here, after every gate that leaves it untouched for Python, and sent warm
+     * in `params.stdin`. A drain error prints nothing. */
+    int relays_stdin = 0;
+    if (!DOOR_PRIVATE_REQUIRED && !g_door_hook_mode && g_own_basename_ok) {
+        char *basename_u8 = wide_to_utf8(door_entrypoint_basename(), NULL);
+        relays_stdin = door_basename_relays_stdin(basename_u8);
+        free(basename_u8);
+    }
+    if (relays_stdin) {
+        door_enter_leg("stdin");
+        if (!buf_init(&stdin_payload, 4096) ||
+            door_drain_stdin_bounded(door_stdin_read_chunk, NULL, &stdin_payload,
+                                     DOOR_STDIN_MAX_BYTES) != DOOR_STDIN_READ_OK) {
+            door_log_fail_open("stdin could not be read for the relay");
+            return 0;
+        }
+        have_stdin_payload = 1;
+        g_relay_mode = 1;
+        g_relay_payload = stdin_payload.data;
+        g_relay_payload_len = stdin_payload.len;
+    }
+
     /* ---- 0a (cont). THE DECLARED-BASENAME STDIN GATE -- C2's shared
      * table (`door_basename_declares_stdin_read`), reached via the wide
      * wrapper immediately above. Same placement reasons as the argv gate
@@ -3007,10 +3068,10 @@ int main(void) {
      * literal, instead of the name actually invoked -- this door cannot
      * prove that invocation safe to serve warm, and one slow cold spawn
      * beats a guaranteed crash. */
-    if (!g_door_hook_mode &&
+    if (!g_door_hook_mode && !relays_stdin &&
         (!g_own_basename_ok ||
          door_basename_declares_stdin_read_w(door_entrypoint_basename(), argc, wargv))) {
-        g_fall_reason = L"stdin-reading entrypoint (or unresolved image name): the door does not forward stdin";
+        g_fall_reason = L"stdin-reading entrypoint (or unresolved image name) with no stdin relay";
         free(engine_root_u8);
         return fall_through_and_free(argc, wargv, engine_root_w);
     }
@@ -3184,7 +3245,7 @@ int main(void) {
     }
     req_ok &= buf_append_cstr(&req, "\"");
 
-    /* HOOK MODE'S PAYLOAD (door_core.h). Inside `params`, sibling of
+    /* THE DRAINED STDIN PAYLOAD, hook mode or relay mode. Inside `params`, sibling of
      * `argv`/`cwd` above -- an OP ARGUMENT, exactly like `entrypoint`
      * below and UNLIKE the envelope-level `_caller`/`_env` fields further
      * down: the payload is what the served op reads to do its job, never
@@ -3437,7 +3498,8 @@ int main(void) {
     }
     door_enter_leg("read");
     ULONGLONG read_started = GetTickCount64();
-    DWORD read_total_ms = g_door_hook_mode ? (DWORD)door_hook_first_read_ms(g_hook_op) : DOOR_READ_DEADLINE_MS;
+    DWORD read_total_ms = g_door_hook_mode ? (DWORD)door_hook_first_read_ms(g_hook_op)
+                                           : (DWORD)door_read_deadline_ms_for_mode();
     int plan_consulted = 0;
     if (g_door_hook_mode) g_hook_read_total_ms = read_total_ms;
     for (;;) {
@@ -3524,7 +3586,7 @@ int main(void) {
         if (!success && have_error && door_relays_server_error(error_code) &&
             !(error_code == JSONRPC_POOL_NOT_STARTED &&
               door_invocation_is_replay_safe_w(door_entrypoint_basename(), argc, wargv)) &&
-            !g_precheck_armed && !g_door_hook_mode) {
+            !g_precheck_armed && !g_door_hook_mode && !g_relay_mode) {
             HANDLE hout = GetStdHandle(STD_OUTPUT_HANDLE);
             write_all(hout, resp.data, line_len);
             write_all(hout, "\n", 1);
@@ -3536,6 +3598,17 @@ int main(void) {
             return 1;
         }
         free(resp.data);
+
+        /* A failed render reaches here as a success envelope with no line. */
+        if (success && g_relay_mode && rf.exit_code != 0 && rf.stdout_buf.len == 0) {
+            free(rf.stdout_buf.data);
+            free(rf.stderr_buf.data);
+            free(error_message.data);
+            g_fall_reason = L"warm render answered with no line";
+            int rc = fall_through(argc, wargv, engine_root_w);
+            free(engine_root_w);
+            return rc;
+        }
 
         if (success) {
             free(error_message.data);

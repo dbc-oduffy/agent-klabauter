@@ -209,13 +209,13 @@ def spawn_recorded(argv, owner: Optional[str], **popen_kw: Any) -> "subprocess.P
     argv = list(argv)
     proc: Any
     if owner is None:
-        proc = subprocess.Popen(argv, **popen_kw)
+        proc = subprocess.Popen(argv, creationflags=popen_kw.pop("creationflags", 0), **popen_kw)
         setattr(proc, "engine_child_unrecorded", None)
         return proc
     try:
         path = ledger_path(owner)
     except EngineChildrenUnavailable as exc:
-        proc = subprocess.Popen(argv, **popen_kw)
+        proc = subprocess.Popen(argv, creationflags=popen_kw.pop("creationflags", 0), **popen_kw)
         setattr(proc, "engine_child_unrecorded", str(exc))
         return proc
     popen_kw["env"] = _child_env(popen_kw.get("env"))
@@ -223,7 +223,7 @@ def spawn_recorded(argv, owner: Optional[str], **popen_kw: Any) -> "subprocess.P
         proc = _spawn_windows(argv, owner, path, popen_kw)
     else:
         popen_kw["start_new_session"] = True
-        proc = subprocess.Popen(argv, **popen_kw)
+        proc = subprocess.Popen(argv, creationflags=popen_kw.pop("creationflags", 0), **popen_kw)
         _record(proc, path, _entry(proc, argv, pgid=proc.pid))
     return proc
 
@@ -238,7 +238,7 @@ def _record(proc: Any, path: Path, entry: dict) -> None:
 
 def _spawn_windows(argv: list, owner: str, path: Path, popen_kw: dict) -> "subprocess.Popen":
     create, _open, assign, _term, resume, close = _win_api()
-    flags = int(popen_kw.get("creationflags", 0))
+    flags = int(popen_kw.pop("creationflags", 0))
     flags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
     name = f"coordinator-engine-child-{_safe(owner)}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
     job = None
@@ -247,18 +247,16 @@ def _spawn_windows(argv: list, owner: str, path: Path, popen_kw: dict) -> "subpr
     except Exception:  # noqa: BLE001 - no job: plain spawn, recorded by root pid only
         job = None
     if job is None:
-        popen_kw["creationflags"] = flags
-        proc = subprocess.Popen(argv, **popen_kw)
+        proc = subprocess.Popen(argv, creationflags=flags, **popen_kw)
         _record(proc, path, _entry(proc, argv))
         return proc
-    popen_kw["creationflags"] = flags | _CREATE_SUSPENDED
     info = popen_kw.get("startupinfo") or subprocess.STARTUPINFO()
     attrs = dict(getattr(info, "lpAttributeList", None) or {})
     attrs["handle_list"] = list(attrs.get("handle_list", [])) + [int(job)]
     info.lpAttributeList = attrs
     popen_kw["startupinfo"] = info
     try:
-        proc = subprocess.Popen(argv, **popen_kw)
+        proc = subprocess.Popen(argv, creationflags=flags | _CREATE_SUSPENDED, **popen_kw)
     except BaseException:
         close(job)
         raise

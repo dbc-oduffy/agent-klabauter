@@ -1,12 +1,14 @@
-"""One ssh carrier per far box, addressed by member host name (else the IP as given) and pinned with HostKeyAlias.
+"""The ssh channel to a far box, dialled at its member host name (else the IP as given, or a verified listed address
+while that name does not answer) and pinned with HostKeyAlias.
 
 `channel(box, key=, host=)` is the only way the roster poll, the bridge relay and the inbox reach a
 far box. A far box recorded POSIX (`far_platform`) rides one ssh ControlMaster per box (the roster's
 `mux_options`); a Windows or unrecorded far box never gets ControlMaster options. Windows OpenSSH has
 no ControlMaster, so `run` goes through a per-box broker that owns one long-lived `ssh <host> mux`
-carrier and multiplexes NDJSON request frames over it; against a far relay with no `mux` mode the
-broker serves each request as a single-flight one-shot ssh, which still holds the far sshd to one
-connection at a time. Loadable by path (bin scripts load siblings via spec_from_file_location).
+carrier per dialled host and multiplexes NDJSON request frames over it; against a far relay with no
+`mux` mode the broker serves each request as a single-flight one-shot ssh, which still holds the far
+sshd to one connection at a time. Loadable by path (bin scripts load siblings via
+spec_from_file_location).
 """
 from __future__ import annotations
 
@@ -135,13 +137,20 @@ def resolve_remote(remote, ip_hosts=None):
     return (f"{user}@{host}" if user else host), box_of(host)
 
 
+def is_address_route(box, host) -> bool:
+    """True when `host` is an IP literal dialled for a box named by something other than that address."""
+    return is_ip_literal(str(host).rpartition("@")[2]) and box != box_of(host)
+
+
 def ssh_argv(box, key, host, extra=()) -> list:
     """The ssh argv up to (not including) the remote command: pinned key only (IdentitiesOnly, IdentityAgent=none so
-    SSH_AUTH_SOCK/1Password is never consulted), batch mode, HostKeyAlias=<box>, keepalive.
+    SSH_AUTH_SOCK/1Password is never consulted), batch mode, HostKeyAlias=<box>, keepalive. An address dialled for a
+    named box (`is_address_route`) is checked strictly against the pinned host key; anything else is accept-new.
 
     `extra` leads the options: ssh keeps the first value of a repeated -o, so a caller's keepalive overrides the default."""
+    strict = "yes" if is_address_route(box, host) else "accept-new"
     return ["ssh", *extra, "-i", key, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "BatchMode=yes", "-o", "AddressFamily=inet",
-            "-o", f"HostKeyAlias={box}", "-o", "StrictHostKeyChecking=accept-new", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3",
+            "-o", f"HostKeyAlias={box}", "-o", f"StrictHostKeyChecking={strict}", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3",
             host]
 
 
@@ -314,7 +323,8 @@ class _NamedSendCarrier:
                 try:
                     argv = ssh_argv(channel.box, channel.key, channel.host,
                                     [*channel.extra, "-o", "ControlPath=none", "-o", "ControlMaster=no"])
-                    self.proc = subprocess.Popen([*argv, SEND_MUX], stdin=child, stdout=child, stderr=subprocess.DEVNULL)
+                    self.proc = subprocess.Popen([*argv, SEND_MUX], stdin=child, stdout=child, stderr=subprocess.DEVNULL,
+                                                 creationflags=_no_window())
                     threading.Thread(target=self._reap, args=(self.proc,), daemon=True).start()
                 finally:
                     child.close()
@@ -527,11 +537,14 @@ class BrokerChannel(DirectChannel):
                     return rec
         raise OSError(f"broker for {self.box} did not start")
 
-    def run(self, command, data=b"", timeout=30):
+    def run(self, command, data=b"", timeout=30) -> subprocess.CompletedProcess:
         """The one-connection send: a returncode-255 result on any fault."""
         try:
             rec = self._lock()
-            req = json.dumps({"cmd": command, "data": _b64(data), "timeout": timeout}).encode() + b"\n"
+            # A broker whose record lacks follows_host dials its own --host whatever the request says.
+            if not rec.get("follows_host") and is_address_route(self.box, self.host):
+                return super().run(command, data, timeout)
+            req = json.dumps({"cmd": command, "data": _b64(data), "timeout": timeout, "host": self.host}).encode() + b"\n"
             with socket.create_connection(("127.0.0.1", rec["port"]), timeout=timeout + 5) as s:
                 s.sendall(str(rec["token"]).encode() + b"\n" + req)
                 buf = b""
@@ -608,7 +621,7 @@ def far_platform(box):
 
 def channel(box, *, key, host, home=None, extra=(), direct=False, mux_options=None, win=None,
             spawn_broker=None):
-    """The channel to far `box`, dialled at member host name `host`; never connects at construction.
+    """The channel to far `box`, dialled at `host` (a member host name or a verified address); never connects at construction.
 
     `direct=True` or a non-Windows `win` gives a DirectChannel, ControlMaster-backed only when `far_platform(box)`
     is 'posix' (a Windows or unrecorded far box gets no Control* option, whatever `mux_options` the caller
@@ -648,12 +661,16 @@ def machine_local_value(name):
     return value.strip() if ok and value else ""
 
 
-def verified_host(host, box, key, *, connect=None, read_key=None, verify=None, now=time.monotonic):
-    """`host` while its name accepts a TCP connection; else `user@<address>` of the first listed address of `box`
-    whose host key verifies, else `host`. A reachable name spawns nothing; either outcome of a failed name is cached
-    for ADDRESS_TTL_SECONDS so repeated dials neither re-probe nor re-read the list. The caller keeps `box` as the channel's box id (HostKeyAlias)."""
+def verified_host(host, box, key, *, alias_answers=None, connect=None, read_key=None, verify=None,
+                  now=time.monotonic) -> str:
+    """`host` while its ssh endpoint accepts a TCP connection; else `user@<address>` of the first listed address of
+    `box` whose host key verifies, else `host`. The caller keeps `box` as the channel's box id (HostKeyAlias).
+
+    `alias_answers(host) -> bool` replaces the endpoint test. Both outcomes of a failed name are cached for
+    ADDRESS_TTL_SECONDS; a cached address is returned only while it still accepts a connection."""
     far = _far_addresses()
     user, _, name = host.rpartition("@")
+    injected = connect
     connect = connect or getattr(far, "tcp_connect", None)
     if connect is None:
         print("unimatrix: installed unimatrix_far_addresses lacks tcp_connect; upgrade it (version skew); "
@@ -661,19 +678,46 @@ def verified_host(host, box, key, *, connect=None, read_key=None, verify=None, n
         return host
     if is_ip_literal(name):
         return host
-    hit = _VERIFIED.get((box, user))
+    cached = (box, host, key)
+    hit = _VERIFIED.get(cached)
     if hit and now() < hit[1]:
-        return hit[0]
-    if connect(name):
+        if hit[0] == host or connect(hit[0].rpartition("@")[2]):
+            return hit[0]
+        del _VERIFIED[cached]
+    if alias_answers is None:
+        alias_answers = (lambda _h: injected(name)) if injected else _roster().lan_reachable
+    if alias_answers(host):
         return host
     addresses = far.box_addresses(box, read_key or machine_local_value)
-    address = None
+    who, address = user, None
     if addresses:
-        address, _skipped = far.first_answering(box, user, addresses, connect=connect,
-                                                verify=verify or far.make_verify(box, key))
-    found = far.target_for(user, address) if address else host
-    _VERIFIED[(box, user)] = (found, now() + ADDRESS_TTL_SECONDS)
+        roster = _roster()
+        if not who:
+            try:
+                who = roster.ssh_fields(host).get("user") or ""
+            except Exception:  # no ssh answer: dial with no user
+                who = ""
+        deadline = time.monotonic() + roster.FAR_ADDRESS_BUDGET_SECONDS
+
+        def within(candidate) -> bool:
+            return time.monotonic() < deadline and connect(candidate)
+
+        def bounded(target) -> tuple:
+            left = max(1, int(deadline - time.monotonic()))
+            return far.make_verify(box, key, timeout=left)(target)
+
+        address, _skipped = far.first_answering(box, who, addresses, connect=within, verify=verify or bounded)
+    found = far.target_for(who, address) if address else host
+    _VERIFIED[cached] = (found, now() + ADDRESS_TTL_SECONDS)
     return found
+
+
+def verified_route(remote, *, key, alias_answers=None, connect=None, read_key=None, verify=None) -> "str | None":
+    """`user@address` when `remote`'s alias does not answer and a listed address passes the strict host-key check,
+    else None. A returned address accepted a TCP connection during this call."""
+    host, box = resolve_remote(remote)
+    found = verified_host(host, box, key, alias_answers=alias_answers, connect=connect, read_key=read_key, verify=verify)
+    return found if found != host else None
 
 
 def for_remote(remote, *, key, ip_hosts=None, connect=None, read_key=None, verify=None, **kw):
@@ -686,42 +730,67 @@ def for_remote(remote, *, key, ip_hosts=None, connect=None, read_key=None, verif
     return channel(box, key=key, host=host, **kw)
 
 
+class _Carrier:
+    """One `ssh <host> mux` process and its start time, stderr and last use."""
+
+    def __init__(self, host) -> None:
+        self.host = host
+        self.proc = None
+        self.started_at = self.last_use = time.monotonic()
+        self.stderr = bytearray()
+        self.wlock = threading.Lock()
+
+    def alive(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def terminate(self) -> None:
+        if self.alive():
+            self.proc.terminate()
+
+
 class Broker:
-    """Owns one `ssh <host> mux` carrier for `box` and serves local clients over a token-guarded loopback port."""
+    """Owns one `ssh <host> mux` carrier per dialled host of `box` and serves local clients over a token-guarded
+    loopback port. A request naming no host dials the broker's own `host`."""
 
     def __init__(self, box, key, host, home, extra=(), argv_factory=None, idle=BROKER_IDLE_SECONDS,
-                 restart_floor=RESTART_FLOOR_SECONDS):
+                 restart_floor=RESTART_FLOOR_SECONDS) -> None:
         self.box, self.key, self.host, self.home = box, key, host, Path(home)
-        self._factory = argv_factory or (lambda: ssh_argv(box, key, host, extra))
+        self._factory = (lambda _h: argv_factory()) if argv_factory else (lambda h: ssh_argv(box, key, h, extra))
         self.idle, self.restart_floor = idle, restart_floor
         self.degraded = False
         self.stopped = threading.Event()
         self._lock = threading.Lock()
         self._oneshot = threading.Lock()
-        self._wlock = threading.Lock()
         self._pending = {}
         self._next_id = 0
-        self._proc = None
-        self._started_at = None
+        self._carriers = {}
         self._last_use = time.monotonic()
         self._sock = None
-        self._stderr = bytearray()
 
-    def _ensure_carrier(self) -> subprocess.Popen:
-        with self._lock:
-            if self._proc is not None and self._proc.poll() is None:
-                return self._proc
-            if self._started_at is not None and time.monotonic() - self._started_at < self.restart_floor:
+    def _ensure_carrier(self, host) -> _Carrier:
+        """The live carrier to `host`, started if needed; the caller holds `_lock`."""
+        held = self._carriers.get(host)
+        if held is not None:
+            if held.alive():
+                return held
+            if time.monotonic() - held.started_at < self.restart_floor:
                 raise OSError(f"carrier to {self.box} restarted inside {self.restart_floor:g}s; not redialling")
-            self._started_at = time.monotonic()
-            self._stderr = bytearray()
-            p = subprocess.Popen([*self._factory(), "mux"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                 stderr=subprocess.PIPE, creationflags=_no_window())
-            self._proc = p
-            drain = threading.Thread(target=self._drain_stderr, args=(p, self._stderr), daemon=True)
-            drain.start()
-            threading.Thread(target=self._read_replies, args=(p, drain), daemon=True).start()
-            return p
+        carrier = self._carriers[host] = _Carrier(host)
+        p = carrier.proc = subprocess.Popen([*self._factory(host), "mux"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                            stderr=subprocess.PIPE, creationflags=_no_window())
+        drain = threading.Thread(target=self._drain_stderr, args=(p, carrier.stderr), daemon=True)
+        drain.start()
+        threading.Thread(target=self._read_replies, args=(carrier, drain), daemon=True).start()
+        return carrier
+
+    def _retire_idle(self, keep) -> None:
+        """Drop other hosts' carriers with nothing pending and unused for `restart_floor`; the caller holds `_lock`."""
+        busy = {slot["carrier"] for slot in list(self._pending.values())}
+        now = time.monotonic()
+        for host, carrier in list(self._carriers.items()):
+            if host != keep and carrier not in busy and now - carrier.last_use >= self.restart_floor:
+                carrier.terminate()
+                del self._carriers[host]
 
     @staticmethod
     def _drain_stderr(p, sink):
@@ -729,59 +798,75 @@ class Broker:
             if len(sink) < 4096:
                 sink.extend(raw)
 
-    def _read_replies(self, p, drain=None) -> None:
+    def _read_replies(self, carrier: _Carrier, drain=None) -> None:
+        p = carrier.proc
         for line in p.stdout:
             try:
                 reply = json.loads(line)
             except ValueError:
                 continue
             slot = self._pending.get(reply.get("id")) if isinstance(reply, dict) else None
-            if slot is not None:
+            if slot is not None and slot["carrier"] is carrier:
                 slot["result"] = reply
                 slot["event"].set()
         p.wait()
         if drain is not None:
             drain.join(DRAIN_JOIN_SECONDS)
         # An old far relay answers `usage:` to `mux`: serve every request one-shot from here on.
-        if is_usage_refusal(bytes(self._stderr)):
+        if is_usage_refusal(bytes(carrier.stderr)):
             self.degraded = True
         for slot in list(self._pending.values()):
-            slot["event"].set()
+            if slot["carrier"] is carrier:
+                slot["event"].set()
 
-    def _one_shot(self, cmd, data, timeout):
+    def _one_shot(self, cmd, data, timeout, host) -> dict:
         with self._oneshot:
             try:
-                r = subprocess.run([*self._factory(), cmd], input=data, capture_output=True, timeout=timeout,
+                r = subprocess.run([*self._factory(host), cmd], input=data, capture_output=True, timeout=timeout,
                                    creationflags=_no_window())
             except Exception as ex:
                 r = _fault(cmd, ex)
         return {"rc": r.returncode, "stdout": _b64(r.stdout), "stderr": _b64(r.stderr)}
 
-    def handle(self, req):
-        """The reply dict for one client request {cmd, data, timeout}."""
+    def handle(self, req) -> dict:
+        """The reply dict for one client request {cmd, data, timeout, host}."""
         self._last_use = time.monotonic()
         cmd, data = req["cmd"], base64.b64decode(req.get("data") or "")
         timeout = float(req.get("timeout") or 30)
-        if not self.degraded:
+        host = str(req.get("host") or self.host)
+        if host != self.host and host not in self._carriers:
             try:
-                p = self._ensure_carrier()
-                with self._wlock:
+                if host.startswith("-"):
+                    raise ValueError(f"refusing ssh host {host!r}")
+                refuse_real("far_box", host)
+            except (ValueError, RuntimeError) as ex:
+                return {"rc": 255, "stdout": "", "stderr": _b64(f"{type(ex).__name__}: {ex}".encode())}
+        if not self.degraded:
+            rid = carrier = None
+            try:
+                with self._lock:
+                    self._retire_idle(host)
+                    carrier = self._ensure_carrier(host)
                     self._next_id += 1
                     rid = self._next_id
-                    slot = self._pending[rid] = {"event": threading.Event(), "result": None}
-                    p.stdin.write(json.dumps({"id": rid, "cmd": cmd, "data": _b64(data)}).encode() + b"\n")
-                    p.stdin.flush()
+                    slot = self._pending[rid] = {"event": threading.Event(), "result": None, "carrier": carrier}
+                with carrier.wlock:
+                    carrier.proc.stdin.write(json.dumps({"id": rid, "cmd": cmd, "data": _b64(data)}).encode() + b"\n")
+                    carrier.proc.stdin.flush()
                 slot["event"].wait(timeout)
-                self._pending.pop(rid, None)
                 if slot["result"] is not None:
                     r = slot["result"]
                     return {"rc": r.get("rc", 255), "stdout": r.get("stdout", ""), "stderr": r.get("stderr", "")}
                 if not self.degraded:
-                    tail = bytes(self._stderr)[-300:]
+                    tail = bytes(carrier.stderr)[-300:]
                     return {"rc": 255, "stdout": "", "stderr": _b64(b"carrier ended: " + tail)}
             except OSError as ex:
                 return {"rc": 255, "stdout": "", "stderr": _b64(f"{type(ex).__name__}: {ex}".encode())}
-        return self._one_shot(cmd, data, timeout)
+            finally:
+                if carrier is not None:
+                    carrier.last_use = time.monotonic()
+                    self._pending.pop(rid, None)
+        return self._one_shot(cmd, data, timeout, host)
 
     def _serve_client(self, conn, token):
         with conn:
@@ -814,13 +899,13 @@ class Broker:
             with socket.socket() as self._sock:
                 self._serve_owned(path, held, previous)
 
-    def _serve_owned(self, path, held, previous):
+    def _serve_owned(self, path, held, previous) -> None:
         token = os.urandom(16).hex()
         self._sock.bind(("127.0.0.1", 0))
         self._sock.listen(64)
         self._sock.settimeout(1.0)
         rec = {"pid": os.getpid(), "procStart": _liveness().proc_start(os.getpid()),
-               "port": self._sock.getsockname()[1], "token": token}
+               "port": self._sock.getsockname()[1], "token": token, "follows_host": True}
         staged = path.with_suffix(".next")
         staged.unlink(missing_ok=True)
         try:
@@ -849,8 +934,8 @@ class Broker:
             if read_lock(path) == rec:
                 path.unlink(missing_ok=True)
             with self._lock:
-                if self._proc is not None and self._proc.poll() is None:
-                    self._proc.terminate()
+                for carrier in self._carriers.values():
+                    carrier.terminate()
 
 
 def main(argv=None):

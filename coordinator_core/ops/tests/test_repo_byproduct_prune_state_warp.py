@@ -35,7 +35,8 @@ def _run(root: Path, name: str, days: float, read: bool = True) -> Path:
         (root / "state" / "distillation-log.md").write_text(
             f"## Run d1\n- state/warp/{name}/run.json -> DISTILLED, harvested (run: d1)\n", encoding="utf-8"
         )
-    for i in range(5):
+    (d / "halted.json").write_text('{"status": "landed"}', encoding="utf-8")
+    for i in range(4):
         (d / f"junk{i}.txt").write_text("x", encoding="utf-8")
     t = NOW - days * 86400
     for p in [d, *d.iterdir()]:

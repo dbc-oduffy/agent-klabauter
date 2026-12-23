@@ -36,7 +36,7 @@ def pair(tmp_path, monkeypatch):
         bridge = load(BIN / "unimatrix-bridge.py", "carrier_test_bridge")
         mux = load(BIN / "lib/unimatrix_box_mux.py", "carrier_test_mux")
         monkeypatch.setattr(bridge, "_box_mux", lambda: mux)
-        monkeypatch.setattr(bridge, "pick_remote", lambda remote, tunnel: remote)
+        monkeypatch.setattr(bridge, "pick_remote", lambda remote, tunnel, key=None: remote)
         monkeypatch.setattr(mux, "verified_host", lambda host, *a, **kw: host)
         monkeypatch.setattr(mux, "far_platform", lambda box: "posix")
         key = tmp_path / "key"

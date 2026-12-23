@@ -249,7 +249,7 @@ def test_the_mux_client_exits_with_the_unsupported_code_when_the_far_relay_print
     p.stdin.flush = lambda: None
     chan = SimpleNamespace(subscribe=lambda command, data=b"": (command == "inbox-mux") and p)
     monkeypatch.setattr(mod, "_box_mux", lambda: SimpleNamespace(for_remote=lambda *a, **k: chan))
-    monkeypatch.setattr(mod, "pick_remote", lambda lan, tunnel: lan)
+    monkeypatch.setattr(mod, "pick_remote", lambda lan, tunnel, key=None: lan)
     a = mod.parse_mux_args([str(tmp_path / "m.log"), "--names-file", str(tmp_path / "n.json"),
                             "--remote", "farbox", "--key", "k"])
     with pytest.raises(SystemExit) as e:
@@ -281,7 +281,7 @@ def test_a_wrapped_far_frame_is_delivered_to_the_endpoint_of_its_name(tmp_path, 
     real_feed = mod.MuxFeed
     monkeypatch.setattr(mod, "MuxFeed", lambda *a, **k: feed_box.append(real_feed(*a, **k)) or feed_box[0])
     monkeypatch.setattr(mod, "_box_mux", lambda: SimpleNamespace(for_remote=lambda *a, **k: chan))
-    monkeypatch.setattr(mod, "pick_remote", lambda lan, tunnel: lan)
+    monkeypatch.setattr(mod, "pick_remote", lambda lan, tunnel, key=None: lan)
     monkeypatch.setattr(mod, "write_local", lambda endpoint, data: delivered.append((endpoint, data)))
     a = mod.parse_mux_args([str(tmp_path / "m.log"), "--names-file", str(names), "--remote", "farbox", "--key", "k"])
     mod._mux_run(a)
