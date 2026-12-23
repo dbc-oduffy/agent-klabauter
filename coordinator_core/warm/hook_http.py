@@ -665,8 +665,9 @@ def classify_failure(detail: Optional[str]) -> str:
     return CAUSE_ENGINE_ERROR
 
 
-def _record_failure(
-    event_name: Optional[str], cause: str, detail: str, session_id: Optional[str]
+def record_failure(
+    event_name: Optional[str], cause: str, detail: str, session_id: Optional[str],
+    op: Optional[str] = None, leg: str = "hook-http",
 ) -> Tuple[Optional[str], bool]:
     """Append the whole `detail` to the settings-home fail-open log; return `(log path or None
     when the write failed, whether this session already logged this cause)`. The repeat read is
@@ -694,9 +695,11 @@ def _record_failure(
         from coordinator_core.atomic_append import append_line
 
         path.parent.mkdir(parents=True, exist_ok=True)
-        line = "ts=%s op=hook leg=hook-http event=%s %sdetail=%s\n" % (
+        line = "ts=%s op=%s leg=%s event=%s %sdetail=%s\n" % (
             datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            event_name,
+            "".join(str(op).split()) if op else "hook",
+            leg,
+            "".join(str(event_name).split()),
             key,
             " ".join(str(detail).split()),
         )
@@ -713,12 +716,13 @@ def failure_message(
     *,
     where: Optional[str] = None,
     session_id: Optional[str] = None,
+    op: Optional[str] = None,
 ) -> str:
     """The operator-facing `systemMessage` for one failed guard: one plain cause, what it means
     for the reader's work, what to do. Logs `detail` whole and names the log; a repeat of the
     same cause in the same session is one short line. Never carries `detail`."""
     why, todo, label = _FAILURE_TEXT.get(cause) or _FAILURE_TEXT[CAUSE_ENGINE_ERROR]
-    log, repeat = _record_failure(event_name, cause, detail, session_id)
+    log, repeat = record_failure(event_name, cause, detail, session_id, op)
     tail = " Details: %s." % log if log else ""
     if repeat:
         return "coordinator: guard did not run again (%s).%s" % (label, tail)
@@ -737,6 +741,7 @@ def failure_response(
     *,
     where: Optional[str] = None,
     session_id: Optional[str] = None,
+    op: Optional[str] = None,
 ) -> Dict[str, Any]:
     """A guard that did not run: a no-objection body with a plain `systemMessage`.
 
@@ -746,7 +751,7 @@ def failure_response(
     detail but never routing-key text."""
     body: Dict[str, Any] = {
         "systemMessage": failure_message(
-            event_name, cause, detail, where=where, session_id=session_id
+            event_name, cause, detail, where=where, session_id=session_id, op=op
         ),
         "suppressOutput": False,
     }

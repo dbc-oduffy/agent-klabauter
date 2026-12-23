@@ -1265,7 +1265,13 @@ static void door_log_fail_open(const char *cause) {
     long long leg_ms = g_leg_started_ms ? monotonic_ms() - g_leg_started_ms : 0;
     char session[72];
     if (g_hook_payload) door_hook_session_token(g_hook_payload, g_hook_payload_len, session, sizeof session);
-    else session[0] = '\0';
+    else door_hook_session_token(g_relay_payload, g_relay_payload_len, session, sizeof session);
+    const char *current_test = getenv(DOOR_TEST_ENV_CURRENT);
+    const char *suite = getenv(DOOR_TEST_ENV_SUITE);
+    char op_fields[192];
+    door_log_op_fields(op_fields, sizeof op_fields,
+                       g_hook_op[0] ? g_hook_op : g_own_basename_ok ? g_own_basename : NULL, g_door_hook_mode,
+                       g_relay_mode, (current_test && *current_test) || (suite && *suite));
     int kind = door_hook_failure_kind(cause);
     g_fail_logged[kind]++;
     /* class= is irreversible when the payload is an irreversible-shaped Bash/PowerShell call. */
@@ -1281,12 +1287,12 @@ static void door_log_fail_open(const char *cause) {
     if (strlen(whole) > 160) snprintf(detail_field, sizeof detail_field, "detail=%s ", whole);
     char line[sizeof detail_field + 1200];
     int n = snprintf(line, sizeof line,
-                     "ts=%s session=%s kind=%s deadline_ms=%d elapsed_ms=%lld op=%s door_pid=%ld class=%s leg=%s leg_ms=%lld %scause=%.160s stall_dir=%.380s\n",
+                     "ts=%s session=%s kind=%s deadline_ms=%d elapsed_ms=%lld %s door_pid=%ld class=%s leg=%s leg_ms=%lld %scause=%.160s stall_dir=%.380s\n",
                      ts, session[0] ? session : "-", door_hook_failure_kind_name(kind),
                      !g_door_hook_mode
                          ? (g_relay_mode ? DOOR_RELAY_READ_DEADLINE_MS : DOOR_READ_DEADLINE_MS)
                          : g_hook_read_total_ms ? g_hook_read_total_ms : door_hook_read_deadline_ms(),
-                     elapsed, g_hook_op[0] ? g_hook_op : "-", (long)getpid(),
+                     elapsed, op_fields, (long)getpid(),
                      irreversible ? "irreversible" : "recoverable", g_leg, leg_ms,
                      detail_field, whole, stall_dir);
     if (n > 0) {
@@ -2988,9 +2994,10 @@ int main(int argc, char **argv) {
             return rc;
         }
 
-        /* A reply that failed and printed nothing is no verdict; exit 2 already blocks. */
-        if (success && g_door_hook_mode && !g_relay_mode && g_hook_payload && rf.exit_code != 0 && rf.exit_code != 2 &&
-            rf.stdout_buf.len == 0) {
+        /* A reply that failed and printed nothing, or says its guard did not run, is no verdict; exit 2 already blocks. */
+        if (success && g_door_hook_mode && !g_relay_mode && g_hook_payload && rf.exit_code != 2 &&
+            ((rf.exit_code != 0 && rf.stdout_buf.len == 0) ||
+             door_reply_says_guard_did_not_run(rf.stdout_buf.data, rf.stdout_buf.len))) {
             char delete_reason[640];
             if (door_protected_delete_verdict(g_hook_payload, g_hook_payload_len, delete_reason, sizeof delete_reason)) {
                 free(rf.stdout_buf.data);

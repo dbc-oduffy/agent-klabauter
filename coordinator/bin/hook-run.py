@@ -127,9 +127,15 @@ def _is_cut_submission(raw: str) -> bool:
     return False
 
 
-def _read_event(raw: "str | None" = None) -> dict:
-    if raw is None:
-        raw = sys.stdin.read()
+def _read_stdin() -> str:
+    """external-constraint: the harness writes UTF-8 whatever the locale, so stdin's own codec (cp1252 on
+    Windows without PYTHONUTF8) would raise or misread. Bytes that are not UTF-8 -- a cut can land inside
+    a character -- are replaced, so the rest of the command is still judged."""
+    buffer = getattr(sys.stdin, "buffer", None)
+    return sys.stdin.read() if buffer is None else buffer.read().decode("utf-8", "replace")
+
+
+def _read_event(raw: str) -> dict:
     if not raw.strip():
         return {}
     try:
@@ -183,7 +189,7 @@ def _engine_down_log(event_name: "str | None", cause: str, detail: str, session_
         path.parent.mkdir(parents=True, exist_ok=True)
         line = "ts=%s op=hook leg=hook-run event=%s %sdetail=%s\n" % (
             datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            event_name,
+            "".join(str(event_name).split()),
             key,
             " ".join(str(detail).split()),
         )
@@ -224,6 +230,35 @@ def _engine_down_pass(
     return body
 
 
+def _protected_delete_refusal(event: dict) -> "dict | None":
+    """The door's deny envelope when a PreToolUse call no guard judged recursively deletes a protected
+    directory, else None. The judge is loaded by file path from this script's own tree, because
+    `coordinator_core` may not be importable here; without it the caller answers its "did not run" note."""
+    if event.get("hook_event_name") != "PreToolUse" or "tool_name" not in event:
+        return None
+    try:
+        import importlib.util
+
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+        spec = importlib.util.spec_from_file_location(
+            "_hook_run_protected_rm_target", os.path.join(root, "coordinator_core", "protected_rm_target.py")
+        )
+        judge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(judge)
+        reason = judge.native_refusal(event)
+    except Exception:  # noqa: BLE001 -- no judge, no refusal: the note must still go out
+        return None
+    if not reason:
+        return None
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        }
+    }
+
+
 def _read_check_all_names(args: "list[str]") -> "tuple[list[str], int]":
     if args and args[0].startswith("@"):
         path = args[0][1:]
@@ -234,7 +269,7 @@ def _read_check_all_names(args: "list[str]") -> "tuple[list[str], int]":
             sys.stderr.write("hook-run --check-all: could not read %r: %s\n" % (path, exc))
             return [], 3
     else:
-        raw = sys.stdin.read()
+        raw = _read_stdin()
 
     names = []
     for line in raw.splitlines():
@@ -386,15 +421,16 @@ def _serve(op_name: str, advisory: bool) -> int:
             payload_from_event,
             unreachable_response,
         )
-    except (RuntimeError, ImportError) as exc:
-        sys.stderr.write("hook-run: %s: engine unreachable (%s)\n" % (op_name, exc))
+    except Exception as exc:  # noqa: BLE001 -- a half-written engine raises anything, e.g. SyntaxError
+        detail = "%s: %s" % (type(exc).__name__, exc)
+        sys.stderr.write("hook-run: %s: engine unreachable (%s)\n" % (op_name, detail))
         if advisory:
             return 0
-        down_event = _read_event()
+        down_event = _read_event(_read_stdin())
         sid = down_event.get("session_id")
-        down = _engine_down_pass(
+        down = _protected_delete_refusal(down_event) or _engine_down_pass(
             down_event.get("hook_event_name"),
-            str(exc),
+            detail,
             sid if isinstance(sid, str) else None,
             "not_found" if isinstance(exc, RuntimeError) else "broken",
         )
@@ -402,9 +438,7 @@ def _serve(op_name: str, advisory: bool) -> int:
         sys.stdout.write("\n")
         return 0
 
-    # A cut can land inside a multi-byte character, which a strict read raises on.
-    buffer = getattr(sys.stdin, "buffer", None)
-    raw = sys.stdin.read() if buffer is None else buffer.read().decode("utf-8", "replace")
+    raw = _read_stdin()
     if op_name == "hooks.dispatch_event" and _is_cut_submission(raw):
         # Advice, not a deny: only deny-registry guards may deny.
         body = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": _CUT_SUBMISSION_TEXT}}
@@ -431,8 +465,9 @@ def _serve(op_name: str, advisory: bool) -> int:
     # The origin resolves through the event cwd, CLAUDE_PROJECT_DIR and the process cwd, in that
     # order, and never through this door's own repo: an event from outside any git worktree must not
     # be judged by the engine repo's guards. With none resolvable the door emits {} (a stderr note
-    # only) and never dispatches. That answer is NOT production parity for a none-scoped op such as
-    # hooks.dispatch_event, which needs no origin and so is never gated here.
+    # only), or the protected-delete refusal, and never dispatches. That answer is NOT production
+    # parity for a none-scoped op such as hooks.dispatch_event, which needs no origin and so is never
+    # gated here.
     origin_worktree = None
     if op_name in WORKTREE_SCOPED_OPS:
         event_cwd = event.get("cwd")
@@ -455,20 +490,23 @@ def _serve(op_name: str, advisory: bool) -> int:
             sys.stderr.write("hook-run: %s: %s\n" % (op_name, msg))
             if advisory:
                 return 0
-            sys.stdout.write("{}\n")
+            sys.stdout.write(json.dumps(_protected_delete_refusal(event) or {}))
+            sys.stdout.write("\n")
             return 0
 
     try:
         result = dispatch_from_hook(op_name, params, origin_worktree=origin_worktree)
-    except HookDispatchError as exc:
-        sys.stderr.write("hook-run: %s: %s\n" % (op_name, exc))
+    except Exception as exc:  # noqa: BLE001 -- whatever stopped the guard, a protected delete is refused
+        detail = str(exc) if isinstance(exc, HookDispatchError) else "%s: %s" % (type(exc).__name__, exc)
+        sys.stderr.write("hook-run: %s: %s\n" % (op_name, detail))
         if advisory:
             return 0
         _ = is_blocking_event(event_name)
         sid = event.get("session_id")
         sys.stdout.write(
             json.dumps(
-                unreachable_response(event_name, str(exc), session_id=sid if isinstance(sid, str) else None)
+                _protected_delete_refusal(event)
+                or unreachable_response(event_name, detail, session_id=sid if isinstance(sid, str) else None)
             )
         )
         sys.stdout.write("\n")

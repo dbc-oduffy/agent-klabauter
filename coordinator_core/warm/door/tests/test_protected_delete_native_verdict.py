@@ -86,6 +86,29 @@ _ALLOW = [
     (B, "RM -rf /"), (B, "rm -rf some-folder \\\n  other-folder"), (B, "cat > notes <<EOF\nrm -rf /\nEOF\nls"),
     (B, "cat <<'!'\nrm -rf ~\n!"),
 ]
+#: Beside `{settings}` itself: a folder directly in it, under every name, and the drives of a Mac.
+_SETTINGS_NAMES = ["{settings}", "~/.agent-coordinator-settings", "~/.coordinator-claude-settings", "$HOME/.coordinator-claude-settings"]
+_REFUSE += [(B, f"rm -rf {name}/{rest}") for name in _SETTINGS_NAMES for rest in ("state", "state/", "state/*", "machine-local/../bin")]
+_REFUSE += [(B, f"rm -rf {name}{rest}") for name in _SETTINGS_NAMES[1:] for rest in ("", "/", "/*")]
+_REFUSE += [
+    (B, "cd ~/.agent-coordinator-settings && rm -rf state"), (B, "xargs rm -rf ~/.agent-coordinator-settings/bin"),
+    (B, "rm -rf ~/.agent-coordinator-settings/scratch"), (B, "if x; then rm -rf {settings}/state; fi"),
+    (P, "Remove-Item -Recurse -Force ~/.coordinator-claude-settings/state"),
+    (P, "Remove-Item -Recurse $HOME\\.agent-coordinator-settings\\machine-local\\"),
+    (B, "rm -rf /Volumes"), (B, "rm -rf /Volumes/"), (B, "rm -rf /Volumes/*"), (B, "rm -rf /Volumes/X"), (B, "rm -rf /Volumes/X/"),
+    (B, "rm -rf /Volumes/X/*"), (B, "rm -rf '/Volumes/Macintosh HD'"), (B, "rm -rf '/Volumes/Macintosh HD/'*"),
+    (B, "sudo rm -rf /System/Volumes/Data"), (B, "rm -rf /System/Volumes/Data/"), (B, "rm -rf /System/Volumes/Data/*"),
+    (B, "cd /Volumes/X && rm -rf ./*"), (B, "cd /Volumes && rm -rf X"),
+]
+_ALLOW += [(B, f"rm -rf {name}/{rest}") for name in _SETTINGS_NAMES
+           for rest in ("state/some/deep/folder", "cache/old", "cache/old/", "cache/old/*", "scratch/run-1")]
+_ALLOW += [
+    (B, "rm -rf ~/.agent-coordinator-settings-old/x"), (B, "rm -rf ~/.coordinator-claude-settings.retired-1"),
+    (B, "rm -f ~/.agent-coordinator-settings/some.lock"), (B, "ls ~/.agent-coordinator-settings/state"),
+    (P, "Remove-Item -Recurse ~/.agent-coordinator-settings/state/some/deep/folder"),
+    (B, "rm -rf /Volumes/X/project"), (B, "rm -rf /Volumes/X/project/build"), (B, "rm -rf /Volumes/X/project/*"),
+    (B, "rm -rf /VolumesX"), (B, "rm -rf ./Volumes/X"), (B, "rm -rf /System/Volumes/Data/project/build"), (B, "ls -R /Volumes/X"),
+]
 if os.name == "nt":
     _REFUSE += [
         (B, "rm -rf C:/"), (B, "rm -rf /c"), (B, "rm -rf /c/"),
@@ -158,6 +181,31 @@ def test_the_engine_has_no_protected_target_refusal_for_an_allowed_row(places, t
     payload = _payload(tool, command, places)
     text = payload["tool_input"]["command"]
     assert "BLOCKED: recursive delete of" not in json.dumps(_dc_rm.check_destructive_rm(text, "x", payload=payload))
+
+
+def test_a_link_and_a_file_in_the_settings_home(places):
+    """The older name is a link on a migrated box: dropping it hides the settings. A file, or a link in it, is no folder."""
+    home = Path(places["home"])
+    (home / ".agent-coordinator-settings" / "state").mkdir(parents=True)
+    (home / ".agent-coordinator-settings" / "one.lock").write_text("x", encoding="utf-8")
+    try:
+        (home / ".coordinator-claude-settings").symlink_to(home / ".agent-coordinator-settings", target_is_directory=True)
+        (home / ".agent-coordinator-settings" / "linked").symlink_to(home, target_is_directory=True)
+    except OSError:
+        pytest.skip("this account may not make links")
+    for target, refused in ((".coordinator-claude-settings", True), (".coordinator-claude-settings/state", True),
+                            (".agent-coordinator-settings/one.lock", False), (".agent-coordinator-settings/linked", False)):
+        payload = _payload(B, f"rm -rf ~/{target}", places)
+        assert bool(protected_rm_target.native_refusal(payload)) is refused, target
+        assert _engine_denies(payload) is refused, target
+
+
+def test_only_the_settings_home_and_a_drive_count_as_links(places, monkeypatch):
+    """The same rule on an account that may not make links."""
+    monkeypatch.setattr(protected_rm_target.os.path, "islink", lambda path: True)
+    for target, refused in (("~/.coordinator-claude-settings", True), ("/", True), ("~/.coordinator-claude-settings/state", False),
+                            ("~/.coordinator-claude-settings/state/", True), ("~", False)):
+        assert bool(protected_rm_target.native_refusal(_payload(B, f"rm -rf {target}", places))) is refused, target
 
 
 def _elsewhere(places, command: str, home: str | None = None) -> dict:
@@ -321,7 +369,8 @@ def test_a_target_on_a_network_or_unknown_drive_is_never_looked_up(places, monke
     for path in paths:
         for command in (f"rm -rf {path}", f"rm -rf {path}/*"):
             assert protected_rm_target.native_refusal(_payload(B, command, places)) is None
-        assert protected_rm_target.native_refusal({**_payload(B, "rm -rf x", places), "cwd": path}) is None
+        if os.name == "nt":  # elsewhere `//no-such-server` is an ordinary local path
+            assert protected_rm_target.native_refusal({**_payload(B, "rm -rf x", places), "cwd": path}) is None
         assert not [p for p in looked if p.startswith(path[:3])]
         if path[1] == ":":
             assert protected_rm_target.native_refusal(_payload(B, f"rm -rf {path[:3]}", places))
@@ -443,6 +492,8 @@ _NO_ANSWER = {
     "b-truncated-line": _error(-32004, _WORKER_DIED)[:40] + b"\n",
     "b-null-result": b'{"jsonrpc": "2.0", "id": 1, "result": null}\n',
     "b-failed-and-printed-nothing": (json.dumps(_FAILED) + "\n").encode(),
+    "b-guard-did-not-run": (json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"exit_code": 0, "stderr": "", "stdout": json.dumps(
+        {"systemMessage": "coordinator: guard did not run -- x", "suppressOutput": False}) + "\n"}}) + "\n").encode(),
     "c-closes-mid-answer": b'{"jsonrpc": "2.0", "id": 1, "result": {"stdout": "',
     "c-closes-without-a-byte": b"",
     "d-pool-not-started": _error(-32010, "worker pool not started"),

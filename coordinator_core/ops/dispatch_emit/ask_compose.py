@@ -12310,8 +12310,9 @@ def compose_ask_script(
     # `_run_row_helper_js`, script-block scope) is `{}` until the work leg's `_captureWork`
     # populates it, so the typeof guards carry both cases.
     b.append(
-        "  const _WORKER_QUOTE_CAP = 1200;\n"
-        "  function _quoteWork(t, cap) {\n"
+        # trap: the verify prompt calls these above this line, so no `const` here may be read by them.
+        "  function _quoteWork(t) {\n"
+        "    const cap = 1200;\n"
         "    const s = String(t ?? '');\n"
         "    return s.length <= cap ? s : s.slice(0, cap) + ' [worker reply quoted to ' + cap + ' chars; truncated; complete text in worker_replies]';\n"
         "  }\n"
@@ -12326,7 +12327,7 @@ def compose_ask_script(
         "      const o = _workOriginalOf(String(r.id ?? ''));\n"
         "      const paths = Array.isArray(r.writes) ? r.writes.map(String) : [];\n"
         "      rows.push({ row: String(r.id ?? ''), paths, attempt: o ? o.attempt : null, status: o ? o.status : null, "
-        "reask: o ? o.reask === true : false, reply_quote: o ? _quoteWork(o.text, _WORKER_QUOTE_CAP) : null, "
+        "reask: o ? o.reask === true : false, reply_quote: o ? _quoteWork(o.text) : null, "
         "stage_created: paths.filter((p) => !Object.hasOwn(_bl, p)) });\n"
         "    }\n"
         "    return rows;\n"
@@ -12346,7 +12347,7 @@ def compose_ask_script(
         "      const out = {};\n"
         "      for (const [id, o] of Object.entries(_workOriginal)) {\n"
         "        if (!o || typeof o.text !== 'string') continue;\n"
-        "        out[id] = { attempt: o.attempt, text: o.text, status: o.status ?? null, reask: o.reask === true, quote: _quoteWork(o.text, _WORKER_QUOTE_CAP) };\n"
+        "        out[id] = { attempt: o.attempt, text: o.text, status: o.status ?? null, reask: o.reask === true, quote: _quoteWork(o.text) };\n"
         "      }\n"
         "      return Object.keys(out).length ? out : { gap: 'no worker reply receipt captured' };\n"
         "    } catch (e) { return { gap: 'worker reply receipt unreadable: ' + String((e && e.message) ?? e).slice(0, 200) }; }\n"

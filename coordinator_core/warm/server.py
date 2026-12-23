@@ -745,6 +745,9 @@ _REQUEST_STAMP = threading.local()
 #: `_serve_queued` records the one telemetry row from it at exit, whichever lane served the request.
 _REQUEST_ROW = threading.local()
 
+#: Per-serve-thread connection of the request being served; `_caller_gone` probes it.
+_REQUEST_IO = threading.local()
+
 
 #: Reader threads of the reserved guard lane (`_ServerContext._guard_lane_loop`); they never run a heavy op.
 _GUARD_LANE_THREADS = 4
@@ -884,31 +887,52 @@ def _guard_held_per_op_cap() -> int:
     return max(1, _guard_pool_workers() - 1)
 
 
-def _guard_held_verdict(msg: dict, holders: list, *, over_cap: bool) -> dict:
+def _guard_held_verdict(
+    msg: dict, holders: list, *, over_cap: bool, waited_secs: float = 0.0, session: Optional[str] = None,
+    caller_left: bool = False,
+) -> dict:
     """The DR-402 verdict for a hook op the guard lane cannot run: an allow that says so, naming the
     held holders. No `permissionDecision` (a no-objection, never a literal allow); the notice rides
-    `systemMessage`/`additionalContext`, or stderr with exit 0 for an `invoke.from_argv` frame."""
+    `systemMessage`/`additionalContext`, or stderr with exit 0 for an `invoke.from_argv` frame.
+    Each such allow leaves a line in the door's fail-open log."""
     refused = _unanswered_delete_refusal(msg)
     if refused:
         return refused
+    from coordinator_core.warm import hook_http
+
     named = ", ".join(f"{op} ({age:.0f}s)" for op, age in holders[:8]) or "none recorded"
     why = "its op already holds the per-op worker cap" if over_cap else "every guard worker is held"
-    text = f"guard did not run: {why} ({named}); allowed, not evaluated"
+    text = (
+        f"guard did not run: {why} ({named}); waited {waited_secs * 1000:.0f} ms, "
+        f"{_guard_pool_workers()} workers; allowed, not evaluated"
+    )
+    if caller_left:
+        text = f"guard did not run: its caller left after {waited_secs * 1000:.0f} ms of waiting for a worker; not evaluated"
+    op = _effective_method(msg)
+    params = msg.get("params")
+    params = params if isinstance(params, dict) else {}
     result: dict
     if msg.get("method") == "invoke.from_argv":
         result = {"stdout": "", "stderr": f"hook-held: {text}\n", "exit_code": 0}
+        try:
+            relayed = json.loads(params.get("stdin") or "null")
+        except (TypeError, ValueError):
+            relayed = None
+        relayed = relayed if isinstance(relayed, dict) else {}
+        _offload_fs(
+            hook_http.record_failure, relayed.get("hook_event_name"), hook_http.CAUSE_SATURATED, text,
+            relayed.get("session_id") or session, op, "guard-wait",
+        )
     else:
-        from coordinator_core.warm import hook_http
-
-        params = msg.get("params")
-        payload = params.get("payload") if isinstance(params, dict) else None
+        payload = params.get("payload")
         payload = payload if isinstance(payload, dict) else {}
-        session_id = payload.get("session_id")
+        session_id = payload.get("session_id") or session
         result = hook_http.failure_response(
             payload.get("hook_event_name"),
             hook_http.CAUSE_SATURATED,
             text,
             session_id=session_id if isinstance(session_id, str) else None,
+            op=op,
         )
     return {"jsonrpc": "2.0", "id": msg.get("id"), "result": result}
 
@@ -921,9 +945,16 @@ _HOOK_LANE_IO_HOLD_SECS = 3.0
 #: so a silent client cannot hold a lane thread.
 _GUARD_LANE_READ_WAIT_SECS = 0.25
 
+#: A hook that waited less than this for its worker is submitted without asking whether its caller is still there.
+_CALLER_PROBE_MIN_WAIT_SECS = 0.05
+
 
 #: Gap between non-blocking `PeekNamedPipe` polls in `_pipe_readable_within`.
 _PIPE_POLL_SECS = 0.005
+
+
+#: `ERROR_BROKEN_PIPE`, `ERROR_NO_DATA`, `ERROR_PIPE_NOT_CONNECTED`.
+_PIPE_PEER_GONE_ERRORS = frozenset({109, 232, 233})
 
 
 def _pipe_readable_within(handle: int, secs: float) -> bool:
@@ -957,6 +988,31 @@ def _line_ready_within(io: Any, secs: float) -> bool:
         return fd is None or bool(select.select([fd], [], [], secs)[0])
     except Exception:  # noqa: BLE001 -- unprobeable io: read blockingly as before
         return True
+
+
+def _caller_gone(io: Any) -> bool:
+    """True only when the peer of `io` provably closed the connection; an unprobeable io reads as present."""
+    try:
+        handle = getattr(io, "_pipe_handle", None)
+        if handle is not None:
+            import _winapi
+
+            try:
+                _winapi.PeekNamedPipe(handle, 0)
+                return False
+            except OSError as exc:
+                return getattr(exc, "winerror", None) in _PIPE_PEER_GONE_ERRORS
+        fd = getattr(io, "_select_fd", None)
+        if fd is None:
+            return False
+        import select
+
+        # A peer that only finished sending reads as end-of-file, not as a hang-up: it still waits for its answer.
+        probe = select.poll()
+        probe.register(fd, 0)
+        return any(events & (select.POLLHUP | select.POLLERR) for _fd, events in probe.poll(0))
+    except Exception:  # noqa: BLE001 -- a probe that fails never costs a caller its verdict
+        return False
 
 
 class _ReplayIO:
@@ -1443,9 +1499,14 @@ _STALL_RECYCLE_CHECKS = 2
 _SATURATION_MIN_HOLDERS = 2
 _SATURATION_QUEUE_SECS = 20.0
 
-#: Seconds a hook op waits for a guard slot before the DR-402 held verdict answers; 0.0 answers it at once
-#: whenever the gate is full, so a burst wider than the guard pool is allowed-not-evaluated, not queued.
-_GUARD_HOOK_SLOT_WAIT_SECS = 0.0
+#: 90th percentile of a `warm_guard.evaluate` request, start to end: 314 ms over 4,022 rows of Machine-a's request telemetry,
+#: 2026-12-22 22:54Z to 12-23 11:40Z (p50 94, p95 565; `hooks.dispatch_event`: p90 261 over 13,379 rows).
+_GUARD_USUAL_RUN_SECS = 0.32
+
+#: Seconds after its arrival at which a hook op still waiting for a guard worker gets the DR-402 held verdict: what the
+#: door's 500 ms first read (`DOOR_HOOK_PROBE_MS`) leaves beside the guard's own run. A waiter holds a reader thread, so
+#: the fixed number of those bounds the queue.
+_GUARD_HOOK_SLOT_WAIT_SECS = 0.5 - _GUARD_USUAL_RUN_SECS
 
 #: After a recycle, heavy admission is paced for this long ...
 _POST_RECYCLE_BACKOFF_SECS = 30.0
@@ -3763,6 +3824,12 @@ def publish_stall_dir_pointer(stall_dir) -> Path:
 
     atomic_write_bytes(target, str(stall_dir).encode("utf-8"), preserve_mode=False)
     return target
+
+
+def _owns_stall_dir_pointer() -> bool:
+    """Whether this serving process may name its stall dir in the settings home: not when its service folder was redirected
+    (`breadcrumb.RUNTIME_BASE_ENV`), which a test or a falsifier does while the settings home may still be the box's own."""
+    return not os.environ.get(breadcrumb.RUNTIME_BASE_ENV, "").strip()
 
 
 def _publish_stall_dir_pointer_logged(stall_dir) -> None:
@@ -7155,7 +7222,8 @@ class _ServerContext:
                         if _ack_store._journal_dir is None:
                             _ack_store._journal_dir = dispatch_ack.journal_dir_beside(self._claim_dir)
                         self._dispatch_dirs_ready = True
-                        _offload_fs(_publish_stall_dir_pointer_logged, self._stall_dir)
+                        if self.__dict__.get("publishes_stall_dir"):
+                            _offload_fs(_publish_stall_dir_pointer_logged, self._stall_dir)
                     else:
                         _offload_fs(_prune_worker_stderr_logs, self._worker_stderr_dir)
                         _offload_fs(_prune_dispatch_claims, self._claim_dir)
@@ -7456,6 +7524,35 @@ class _ServerContext:
                 rows.append((entry[0], max(0.0, now - entry[1])))
         return rows
 
+    def _guard_idle_cond(self) -> threading.Condition:
+        """Guards `_guard_reserved`; notified whenever a guard worker or a reservation is freed."""
+        return self.__dict__.setdefault("_guard_idle_condition", threading.Condition())
+
+    def _reserve_idle_guard_worker(self, until: float, lease_secs: float) -> Optional[object]:
+        """Reserve one idle guard worker, waiting for it until monotonic `until`; None when that passes first.
+
+        invariant: running ops plus reservations never exceed the workers, so one freed worker goes to one waiter.
+        The reservation ends in `_drop_guard_reservation`, or after `lease_secs` when its thread never gets there."""
+        cond = self._guard_idle_cond()
+        with cond:
+            while True:
+                now = time.monotonic()
+                reserved = {token: end for token, end in self.__dict__.get("_guard_reserved", {}).items() if end > now}
+                self._guard_reserved = reserved
+                if len(self._guard_current_holders()) + len(reserved) < _guard_pool_workers():
+                    token = object()
+                    reserved[token] = now + lease_secs
+                    return token
+                if now >= until:
+                    return None
+                cond.wait(until - now)
+
+    def _drop_guard_reservation(self, token: Optional[object]) -> None:
+        cond = self._guard_idle_cond()
+        with cond:
+            self.__dict__.get("_guard_reserved", {}).pop(token, None)
+            cond.notify_all()
+
     def _recycle_wedged_guard_pool(self, pool: Any) -> bool:
         """Swap out and terminate `pool` once every guard worker holds an overdue op, so a wedged hook
         lane is replaced instead of timing out every later hook. Not a recycle while the retired
@@ -7540,6 +7637,7 @@ class _ServerContext:
             guard_futs = self.__dict__.setdefault("_guard_futs", set())
             guard_futs.add(future)
             future.add_done_callback(guard_futs.discard)
+            future.add_done_callback(lambda _f: self._drop_guard_reservation(None))
 
     def _stalled_holders(self) -> list:
         """Ops of unresolved heavy-pool tasks older than `STALL_DUMP_SECS`."""
@@ -8179,6 +8277,7 @@ class _ServerContext:
         _saturation_queue = None
         try:
             _eff = _effective_method(msg)
+            _session = caller.session_id if caller is not None else None
             _guard_class = _guard_pool_applies(self.__dict__) and (_is_hook_lane(_eff) or _is_light_mutating(_eff))
             _long_class = not _guard_class and _long_op_pool_applies(self.__dict__) and _is_long_op(_eff)
             _lane = _LANE_GUARD if _guard_class else _LANE_LONG_OP if _long_class else _LANE_DISPATCH
@@ -8201,7 +8300,7 @@ class _ServerContext:
                     if dispatch_key is not None:
                         _ack_store.stamp(dispatch_key, dispatch_ack.OUTCOME_NOT_DISPATCHED)
                     if _is_hook_prefixed(_eff):
-                        return _guard_held_verdict(msg, self._guard_overdue_holders(), over_cap=False)
+                        return _guard_held_verdict(msg, self._guard_overdue_holders(), over_cap=False, session=_session)
                     return _pool_not_started_envelope(
                         msg, {"pool_size": _guard_pool_workers(), "outstanding": self._pool_outstanding()}
                     )
@@ -8210,7 +8309,7 @@ class _ServerContext:
                 ):
                     if dispatch_key is not None:
                         _ack_store.stamp(dispatch_key, dispatch_ack.OUTCOME_NOT_DISPATCHED)
-                    return _guard_held_verdict(msg, self._guard_overdue_holders(), over_cap=True)
+                    return _guard_held_verdict(msg, self._guard_overdue_holders(), over_cap=True, session=_session)
             else:
                 pool = self._ensure_dispatch_pool()
                 if _is_commit_class(_eff):
@@ -8263,18 +8362,12 @@ class _ServerContext:
                 if dispatch_key is not None:
                     _ack_store.stamp(dispatch_key, dispatch_ack.OUTCOME_NOT_DISPATCHED)
                 if _guard_class and _is_hook_prefixed(_eff):
-                    return _guard_held_verdict(msg, self._guard_overdue_holders(), over_cap=False)
+                    return _guard_held_verdict(
+                        msg, self._guard_overdue_holders(), over_cap=False, waited_secs=_queued_secs, session=_session
+                    )
                 return _pool_not_started_envelope(
                     msg, {"pool_size": _dispatch_pool_size(), "outstanding": self._pool_outstanding()}
                 )
-            if _guard_class and _is_hook_prefixed(_eff):
-                # trap: a free gate slot does not prove an idle worker; the lease frees it at the op
-                # deadline while the worker may still run the overdue op.
-                _current = self._guard_current_holders()
-                if len(_current) >= _guard_pool_workers():
-                    if dispatch_key is not None:
-                        _ack_store.stamp(dispatch_key, dispatch_ack.OUTCOME_NOT_DISPATCHED)
-                    return _guard_held_verdict(msg, _current, over_cap=False)
             _arm_secs = _stall_arm_secs(_deadline)
             _disarm_accept = _arm_accept_stall(
                 getattr(self, "_stall_dir", None),
@@ -8293,6 +8386,8 @@ class _ServerContext:
             _slot_lock = threading.Lock()
             _slot_held = [True]
             _slot_lease: list = [None]
+            _reservation = None
+            _caller_left = False
 
             def _release_slot() -> None:
                 with _slot_lock:
@@ -8308,12 +8403,28 @@ class _ServerContext:
                 _ack_store.mark_queued(dispatch_key)
             _gate_timeout = _deadline if _saturation_queue is None else min(_deadline, _SATURATION_QUEUE_SECS)
             if _guard_class and _is_hook_prefixed(_eff):
-                _gate_timeout = min(_gate_timeout, _GUARD_HOOK_SLOT_WAIT_SECS)
+                _gate_timeout = min(_gate_timeout, max(0.0, _GUARD_HOOK_SLOT_WAIT_SECS - _queued_secs))
+            _gate_began = time.monotonic()
             _gate_wait = gate.acquire(_op_may_mutate(_resolved), _gate_timeout, _hook, _light)
             if _gate_wait is not None:
                 # A thread parked past its own deadline (a blocked journal write) never reaches a
                 # release below; the lease lets the next waiter reclaim the slot.
-                _slot_lease[0] = gate.hold(max(0.0, _deadline - _gate_wait) + _SLOT_LEASE_GRACE_SECS, _hook, _light)
+                _lease_secs = max(0.0, _deadline - _gate_wait) + _SLOT_LEASE_GRACE_SECS
+                _slot_lease[0] = gate.hold(_lease_secs, _hook, _light)
+                if _guard_class and _is_hook_prefixed(_eff):
+                    # trap: a free gate slot does not prove an idle worker; the lease frees it at the op
+                    # deadline while the worker may still run the overdue op.
+                    _reservation = self._reserve_idle_guard_worker(_gate_began + _gate_timeout, _lease_secs)
+                    _gate_wait = time.monotonic() - _gate_began
+                    _caller_left = (
+                        _reservation is not None
+                        and _gate_wait >= _CALLER_PROBE_MIN_WAIT_SECS
+                        and _caller_gone(getattr(_REQUEST_IO, "value", None))
+                    )
+                    if _reservation is None or _caller_left:
+                        self._drop_guard_reservation(_reservation)
+                        _release_slot()
+                        _gate_wait = None
             if _gate_wait is not None and dispatch_key is not None:
                 _ack_store.mark_dispatched(dispatch_key)
             if _gate_wait is None:
@@ -8321,7 +8432,8 @@ class _ServerContext:
                     _ack_store.stamp(dispatch_key, dispatch_ack.OUTCOME_NOT_DISPATCHED)
                 if _guard_class and _is_hook_prefixed(_eff):
                     return _guard_held_verdict(
-                        msg, self._guard_current_holders() or self._guard_overdue_holders(), over_cap=False
+                        msg, self._guard_current_holders() or self._guard_overdue_holders(), over_cap=False,
+                        waited_secs=_queued_secs + time.monotonic() - _gate_began, session=_session, caller_left=_caller_left,
                     )
                 if _saturation_queue is not None:
                     _q_holders, _q_hung, _q_io = _saturation_queue
@@ -8368,6 +8480,7 @@ class _ServerContext:
                     )
                     future = pool.submit(_pool_dispatch_worker, *_submit_args)
             except BaseException:
+                self._drop_guard_reservation(_reservation)
                 _release_slot()
                 raise
             future.add_done_callback(lambda _f: _release_slot())
@@ -8376,7 +8489,8 @@ class _ServerContext:
                     future, msg.get("method"), dispatch_key, repo_root=_stall_probe_root(msg)[0], pool=pool, long_op=True
                 )
             elif _guard_class:
-                self._track_pool_task(future, msg.get("method"), dispatch_key, guard=True, repo_root=_drive_root)
+                self._track_pool_task(future, _eff, dispatch_key, guard=True, repo_root=_drive_root)
+                self._drop_guard_reservation(_reservation)
             else:
                 # The holder's root must match the stall record's probe root, or an op naming its
                 # repo only in the envelope classifies hung on a slow drive and recycles the pool.
@@ -8445,7 +8559,8 @@ class _ServerContext:
                         # A hook op that never started has no guard verdict to lose: the DR-402 allow
                         # names the held pool, where a -32603 refusal reads to the door as an engine failure.
                         return _guard_held_verdict(
-                            msg, self._guard_current_holders() or self._guard_overdue_holders(), over_cap=False
+                            msg, self._guard_current_holders() or self._guard_overdue_holders(), over_cap=False,
+                            waited_secs=_queued_secs + time.monotonic() - _gate_began, session=_session,
                         )
                     return _pool_not_started_envelope(
                         msg,
@@ -9384,6 +9499,7 @@ class _ServerContext:
         start_ts = time.time()
         _REQUEST_STAMP.value = (enqueue_ts, start_ts, busy_at_enqueue)
         _REQUEST_ROW.value = row = {}
+        _REQUEST_IO.value = io
         self._busy_workers.enter()
         try:
             _handle_connection(
@@ -9415,6 +9531,7 @@ class _ServerContext:
             self._busy_workers.exit()
             _REQUEST_STAMP.value = None
             _REQUEST_ROW.value = None
+            _REQUEST_IO.value = None
             self._record_served_row(row, lane, enqueue_ts, start_ts, busy_at_enqueue)
 
     def _record_served_row(
@@ -9892,6 +10009,8 @@ def _run_guarded() -> int:
 
     hang_restart.set_worker_replacer(ctx.replace_held_workers)
     _enable_headroom_pool_sizing()
+    # invariant: only the process that serves the box names the pointer; a context built elsewhere never does.
+    ctx.publishes_stall_dir = _owns_stall_dir_pointer()
     ctx.start_boot_prewarm()
 
     # Dispatch on WHICH ENDPOINT WAS WON, not on the platform read again.

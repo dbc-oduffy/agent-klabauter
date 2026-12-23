@@ -28,8 +28,10 @@ from coordinator_core.protected_rm_target import (  # noqa: F401 -- re-exported 
     _path_key,
     _ps_recurse_flag,
     _rm_is_rm_segment,
+    _settings_names,
     _statable,
     protected_target,
+    settings_reason,
 )
 
 
@@ -472,6 +474,12 @@ def _protected_reason(canonical: str, contents: bool, session_cwd: str, memo: Di
     for label, paths in (("the home directory", _home_paths), ("the coordinator settings home", _settings_home_paths)):
         if keys & _keys_of(paths()):
             return ("empties " if contents else "is ") + label
+    names = memo.get("settings")
+    if names is None:
+        names = memo["settings"] = _settings_names()
+    in_settings = settings_reason(canonical, contents, names)
+    if in_settings:
+        return in_settings
     if any(_is_strict_ancestor(k, _keys_of(_home_paths())) for k in keys):
         return ("empties a directory that contains " if contents else "contains ") + "the home directory"
     repos = memo.get("repos")

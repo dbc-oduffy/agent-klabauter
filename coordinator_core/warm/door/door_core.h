@@ -425,6 +425,15 @@ int door_hook_event_continues(const char *event_name);
 int door_hook_failure_kind(const char *detail);
 const char *door_hook_failure_kind_name(int kind);
 
+/* Env vars that mark a process started by our test harness: pytest sets the first while a test runs,
+ * the suite's conftest.py sets the second for its whole run. Both are inherited. */
+#define DOOR_TEST_ENV_CURRENT "PYTEST_CURRENT_TEST"
+#define DOOR_TEST_ENV_SUITE "COORDINATOR_PYTEST_ALLOW_UNSTAMPED_DISPATCH"
+
+/* A fail-open line's "op=O mode=M test=T". mode: "hook" (a safety hook), "relay" (the status line; no
+ * guard is involved) or "cli". `op` is the hook op, else the entrypoint's name; NULL or "" reads "-". */
+void door_log_op_fields(char *dst, size_t cap, const char *op, int hook_mode, int relay_mode, int under_test);
+
 /* `payload`'s session_id reduced to [A-Za-z0-9_-] (max cap-1 chars) in `dst`; "" when absent. */
 void door_hook_session_token(const char *payload, size_t len, char *dst, size_t cap);
 
@@ -475,6 +484,10 @@ int door_native_guard_verdict(const char *payload, size_t plen, char *reason, si
  * when the payload recursively deletes a drive root, home, the settings home, a repository or a folder
  * holding one. Reads env and a few file attributes; no spawn, no directory listing. */
 int door_protected_delete_verdict(const char *payload, size_t plen, char *reason, size_t rcap);
+
+/* 1 when a hook reply's stdout carries the "coordinator: guard did not run" note of hook-run.py or
+ * hook_http.py. A caller only judges the delete natively on it, so a false match never loosens a verdict. */
+int door_reply_says_guard_did_not_run(const char *out, size_t len);
 
 /* 0 when no leg named in `legs` (a comma list of production-only leg names) could act on `payload`
  * (rows: `door_leg_rules` in door_core.c); 1 otherwise, and on any doubt: an empty, truncated or

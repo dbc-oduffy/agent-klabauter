@@ -13,6 +13,7 @@ import time
 
 import pytest
 
+from coordinator_core import _engine_landing
 from coordinator_core.warm import server, telemetry
 from pathlib import Path
 
@@ -33,6 +34,13 @@ def _door_frame(argv: list, request_id: int = 1, entrypoint: str | None = None) 
         "params": params,
         "_engine_token": "client-token",
     }
+
+
+@pytest.fixture(autouse=True)
+def _tree_unmoved(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The context's `engine_root` is a tmp dir, never the tree this process imported: without this a stamped checkout
+    answers every frame with the engine-moved skew and exits the process."""
+    monkeypatch.setattr(_engine_landing, "_import_identity", None, raising=False)
 
 
 class _VersionState:
@@ -99,6 +107,10 @@ def _saturated_ctx(tmp_path, monkeypatch, release, served_on):
     ctx._dispatch_pool = concurrent.futures.ThreadPoolExecutor(
         max_workers=server.WORKER_POOL_SIZE + server._LIGHT_RESERVE_WORKERS
     )
+    # The first call of a process pays its imports, which alone can miss the bar on a busy box; a warm server has them.
+    ctx._serve_queued(_FakeIO(_door_frame([_HOOK_OP], 999)), (time.time(), 0), lane="worker")
+    telemetry._REQUESTS.clear()
+    served_on.clear()
     ctx._start_worker_pool(pool_size=server.WORKER_POOL_SIZE)
     for i in range(server.WORKER_POOL_SIZE):
         ctx._enqueue_connection(_FakeIO(_door_frame([_HOLD_OP], i)), admitted=False)

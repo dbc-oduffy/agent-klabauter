@@ -196,7 +196,7 @@ def _timed_call(ctx, op: str, request_id: int) -> "tuple[dict, float]":
     return reply, time.monotonic() - t0
 
 
-def test_gate_full_of_not_overdue_holders_answers_the_verdict_at_once(lane, monkeypatch) -> None:
+def test_gate_full_of_not_overdue_holders_answers_the_verdict_inside_the_doors_first_read(lane, monkeypatch) -> None:
     ctx, _release, _held = lane
     monkeypatch.setattr(server, "_HOOK_LANE_BUDGET_SECS", _LONG_BUDGET_SECS)
     workers = server._guard_pool_workers()
@@ -216,7 +216,7 @@ def test_gate_full_of_not_overdue_holders_answers_the_verdict_at_once(lane, monk
     assert "permissionDecision" not in json.dumps(reply)
 
 
-def test_free_gate_slot_but_every_worker_still_held_answers_the_verdict_at_once(lane, monkeypatch) -> None:
+def test_free_gate_slot_but_every_worker_still_held_answers_the_verdict_inside_the_doors_first_read(lane, monkeypatch) -> None:
     ctx, release, _held = lane
     monkeypatch.setattr(server, "_HOOK_LANE_BUDGET_SECS", _LONG_BUDGET_SECS)
     pool = ctx._ensure_guard_pool()

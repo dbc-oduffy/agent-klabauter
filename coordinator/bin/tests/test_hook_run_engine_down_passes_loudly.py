@@ -4,10 +4,14 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+from coordinator_core.win_portability import no_console_creationflags
 
 _BIN = Path(__file__).resolve().parents[1]
 
@@ -112,3 +116,192 @@ def test_session_end_carries_no_hook_specific_output(hook_run, monkeypatch):
     assert code == 0
     assert "hookSpecificOutput" not in body
     assert "guard did not run" in body["systemMessage"]
+
+
+def _pretooluse(command, **more):
+    return {"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": "/", "tool_input": {"command": command}, **more}
+
+
+_DELETES = [("rm -rf /", True), ("ls -la", False), ("rm -rf build", False)]
+
+
+@pytest.mark.parametrize("command,refused", _DELETES)
+def test_engine_down_still_refuses_a_protected_delete(hook_run, monkeypatch, settings_home, command, refused):
+    monkeypatch.delenv("COORDINATOR_ALLOW_RM", raising=False)
+    code, body = _run(hook_run, monkeypatch, _pretooluse(command))
+
+    hso = body["hookSpecificOutput"]
+    assert code == 0
+    if refused:
+        assert hso["permissionDecision"] == "deny"
+        assert "BLOCKED: recursive delete of" in hso["permissionDecisionReason"]
+    else:
+        assert "permissionDecision" not in hso and "guard did not run" in body["systemMessage"]
+
+
+def test_engine_down_honours_the_delete_override_and_other_events(hook_run, monkeypatch, settings_home):
+    monkeypatch.delenv("COORDINATOR_ALLOW_RM", raising=False)
+    for event in (_pretooluse("rm -rf /", env={"COORDINATOR_ALLOW_RM": "1"}),
+                  {**_pretooluse("rm -rf /"), "hook_event_name": "PostToolUse"}):
+        _, body = _run(hook_run, monkeypatch, event)
+        assert "deny" not in json.dumps(body) and "guard did not run" in body["systemMessage"]
+
+
+@pytest.mark.parametrize("command,refused", _DELETES)
+def test_a_failed_dispatch_still_refuses_a_protected_delete(hook_run, monkeypatch, settings_home, command, refused):
+    import cc_invoke
+    from coordinator_core import ipc
+
+    def _no_op(*_args, **_named):
+        raise ipc.HookDispatchError("hooks.x", -32601, "no such op")
+
+    monkeypatch.delenv("COORDINATOR_ALLOW_RM", raising=False)
+    monkeypatch.setattr(cc_invoke, "require_dispatch_engine_on_path", lambda: None)
+    monkeypatch.setattr(ipc, "dispatch_from_hook", _no_op)
+    code, body = _run(hook_run, monkeypatch, _pretooluse(command))
+
+    assert code == 0
+    assert (body["hookSpecificOutput"].get("permissionDecision") == "deny") is refused
+
+
+@pytest.mark.parametrize("command,refused", _DELETES)
+def test_any_error_in_the_dispatch_still_refuses_a_protected_delete(
+    hook_run, monkeypatch, settings_home, capsys, command, refused
+):
+    import cc_invoke
+    from coordinator_core import ipc
+
+    def _broken(*_args, **_named):
+        raise SyntaxError("half-written op module")
+
+    monkeypatch.delenv("COORDINATOR_ALLOW_RM", raising=False)
+    monkeypatch.setattr(cc_invoke, "require_dispatch_engine_on_path", lambda: None)
+    monkeypatch.setattr(ipc, "dispatch_from_hook", _broken)
+    code, body = _run(hook_run, monkeypatch, _pretooluse(command))
+
+    assert code == 0
+    assert (body["hookSpecificOutput"].get("permissionDecision") == "deny") is refused
+    assert "SyntaxError: half-written op module" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("stop", [SystemExit, KeyboardInterrupt])
+@pytest.mark.parametrize("where", ["load", "dispatch"])
+def test_an_exit_or_interrupt_is_not_swallowed(hook_run, monkeypatch, settings_home, stop, where):
+    import cc_invoke
+    from coordinator_core import ipc
+
+    def _stopped(*_args, **_named):
+        raise stop()
+
+    monkeypatch.setattr(cc_invoke, "require_dispatch_engine_on_path", _stopped if where == "load" else lambda: None)
+    monkeypatch.setattr(ipc, "dispatch_from_hook", _stopped)
+    with pytest.raises(stop):
+        _run(hook_run, monkeypatch, _pretooluse("ls -la"))
+
+
+@pytest.mark.parametrize("command,refused", _DELETES)
+def test_outside_any_git_tree_a_protected_delete_is_still_refused(
+    hook_run, monkeypatch, settings_home, command, refused
+):
+    import cc_invoke
+    from coordinator_core.git import repo_root
+
+    monkeypatch.delenv("COORDINATOR_ALLOW_RM", raising=False)
+    monkeypatch.setattr(cc_invoke, "require_dispatch_engine_on_path", lambda: None)
+    monkeypatch.setattr(repo_root, "show_toplevel", lambda _cwd=None: None)
+    code, body = _run(hook_run, monkeypatch, _pretooluse(command))
+
+    assert code == 0
+    if refused:
+        assert body["hookSpecificOutput"]["permissionDecision"] == "deny"
+    else:
+        assert body == {}
+
+
+def test_check_all_reads_its_names_as_utf8(hook_run, monkeypatch):
+    raw = "hooks.\u201d\r\nhooks.b\n".encode("utf-8")
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(raw), encoding="cp1252"))
+    assert hook_run._read_check_all_names([]) == (["hooks.\u201d", "hooks.b"], 0)
+
+
+def _tree(tmp_path, judge=True):
+    """`hook-run.py` beside a `coordinator_core` that holds the judge alone, or not even that."""
+    script = tmp_path / "coordinator" / "bin" / "hook-run.py"
+    script.parent.mkdir(parents=True)
+    script.write_bytes((_BIN / "hook-run.py").read_bytes())
+    if judge:
+        (tmp_path / "coordinator_core").mkdir()
+        source = _BIN.parents[1] / "coordinator_core" / "protected_rm_target.py"
+        (tmp_path / "coordinator_core" / source.name).write_bytes(source.read_bytes())
+    return script
+
+
+def _ask(script, raw, **more):
+    """The answer of a real process to the raw event bytes, with Python's own choice of text encoding."""
+    unset = ("PYTHONPATH", "COORDINATOR_ALLOW_RM", "PYTHONUTF8", "PYTHONIOENCODING")
+    env = {k: v for k, v in os.environ.items() if k not in unset}
+    env["COORDINATOR_SETTINGS_HOME"] = str(script.parents[2] / "settings")
+    env.update(more)
+    done = subprocess.run([sys.executable, str(script), "hooks.preuse_bash_dispatch"], env=env,
+                          cwd=str(script.parents[2]), input=raw, capture_output=True, timeout=60,
+                          **no_console_creationflags())
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout), done.stderr.decode("utf-8", "replace")
+
+
+def _is_deny(body):
+    return body["hookSpecificOutput"].get("permissionDecision") == "deny"
+
+
+@pytest.mark.spawns_process
+@pytest.mark.parametrize("judge", [True, False])
+def test_a_tree_whose_engine_cannot_be_imported(tmp_path, judge):
+    script = _tree(tmp_path, judge)
+    for command, refused in _DELETES:
+        body, _ = _ask(script, json.dumps(_pretooluse(command)).encode())
+        assert _is_deny(body) is (refused and judge), (command, body)
+
+
+# cp1252 stands for a Windows box without PYTHONUTF8; the empty set is whatever this box does by itself.
+_STDIN = [pytest.param({"PYTHONIOENCODING": "cp1252"}, id="cp1252"), pytest.param({}, id="box-default")]
+
+
+@pytest.mark.spawns_process
+@pytest.mark.parametrize("env", _STDIN)
+def test_the_event_is_utf8_whatever_the_locale(tmp_path, env):
+    script = _tree(tmp_path)
+    home = tmp_path / "Jos\u00e9"
+    home.mkdir()
+    env = {**env, "HOME": str(home), "USERPROFILE": str(home)}
+    for command, refused in (
+        ("rm -rf / # \u201d", True),
+        ('rm -rf "%s"' % home.as_posix(), True),
+        ('rm -rf "%s/build"' % home.as_posix(), False),
+        ("ls # \u201d", False),
+    ):
+        body, _ = _ask(script, json.dumps(_pretooluse(command), ensure_ascii=False).encode("utf-8"), **env)
+        assert _is_deny(body) is refused, (command, body)
+
+
+@pytest.mark.spawns_process
+@pytest.mark.parametrize("env", _STDIN)
+def test_bytes_that_are_not_utf8_never_hide_a_protected_delete(tmp_path, env):
+    script = _tree(tmp_path)
+    for command, refused in (("rm -rf / # @", True), ("rm -rf @ /", True), ("ls @", False)):
+        for junk in (b"\x9d", b"\xff\xfe", b"\xe2\x80"):
+            raw = json.dumps(_pretooluse(command)).encode().replace(b"@", junk)
+            body, _ = _ask(script, raw, **env)
+            assert _is_deny(body) is refused, (command, junk, body)
+
+
+@pytest.mark.spawns_process
+def test_a_half_written_engine_still_refuses_a_protected_delete(tmp_path):
+    script = _tree(tmp_path)
+    (script.parent / "lib").mkdir()
+    (script.parent / "lib" / "__init__.py").write_bytes(b"def half(\n")
+    for command, refused in _DELETES:
+        body, err = _ask(script, json.dumps(_pretooluse(command)).encode())
+        assert _is_deny(body) is refused, (command, body)
+        assert "engine unreachable (SyntaxError: " in err
+    log = (tmp_path / "settings" / "state" / "door-fail-open.log").read_text(encoding="utf-8")
+    assert "class=broken" in log and "detail=SyntaxError: " in log

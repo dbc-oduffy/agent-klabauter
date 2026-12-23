@@ -1086,6 +1086,16 @@ void door_hook_session_token(const char *payload, size_t len, char *dst, size_t 
     free(sid.data);
 }
 
+void door_log_op_fields(char *dst, size_t cap, const char *op, int hook_mode, int relay_mode, int under_test) {
+    char name[128];
+    size_t w = 0;
+    for (; op && *op && w + 1 < sizeof name; op++)
+        name[w++] = ((unsigned char)*op > 32 && (unsigned char)*op < 127 && *op != '=') ? *op : '_';
+    name[w] = '\0';
+    snprintf(dst, cap, "op=%s mode=%s test=%d", name[0] ? name : "-",
+             relay_mode ? "relay" : hook_mode ? "hook" : "cli", under_test ? 1 : 0);
+}
+
 int door_hook_failure_repeats(const char *tail, size_t len, const char *session, int kind,
                               int logged_by_this_run) {
     char want_session[96], want_kind[48];
@@ -1102,7 +1112,8 @@ int door_hook_failure_repeats(const char *tail, size_t len, const char *session,
         if (!line) return 0;
         memcpy(line, tail + i, n);
         line[n] = '\0';
-        if (strstr(line, want_session) && strstr(line, want_kind)) count++;
+        /* A status line's own timeout shows no guard note, so it never makes a hook's first one a repeat. */
+        if (strstr(line, want_session) && strstr(line, want_kind) && !strstr(line, " mode=relay ")) count++;
         free(line);
         i = end + 1;
     }
@@ -2844,7 +2855,7 @@ typedef struct {
     char *reason;
     size_t rcap;
     /* Asked once per command, so a long operand list costs no memory or lookup per operand; "" when unset. */
-    char settings[PR_PATH], home_key[2][PR_PATH], settings_key[PR_PATH], temp_key[3][PR_PATH], held_key[PR_PATH];
+    char settings[PR_PATH], home_key[2][PR_PATH], settings_name[7][PR_PATH], temp_key[3][PR_PATH], held_key[PR_PATH];
     pr_words_t reads[PR_MAX_DEPTH + 2]; /* sorted `_guard_reads` of each text around the removal */
     size_t nreads;
     pr_words_t roots;   /* `_scratch_roots` */
@@ -3304,6 +3315,9 @@ static int pr_root_spelling(const char *s) {
     /* Python's `$` also matches before one closing newline. */
     if (n && s[n - 1] == '\n') n--;
     if (h > 2) return n <= h;
+    /* The drives of a Mac, read the same on every box. */
+    if (n == 20 && pr_starts_ci(s, "/system/volumes/data")) return 1;
+    if (n >= 8 && pr_starts_ci(s, "/volumes") && (n == 8 || (s[8] == '/' && n > 9 && !memchr(s + 9, '/', n - 9)))) return 1;
     if (n >= sizeof c) return 0;
     memcpy(c, s, n);
     c[n] = '\0';
@@ -3815,6 +3829,39 @@ static int pr_guard_reads_key(const pr_ctx_t *x, const char *key) {
     return 0;
 }
 
+/* `_settings_names`: the keys of the settings home under each name it goes by. */
+static void pr_settings_names(pr_ctx_t *x) {
+    static const char *const vars[] = { "CLAUDE_HOME", "USERPROFILE", "HOME" };
+    static const char *const dirs[] = { PC_SETTINGS_DIR, PC_LEGACY_SETTINGS_DIR };
+    if (!pr_key_of(pr_env(x, "COORDINATOR_SETTINGS_HOME"), x->settings_name[6])) x->settings_name[6][0] = '\0';
+    for (int i = 0; i < 6; i++) {
+        char raw[PR_PATH];
+        const char *base = pr_env(x, vars[i / 2]);
+        size_t n = base ? strlen(base) : 0;
+        int given = n > 0;
+        while (n && pr_sep(base[n - 1])) n--;
+        int k = given ? snprintf(raw, sizeof raw, "%.*s/%s", (int)n, base, dirs[i % 2]) : 0;
+        if (k <= 0 || (size_t)k >= sizeof raw || !pr_key_of(raw, x->settings_name[i])) x->settings_name[i][0] = '\0';
+    }
+}
+
+/* `settings_reason`: why a delete of the settings home or of a folder directly in it is refused, else NULL. */
+static const char *pr_settings_reason(const pr_ctx_t *x, const char *canonical, const char *key, int contents) {
+    const char *last = strrchr(key, '/');
+    size_t up = last ? (size_t)(last - key) : 0;
+    int child = 0;
+    for (int i = 0; i < 7; i++) {
+        const char *name = x->settings_name[i];
+        if (!*name) continue;
+        if (di_eq(name, key)) return contents ? "empties the coordinator settings home" : "is the coordinator settings home";
+        child |= up && strlen(name) == up && memcmp(name, key, up) == 0;
+    }
+    if (!child) return NULL;
+    if (contents) return "empties a folder directly inside the coordinator settings home";
+    if (pr_askable(canonical) && pr_stat(canonical) == PR_FILE) return NULL;
+    return "is a folder directly inside the coordinator settings home";
+}
+
 /* What the judge compares every operand with, asked once. */
 static void pr_look_around(pr_ctx_t *x) {
     static const char *const temps[] = { "TMPDIR", "TEMP", "TMP" };
@@ -3826,7 +3873,7 @@ static void pr_look_around(pr_ctx_t *x) {
     for (int i = 0; i < 2; i++) if (!pr_key_of(x->home[i], x->home_key[i])) x->home_key[i][0] = '\0';
     for (int i = 0; i < 3; i++) if (!pr_key_of(pr_env(x, temps[i]), x->temp_key[i])) x->temp_key[i][0] = '\0';
     if (!pr_settings(x, x->settings, sizeof x->settings)) x->settings[0] = '\0';
-    if (!pr_key_of(x->settings, x->settings_key)) x->settings_key[0] = '\0';
+    pr_settings_names(x);
     char *cur = x->held_key;
     if (!x->cwd || !pr_canonical(x->cwd, NULL, cur) || !pr_askable(cur)) { cur[0] = '\0'; return; }
     while (pr_child(cur, ".git") == PR_ABSENT) {
@@ -3845,8 +3892,8 @@ static const char *pr_judge(pr_ctx_t *x, const char *canonical, int contents, in
     pr_key(key);
     for (int i = 0; i < 2; i++)
         if (di_eq(x->home_key[i], key)) return contents ? "empties the home directory" : "is the home directory";
-    if (di_eq(x->settings_key, key))
-        return contents ? "empties the coordinator settings home" : "is the coordinator settings home";
+    const char *in_settings = pr_settings_reason(x, canonical, key, contents);
+    if (in_settings) return in_settings;
     for (int i = 0; i < 2; i++)
         if (x->home_key[i][0] && pr_inside(x->home_key[i], key))
             return contents ? "empties a directory that contains the home directory" : "contains the home directory";
@@ -3908,7 +3955,9 @@ static int pr_refuse_operand(pr_ctx_t *x, const char *operand, const char *here)
     int repo_root = 0;
     const char *why = pr_judge(x, canonical, contents, &repo_root);
     if (!why || x->failed) return 0;
-    if (!contents && !pr_sep(raw[strlen(raw) - 1]) && pr_askable(canonical) && pr_stat(canonical) == PR_LINK) return 0;
+    /* `_LINK_COUNTS`: these names are needed, link or not; any other link is only unlinked. */
+    int link_counts = di_eq(why, "is the coordinator settings home") || di_eq(why, "is a filesystem or drive root");
+    if (!contents && !link_counts && !pr_sep(raw[strlen(raw) - 1]) && pr_askable(canonical) && pr_stat(canonical) == PR_LINK) return 0;
     if (x->reason && x->rcap)
         snprintf(x->reason, x->rcap, "BLOCKED: %s'%.300s' %s. Delete a named folder inside it instead.",
                  repo_root ? "" : "recursive delete of ", operand, why);
@@ -4210,6 +4259,15 @@ int door_native_guard_verdict(const char *payload, size_t plen, char *reason, si
 
 int door_protected_delete_verdict(const char *payload, size_t plen, char *reason, size_t rcap) {
     return dg_payload_verdict(payload, plen, reason, rcap, 1);
+}
+
+int door_reply_says_guard_did_not_run(const char *out, size_t len) {
+    static const char NOTE[] = "coordinator: guard did not run";
+    const size_t n = sizeof NOTE - 1;
+    for (size_t i = 0; out && i + n <= len; i++) {
+        if (out[i] == 'c' && memcmp(out + i, NOTE, n) == 0) return 1;
+    }
+    return 0;
 }
 
 /* door_when_applies: could any named production-only leg's script act on this payload?

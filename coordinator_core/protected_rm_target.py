@@ -23,7 +23,9 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 #: A final component that matches everything in its directory.
 _CONTENTS_GLOB_RE = re.compile(r"^(\*+|\.\*|\*\.\*|\.\[[!^]\.\]\*|\.\?\?\*|\.\.\?\*|\{\*,\.\*\}|\{\.\*,\*\})$")
-_ROOT_SPELLING_RE = re.compile(r"^(/|[a-z]:/?|/[a-z]|/(mnt|cygdrive)/[a-z]|//[^/]+(/[^/]+)?)$", re.IGNORECASE)
+#: The `/Volumes` forms are the drives of a Mac, read the same on every box.
+_ROOT_SPELLING_RE = re.compile(
+    r"^(/|[a-z]:/?|/[a-z]|/(mnt|cygdrive)/[a-z]|//[^/]+(/[^/]+)?|/volumes(/[^/]+)?|/system/volumes/data)$", re.IGNORECASE)
 _HOME_PREFIX_RE = re.compile(
     r"^(~(?=$|[/\\])|\$HOME\b|\$\{HOME(:?[?-][^}]*)?\}|\$env:(USERPROFILE|HOME)\b|\$\{env:(USERPROFILE|HOME)\}|%USERPROFILE%)",
     re.IGNORECASE,
@@ -429,13 +431,15 @@ def protected_target(
                 continue
             reason = judge(canonical, contents, texts)
             # A link without a trailing slash is unlinked, never followed.
-            if reason and not contents and not raw.endswith(("/", "\\")) and askable(canonical) and os.path.islink(canonical):
+            if reason and reason not in _LINK_COUNTS and not contents and not raw.endswith(("/", "\\")) and askable(canonical) and os.path.islink(canonical):
                 continue
             if reason:
                 return operand, reason
     return None
 
 
+#: Every session finds its settings, and a Mac its start volume, through these names, link or not.
+_LINK_COUNTS = frozenset({"is the coordinator settings home", "is a filesystem or drive root"})
 _SCRATCH_NAMES = frozenset({"scratch", "temp", "tmp"})
 _MAX_COMMAND = 65536
 
@@ -506,6 +510,32 @@ def _settings_paths() -> List[Optional[str]]:
     if named:
         return [new if has_new and _key_set([named]) == _key_set([old]) else named]
     return [old if not has_new and _askable(_canonical(base) or "//") and os.path.exists(old) else new]
+
+
+def _settings_names() -> set:
+    """The keys of the settings home under each name it goes by, whether or not the folder is there."""
+    names = [os.environ.get("COORDINATOR_SETTINGS_HOME")]
+    for base in filter(None, map(os.environ.get, ("CLAUDE_HOME", "USERPROFILE", "HOME"))):
+        names += [base.rstrip("/\\") + name for name in ("/.agent-coordinator-settings", "/.coordinator-claude-settings")]
+    return _key_set(names)
+
+
+def settings_reason(canonical: str, contents: bool, names: set) -> Optional[str]:
+    """Why a delete of the settings home or of a folder directly in it is refused, else None."""
+    key = _path_key(canonical)
+    if key in names:
+        return "empties the coordinator settings home" if contents else "is the coordinator settings home"
+    if key.rpartition("/")[0] not in names:
+        return None
+    if contents:
+        return "empties a folder directly inside the coordinator settings home"
+    try:
+        mode = os.lstat(canonical).st_mode if _askable(canonical) else stat.S_IFDIR
+    except (OSError, ValueError):
+        mode = stat.S_IFDIR
+    if not (stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
+        return None
+    return "is a folder directly inside the coordinator settings home"
 
 
 _PS_VERBS = frozenset({"remove-item", "ri", "rd", "del", "erase", "rmdir"})
@@ -719,7 +749,7 @@ def refusal(cmd: str, session_cwd: str) -> Optional[str]:
     cmd = _as_judged(cmd)
     if not _DELETE_WORD_RE.search(cmd):
         return None
-    homes, settings = _key_set(_home_paths()), _key_set(_settings_paths())
+    homes, settings = _key_set(_home_paths()), _settings_names()
     temps = _key_set([os.environ.get("TMPDIR"), os.environ.get("TEMP"), os.environ.get("TMP")])
     held = _key_set([_enclosing_repo(session_cwd) if _askable(_canonical(session_cwd) or "//") else None])
     read: Dict[str, set] = {}
@@ -737,8 +767,9 @@ def refusal(cmd: str, session_cwd: str) -> Optional[str]:
         key, does, holds = _path_key(canonical), "empties " if contents else "is ", "contains "
         if key in homes:
             return does + "the home directory"
-        if key in settings:
-            return does + "the coordinator settings home"
+        in_settings = settings_reason(canonical, contents, settings)
+        if in_settings:
+            return in_settings
         if contents:
             holds = "empties a directory that contains "
         if _is_strict_ancestor(key, homes):

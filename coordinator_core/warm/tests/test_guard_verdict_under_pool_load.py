@@ -17,12 +17,20 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import bounded_io
+from coordinator_core import _engine_landing
 from coordinator_core.warm import server, telemetry
 
 _GUARD_OP = "hooks.preuse_write_dispatch"
 _HOLD_OP = "dispatch.ask_stage"
 _HOLD_SECS = 2.0
 _BAR_SECS = 0.5
+
+
+@pytest.fixture(autouse=True)
+def _tree_unmoved(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The context's `engine_root` is a tmp dir, never the tree this process imported: without this a stamped checkout
+    answers every frame with the engine-moved skew and exits the process."""
+    monkeypatch.setattr(_engine_landing, "_import_identity", None, raising=False)
 
 
 class _VersionState:
@@ -102,6 +110,7 @@ def _warm_serve_path(tmp_path: Path) -> None:
             lambda msg, caller: {"jsonrpc": "2.0", "id": msg.get("id"), "result": {"ok": 1}},
         )
         patch.setattr(telemetry, "flush_requests", lambda *_a, **_k: None)
+        patch.setattr(_engine_landing, "_import_identity", None)
         ctx = server._ServerContext(
             name="pipe-warm", sid="sid-warm", version_state=_VersionState(), engine_root=tmp_path
         )

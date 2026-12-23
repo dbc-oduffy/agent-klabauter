@@ -24,6 +24,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core import _engine_landing
 from coordinator_core.warm import hang_restart, server, telemetry
 from coordinator_core.warm.tests.door_test_support import DOOR_CORE_H
 
@@ -64,6 +65,13 @@ class _HeldFinder(importlib.abc.MetaPathFinder):
 
 sys.meta_path.insert(0, _HeldFinder())
 '''
+
+
+@pytest.fixture(autouse=True)
+def _tree_unmoved(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The context's `engine_root` is a tmp dir, never the tree this process imported: without this a stamped checkout
+    answers every frame with the engine-moved skew and exits the process."""
+    monkeypatch.setattr(_engine_landing, "_import_identity", None, raising=False)
 
 
 class _VersionState:

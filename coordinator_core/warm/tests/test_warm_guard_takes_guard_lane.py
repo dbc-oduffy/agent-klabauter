@@ -86,6 +86,9 @@ def _saturated_ctx(tmp_path, monkeypatch, release):
     ctx._dispatch_pool = concurrent.futures.ThreadPoolExecutor(
         max_workers=server.WORKER_POOL_SIZE + server._LIGHT_RESERVE_WORKERS
     )
+    # The first call of a process pays its imports, which alone can miss the bar on a busy box; a warm server has them.
+    ctx._serve_queued(_FakeIO(_frame(_GUARD_OP, 999)), (time.time(), 0), lane="worker")
+    telemetry._REQUESTS.clear()
     ctx._start_worker_pool(pool_size=server.WORKER_POOL_SIZE)
     for i in range(server.WORKER_POOL_SIZE):
         ctx._enqueue_connection(_FakeIO(_frame(_HOLD_OP, i)), admitted=False)

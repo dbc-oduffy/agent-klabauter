@@ -567,6 +567,10 @@ int main(int argc, char **argv) {
         const char *post = "{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"git worktree add x\"}}";
         check_int("native/non_pretooluse_allows", door_native_guard_verdict(post, strlen(post), NULL, 0), 0);
         check_int("native/garbage_allows", door_native_guard_verdict("not json", 8, NULL, 0), 0);
+        const char *unrun = "{\"systemMessage\": \"coordinator: guard did not run -- x\"}";
+        check_int("native/unrun_note_is_seen", door_reply_says_guard_did_not_run(unrun, strlen(unrun)), 1);
+        check_int("native/unrun_note_cut_short", door_reply_says_guard_did_not_run(unrun, 40), 0);
+        check_int("native/unrun_note_empty_reply", door_reply_says_guard_did_not_run(NULL, 0), 0);
         const char *ov = "{\"tool_name\":\"Bash\",\"env\":{\"COORDINATOR_OVERRIDE_PUSH_DELETE\":\"1\"},\"tool_input\":{\"command\":\"git push --delete origin x\"}}";
         check_int("native/push_override_in_payload_env_allows", door_native_guard_verdict(ov, strlen(ov), NULL, 0), 0);
         const char *ov0 = "{\"tool_name\":\"Bash\",\"env\":{\"COORDINATOR_OVERRIDE_PUSH_DELETE\":\"0\"},\"tool_input\":{\"command\":\"git push --delete origin x\"}}";
@@ -705,9 +709,20 @@ int main(int argc, char **argv) {
         check_int("kind/other_empty", door_hook_failure_kind(""), DOOR_FAIL_OTHER);
 
         const char *tail = "ts=1 session=s1 kind=timeout deadline_ms=1\nts=2 session=s2 kind=timeout deadline_ms=1\n";
+        char fields[64];
+        door_log_op_fields(fields, sizeof fields, "hooks.dispatch_event", 1, 0, 0);
+        check_int("op_fields/hook", strcmp(fields, "op=hooks.dispatch_event mode=hook test=0"), 0);
+        door_log_op_fields(fields, sizeof fields, "statusline", 0, 1, 7);
+        check_int("op_fields/relay_under_test", strcmp(fields, "op=statusline mode=relay test=1"), 0);
+        door_log_op_fields(fields, sizeof fields, NULL, 0, 0, 0);
+        check_int("op_fields/unknown", strcmp(fields, "op=- mode=cli test=0"), 0);
+        door_log_op_fields(fields, sizeof fields, "a b\nkind=x", 0, 0, 0);
+        check_int("op_fields/no_forged_field", strcmp(fields, "op=a_b_kind_x mode=cli test=0"), 0);
         check_int("repeat/first_this_run_logged", door_hook_failure_repeats(tail, strlen(tail), "s1", DOOR_FAIL_TIMEOUT, 1), 0);
         check_int("repeat/second_in_session", door_hook_failure_repeats(tail, strlen(tail), "s1", DOOR_FAIL_TIMEOUT, 0), 1);
         check_int("repeat/other_kind", door_hook_failure_repeats(tail, strlen(tail), "s1", DOOR_FAIL_BROKEN, 0), 0);
+        const char *relay = "ts=1 session=s1 kind=timeout deadline_ms=500 elapsed_ms=500 op=statusline mode=relay test=0 door_pid=1\n";
+        check_int("repeat/status_line_is_not_a_hook", door_hook_failure_repeats(relay, strlen(relay), "s1", DOOR_FAIL_TIMEOUT, 0), 0);
         check_int("repeat/no_session", door_hook_failure_repeats(tail, strlen(tail), "", DOOR_FAIL_TIMEOUT, 0), 0);
 
         buf_t e;

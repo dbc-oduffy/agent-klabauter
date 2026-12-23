@@ -1202,7 +1202,14 @@ static void door_log_fail_open(const char *cause) {
     unsigned long long leg_ms = g_leg_started_ticks ? (unsigned long long)(GetTickCount64() - g_leg_started_ticks) : 0;
     char session[72];
     if (g_hook_payload) door_hook_session_token(g_hook_payload, g_hook_payload_len, session, sizeof session);
-    else session[0] = '\0';
+    else door_hook_session_token(g_relay_payload, g_relay_payload_len, session, sizeof session);
+    char op_fields[192];
+    char *entrypoint = g_hook_op[0] || !g_own_basename_ok ? NULL : wide_to_utf8(door_entrypoint_basename(), NULL);
+    door_log_op_fields(op_fields, sizeof op_fields, g_hook_op[0] ? g_hook_op : entrypoint, g_door_hook_mode,
+                       g_relay_mode,
+                       GetEnvironmentVariableA(DOOR_TEST_ENV_CURRENT, NULL, 0) > 1 ||
+                           GetEnvironmentVariableA(DOOR_TEST_ENV_SUITE, NULL, 0) > 1);
+    free(entrypoint);
     int kind = door_hook_failure_kind(cause);
     g_fail_logged[kind]++;
     /* class= is irreversible when the payload is an irreversible-shaped Bash/PowerShell call. */
@@ -1218,12 +1225,12 @@ static void door_log_fail_open(const char *cause) {
     if (strlen(whole) > 160) snprintf(detail_field, sizeof detail_field, "detail=%s ", whole);
     char line[sizeof detail_field + 1200];
     int n = snprintf(line, sizeof line,
-                     "ts=%04u-%02u-%02uT%02u:%02u:%02uZ session=%s kind=%s deadline_ms=%d elapsed_ms=%llu op=%s door_pid=%lu class=%s leg=%s leg_ms=%llu %scause=%.160s stall_dir=%.380s\n",
+                     "ts=%04u-%02u-%02uT%02u:%02u:%02uZ session=%s kind=%s deadline_ms=%d elapsed_ms=%llu %s door_pid=%lu class=%s leg=%s leg_ms=%llu %scause=%.160s stall_dir=%.380s\n",
                      (unsigned)st.wYear, (unsigned)st.wMonth, (unsigned)st.wDay,
                      (unsigned)st.wHour, (unsigned)st.wMinute, (unsigned)st.wSecond,
                      session[0] ? session : "-", door_hook_failure_kind_name(kind),
                      door_read_deadline_ms_for_mode(),
-                     elapsed, g_hook_op[0] ? g_hook_op : "-", (unsigned long)GetCurrentProcessId(),
+                     elapsed, op_fields, (unsigned long)GetCurrentProcessId(),
                      irreversible ? "irreversible" : "recoverable", g_leg, leg_ms,
                      detail_field, whole, stall_dir);
     if (n > 0) {
@@ -3626,9 +3633,10 @@ int main(void) {
             return rc;
         }
 
-        /* A reply that failed and printed nothing is no verdict; exit 2 already blocks. */
-        if (success && g_door_hook_mode && !g_relay_mode && g_hook_payload && rf.exit_code != 0 && rf.exit_code != 2 &&
-            rf.stdout_buf.len == 0) {
+        /* A reply that failed and printed nothing, or says its guard did not run, is no verdict; exit 2 already blocks. */
+        if (success && g_door_hook_mode && !g_relay_mode && g_hook_payload && rf.exit_code != 2 &&
+            ((rf.exit_code != 0 && rf.stdout_buf.len == 0) ||
+             door_reply_says_guard_did_not_run(rf.stdout_buf.data, rf.stdout_buf.len))) {
             char delete_reason[640];
             if (door_protected_delete_verdict(g_hook_payload, g_hook_payload_len, delete_reason, sizeof delete_reason)) {
                 free(rf.stdout_buf.data);
