@@ -16,6 +16,9 @@ only that ``SubagentStop`` fired for this reviewer; it says nothing about
 authored content, which is a READER concern (``workstream_complete ::
 _compute_review_receipt_gate``, ``review_trail/receipt_credit ::
 _counting_receipt_stamps``), not this splice's.
+For the same vocabulary, ``_bind_target_plan_sync`` writes ``target_plan`` into
+that sidecar, and into each session share sidecar the reviewer's own transcript
+shows it wrote, from the reviewer's dispatch prompt.
 Modelled directly on ``hooks.subagent_zero_tool_use`` (same event, same
 shim→engine→durable-write shape, same fail-quiet posture on a missing/unreadable
 artifact) — that module's docstring is the sanctioned precedent for everything
@@ -136,6 +139,7 @@ Negative-spec:
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -406,6 +410,65 @@ def _stamp_review_completion_sync(
         return
 
 
+_AUTHORING_TOOLS = frozenset({"Write", "Edit"})
+
+
+def _authored_share_sidecars(transcript_path: str, session_id: str, repo_root: str) -> List[Path]:
+    """Repo-relative `.md` files directly in this session's share dir that the finishing agent's own
+    Write/Edit calls name: a sidecar it scaffolded itself, or one its prep reply named. Read from the
+    transcript only, never a directory scan; `[]` on any read failure."""
+    found: List[Path] = []
+    try:
+        root = Path(repo_root).resolve()
+        share = root / ".coordinator-local" / "subagent-share" / session_id
+        with open(transcript_path, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if "subagent-share" not in line or "tool_use" not in line:
+                    continue
+                try:
+                    content = json.loads(line)["message"]["content"]
+                except (ValueError, KeyError, TypeError):
+                    continue
+                for block in content if isinstance(content, list) else ():
+                    if not isinstance(block, dict) or block.get("type") != "tool_use":
+                        continue
+                    args = block.get("input")
+                    if block.get("name") not in _AUTHORING_TOOLS or not isinstance(args, dict):
+                        continue
+                    named = args.get("file_path")
+                    if not isinstance(named, str) or not named.endswith(".md"):
+                        continue
+                    target = (root / named).resolve()
+                    if target.parent == share:
+                        found.append(target.relative_to(root))
+    except OSError:
+        return []
+    return list(dict.fromkeys(found))
+
+
+def _bind_target_plan_sync(*, session_id: str, agent_transcript_path: str, repo_root: str) -> None:
+    """Write `target_plan` from the reviewer's own dispatch prompt into its dispatch sidecar and each
+    share sidecar it wrote, only over an absent or null value. Needs no `review_receipt`; fail-quiet."""
+    dispatched = _resolve_sidecar_from_transcript(agent_transcript_path)
+    sidecars = _authored_share_sidecars(agent_transcript_path, session_id, repo_root)
+    if dispatched is not None:
+        sidecars = [dispatched, *(p for p in sidecars if p != dispatched)]
+    if not sidecars:
+        return
+    from coordinator_core.completion_receipts.test_verdict import bind_sidecar
+    from coordinator_core.hooks.support.plan_path_bridge import dispatched_plan_path
+    from coordinator_core.ops.dispatch_emit.terminal_commit_params_channel import read_prompt_record
+
+    plan_path = dispatched_plan_path(read_prompt_record(agent_transcript_path) or "")
+    if plan_path is None:
+        return
+    for sidecar_rel in sidecars:
+        try:
+            bind_sidecar(Path(repo_root), sidecar_rel.as_posix(), plan_path=plan_path)
+        except OSError:
+            continue
+
+
 def _resolve_and_mark_sync(
     *,
     session_id: str,
@@ -474,12 +537,15 @@ def _run_review_stop_legs(
     cwd: str,
     repo_root: str,
 ) -> None:
-    """Blocking dispatcher run inside ``asyncio.to_thread``: the COMPLETION
-    leg runs FIRST, gated on the broader ``_is_completion_eligible`` vocabulary
-    and independent of ``reviewed_range``/handoff/git (module docstring, C2),
-    then the MARK leg runs exactly as before, gated on the narrower
-    ``_is_reviewer`` (DELEGATE) vocabulary, behaviour unchanged."""
+    """Blocking dispatcher run inside ``asyncio.to_thread``: the plan binding
+    and then the COMPLETION leg run FIRST, gated on the broader
+    ``_is_completion_eligible`` vocabulary and independent of
+    ``reviewed_range``/handoff/git (module docstring, C2), then the MARK leg,
+    gated on the narrower ``_is_reviewer`` (DELEGATE) vocabulary."""
     if _is_completion_eligible(agent_type):
+        _bind_target_plan_sync(
+            session_id=session_id, agent_transcript_path=agent_transcript_path, repo_root=repo_root
+        )
         _stamp_review_completion_sync(
             session_id=session_id,
             agent_id=agent_id,
@@ -517,8 +583,8 @@ async def _handler(params: dict, repo_root=None) -> dict:
     guessed path.
 
     Always returns ``no_advisory()`` — this op never denies, never advises;
-    its only observable effects are the ledger append and the sidecar stamp
-    (or their absence).
+    its only observable effects are the ledger append, the sidecar stamp and the
+    sidecar's ``target_plan`` binding (or their absence).
     """
     params = payload_of(params)
     session_id = field(params, "session_id")

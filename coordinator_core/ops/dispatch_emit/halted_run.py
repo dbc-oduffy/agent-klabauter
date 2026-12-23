@@ -2098,7 +2098,7 @@ def halted_run_named(repo_root: Path, run_id: object, sizing_rel: str) -> Option
     norm = _norm(sizing_rel)
     old = marker.get("sizing_rel")
     if old != norm:
-        _write(rd, {**marker, "sizing_rel": norm})
+        _write(rd, {**_keeping_halt_time(rd, marker), "sizing_rel": norm})
         _index_call("add_run", rd, halted_withheld(rd), sizing_rel=norm)
         if isinstance(old, str) and old:
             try:
@@ -2362,7 +2362,7 @@ def halted_run_for(repo_root: Path, sizing_rel: str) -> Optional[str]:
             return failed_emit
         status = marker.get("status")
         if bound != norm and status in (STATUS_HALTED, STATUS_RESUMED):
-            marker = {**marker, "sizing_rel": norm}
+            marker = {**_keeping_halt_time(root / name, marker), "sizing_rel": norm}
             _write(root / name, marker)
             _index_call("add_run", root / name, halted_withheld(root / name), sizing_rel=norm)
         if status == STATUS_HALTED:
@@ -2459,7 +2459,10 @@ def record_withheld(record_dir: Path, withheld: dict) -> bool:
     if not withheld or marker is None or marker.get("status") != STATUS_HALTED:
         return False
     _write(
-        Path(record_dir), {**marker, HALT_RUN_ARTIFACTS_FIELD: {"withheld": dict(sorted(withheld.items()))}}, mirror=False,
+        Path(record_dir),
+        {**_keeping_halt_time(Path(record_dir), marker),
+         HALT_RUN_ARTIFACTS_FIELD: {"withheld": dict(sorted(withheld.items()))}},
+        mirror=False,
     )
     _index_call(
         "add_run", record_dir, withheld,
@@ -2474,7 +2477,8 @@ def record_tests_not_landed(record_dir: Path, tests_not_landed: dict) -> bool:
     marker = _read(Path(record_dir))
     if not tests_not_landed or marker is None or marker.get("status") != STATUS_HALTED:
         return False
-    _write(Path(record_dir), {**marker, "tests_not_landed": dict(sorted(tests_not_landed.items()))}, mirror=False)
+    kept = _keeping_halt_time(Path(record_dir), marker)
+    _write(Path(record_dir), {**kept, "tests_not_landed": dict(sorted(tests_not_landed.items()))}, mirror=False)
     return True
 
 
@@ -2488,7 +2492,7 @@ def record_resume_stage(record_dir: Path, stage: dict) -> bool:
     if not is_refire_next_action(action):
         return False
     stamped = {**action, "resume": {**action["resume"], "stage": dict(stage)}}
-    _write(Path(record_dir), {**marker, HALT_NEXT_ACTION_FIELD: stamped})
+    _write(Path(record_dir), {**_keeping_halt_time(Path(record_dir), marker), HALT_NEXT_ACTION_FIELD: stamped})
     return True
 
 
@@ -2525,12 +2529,32 @@ def halted_withheld_strict(record_dir: Path) -> dict:
     return _withheld_of(read_strict_run(record_dir))
 
 
+#: `{halt, rewritten}` epochs: a non-halt rewrite of a `halted` marker moves its mtime, and `halt` keeps when the
+#: halt was written. Read by the status line (`session_runs._line_view`) while the mtime is still that rewrite's.
+HALT_TIME_KEPT_FIELD = "halt_time_kept"
+HALT_TIME_KEPT_SLACK_SECS = 5.0
+
+
+def _keeping_halt_time(record_dir: Path, marker: dict) -> dict:
+    """`marker` with `HALT_TIME_KEPT_FIELD` stamped when it is `halted`; call just before rewriting it."""
+    if marker.get("status") != STATUS_HALTED:
+        return marker
+    try:
+        written = (record_dir / HALTED_FILE).stat().st_mtime
+    except OSError:
+        return marker
+    kept = marker.get(HALT_TIME_KEPT_FIELD)
+    if isinstance(kept, dict) and abs(written - kept.get("rewritten", 0.0)) <= HALT_TIME_KEPT_SLACK_SECS:
+        written = kept.get("halt", written)
+    return {**marker, HALT_TIME_KEPT_FIELD: {"halt": written, "rewritten": time.time()}}
+
+
 def mark_revised(record_dir: Path, at: str) -> bool:
     """Stamp `revised_at` on a `halted` or `resumed` marker; False and no write when it is absent or neither."""
     marker = _read(Path(record_dir))
     if marker is None or marker.get("status") not in (STATUS_HALTED, STATUS_RESUMED):
         return False
-    _write(Path(record_dir), {**marker, REVISED_AT_FIELD: at})
+    _write(Path(record_dir), {**_keeping_halt_time(Path(record_dir), marker), REVISED_AT_FIELD: at})
     return True
 
 
@@ -2567,7 +2591,8 @@ def record_released(record_dir: Path, sha: str, reason: str) -> bool:
     marker = _read(Path(record_dir))
     if marker is None or marker.get("status") != STATUS_HALTED:
         return False
-    _write(Path(record_dir), {**marker, HALT_RELEASED_FIELD: {"reason": reason, "sha": sha}})
+    kept = _keeping_halt_time(Path(record_dir), marker)
+    _write(Path(record_dir), {**kept, HALT_RELEASED_FIELD: {"reason": reason, "sha": sha}})
     return True
 
 
@@ -3097,7 +3122,7 @@ def reopen_red(record_dir: Path, sha: str, reds: list) -> Path:
             payload = {**earlier, "status": STATUS_HALTED, "halted": HALT_POST_LAND_TRIPWIRE_RED, "sha": sha, "reds": list(reds),
                        HALT_REASON_FIELD: halt_reason_for(HALT_POST_LAND_TRIPWIRE_RED)}
         else:
-            payload = {**marker, "reds": list(reds)}
+            payload = {**_keeping_halt_time(rd, marker), "reds": list(reds)}
         _write(rd, payload)
         if payload["status"] == STATUS_HALTED:
             sizing = payload.get("sizing_rel")

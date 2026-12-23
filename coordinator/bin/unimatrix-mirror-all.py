@@ -107,6 +107,8 @@ def live_sessions(skip):
         name = d.get("name")
         if d.get(_roster().FAR_SOCKET_FIELD) or not name or name in skip or not NAME_RE.fullmatch(str(name)):
             continue
+        if d.get("unimatrixMirror") and not d.get("unimatrixReplyInbox"):
+            continue  # a mirror another box pushed here: offered back, that box refuses it and is asked again forever
         if not isinstance(d.get("pid"), int) or not d.get("messagingSocketPath"):
             continue
         if _roster().pid_alive(d["pid"]) and not _relay().codex_holder_dead(d, holders):

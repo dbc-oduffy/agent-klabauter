@@ -1306,9 +1306,11 @@ def test_mirror_all_selects_only_live_local_named_sessions(sessions, monkeypatch
     put(4, name="mirror-of-far", macSocketPath=FAR_SOCK)
     put(5)
     put(6, name="../escape")
+    put(8, name="pushed-by-far.farbox", unimatrixMirror=True, unimatrixMirrorName="pushed-by-far")
+    put(9, name="reply-inbox", unimatrixMirror=True, unimatrixReplyInbox=True)
     (sessions / "7.json").write_text("not json")
     live = mirror_all.live_sessions({"skipped"})
-    assert sorted(live) == ["local-a"]
+    assert sorted(live) == ["local-a", "reply-inbox"]
 
 
 def test_mirror_all_starts_client_with_deliver_endpoint_and_kills_it_on_exit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

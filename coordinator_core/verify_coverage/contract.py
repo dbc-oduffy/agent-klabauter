@@ -15,6 +15,12 @@ VERDICTS = (COVERED, SCOPE_SMALLER_THAN_REQUIREMENT, REQUIREMENT_SCOPE_UNDECLARE
 
 RED_VERDICTS = (SCOPE_SMALLER_THAN_REQUIREMENT, REQUIREMENT_SCOPE_UNDECLARED, UNCHECKABLE)
 
+#: What to add when a plan declares no scope; the one message for both verdict routes and the report.
+REQUIREMENT_SCOPE_UNDECLARED_REMEDY = (
+    "no requirement_scope declared; add `falsifier.requirement_scope` (sites_command, roots) to the plan's "
+    "prime_exit_criterion; an UNCHECKABLE result is acceptable for a command falsifier"
+)
+
 
 _NESTED_QUANTIFIER = re.compile(
     r"\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)[+*{]|\((?:[^()\\]|\\.)*\|(?:[^()\\]|\\.)*\)[+*]"

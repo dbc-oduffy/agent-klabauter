@@ -688,14 +688,23 @@ def local_reply_address(line):
     return line
 
 
+_ROSTER = []  # [(path, st_mtime_ns, st_size), module]
+
+
 def load_roster():
-    """The sibling registry/auth helpers, imported only for local delivery."""
+    """The sibling registry/auth helpers, imported only for local delivery; loaded once per version of the file,
+    since `entries` asks per row and an inbox-mux scans the rows per offered name."""
     import importlib.util
     path = Path(__file__).resolve().parent / "unimatrix-roster.py"
+    st = os.stat(path)
+    stamp = (str(path), st.st_mtime_ns, st.st_size)
+    if _ROSTER and _ROSTER[0] == stamp:
+        return _ROSTER[1]
     spec = importlib.util.spec_from_file_location("unimatrix_roster", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     mod.settings_home = settings_home  # an sshd forced command carries no env: this copy defaults, ordinary roster callers still refuse
+    _ROSTER[:] = [stamp, mod]
     return mod
 
 

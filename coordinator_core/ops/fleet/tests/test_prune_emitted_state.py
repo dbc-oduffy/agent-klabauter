@@ -390,3 +390,51 @@ def test_multi_plan_live_claim_kept(env) -> None:
     res = run(root)
     assert res["pruned"] == [] and all(f.exists() for f in files)
     assert set(reasons(res, "retained").values()) == {"live-claim"}
+
+
+def _run(root, run_id, plan_status=None, **records):
+    """A warp run folder with an 8-day-old resume script; its plan is named by run.json -> sizing only."""
+    rel = f"state/warp/{run_id}"
+    files = fire(root, rel, "resume-script.workflow", None, age=ANCIENT)
+    if plan_status is not None:
+        plan(root, "run-plan.md", plan_status)
+        (root / "state" / "sizings").mkdir(parents=True, exist_ok=True)
+        (root / "state" / "sizings" / "s.yaml").write_text("plan: docs/plans/run-plan.md\n", encoding="utf-8")
+        records["run"] = {"sizing_rel": "state/sizings/s.yaml"}
+    for name, body in records.items():
+        text = body if isinstance(body, str) else json.dumps(body)
+        (root / rel / f"{name.replace('_', '-')}.json").write_text(text, encoding="utf-8")
+    return files
+
+
+@pytest.mark.parametrize("status", ["draft", "approved", "executing"])
+def test_resume_script_of_a_run_with_an_open_plan_never_ages_out(env, status) -> None:
+    root, _ = env
+    files = _run(root, "ask-a", status, run_stage={"stage": "landed"})
+    res = run(root)
+    assert res["pruned"] == [] and all(f.exists() for f in files)
+    assert set(reasons(res, "retained").values()) == {"run-plan-open"}
+
+
+def test_resume_script_without_a_plan_is_kept_until_its_run_landed(env) -> None:
+    root, _ = env
+    waiting = _run(root, "ask-waiting")
+    landed = _run(root, "ask-landed", run_stage={"stage": "landed"})
+    res = run(root)
+    assert all(f.exists() for f in waiting) and not any(f.exists() for f in landed)
+    assert set(reasons(res, "retained").values()) == {"run-not-landed"}
+
+
+def test_resume_script_ages_out_when_its_runs_plan_is_closed(env) -> None:
+    root, _ = env
+    files = _run(root, "ask-done", "implemented")
+    assert {r["reason"] for r in run(root)["candidates"]} == {"aged-out"}
+    assert not any(f.exists() for f in files)
+
+
+def test_an_unreadable_run_record_keeps_the_resume_script(env) -> None:
+    root, _ = env
+    files = _run(root, "ask-broken", run="{")
+    res = run(root)
+    assert all(f.exists() for f in files)
+    assert set(reasons(res, "retained").values()) == {"run-unreadable"}

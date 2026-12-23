@@ -68,7 +68,12 @@ from coordinator_core.ops.dispatch_emit.verdict_supersession import (  # noqa: F
     repo_rel,
 )
 from coordinator_core.ops.dispatch_emit.interpreter_pin import interpreter_clause
-from coordinator_core.verify_coverage.contract import RED_VERDICTS, UNCHECKABLE
+from coordinator_core.verify_coverage.contract import (
+    RED_VERDICTS,
+    REQUIREMENT_SCOPE_UNDECLARED,
+    REQUIREMENT_SCOPE_UNDECLARED_REMEDY,
+    UNCHECKABLE,
+)
 from coordinator_core.ops.dispatch_emit.wake_digest import stage_schema_literal
 from coordinator_core.ops.workflow_scaffold import _js_string_literal
 
@@ -138,7 +143,9 @@ def _met_over_red_coverage(
     criterion: dict, plan_path: Optional[str], repo_root: Optional[Path]
 ) -> dict:
     """`criterion`, with a `met` ruled over a red coverage recorded as `not_met` naming the verdict: the judge's
-    own `coverage`, or the report recomputed here when the judge omitted it."""
+    own `coverage`, or the report recomputed here when the judge omitted it. `judge_status` always carries
+    the status the judge returned."""
+    criterion = {**criterion, "judge_status": criterion.get("judge_status") or criterion.get("status")}
     if criterion.get("status") != "met":
         return criterion
     claimed = criterion.get("coverage")
@@ -148,7 +155,12 @@ def _met_over_red_coverage(
     if verdict not in _UNCOVERED_VERDICTS:
         return criterion
     prior = criterion.get("observation")
-    return {**criterion, "status": "not_met", "observation": f"met over uncovered paths: {verdict}" + (f"; {prior}" if prior else "")}
+    notes = [f"met over uncovered paths: {verdict}"]
+    if verdict == REQUIREMENT_SCOPE_UNDECLARED:
+        notes.append(REQUIREMENT_SCOPE_UNDECLARED_REMEDY)
+    if prior:
+        notes.append(str(prior))
+    return {**criterion, "status": "not_met", "observation": "; ".join(notes)}
 
 
 def _sidecar(call: str, plan_path: str, label: str) -> str:
@@ -427,6 +439,31 @@ def _tests_stale(record: dict) -> bool:
         if isinstance(block, dict) and block.get("status") in ("fail", "error", "not_run"):
             return True
     return False
+
+
+#: Marks a `tests` block copied from the run record rather than measured by this re-verify.
+CARRIED_KEY = "carried_from"
+CARRIED_FROM_RUN_RECORD = "run-record"
+_CARRIED_FIELDS = ("status", "run", "failed", "sidecar", "baseline_method", "baseline", "skipped")
+
+
+def _passing_tests(record: dict) -> Optional[dict]:
+    """The run record's passing tests block, marked as carried; `None` when stale or absent."""
+    if _tests_stale(record):
+        return None
+    for holder in (record, record.get("inline_review"), record.get("review")):
+        block = holder.get("tests") if isinstance(holder, dict) else None
+        if isinstance(block, dict) and block.get("status") in ("pass", "pass-with-skips"):
+            carried = {**{k: block.get(k) for k in _CARRIED_FIELDS}, CARRIED_KEY: CARRIED_FROM_RUN_RECORD}
+            # A null verdict records only on status `pass`; the skip travels in its own field.
+            if carried["status"] == "pass-with-skips":
+                carried.update(status="pass", skipped=True)
+            return carried
+    return None
+
+
+def _verifier_agent(review: Any) -> Any:
+    return next((a for a in review.review_wave if a.agent_type == _DELIVERY_VERIFIER_AGENT_TYPE), None)
 
 
 def _unsettled(record: dict) -> bool:
@@ -737,13 +774,15 @@ def compose_reverify_script(
     repo_root: Optional[Path] = None,
     host_degraded: bool = False,
     diff_sha: Optional[str] = None,
+    carried_tests: Optional[dict] = None,
 ) -> str:
     """A Workflow script holding one delivery-verifier agent call, briefed with the prior FAIL's
     unbacked claims and told to verify them at `head_sha`, then the roster's criterion judge
     (when declared) against the same HEAD. `diff_sha` (a null-slot run's terminal commit) makes the
-    verifier judge `run_base..diff_sha` and is carried in the result ident."""
+    verifier judge `run_base..diff_sha` and is carried in the result ident. `carried_tests` is
+    returned as the result's `tests` when no tests leg runs."""
     review = parse_execute_review(fragment)
-    agent = next((a for a in review.review_wave if a.agent_type == _DELIVERY_VERIFIER_AGENT_TYPE), None)
+    agent = _verifier_agent(review)
     # A roster naming no verifier is delivery-exempt (review_stamp mint reads an absent verdict
     # as not-rostered), so the script still re-runs tests and the judge, with no delivery leg.
     claim_lines = "\n".join(
@@ -910,6 +949,8 @@ def compose_reverify_script(
             f"  const _tests = await {tests_call};\n"
         )
         tests_field = _TESTS_FIELD
+    elif carried_tests is not None:
+        tests_field = f", tests: {json.dumps(carried_tests, sort_keys=True, default=str)}"
     if judge_call is not None and not verify_merge:
         phases.append(_js_string_literal(CRITERION_JUDGE_PHASE_TITLE))
         judge_lines = (
@@ -930,6 +971,7 @@ def compose_reverify_script(
         **({"review_image": binding} if repo_root and (binding := review_image(repo_root, run_record_rel)) else {}),
         "head_sha": head_sha,
         "plan_path": plan_path,
+        "verifier_leg": bool(call),
         **({"diff_sha": diff_sha} if diff_sha else {}),
         **tests_ident,
     }
@@ -1122,11 +1164,11 @@ def attribute_null_baseline(tests: Any, measure: Any = None, base_sha: Optional[
 
 def _base_export_measure(repo_root: Path, run_key: str, base_sha: str) -> Any:
     """The `measure` callable that re-runs ids once in a clean export of `base_sha` under the run's scratch dir."""
+    from coordinator_core.ops.dispatch_emit import landing_export as le
 
     def measure(ids: List[str]) -> Any:
         import time
 
-        from coordinator_core.ops.dispatch_emit import landing_export as le
         from coordinator_core.ops.dispatch_emit import retest_targeted as rt
         from coordinator_core.testing import baseline_export
 
@@ -1184,7 +1226,12 @@ def wiring_downgrade(
 
 
 def _recorded_criterion(repo_root: Path, criterion: dict) -> dict:
-    record = {"status": criterion["status"], "observation": criterion.get("observation"), "sidecar": None}
+    record = {
+        "status": criterion["status"],
+        "judge_status": criterion.get("judge_status") or criterion["status"],
+        "observation": criterion.get("observation"),
+        "sidecar": None,
+    }
     rows = criterion.get("register_rows")
     if isinstance(rows, list):
         record["register_rows"] = [row for row in rows if isinstance(row, dict)]
@@ -1210,11 +1257,19 @@ def record_delivery_verdict(
     diff_sha: Optional[str] = None,
     plan_path: Optional[str] = None,
     judged_review: Optional[dict] = None,
+    verifier_leg: Optional[bool] = None,
 ) -> str:
     """Exclusive-create the superseding delivery-verdict record; returns its repo-relative path.
+    `verifier_leg` is whether the script emitted a delivery verifier: `True` refuses a null
+    verdict, `False` marks a null-verdict record `delivery.exempt`, `None` does neither.
     `diff_sha` binds the record to the reviewed terminal commit a null-slot re-run judged.
     `plan_path` lets a PASS be downgraded to FAIL when that plan's `wiring:` has a non-wired part."""
     if verdict is None:
+        if verifier_leg:
+            raise ReverifyRefused(
+                "reverify-delivery: the delivery verifier leg returned no verdict; re-emit with "
+                "--reverify-delivery and fire again"
+            )
         _refuse_unless_zero_claim_settled(unbacked, criterion, tests)
     elif verdict not in ("PASS", "FAIL"):
         raise ReverifyRefused(f"reverify-delivery: result verdict {verdict!r} is neither PASS nor FAIL")
@@ -1231,6 +1286,8 @@ def record_delivery_verdict(
         "session_id": session_id,
         "delivery": {"verdict": verdict, "unbacked": unbacked if verdict == "FAIL" else []},
     }
+    if verdict is None and verifier_leg is False:
+        fm["delivery"]["exempt"] = True
     if diff_sha:
         fm[DIFF_SHA_KEY] = diff_sha
     if criterion is not None:
@@ -1255,10 +1312,10 @@ def record_delivery_verdict(
             "failed": tests.get("failed"),
             "sidecar": record_sidecar_value(repo_root, tests.get("sidecar")),
         }
-        for key in ("baseline_method", "baseline"):
+        for key in ("baseline_method", "baseline", CARRIED_KEY):
             if tests.get(key) is not None:
                 fm["tests"][key] = tests[key]
-        if skipped:
+        if skipped or tests.get("skipped"):
             fm["tests"]["skipped"] = True
     if foreign_claims is not None:
         fm["foreign_claims"] = list(foreign_claims)
@@ -1282,8 +1339,8 @@ def settle_tests_sidecar(
     """Write the re-run verdict into the test-runner sidecar through `record_test_verdict`
     (`test_verdict`, `target_plan`, `agent_type`). When the writer refuses (already verdicted,
     contradictory counts, foreign owner), fall back to `bind_sidecar`: binding alone, `status`
-    untouched. Returns whether the sidecar was rewritten."""
-    if not tests or tests.get("status") not in (*_TESTS_STATUSES, "pass-with-skips") or not tests.get("sidecar"):
+    untouched. Returns whether the sidecar was rewritten. Carried tests are never written back."""
+    if not tests or tests.get(CARRIED_KEY) or tests.get("status") not in (*_TESTS_STATUSES, "pass-with-skips") or not tests.get("sidecar"):
         return False
     result = {
         "status": tests["status"],
@@ -1588,6 +1645,9 @@ def emit_reverify(
             )
         diff_sha = terminal[0]
     rel = _run_rel(repo_root, record_file)
+    carried = _passing_tests(record)
+    # Without a verifier leg a null verdict records only on passing tests, so absent ones are run.
+    rerun = _tests_stale(record) or (carried is None and _verifier_agent(parse_execute_review(fragment)) is None)
     script = compose_reverify_script(
         fragment=fragment,
         stage_schemas=schemas,
@@ -1597,7 +1657,8 @@ def emit_reverify(
         run_base_sha=prep.get("run_base_sha") or commit_range.get("base"),
         head_sha=_head_sha(repo_root),
         claims=claims,
-        rerun_tests=_tests_stale(record),
+        rerun_tests=rerun,
+        carried_tests=None if rerun else carried,
         repo_root=repo_root,
         host_degraded=agent_type_host == _AGENT_TYPE_HOST_DEGRADED,
         diff_sha=diff_sha,
@@ -2272,6 +2333,7 @@ def main(argv: "Optional[list[str]]" = None) -> int:
             diff_sha=ident.get("diff_sha"),
             plan_path=ident.get("plan_path"),
             judged_review=ident.get("review_image"),
+            verifier_leg=ident.get("verifier_leg"),
         )
         settle_tests_sidecar(
             repo_root,

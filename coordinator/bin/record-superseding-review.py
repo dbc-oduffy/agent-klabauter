@@ -7,10 +7,10 @@ repo-root-relative path as the ONLY line on stdout, so
 threads it into `review-stamp mint --superseding-record`.
 
 Usage:
-  record-superseding-review.py --plan <plan-path|plan_id> --session-id <sid> --base <sha> --head <sha>
+  record-superseding-review.py --plan <plan-path|plan_id> --session-id <sid> --base <rev> --head <rev>
       [--wave-sidecar <path> ...] [--prep-sidecar <path>]
-      [--stage-returns-json <json>] [--supersedes <sha>] [--repo-root <path>]
-  record-superseding-review.py --plan <plan> --session-id <sid> --base <sha> --head <sha> --from-share
+      [--stage-returns-json <json>] [--supersedes <record path>|<commit id>] [--repo-root <path>]
+  record-superseding-review.py --plan <plan> --session-id <sid> --base <rev> --head <rev> --from-share
       (assembles the stage returns from the session's plan-scoped sidecars; stderr names each one used)
 
 Exit codes:

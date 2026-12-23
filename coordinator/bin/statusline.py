@@ -915,16 +915,23 @@ def _model_module() -> object | None:
         return None
 
 
-def _session_run(session_id: str) -> object | None:
-    """The workflow run published for this session, or None."""
+def _session_run(session_id: str, workspace: str | None = None) -> object | None:
+    """The workflow run published for this session, else the live one its run records show, or None."""
     if not session_id:
         return None
     try:
         store = _engine_module("coordinator_core.tui_status.session_status").SessionStatusStore()
         status = store.read(session_id)
+        if status is not None and status.run is not None:
+            return status.run
     except Exception:  # noqa: BLE001
+        pass
+    if not workspace:
         return None
-    return status.run if status is not None else None
+    try:
+        return _engine_module("coordinator_core.ops.workflow_fire.session_runs").line_run(Path(workspace), session_id)
+    except Exception:  # noqa: BLE001 -- an engine without `line_run` shows no run
+        return None
 
 
 def render_line(status: object, columns: int | None = None, reserve: int = 0) -> str:
@@ -1063,7 +1070,7 @@ def main(argv: list[str] | None = None) -> int:
             noted = {"cost_note": cost_note} if "cost_note" in fields_of_model else {}
             status = status_model.StatusModel(
                 name=label, context_pct=pct, context_basis="window" if total else "compaction", usd=usd,
-                partial=partial, run=_session_run(session_id),
+                partial=partial, run=_session_run(session_id, _workspace_root(payload)),
                 model=model, effort=effort, extras=(folder,) if folder else (),
                 holds_uhura=holds_uhura, group_em=standing is not None, **noted)
             sys.stdout.write(render_line(status, columns) + "\n")

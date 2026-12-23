@@ -1607,8 +1607,9 @@ def _evidence_append(
 ) -> dict:
     """Apply the evidence-append verb: record ``text`` against ``row_id`` in the sidecar.
 
-    ``met`` (bool) is kept on the entry when given. On an EM leg the latest entry closes the leg
-    unless it carries ``met: false`` (``em_leg_met.met_em_legs``).
+    The entry always carries ``met``, false unless ``met=True`` is given. On an EM leg the latest
+    entry closes the leg only when met (``em_leg_met.met_em_legs``, which reads an entry with no
+    ``met`` key as met).
 
     Never reads or writes the plan body. The row id is checked against the
     plan's spine when one exists; a plan without a parsable spine accepts any id.
@@ -1649,8 +1650,7 @@ def _evidence_append(
     }
     em_stamp = _em_run_sha_stamp(plan_text, row_id, worktree)
     entry.update(em_stamp)
-    if met is not None:
-        entry["met"] = met
+    entry["met"] = met is True
 
     def mutate(old_text: str) -> str:
         try:
@@ -1674,8 +1674,12 @@ def _evidence_append(
         return _err(exc.args[0] if exc.args else "evidence-append: mutation aborted")
 
     message = f"evidence-append: recorded evidence for {row_id!r} in {sidecar.name}"
-    if em_stamp and met is None:
-        message += f"; {row_id} now counts as met. Not met: append again with met: false"
+    if em_stamp and met is True:
+        message += f"; {row_id} now counts as met"
+    elif em_stamp:
+        message += (
+            f"; {row_id} stays open. Met: append again with met: true (plan-evidence-append --met)"
+        )
     return _ok(True, message)
 
 
@@ -3649,11 +3653,11 @@ async def _handler_core(params: dict, repo_root: Optional[Path] = None) -> dict:
         note     : id (str), text (str, non-empty) — sets the row's `note`
                    through the spine dumper (": " in text stays parseable).
         evidence-append : id (str), text (str, non-empty), met (bool, optional) —
-                   appends a {recorded_at, text[, met]} entry for row `id` to the sidecar
+                   appends a {recorded_at, text, met} entry for row `id` to the sidecar
                    `<plan-stem>.evidence.yaml` beside the plan. Never touches
                    the plan body, so `approved_body_sha` is unchanged. Read
                    back with `read_row_evidence`. On an EM leg the latest entry
-                   closes the leg unless it carries met: false.
+                   closes the leg only with met: true; omitted records false.
         add-task : task   (dict) — the new row; must carry a non-empty 'id'.
         stamp    : updates (list[dict]) — [{"id": <id>, ...field-updates}, ...].
                    Refuses the WHOLE batch if any entry carries

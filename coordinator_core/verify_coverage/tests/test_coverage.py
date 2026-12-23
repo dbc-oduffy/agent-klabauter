@@ -112,6 +112,7 @@ def test_site_output_shapes_are_normalised(monkeypatch, tmp_path):
 def test_no_scope_is_requirement_scope_undeclared(tmp_path):
     report = coverage.instrument_coverage(INSTRUMENT, "i.py", None, tmp_path)
     assert report["verdict"] == REQUIREMENT_SCOPE_UNDECLARED
+    assert "falsifier.requirement_scope" in report["detail"] and "UNCHECKABLE" in report["detail"]
 
 
 @pytest.mark.parametrize(

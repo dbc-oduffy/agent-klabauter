@@ -1388,15 +1388,14 @@ _own_box_memo: list = []
 def _own_halt(summary: Optional[dict]) -> bool:
     """True when the run's halt marker names this box as its writer, or the run has no marker (its run-stage record
     is never committed, so it ran here). A marker with no writer or another box's writer is a halt that arrived by
-    git and is never announced. Reads only the cached summary and this box's id, once per tick; spawns nothing."""
+    git and is never announced. Reads only the cached summary and this box's ids, once per tick; spawns nothing."""
     if not summary or not summary.get("hm"):
         return True
     from coordinator_core.group_em import box_registry
 
     if not _own_box_memo:
-        _own_box_memo.append(box_registry.local_box_id())
-    own = _own_box_memo[0]
-    return own != box_registry.LOCAL_BOX_ID and box_registry.same_box(own, summary.get("wb"))
+        _own_box_memo.append(box_registry.own_box_ids())
+    return any(box_registry.same_box(own, summary.get("wb")) for own in _own_box_memo[0])
 
 
 def _enqueue_notice(

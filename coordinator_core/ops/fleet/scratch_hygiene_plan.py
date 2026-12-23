@@ -30,7 +30,13 @@ from coordinator_core.group_em import session_registry
 from coordinator_core.install.junction import is_junction
 from coordinator_core.ops.fleet.scratch_hygiene_nag import hold_pending_marker
 from coordinator_core.ops.fleet.scratch_hygiene_records import purge_record
-from coordinator_core.session.output_tree_layout import flat_rel, locate
+from coordinator_core.run_plan_state import (
+    OPEN,
+    PLAN_STATUS_RE as _STATUS_RE,
+    PLAN_TERMINAL_STATUSES as _PLAN_TERMINAL_STATUSES,
+    UNREADABLE,
+    run_plan_state,
+)
 from coordinator_core.temp_layout import coordinator_temp_root
 
 _DAY = 86400.0
@@ -44,8 +50,6 @@ ENTRY_OVER_ALLOWANCE = "entry-over-allowance"
 
 
 _PLANS_RELDIR = ("docs", "plans")
-_PLAN_TERMINAL_STATUSES = frozenset({"implemented", "landed", "complete", "completed", "superseded", "abandoned"})
-_STATUS_RE = re.compile(r"^status:[ \t]*[\"']?([A-Za-z_-]+)", re.MULTILINE)
 _SCRATCH_CITE_RE = re.compile(r"scratch/(?:warp/)?[\w.\-]+")
 
 
@@ -369,41 +373,19 @@ def _open_run_state(entry: str, repo_root: Path, now: float) -> Optional[tuple[s
     return None if late else ("record", run_id)
 
 
-_STAGED_RE = re.compile(r"\.staged-[0-9a-f]+$")
+_STAGED_RE = re.compile(r"\.(?:staged|start)-[0-9a-f]+$")
 _LAUNCHER_RE = re.compile(r"resume-(.+)-[0-9a-f]{6}\.launcher")
-_SIZING_PLAN_RE = re.compile(r"^plan:[ \t]*[\"']?([^\"'\s#]+)", re.MULTILINE)
 
 
 def _warp_run_id(name: str) -> str:
     """The run a ``scratch/warp`` entry belongs to: its folder, script, receipt, staged script or resume launcher."""
+    name = name.removesuffix(".start-args.json")
     for suffix in _RUN_FILE_SUFFIXES:
         if name.endswith(suffix):
             name = name[: -len(suffix)]
             break
     launcher = _LAUNCHER_RE.fullmatch(name)
     return launcher.group(1) if launcher else _STAGED_RE.sub("", name)
-
-
-def _read_present(path: Path) -> Optional[str]:
-    """The file's text, None when it does not exist. Any other failure raises."""
-    try:
-        return path.read_text(encoding="utf-8")
-    except (FileNotFoundError, NotADirectoryError):
-        return None
-
-
-def _read_record(path: Path) -> dict[str, Any]:
-    text = _read_present(path)
-    record = {} if text is None else json.loads(text)
-    if not isinstance(record, dict):
-        raise ValueError(f"{path.name} is not an object")
-    return record
-
-
-def _read_located(repo_root: Path, rel: str) -> Optional[str]:
-    """The text of a cited record wherever its tree keeps it now, None when it is gone."""
-    text = _read_present(repo_root / locate(str(repo_root), rel))
-    return text if text is not None else _read_present(repo_root / locate(str(repo_root), flat_rel(rel)))
 
 
 def _unlanded_run_of_open_plan(entry: str, repo_root: Path) -> Optional[str]:
@@ -414,28 +396,7 @@ def _unlanded_run_of_open_plan(entry: str, repo_root: Path) -> Optional[str]:
     if _norm(os.path.dirname(entry)) != _norm(repo_root / "scratch" / _WARP_DIRNAME):
         return None
     run_id = _warp_run_id(os.path.basename(entry))
-    record = repo_root / "state" / _WARP_DIRNAME / run_id
-    try:
-        if not record.is_dir():
-            record = repo_root / "scratch" / _WARP_DIRNAME / run_id
-        if _read_record(record / "halted.json").get("status") == "landed":
-            return None
-        if _read_record(record / "run-stage.json").get("stage") == "landed":
-            return None
-        sizing_rel = _read_record(record / "run.json").get("sizing_rel")
-        if not isinstance(sizing_rel, str) or not sizing_rel:
-            return None
-        plan = _SIZING_PLAN_RE.search(_read_located(repo_root, sizing_rel) or "")
-        if plan is None or not plan.group(1).endswith(".md"):
-            return None
-        text = _read_located(repo_root, plan.group(1))
-    except (OSError, ValueError):
-        return run_id
-    if text is None:
-        return None
-    status = _STATUS_RE.search(text[:2000])
-    closed = status is not None and status.group(1).lower() in _PLAN_TERMINAL_STATUSES | {"closed"}
-    return None if closed else run_id
+    return run_id if run_plan_state(repo_root, run_id).state in (OPEN, UNREADABLE) else None
 
 
 def classify_entry(

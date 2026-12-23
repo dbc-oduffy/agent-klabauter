@@ -1395,7 +1395,10 @@ def resolve_workflow_run_records(session_id: str, transcript_path: str, tmpdir: 
     - A `tool_use` with no result persists a pending record at
       `workflow-runs/<session>/<tool_use_id>.json` (`run_id` null, `pending`
       true); an existing pending record is left as it was.
-    - A non-launch result removes the pending record only.
+    - A new pending record, or a new launch result whose task has no stopped
+      marker, drops the status line's ended note for the runs on that script.
+    - A non-launch result removes the pending record and puts back any ended
+      note that record's creation dropped.
     - A result whose `tool_use` fell out of the tail window takes scriptPath and
       args from its pending record, and is dropped when there is none.
 
@@ -1441,7 +1444,7 @@ def resolve_workflow_run_records(session_id: str, transcript_path: str, tmpdir: 
         path = pending_path(tool_use_id)
         if path is None or os.path.exists(path):
             continue
-        _write_workflow_run_record(path, {
+        record = {
             "run_id": None,
             "pending": True,
             "scriptPath": use["scriptPath"],
@@ -1450,7 +1453,15 @@ def resolve_workflow_run_records(session_id: str, transcript_path: str, tmpdir: 
             "fired_at": int(time.time()),
             "session_id": session_id,
             "tool_use_id": tool_use_id,
-        })
+        }
+        # A newly pending call is a launch in flight: any earlier end of its run no longer holds.
+        if isinstance(use["scriptPath"], str):
+            from coordinator_core.ops.workflow_fire import session_runs
+
+            dropped = session_runs.note_task_started(Path(use["scriptPath"]), session_id, use["scriptPath"])
+            if dropped:
+                record["dropped_ended_notes"] = dropped
+        _write_workflow_run_record(path, record)
 
     for tool_use_id, launch in results.items():
         path = pending_path(tool_use_id)
@@ -1491,6 +1502,20 @@ def resolve_workflow_run_records(session_id: str, transcript_path: str, tmpdir: 
                 }
                 _write_workflow_run_record(task_path, record)
                 written.append(record)
+                # trap: the tail re-reads old launches; a stopped task's ended note stays.
+                if prior is None and isinstance(record["scriptPath"], str):
+                    from coordinator_core.ops.workflow_fire import session_runs
+                    from coordinator_core.workflow_watch.stall import stopped_marker_path
+
+                    if not os.path.exists(stopped_marker_path(tmpdir, session_id, task_id)):
+                        session_runs.note_task_started(
+                            Path(record["scriptPath"]), session_id, record["scriptPath"])
+        else:
+            dropped = (_read_workflow_run_record(path) or {}).get("dropped_ended_notes")
+            if isinstance(dropped, dict):
+                from coordinator_core.ops.workflow_fire import session_runs
+
+                session_runs.restore_ended_notes(session_id, dropped)
         _remove_workflow_run_record(path)
     return written
 
@@ -1642,10 +1667,11 @@ def _workflow_stall_text(session_id: str, transcript_path: str, now: float, thin
 
     Reads the session's run records, one journal tail and file stats; spawns
     nothing and never writes the journal. Its only writes are
-    `resolve_workflow_run_records`' (while a pending record exists) and the
+    `resolve_workflow_run_records`' (while a pending record exists), the
     stopped marker, touched once when the transcript tail shows the run's task
     is gone (reported once as abandoned, then silent) or finished with a terminal
-    status (silent from then on). Never raises.
+    status (silent from then on), and `session_runs.note_task_ended`'s note for
+    a task that ended or was abandoned. Never raises.
     """
     if not session_id or not isinstance(session_id, str) or not _SAFE_ID_RE.fullmatch(session_id):
         return ""
@@ -1702,12 +1728,17 @@ def _workflow_stall_text(session_id: str, transcript_path: str, now: float, thin
             if tail_text is not None and _task_finished_in_tail(transcript_path, task_id, tail_text):
                 with open(marker, "a", encoding="utf-8"):
                     pass
+                session_runs.note_task_ended(Path(str(record.get("scriptPath"))), session_id, task_id)
                 _remove_workflow_run_record(
                     _workflow_run_record_path(tmpdir, session_id, task_id)
                 )
                 continue
             view = _abandonment_of_record(record)
             if view is not None and view["abandonment"] == "accepted":
+                # trap: with the record gone, a re-read of this launch drops the ended note unless marked.
+                with open(marker, "a", encoding="utf-8"):
+                    pass
+                session_runs.note_task_ended(Path(str(record.get("scriptPath"))), session_id, task_id)
                 _remove_workflow_run_record(
                     _workflow_run_record_path(tmpdir, session_id, task_id)
                 )
@@ -1738,6 +1769,7 @@ def _workflow_stall_text(session_id: str, transcript_path: str, now: float, thin
             if status == "abandoned":
                 with open(marker, "a", encoding="utf-8"):
                     pass
+                session_runs.note_task_ended(Path(str(record.get("scriptPath"))), session_id, task_id)
                 refire = stall.halted_refire_call(record.get("scriptPath"))
                 step = f"Refire: {refire}" if refire else f"Resume: Workflow resumeFromRunId={run_id}"
                 if thin:

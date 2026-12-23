@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -58,7 +59,7 @@ def test_emit_binds_diff_sha_in_ident_and_briefs_the_reviewed_diff(tmp_path: Pat
     result = rd.emit_reverify(repo_root=repo, plan_path=str(plan), run_record=str(record), out_path=str(out))
     assert result["claims"] == 0 and result["supersedes"] == rel
     text = out.read_text(encoding="utf-8")
-    assert f'"diff_sha": "{_TERMINAL}"' in text
+    assert re.search(rf'"?diff_sha"?: ?"{_TERMINAL}"', text)
     assert f"..{_TERMINAL}" in text
 
 

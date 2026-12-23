@@ -105,11 +105,14 @@ def _session_entries() -> list:
 
 
 def _stamped_box(session_id: str, field: str) -> str:
-    """The `field` stamp on the sessions-dir entry whose `sessionId` is exactly `session_id`."""
-    for entry in _session_entries():
-        if entry.get("sessionId") == session_id:
-            return str(entry.get(field) or "")
-    return ""
+    """invariant: the session's own (non-mirror) entries decide the `field` stamp, even when
+    unstamped; a mirror from another box, sharing the `sessionId`, counts only without one.
+    """
+    from coordinator_core.session.harness_registry import _FAR_FACE_KEYS
+
+    matches = [e for e in _session_entries() if e.get("sessionId") == session_id]
+    own = [e for e in matches if not any(e.get(k) for k in _FAR_FACE_KEYS)]
+    return next((str(e[field]) for e in own or matches if e.get(field)), "")
 
 
 def _sender_header(session_id: Any, candidates: list) -> Optional[str]:

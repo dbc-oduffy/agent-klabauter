@@ -1375,6 +1375,42 @@ def stop_stale_supervisors(roster, sdir, say, now) -> list:
     return asked
 
 
+#: What a supervisor loads for its whole life, beside this script.
+SUPERVISOR_CODE = ("unimatrix-roster.py", "unimatrix-mirror-all.py", "unimatrix-relay.py")
+
+
+def supervisor_code_since(directory=None) -> float:
+    """Epoch seconds of the newest replacement of a `SUPERVISOR_CODE` file; 0.0 when none can be read.
+
+    Trap: an install copies the source's mtime, so on POSIX the copy itself shows only in st_ctime; on Windows
+    st_ctime is the creation time and says nothing."""
+    newest = 0.0
+    for name in SUPERVISOR_CODE:
+        try:
+            st = os.stat(Path(directory or HERE) / name)
+        except OSError:
+            continue
+        newest = max(newest, st.st_mtime, 0.0 if os.name == "nt" else st.st_ctime)
+    return newest
+
+
+def stop_replaced_code_supervisors(roster, sdir, say, now, code_since=None, started=None) -> list:
+    """Ask every recorded supervisor born before its code was replaced to exit; the aliases asked.
+
+    Every install route copies files and restarts at most the router, so this pass is what brings the supervisors
+    over. A file stamped later than `now` proves nothing and stops nothing."""
+    since = supervisor_code_since() if code_since is None else code_since
+    if not 0 < since <= now:
+        return []
+    started = started or _started_epoch
+
+    def older(entry) -> bool:
+        born = started(entry["pid"])
+        return born is not None and born + 1 < since  # born is whole seconds on some systems
+
+    return stop_supervisors(roster, sdir, say, predicate=older)
+
+
 def stop_supervisors(roster, sdir, say, predicate=None, collect=None) -> list:
     """Ask every record's live supervisors to exit; the aliases asked.
 
@@ -1927,6 +1963,14 @@ def run(roster=None, boxes=None, spawn=detached, probe_fn=probe, key_fn=None, st
         say(f"stale supervisor check failed: {type(ex).__name__}: {str(ex)[:120]}")
     for alias in stale:
         summary.add(alias, [], "stale link; supervisors asked to stop")
+    try:
+        replaced = stop_replaced_code_supervisors(roster, sdir, say, clock)
+    except Exception as ex:  # must not stop the links or fail the session
+        replaced = []
+        say(f"replaced-code supervisor check failed: {type(ex).__name__}: {str(ex)[:120]}")
+    for alias in replaced:
+        summary.add(alias, [], "supervisors ran replaced code; asked to stop")
+    stale = [*stale, *replaced]
     healthy = liveness.healthy(sdir, now) and not _epoch_moved(sdir, liveness) and not stale
     if boxes is None and pull_due(liveness, sdir, clock):
         try:

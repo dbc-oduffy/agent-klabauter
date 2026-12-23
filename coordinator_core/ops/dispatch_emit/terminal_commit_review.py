@@ -23,14 +23,14 @@ from coordinator_core.ops.dispatch_emit.worktree_snapshot import Snapshot as _Sn
 from coordinator_core.ops.dispatch_emit.terminal_commit_checkpoints import _open_row_ids
 
 
-def _delivery_not_rostered(inline_review: dict) -> bool:
+def _delivery_not_rostered(inline_review: dict, root: Optional[Path] = None) -> bool:
     """True when the review carries no delivery verdict because the roster names no
     delivery-verifier: no objection, unlike any other absent verdict."""
-    from coordinator_core.ops.review_mint.roster import DELIVERY_NOT_ROSTERED
+    from coordinator_core.ops.review_mint.roster import DELIVERY_NOT_ROSTERED, delivery_not_run_reason
 
     return (
         not isinstance(inline_review.get("delivery"), dict)
-        and inline_review.get("delivery_not_run") == DELIVERY_NOT_ROSTERED
+        and delivery_not_run_reason(inline_review.get("delivery_not_run"), root) == DELIVERY_NOT_ROSTERED
     )
 
 
@@ -1296,7 +1296,9 @@ def _stage_returns(inline_review: dict, worktree_root: Optional[Path] = None) ->
     if not isinstance(inline_review.get("prep"), dict):
         return None
     out: dict = {k: inline_review.get(k) for k in ("prep", "delivery", "tests", "criterion")}
-    not_run = inline_review.get("delivery_not_run")
+    from coordinator_core.ops.review_mint.roster import delivery_not_run_reason
+
+    not_run = delivery_not_run_reason(inline_review.get("delivery_not_run"), worktree_root)
     if isinstance(not_run, str) and not_run:
         out["delivery_not_run"] = not_run
     wave_not_run = inline_review.get("wave_not_run")

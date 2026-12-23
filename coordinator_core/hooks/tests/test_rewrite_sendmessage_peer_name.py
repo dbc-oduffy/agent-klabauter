@@ -156,6 +156,27 @@ def test_entry_box_stamp_beats_local_box(monkeypatch, tmp_path):
     )
 
 
+@pytest.mark.parametrize("mirror_first", [True, False])
+@pytest.mark.parametrize("own_stamp,expected", [("", "machine-a"), ("macmini", "macmini")])
+def test_own_entry_decides_the_box_over_a_mirror(monkeypatch, tmp_path, mirror_first, own_stamp, expected):
+    _roster(monkeypatch, "agent-klabauter-a1", "other-1")
+    own = {"sessionId": "sid-0", "unimatrixBox": own_stamp} if own_stamp else {"sessionId": "sid-0"}
+    mirror = {"sessionId": "sid-0", "unimatrixBox": "gipsy", "unimatrixMirror": True}
+    _stamp_env(monkeypatch, tmp_path, [mirror, own] if mirror_first else [own, mirror])
+    assert _message(hook.check(_send("sid-0"))).startswith(
+        f"[from agent-klabauter-a1 on {expected} · sid-0]\n"
+    )
+
+
+@pytest.mark.parametrize("marker", hr._FAR_FACE_KEYS)
+def test_mirror_only_session_keeps_the_far_box(monkeypatch, tmp_path, marker):
+    _roster(monkeypatch, "agent-klabauter-a1", "other-1")
+    _stamp_env(monkeypatch, tmp_path, [{"sessionId": "sid-0", "unimatrixBox": "gipsy", marker: 1}])
+    assert _message(hook.check(_send("sid-0"))).startswith(
+        "[from agent-klabauter-a1 on gipsy · sid-0]\n"
+    )
+
+
 def test_already_stamped_message_is_not_stamped_twice(monkeypatch, tmp_path):
     _roster(monkeypatch, "agent-klabauter-a1", "other-1")
     _stamp_env(monkeypatch, tmp_path)

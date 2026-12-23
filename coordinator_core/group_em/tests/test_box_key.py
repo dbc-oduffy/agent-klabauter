@@ -120,3 +120,44 @@ def test_verify_never_raises(tmp_path: Path) -> None:
     assert box_key.verify({"sig": "ab"}, "../evil", b) is False
     assert box_key.verify({"sig": "ab"}, None, b) is False
     assert box_key.verify({"x": object(), "sig": "ab"}, "box-a", b) is False
+
+
+def test_a_key_file_that_cannot_be_opened_is_not_replaced(tmp_path, monkeypatch) -> None:
+    from pathlib import Path
+
+    import pytest
+
+    first = box_key.ensure_key(tmp_path)
+
+    def refuse(self, *_a, **_k):
+        raise PermissionError(13, "in use", str(self))
+
+    monkeypatch.setattr(Path, "read_text", refuse)
+    with pytest.raises(PermissionError):
+        box_key.ensure_key(tmp_path)
+    monkeypatch.undo()
+    assert box_key.ensure_key(tmp_path) == first
+
+
+def test_a_home_that_changes_during_the_call_gets_no_new_key(tmp_path, monkeypatch) -> None:
+    real, test = tmp_path / "real", tmp_path / "test"
+    kept = box_key.ensure_key(real)
+    asked = []
+
+    def home():
+        asked.append(1)
+        return test if len(asked) == 1 else real
+
+    monkeypatch.setattr(box_key, "settings_home", home)
+    box_key.ensure_key()
+    assert box_key.ensure_key(real) == kept and len(asked) == 1
+
+
+@pytest.mark.parametrize("content", ["", "!!not base64!!", "\u00e9"])
+def test_a_key_file_that_holds_no_key_is_not_replaced(tmp_path, content) -> None:
+    box_key.ensure_key(tmp_path)
+    path = box_key._key_path(tmp_path)
+    path.write_text(content, encoding="utf-8")
+    with pytest.raises(box_key.BoxIdentityError):
+        box_key.ensure_key(tmp_path)
+    assert path.read_text(encoding="utf-8") == content

@@ -100,3 +100,13 @@ def test_record_path_without_a_base_leaves_ids_unverified(tmp_path):
     assert out["baseline_method"] == "export"
     assert [u["id"] for u in out["baseline"]["unverified"]] == [RED]
     assert rd.charged_status(out) == "fail"
+
+
+def test_record_path_with_a_base_that_cannot_be_measured_leaves_ids_unverified(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import landing_retest
+
+    monkeypatch.setattr(landing_retest, "run_base_for", lambda *a, **k: "abc123")
+    out = rd.attribute_at_run_base(tmp_path, "run-1", _leg([RED]))
+    assert out["baseline"]["base_sha"] == "abc123"
+    assert [u["id"] for u in out["baseline"]["unverified"]] == [RED]
+    assert rd.charged_status(out) == "fail"

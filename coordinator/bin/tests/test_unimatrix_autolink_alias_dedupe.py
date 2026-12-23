@@ -47,6 +47,7 @@ def env(tmp_path, monkeypatch):
     al = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(al)
     monkeypatch.setattr(al, "pull_membership", lambda *a, **k: False)
+    monkeypatch.setattr(al, "supervisor_code_since", lambda *a: 0.0)  # the fake pids may be real, older processes
     monkeypatch.setattr(al, "ssh_identity_file", lambda roster, alias, run=None: None)
     monkeypatch.setattr(al, "pin_key_value", lambda roster, run=None: None)
     roster = al._roster()

@@ -46,6 +46,18 @@ def test_a_foreign_or_missing_writer_notifies_nothing_and_an_own_writer_notifies
     assert _announced(repo) == {own}
 
 
+def test_a_halt_written_under_a_former_id_of_this_box_notifies(repo, gem, ended, mail) -> None:
+    now = _now()
+    box_registry.ensure_identity()
+    copy = box_registry._identity_copy_path()
+    record = json.loads(copy.read_text(encoding="utf-8"))
+    copy.write_text(json.dumps({**record, "former_ids": ["box-once"]}), encoding="utf-8")
+    former = _foreign_run(repo, now, "abcabc", writer_box="box-once")
+    _foreign_run(repo, now, "defdef", writer_box="box-deadbeef")
+    unlanded_ask.tick(repo, now)
+    assert _announced(repo) == {former}
+
+
 def test_a_queued_notice_for_a_run_whose_marker_is_foreign_is_dropped_unsent(repo, gem, ended) -> None:
     now = _now()
     run_id = _foreign_run(repo, now, "dddddd", writer_box="box-deadbeef")

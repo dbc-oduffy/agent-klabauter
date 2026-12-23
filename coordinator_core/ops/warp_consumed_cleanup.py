@@ -71,7 +71,7 @@ def _box_hold(run_dir: Path) -> str | None:
     box = halt.get("writer_box") or run.get("box_id")
     if not isinstance(box, str) or not box or box_registry.same_box(box, box_registry.LOCAL_BOX_ID):
         return None
-    return None if box_registry.same_box(box, box_registry.local_box_id()) else "foreign-box"
+    return None if box_registry.is_own_box_id(box) else "foreign-box"
 
 
 def _is_parked(run_dir: str) -> bool:

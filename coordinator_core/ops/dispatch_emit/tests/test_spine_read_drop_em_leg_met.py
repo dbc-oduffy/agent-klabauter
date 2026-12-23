@@ -87,11 +87,16 @@ def test_correcting_a_red_entry_reopens_the_row_and_keeps_the_original(tmp_path)
     assert {e["id"]: e["reason"] for e in held}["G"] == "em-performed"
 
 
-def test_an_unmarked_entry_on_an_em_leg_tells_the_writer_it_counts_as_met(tmp_path):
+def test_an_unmarked_entry_leaves_an_em_leg_open_and_met_true_closes_it(tmp_path):
     from coordinator_core.ops.plan_tasks_mutate import _evidence_append
 
-    _plan(tmp_path)
+    plan = _plan(tmp_path)
     args = ("docs/plans/p.md", "G", "ran it", tmp_path, tmp_path / ".git")
-    assert "met: false" in _evidence_append(*args)["message"]
-    assert "met: false" not in _evidence_append(*args, met=True)["message"]
+    message = _evidence_append(*args)["message"]
+    assert "stays open" in message and "met: true" in message
+    assert _drop(plan) == ["G", "C17"]
+    assert "counts as met" in _evidence_append(*args, met=True)["message"]
+    assert _drop(plan) == ["C17"]
+    assert "stays open" in _evidence_append(*args, met=False)["message"]
+    assert _drop(plan) == ["G", "C17"]
     assert "error" in _evidence_append(*args, met="no")

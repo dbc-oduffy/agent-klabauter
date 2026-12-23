@@ -652,12 +652,29 @@ def test_a_refire_prompt_refuses_another_runs_token(tmp_path: Path) -> None:
     assert not canonical.exists()
 
 
-def test_a_run_with_no_launcher_record_still_refuses_the_resume_script_spelling(tmp_path: Path) -> None:
+def _unlaunched_run(tmp_path: Path) -> str:
     from coordinator_core.ops.dispatch_emit import run_token
 
     (tmp_path / ".git").mkdir()
-    token = run_token.mint(tmp_path, _REFIRE_RUN, f"{RUN_DIR_ROOT}/{_REFIRE_RUN}.workflow.mjs")
-    assert ch.prewrite_for_spawn(tmp_path, _refire_prompt(token, _RESUME_SCRIPT))[1] == "params-token"
+    return run_token.mint(tmp_path, _REFIRE_RUN, f"{RUN_DIR_ROOT}/{_REFIRE_RUN}.workflow.mjs")
+
+
+def test_a_run_with_no_launcher_record_is_admitted_under_its_own_resume_script(tmp_path: Path) -> None:
+    token = _unlaunched_run(tmp_path)
+    target = ch.params_path(tmp_path, _REFIRE_RUN)
+    assert ch.prewrite_for_spawn(tmp_path, _refire_prompt(token, _RESUME_SCRIPT)) == (target, None)
+    assert target.is_file()
+
+
+@pytest.mark.parametrize("script", [
+    "state/warp/warp-2026-12-10-other-20261210T110758-aaaaaa/resume-script.workflow.mjs",
+    "scratch/warp/warp-2026-12-10-other-20261210T110758-aaaaaa.workflow.mjs",
+    "scratch/warp/other.workflow.mjs",
+])
+def test_a_run_with_no_launcher_record_refuses_any_script_but_its_own_two(tmp_path: Path, script: str) -> None:
+    token = _unlaunched_run(tmp_path)
+    assert ch.prewrite_for_spawn(tmp_path, _refire_prompt(token, script))[1] == "params-token"
+    assert not ch.params_path(tmp_path, _REFIRE_RUN).exists()
 
 
 @pytest.mark.spawns_process

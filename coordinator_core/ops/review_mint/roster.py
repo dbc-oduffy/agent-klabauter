@@ -1,13 +1,15 @@
 """Pure parser for the roster-v5 ``execute_review`` block of coordinator-content-repo's review-roster fragment (``parse_execute_review``).
 
-No file I/O and no cross-repo pointer resolution; ``op.load_fragment`` reads the fragment. Agent names are never hardcoded here.
+No cross-repo pointer resolution; ``op.load_fragment`` reads the fragment. Agent names are never hardcoded here.
+The one file read is ``delivery_not_run_reason`` resolving a staged pointer.
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace
-from typing import Dict, List, Optional, Tuple
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 
 import yaml
 
@@ -95,6 +97,38 @@ class ReviewAgent:
 
 
 DELIVERY_NOT_ROSTERED = "roster names no coordinator:delivery-verifier"
+
+_COMPILE_EXCLUSION = re.compile(r"(?:tier|size) [\w-]+ excludes [\w:.-]+")
+#: The whole staged-pointer sentence, either separator; a message that only mentions a prompt path does not match.
+_STAGED_POINTER = re.compile(
+    r"Read (?P<path>(?:[^\n]*[\\/])?prompts[\\/]p-[0-9a-f]{8,64}\.md)"
+    r" in full and follow it as the rest of this brief\.\s*"
+)
+
+
+def is_compile_not_run_reason(text: str) -> bool:
+    """True when ``text`` is a whole compile-time not-run reason (roster, tier or size): run data, never a prompt body."""
+    return text == DELIVERY_NOT_ROSTERED or _COMPILE_EXCLUSION.fullmatch(text) is not None
+
+
+def delivery_not_run_reason(value: Any, root: Optional[Path] = None) -> Any:
+    """The stated reason behind a stored ``delivery_not_run`` value; a value that is no staged pointer is returned unchanged.
+
+    A pointer yields its prompt file's text (a relative one resolves against ``root``). One whose file cannot be
+    read yields ``DELIVERY_NOT_ROSTERED``: only a compile-time exclusion reason is a literal long enough to be staged.
+    """
+    match = _STAGED_POINTER.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
+        return value
+    path = Path(match.group("path"))
+    if not path.is_absolute():
+        if root is None:
+            return DELIVERY_NOT_ROSTERED
+        path = Path(root) / path
+    try:
+        return path.read_text(encoding="utf-8").strip() or DELIVERY_NOT_ROSTERED
+    except (OSError, ValueError):
+        return DELIVERY_NOT_ROSTERED
 
 
 def agent_not_run_at_tier(review: "ExecuteReview", agent_type: str, tier: Optional[str]) -> bool:

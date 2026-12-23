@@ -278,6 +278,20 @@ def test_uncovered_path_entry_refuses_before_writing(tmp_path: Path) -> None:
     assert not (_diffs_dir(tmp_path) / "s.head.sha").exists()
 
 
+@pytest.mark.parametrize("count, listed", [(5, False), (6, True)])
+def test_uncovered_refusal_writes_a_list_only_past_the_sample(tmp_path: Path, count: int, listed: bool) -> None:
+    _init_repo(tmp_path)
+    sha1 = _commit(tmp_path, "exists-changed.txt", "v1\n", "add")
+    sha2 = _commit(tmp_path, "exists-changed.txt", "v2\n", "change")
+    missing = [f"no-such-{i}.txt" for i in range(count)]
+
+    result = freeze_diff(tmp_path, f"{sha1}..{sha2}", "s", paths=missing)
+
+    assert result["uncovered_paths"] == missing
+    assert (tmp_path / ".coordinator-local" / "review-freeze" / "s.uncovered.txt").exists() is listed
+    assert (missing[-1] in result["error"]) is not listed
+
+
 def test_all_paths_covered_returns_empty_uncovered_list(tmp_path: Path) -> None:
     # AC-P1-2, covered half.
     _init_repo(tmp_path)

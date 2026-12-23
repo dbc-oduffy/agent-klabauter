@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+from coordinator_core._settings_home import settings_home
 from coordinator_core.group_em import box_registry, gpu_sample
 from coordinator_core.telemetry import host_sampler
 
@@ -70,18 +71,13 @@ def stored_capability(home: Optional[Path] = None) -> Optional[dict]:
 def write_capability(home: Optional[Path] = None) -> dict:
     """Merge ``probe()`` into ``<home>/state/group-em/box.json`` as ``capability``; returns the record.
 
-    Mints the identity first when absent, and keeps every other key of the file.
+    Mints the identity first when absent, and keeps every other key of the file. The record always carries the
+    box id; a file that cannot be opened raises its OSError and stays as it is.
     """
-    box_registry.ensure_identity(home)
+    home = Path(home) if home is not None else settings_home()
+    box_id = box_registry.ensure_identity(home)
     path = box_registry._identity_path(home)
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            record = json.loads(fh.read())
-    except (OSError, ValueError):
-        record = {}
-    if not isinstance(record, dict):
-        record = {}
-    record["capability"] = probe()
+    record = {**(box_registry._read_identity(path)[1] or {}), "box_id": box_id, "capability": probe()}
     box_registry._write(path, record)
     return record
 

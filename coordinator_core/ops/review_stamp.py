@@ -333,16 +333,18 @@ def _carries_stamp(fm_text: str) -> bool:
 
 def _not_coded_rows(plan_path: Path) -> List[str]:
     """Ids of the non-deferred spine rows whose canonical disposition is neither `coded` nor a
-    resolved deferral (spun off, backlogged, wont_do, voided), matching the emit-side gate; empty for a
-    plan with no readable spine."""
+    resolved deferral (spun off, backlogged, wont_do, voided), less the EM-discharged and
+    foreign-landed rows (`drop_em_discharged`); empty for a plan with no readable spine."""
     from coordinator_core.frontmatter.body_blocks import LocateStatus
     from coordinator_core.ops.dispatch_emit.spine_read import (
         NON_DISPATCHABLE_DISPOSITIONS,
+        drop_em_discharged,
         load_rows_memo,
         with_canonical_disposition,
     )
 
-    located = load_rows_memo(plan_path.read_text(encoding="utf-8", errors="replace"))
+    text = plan_path.read_text(encoding="utf-8", errors="replace")
+    located = load_rows_memo(text)
     if located.status is not LocateStatus.LOCATED:
         return []
     open_ids = []
@@ -351,7 +353,7 @@ def _not_coded_rows(plan_path: Path) -> List[str]:
             continue
         if raw.get("disposition") not in NON_DISPATCHABLE_DISPOSITIONS:
             open_ids.append(str(raw.get("id")))
-    return open_ids
+    return drop_em_discharged(plan_path, text, located.rows, open_ids)
 
 
 def _mint_judge_only(
@@ -367,7 +369,7 @@ def _mint_judge_only(
     The only evidence is the newest `criterion-rejudge` record bound to the plan, which
     `reverify-delivery record` writes from the judge's task output. Predicates, all required:
     the record is `met` with an observation; it was judged at HEAD or an ancestor; every
-    non-deferred spine row is `coded`; the register gate passes; `--build-test`, when given, passes.
+    `_not_coded_rows` names no row; the register gate passes; `--build-test`, when given, passes.
     The stamp carries no `delivery` block: no delivery verifier ran. Reads nothing from a parameter."""
     route = (
         f"; for a hand-worked plan: emit-dispatch-workflow --plan {_rel_or_abs(plan_path, repo_root)} "
@@ -594,12 +596,14 @@ def _repair_build_bookkeeping_record(
     integration_path: Optional[Path],
     integration_data: Dict[str, Any],
     plan_path: Path,
-):
+    terminal_sha: str,
+) -> tuple[Path, Dict[str, Any]]:
     """`--repair`'s core: assemble a bookkeeping record shaped exactly like
     `mint`'s normal read, via `review_mint.wave_bookkeeping.bookkeep_wave`
-    over this run's wave sidecars. Raises `MintRefusal` when the session_id,
-    its subagent-share dir, a prep-shaped sidecar, or any wave sidecar
-    cannot be discovered."""
+    over this run's wave sidecars, with the paths `terminal_sha` changed as
+    the run diff. Raises `MintRefusal` when the session_id, its
+    subagent-share dir, a prep-shaped sidecar, any wave sidecar or the
+    commit's changed paths cannot be discovered."""
     session_id = (
         integration_data.get("lead_session_id")
         or integration_data.get("dispatched_by")
@@ -632,6 +636,13 @@ def _repair_build_bookkeeping_record(
     from coordinator_core.ops.review_mint.wave_bookkeeping import bookkeep_wave, review_wave_bookkeeping_stem
 
     record_stem = review_wave_bookkeeping_stem(plan_id, session_id) + ".repair"
+    try:
+        changed = _run_git(
+            ["diff-tree", "-r", "--root", "--no-commit-id", "--no-renames", "--name-only", "-z", terminal_sha],
+            cwd=str(repo_root),
+        )
+    except _GitUnavailable as exc:
+        raise MintRefusal(f"review-stamp: --repair could not read {terminal_sha}'s changed paths: {exc}") from exc
     record = bookkeep_wave(
         wave_paths,
         repo_root=repo_root,
@@ -639,6 +650,7 @@ def _repair_build_bookkeeping_record(
         plan_id=plan_id,
         prep_sidecar=prep_rel,
         record_stem=record_stem,
+        run_diff=list(filter(None, changed.split("\0"))),
     )
     return Path(record["sidecar_path"]), record
 
@@ -776,6 +788,31 @@ class _Resolved:
     zero_claim_basis: bool = False
 
 
+_ALREADY_MET = "criterion already met"
+
+
+def _replacement_of(repo_root: Path, record_path: Path, plan_id: str) -> Optional[str]:
+    """The last superseding-review record in the `supersedes` chain replacing `record_path` for
+    `plan_id` (repo-relative), else None. A `supersedes` holding a commit id matches no path."""
+    from coordinator_core.ops.dispatch_emit.verdict_supersession import repo_rel
+
+    replaced_by: Dict[str, str] = {}
+    for path in sorted(Path(home_dir(str(repo_root), "superseding-reviews")).glob("*/*.md")):
+        data = _load_sidecar(path)
+        if not data or data.get("kind") != "superseding-review" or str(data.get("plan_id") or "") != plan_id:
+            continue
+        earlier = data.get("supersedes")
+        if isinstance(earlier, str) and earlier:
+            replaced_by[earlier] = repo_rel(repo_root, path)
+    current = repo_rel(repo_root, record_path)
+    seen = {current}
+    last = None
+    while current in replaced_by and replaced_by[current] not in seen:
+        current = last = replaced_by[current]
+        seen.add(current)
+    return last
+
+
 def _resolve_mint(
     plan_path: Path,
     repo_root: Path,
@@ -815,6 +852,11 @@ def _resolve_mint(
         if str(record.get("plan_id") or "") != plan_id:
             raise MintRefusal(
                 f"review-stamp: superseding record plan_id {record.get('plan_id')!r} does not match {plan_id!r}"
+            )
+        replacement = _replacement_of(repo_root, record_path, plan_id)
+        if replacement is not None:
+            raise MintRefusal(
+                f"review-stamp: superseding record {record_path} was replaced; mint against {replacement}"
             )
         commit_range = record.get("commit_range")
         head = commit_range.get("head") if isinstance(commit_range, dict) else None
@@ -858,7 +900,7 @@ def _resolve_mint(
                     "rerun with mint --repair to rebuild the record from the run's wave sidecars"
                 )
             integration_path, integration_data = _repair_build_bookkeeping_record(
-                repo_root, plan_id, integration_path, integration_data, plan_path
+                repo_root, plan_id, integration_path, integration_data, plan_path, terminal_sha
             )
             prep_rel = integration_data.get("prep_sidecar")
             if not prep_rel:
@@ -871,11 +913,14 @@ def _resolve_mint(
         if prep_data is None:
             raise MintRefusal(f"review-stamp: could not read prep sidecar {prep_path}")
     prep_data = _committed_prep(repo_root, integration_path, prep_data, terminal_sha)
+    integration_data = _with_stated_reason(integration_data, repo_root)
 
     run_base_sha = prep_data.get("run_base_sha")
     from coordinator_core.ops.dispatch_emit.reverify_delivery import load_delivery
 
     delivery_data = load_delivery(repo_root, integration_data, prep_data) or {}
+    original_unbacked = _unbacked_claims(delivery_data)
+    exempt_rerun = False
     if superseding_record is not None:
         delivery_data = superseding_delivery(integration_data, delivery_data)
     if integration_path is not None:
@@ -892,6 +937,7 @@ def _resolve_mint(
             null_slot = delivery_data.get("verdict") is None
             if null_slot:
                 _require_same_diff_sha(repo_root, run_rel, terminal_sha)
+                exempt_rerun = reverified.get("exempt") is True
             delivery_data = reverified
             if not landed_here and not null_slot:
                 terminal_sha = str(reverified.get("head_sha") or terminal_sha)
@@ -993,15 +1039,22 @@ def _resolve_mint(
         build_test_data,
         criterion_open_ok=criterion_open_ok,
         delivery_exempt=delivery_verdict is None
-        and _verifier_absence_is_benign(integration_data.get("delivery_not_run"))
-        # An in-run mint records an open criterion rather than gating on it, so a judged one is
-        # not a precondition of the exemption there.
-        and (criterion_open_ok or _criterion_judged(gate_integration.get("criterion")))
         and not _unbacked_claims(delivery_data)
         and (
-            _zero_claim_basis(integration_data, delivery_data)
+            # A recorded exempt re-run stands on its own evidence, whatever the run first stated.
+            exempt_rerun
+            and not original_unbacked
             and tests_status == "pass"
-            or _delivery_verifier_not_run(plan_path, repo_root, text)
+            and _criterion_judged(gate_integration.get("criterion"))
+            or _verifier_absence_is_benign(integration_data.get("delivery_not_run"))
+            # An in-run mint records an open criterion rather than gating on it, so a judged one
+            # is not a precondition of the exemption there.
+            and (criterion_open_ok or _criterion_judged(gate_integration.get("criterion")))
+            and (
+                _zero_claim_basis(integration_data, delivery_data)
+                and tests_status == "pass"
+                or _delivery_verifier_not_run(plan_path, repo_root, text)
+            )
         ),
     )
 
@@ -1079,14 +1132,44 @@ def _require_same_diff_sha(repo_root: Path, run_rel: str, terminal_sha: str) -> 
         )
 
 
+def _with_stated_reason(integration_data: Dict[str, Any], repo_root: Path) -> Dict[str, Any]:
+    """`integration_data` with a staged-pointer `delivery_not_run` replaced by the reason it points at;
+    unchanged when the field is absent or the roster has no resolver."""
+    from coordinator_core.ops.review_mint import roster
+
+    # A roster without the resolver stages no pointers, so the stored value is the reason.
+    resolve = getattr(roster, "delivery_not_run_reason", None)
+    if resolve is None or "delivery_not_run" not in integration_data:
+        return integration_data
+    reason = resolve(integration_data["delivery_not_run"], repo_root)
+    return {**integration_data, "delivery_not_run": reason}
+
+
+def _command_arg(value: str) -> str:
+    """`value` quoted for a printed command when it holds whitespace."""
+    return f'"{value}"' if any(c.isspace() for c in value) else value
+
+
+def _reverify_commands(plan_path: Path, repo_root: Path, run_record: str) -> str:
+    """The two commands, complete but for the task output, that re-verify `run_record`."""
+    plan = Path(_rel_or_abs(plan_path, repo_root))
+    out = plan.with_name(f"{plan.stem}.reverify.workflow.mjs").as_posix()
+    record = _command_arg(run_record)
+    return (
+        f"`emit-dispatch-workflow --plan {_command_arg(plan.as_posix())} --reverify-delivery {record} "
+        f"--out {_command_arg(out)}`, fire it, then "
+        f"`reverify-delivery record --run-record {record} --result-json <task output>`, then mint again"
+    )
+
+
 def _verifier_absence_is_benign(not_run: Any) -> bool:
     """True when the run record names no reason for the absent delivery verdict, or names that the
-    roster or tier kept the verifier off; any other reason is a verifier that ran and failed."""
-    from coordinator_core.ops.review_mint.roster import DELIVERY_NOT_ROSTERED
+    roster, tier or size kept the verifier off; any other reason is a verifier that ran and failed."""
+    from coordinator_core.ops.review_mint.roster import is_compile_not_run_reason
 
     if not isinstance(not_run, str) or not not_run:
         return True
-    return not_run == DELIVERY_NOT_ROSTERED or not_run.startswith("tier ")
+    return is_compile_not_run_reason(not_run) or not_run.startswith("tier ")
 
 
 def _criterion_judged(criterion: Any) -> bool:
@@ -1170,8 +1253,7 @@ def _gate_refusal_with_hints(r: _Resolved) -> str:
             hint = hint_path.as_posix()
         refusal += (
             "; a fix-forward clears this by re-verifying delivery at HEAD: "
-            f"emit-dispatch-workflow --plan {_rel_or_abs(plan_path, repo_root)} --reverify-delivery {hint}, "
-            "then reverify-delivery record"
+            + _reverify_commands(plan_path, repo_root, hint)
         )
     if r.delivery_verdict is None and "delivery verdict is" in refusal:
         from coordinator_core.ops.dispatch_emit.verdict_supersession import DELIVERY_NOT_RUN_KEY
@@ -1189,10 +1271,7 @@ def _gate_refusal_with_hints(r: _Resolved) -> str:
                 "verdict, then mint again"
             )
         else:
-            refusal += (
-                "; a re-run clears this: emit-dispatch-workflow --plan "
-                f"{_rel_or_abs(plan_path, repo_root)} --reverify-delivery {run_hint}, then reverify-delivery record"
-            )
+            refusal += "; a re-run clears this: " + _reverify_commands(plan_path, repo_root, run_hint)
     if "exit criterion is" in refusal:
         refusal += (
             f"; a re-judge clears this: emit-dispatch-workflow --plan {plan_path} --rejudge "
@@ -1218,6 +1297,78 @@ def _gate_refusal_with_hints(r: _Resolved) -> str:
     return refusal + _accept_hint(plan_path, repo_root)
 
 
+def _settle_register_rows(
+    plan_path: Path,
+    repo_root: Path,
+    criterion: Optional[Dict[str, Any]],
+    sha: str,
+    report: Optional[Dict[str, Any]],
+) -> None:
+    """Write `criterion`'s passing row verdicts (met, wired, observed) to the still-open rows of the
+    plan's register sizing; `criterion` None writes nothing. `report` gains `register_sizing` on a
+    write and `register_open` (ids still blocking a ship) for any plan with a register. Raises
+    `MintRefusal`, the sizing untouched, when the write fails."""
+    from coordinator_core.ops import requirement_register as rr
+    from coordinator_core.ops.dispatch_emit import register_gate as rg
+
+    try:
+        plan_rel = Path(plan_path).resolve().relative_to(Path(repo_root).resolve()).as_posix()
+    except ValueError:
+        return
+    sizing_rel, _, _, pins = rg.register_target(repo_root, plan_rel)
+
+    def read() -> Any:
+        text = rg.read_rel(repo_root, sizing_rel) if sizing_rel else None
+        return rr.read_register(text) if text is not None else None
+
+    register = read()
+    if register is None:
+        return
+    open_ids = {str(o[rr.ROW_ID]) for o in rr.unreconciled_rows(register)}
+    judged = (criterion or {}).get(rr.JUDGE_ROWS_KEY)
+    if open_ids and isinstance(judged, list) and not rr.pin_drift(register, pins):
+        producers = rg.producer_register_rows(repo_root, plan_rel)
+        passing = [
+            row for row in judged
+            if isinstance(row, dict)
+            and str(row.get(rr.ROW_ID)) in open_ids
+            and row.get(rr.JUDGE_CLAIM, rr.CLAIM_THIS_PLAN) == rr.CLAIM_THIS_PLAN
+            and row.get(rr.ROW_STATUS) == rr.STATUS_MET
+            and row.get(rr.ROW_WIRED) is True
+            and row.get(rr.JUDGE_EVIDENCE_ENTRY_POINT) != rr.EVIDENCE_HAND_BUILT
+            and str(row.get(rr.JUDGE_OBSERVED_REF) or "").strip()
+            and (
+                str(row.get(rr.ROW_ID)) not in producers
+                or str(row.get(rr.JUDGE_CONSUMER_OBSERVED_REF) or "").strip()
+            )
+        ]
+        # A verdict with no command/observed carries its observed_ref as the wired evidence here,
+        # so the write does not depend on the writer synthesising it.
+        passing = [
+            row if rr.wired_evidence(row) else {
+                **row,
+                "command": f"criterion judge verdict at {sha}",
+                "observed": str(row[rr.JUDGE_OBSERVED_REF]).strip(),
+            }
+            for row in passing
+        ]
+        if passing:
+            written = rg.register_writeback(
+                repo_root, plan_rel, {"criterion": {**criterion, rr.JUDGE_ROWS_KEY: passing}}, sha,
+                also_claim=[str(row[rr.ROW_ID]) for row in passing],
+            )
+            if "register_writeback_error" in written:
+                raise MintRefusal(
+                    "review-stamp: refusing to mint: register write-back failed: "
+                    f"{written['register_writeback_error']}"
+                )
+            if report is not None and "register_sizing" in written:
+                report["register_sizing"] = written["register_sizing"]
+            register = read()
+    if report is not None:
+        report["register_open"] = [str(o[rr.ROW_ID]) for o in rr.unreconciled_rows(register)]
+
+
 def mint(
     plan_path: Path,
     repo_root: Path,
@@ -1228,6 +1379,7 @@ def mint(
     superseding_record: Optional[Path] = None,
     criterion_open_ok: bool = False,
     terminal_tree_sha: Optional[str] = None,
+    report: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Assemble and write `review_stamp:` into `plan_path`'s frontmatter.
     Returns the written stamp dict. Raises `MintRefusal` on any refusal
@@ -1243,7 +1395,12 @@ def mint(
     `criterion_open_ok` mints over a `not_met`/`indeterminate` criterion, recording its
     status on the stamp (see `verdict.mint_refusal`). `terminal_tree_sha` is the
     tree of the terminal commit when the caller already holds it (the commit
-    reply's `tree`); when given, the `log -1 --format=%T` read is skipped."""
+    reply's `tree`); when given, the `log -1 --format=%T` read is skipped.
+
+    A met stamp also settles the plan's register rows (`_settle_register_rows`, which documents
+    `report`), except for a landing caller (`resolved` or `criterion_open_ok`), which writes the
+    register itself."""
+    settles = resolved is None and not criterion_open_ok
     r = _resolve_mint(
         plan_path,
         repo_root,
@@ -1255,12 +1412,18 @@ def mint(
         terminal_tree_sha=terminal_tree_sha,
     )
     if r.judge_only_stamp is not None:
+        if settles:  # `_mint_judge_only` already wrote the rows; this only reports the open ones
+            _settle_register_rows(plan_path, repo_root, None, "", report)
         return r.judge_only_stamp
     if r.attestation_refusal:
         raise MintRefusal(r.attestation_refusal + _accept_hint(plan_path, repo_root))
     if r.gate_refusal is not None:
         raise MintRefusal(_gate_refusal_with_hints(r))
     stamp = _stamp_of(r, superseding_record)
+    if settles and (stamp.get("criterion") or {}).get("status") == "met":
+        _settle_register_rows(
+            plan_path, repo_root, r.integration_data.get("criterion"), r.terminal_sha, report
+        )
     _write_stamp(plan_path, r.split, stamp)
     return stamp
 
@@ -1671,66 +1834,94 @@ def rejudge(plan_path: Path, repo_root: Path) -> Dict[str, Any]:
     """Record a fresh, plan-bound `met` criterion verdict into the existing stamp's criterion
     block. The verdict is read only off an engine-written record under `state/delivery-verdicts/`
     (`reverify-delivery record`, from the Workflow's task output), never a parameter or a
-    hand-written file. Returns `{"status": "rejudged"|"unchanged", "reason": ...}`; a
-    not_met/indeterminate newest record, or none bound and newer than the stamp, writes nothing."""
+    hand-written file. Returns `{"status": "rejudged"|"unchanged", "reason": ..., "record": ...}`;
+    `record` is the newest criterion record bound to the plan regardless of the stamp's age (None
+    when there is none) and `reason` names it. A not_met/indeterminate newest record, or none
+    bound and newer than the stamp, writes nothing."""
+    from datetime import datetime, timezone
+
     from coordinator_core.ops.dispatch_emit.verdict_supersession import _instant, latest_criterion_record
 
     _, split = _read_plan_frontmatter(plan_path)
     fm_data = yaml.safe_load(split.fm_text) or {}
+    plan_id = str(fm_data.get("plan_id") or "") if isinstance(fm_data, dict) else ""
+    newest = (
+        latest_criterion_record(repo_root, plan_id, datetime.min.replace(tzinfo=timezone.utc))
+        if plan_id
+        else None
+    )
+    newest_rel = newest["record_path"] if newest else None
+
+    def named(reason: str) -> str:
+        if newest is None:
+            return f"{reason}; no judge result is recorded for this plan"
+        if newest_rel not in reason:
+            reason = f"{reason}; newest judge result {newest_rel}"
+        judged_said, recorded = newest["criterion"].get("judge_status"), newest["criterion"].get("status")
+        if judged_said and judged_said != recorded:
+            reason = f"{reason}; judge said {judged_said}, recorded as {recorded}"
+        return reason
+
+    def outcome(status: str, reason: str) -> Dict[str, Any]:
+        return {"status": status, "reason": named(reason), "record": newest_rel}
+
     stamp = fm_data.get("review_stamp") if isinstance(fm_data, dict) else None
     if not isinstance(stamp, dict) or not isinstance(stamp.get("criterion"), dict):
         raise MintRefusal(
-            f"review-stamp: {plan_path} carries no review_stamp criterion to re-judge; with no stamp, "
-            "record the re-judge (emit-dispatch-workflow --rejudge, fire, reverify-delivery record) "
-            "and run review-stamp mint, which reads the newer met verdict"
+            named(
+                f"review-stamp: {plan_path} carries no review_stamp criterion to re-judge; with no stamp, "
+                "record the re-judge (emit-dispatch-workflow --rejudge, fire, reverify-delivery record) "
+                "and run review-stamp mint, which reads the newer met verdict"
+            )
         )
-    plan_id = str(fm_data.get("plan_id") or "")
     if not plan_id:
         raise MintRefusal(f"review-stamp: {plan_path} carries no plan_id")
     criterion = stamp["criterion"]
     already_met = criterion.get("status") == "met"
-    no_change = {"status": "unchanged", "reason": "criterion already met"}
     stamped_at = _instant(stamp.get("stamped_at"))
     if stamped_at is None:
         if already_met:
-            return no_change
-        raise MintRefusal("review-stamp: the stamp carries no parseable stamped_at")
+            return outcome("unchanged", _ALREADY_MET)
+        raise MintRefusal(named("review-stamp: the stamp carries no parseable stamped_at"))
 
     record = latest_criterion_record(repo_root, plan_id, stamped_at)
     if already_met:
         # A met criterion keeps its status; a newer met record's row verdicts still refresh the
         # sizing register rows the stamp left partial.
-        return refresh_register_rows(plan_path, repo_root, record) or no_change
+        refreshed = refresh_register_rows(plan_path, repo_root, record)
+        if refreshed is None:
+            return outcome("unchanged", _ALREADY_MET)
+        return {**refreshed, "reason": named(refreshed["reason"]), "record": newest_rel}
     if record is None:
-        return {
-            "status": "unchanged",
-            "reason": "no recorded judge result bound to this plan is newer than the stamp; run "
+        return outcome(
+            "unchanged",
+            "no recorded judge result bound to this plan is newer than the stamp; run "
             f"emit-dispatch-workflow --plan {plan_path} --rejudge --out <x>.workflow.mjs, fire it, "
             "then reverify-delivery record --result-json <task output>",
-        }
+        )
     result = record["criterion"]
     rel = record["record_path"]
     if result["status"] != "met":
-        return {"status": "unchanged", "reason": f"newest judge result {rel} is {result['status']}, not met"}
+        return outcome("unchanged", f"newest judge result {rel} is {result['status']}, not met")
     observation = str(result.get("observation") or "").strip()
     if not observation:
-        return {"status": "unchanged", "reason": f"judge result {rel} records no observation"}
+        return outcome("unchanged", f"judge result {rel} records no observation")
     from coordinator_core.ops.dispatch_emit.register_gate import register_gate, register_writeback
 
     try:
         plan_rel = Path(plan_path).resolve().relative_to(Path(repo_root).resolve()).as_posix()
     except ValueError:
-        return {"status": "unchanged", "reason": f"{plan_path} is outside {repo_root}; register gate cannot run"}
+        return outcome("unchanged", f"{plan_path} is outside {repo_root}; register gate cannot run")
     judged = {"criterion": dict(result)}
     gap = register_gate(repo_root, plan_rel, judged, verdict_covers_unclaimed=True)
     if gap is not None:
-        return {"status": "unchanged", "reason": f"judge result {rel}: {gap}"}
+        return outcome("unchanged", f"judge result {rel}: {gap}")
 
     # Only the schema's three keys: the plan schema is DoE-owned and closed, and the sidecar
     # record already carries when and at which head the judge ran.
     stamp["criterion"] = {"status": "met", "observation": observation, "sidecar": rel}
     _write_stamp(plan_path, split, stamp)
-    out = {"status": "rejudged", "reason": f"criterion met per {rel}"}
+    out = outcome("rejudged", f"criterion met per {rel}")
     out.update(register_writeback(repo_root, plan_rel, judged, str(record.get("head_sha") or ""), verdict_ref=rel))
     return out
 
@@ -1870,10 +2061,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         repo_root = Path(top) if top else Path.cwd()
 
     if args.verb == "mint":
+        report: Dict[str, Any] = {}
         try:
             stamp = mint(
                 plan_path,
                 repo_root,
+                report=report,
                 build_test_path=args.build_test,
                 repair=bool(getattr(args, "repair", False)),
                 superseding_record=Path(args.superseding_record) if args.superseding_record else None,
@@ -1882,6 +2075,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(str(exc), file=sys.stderr)
             return 1
         print(f"review-stamp: minted for {plan_path} at {stamp['terminal_commit_sha']}")
+        if report.get("register_sizing"):
+            print(f"review-stamp: register rows written to {report['register_sizing']}")
+        if report.get("register_open"):
+            print(f"review-stamp: register rows still open: {', '.join(report['register_open'])}")
         return 0
 
     if args.verb == "accept":
@@ -1910,7 +2107,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(str(exc), file=sys.stderr)
             return 1
         print(f"review-stamp: {result['status']}: {result['reason']}")
-        return 0 if result["status"] == "rejudged" or result["reason"] == "criterion already met" else 1
+        return 0 if result["status"] == "rejudged" or result["reason"].startswith(_ALREADY_MET) else 1
 
     if args.verb == "register" and backfill_root:
         swept = backfill_register(plan_path, repo_root)
@@ -1954,14 +2151,16 @@ def _mint_handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     plan_path = Path(params["plan"])
     root = main_worktree_root(repo_root) if repo_root else Path(params.get("repo_root") or ".")
     record = params.get("superseding_record")
+    report: Dict[str, Any] = {}
     stamp = mint(
         plan_path,
         root,
         build_test_path=params.get("build_test"),
         repair=bool(params.get("repair", False)),
         superseding_record=Path(record) if record else None,
+        report=report,
     )
-    return {"status": "minted", "review_stamp": stamp}
+    return {"status": "minted", "review_stamp": stamp, **report}
 
 
 @register_op("review_stamp.rejudge")

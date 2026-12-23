@@ -61,6 +61,20 @@ def test_record_round_trips_and_leaves_plan_and_rows_alone(tmp_path: Path) -> No
     assert has_recorded_evidence(plan)
 
 
+def test_output_path_is_stored_repo_relative_only_inside_the_repo(tmp_path: Path) -> None:
+    (tmp_path / "work").mkdir()
+    repo, plan, _ = _setup(tmp_path / "work")
+    inside = repo / "logs" / "e2e.txt"
+    inside.parent.mkdir()
+    inside.write_text("4 passed\n", encoding="utf-8")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("4 passed\n", encoding="utf-8")
+    for out in (inside, outside):
+        assert record(_params(plan, out), repo_root=repo / ".git")["recorded"] is True
+    stored = [entry["output_path"] for entry in read_criterion_evidence(plan)]
+    assert stored == ["logs/e2e.txt", outside.resolve().as_posix()]
+
+
 def test_refusals_write_no_sidecar(tmp_path: Path) -> None:
     repo, plan, out = _setup(tmp_path)
     empty = tmp_path / "empty.txt"

@@ -4993,8 +4993,27 @@ def evaluate(
     finally:
         _BUDGET_VAR.reset(budget_token)
     if is_submission(payload):
-        envelope = _echo_named_receipt(payload, envelope)
+        envelope = _name_xs_sizing_door(payload, _echo_named_receipt(payload, envelope))
         return _durable_refusal(payload, envelope, tail_deadline)
+    return envelope
+
+
+_XS_SIZING_DOOR = (
+    "em_size XS on an `ask` does not by itself skip the sizing scout. Do not re-submit this one; for a later ask "
+    'you have already sized XS, submit {sizing: "<path>"} naming its settled sizing object to start without one.'
+)
+
+
+def _name_xs_sizing_door(payload: Mapping[str, Any], envelope: dict) -> dict:
+    """`envelope` with `_XS_SIZING_DOOR` on its context when it allows a one-ask submission stating em_size XS."""
+    hso = envelope.get("hookSpecificOutput") if isinstance(envelope, dict) else None
+    if not isinstance(hso, dict) or hso.get("permissionDecision") != "allow":
+        return envelope
+    tool_input = payload.get("tool_input") or {}
+    if _em_size_param(tool_input, False)[0] != "XS" or _request(tool_input)[1] is not None:
+        return envelope
+    context = hso.get("additionalContext")
+    hso["additionalContext"] = f"{context} {_XS_SIZING_DOOR}" if isinstance(context, str) and context else _XS_SIZING_DOOR
     return envelope
 
 

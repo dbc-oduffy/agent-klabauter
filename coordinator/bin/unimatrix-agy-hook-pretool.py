@@ -668,6 +668,22 @@ def _heal_em_enrollment(payload, engine_root=None) -> None:
             pass
 
 
+def engine_free_turn(payload, conv, engine_root=None) -> bool:
+    """True when the conversation's current prompt names a skill that works without the engine; False on any doubt."""
+    try:
+        root = engine_root or os.environ.get("COORDINATOR_ENGINE_ROOT")
+        cwd = load_sibling("unimatrix-agy-hook-sessionstart").payload_cwd(payload)
+        if not root or not Path(root).is_absolute() or not cwd:
+            return False
+        if str(root) not in sys.path:
+            sys.path.insert(0, str(root))
+        from coordinator_core.session.skill_engine_role import engine_free_in_force
+
+        return engine_free_in_force(cwd, conv)
+    except Exception:
+        return False
+
+
 def pre_invocation_reply(payload, engine_root=None) -> dict:
     """`injectSteps` for a pending leg's queued messages, then each distinct stashed advisory for the payload's conversation, all drained; {} when none."""
     conv = payload.get("conversationId") if isinstance(payload, dict) else None
@@ -683,6 +699,9 @@ def pre_invocation_reply(payload, engine_root=None) -> dict:
     if os.environ.get("COORDINATOR_ALLOW_HEADLESS_EM_TOKEN", "").strip():
         marker = advisory_dir() / f"{conv}.headless-em-noted"
         try:
+            # No marker for a turn without the engine: a later ordinary prompt still gets the note.
+            if marker.exists() or engine_free_turn(payload, conv, engine_root):
+                raise FileExistsError
             marker.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             os.close(fd)

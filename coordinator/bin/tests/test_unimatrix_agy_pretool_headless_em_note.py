@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
 
 import pytest
 
+from coordinator_core.session import skill_engine_role
+
 BIN_DIR = Path(__file__).resolve().parents[1]
+ENGINE_ROOT = Path(skill_engine_role.__file__).resolve().parents[2]
 
 
 def _load_module(name: str, filename: str):
@@ -88,3 +92,38 @@ def test_ordering_ahead_of_queued_and_stashed(monkeypatch):
             {"systemMessage": {"systemMessage": "stashed-msg"}},
         ]
     }
+
+
+def _agy_prompt(monkeypatch, tmp_path, conv: str, *prompts: str) -> dict:
+    """An Agy conversation file holding `prompts`, a repo folder and a plugin with one engine-free skill."""
+    repo, brain, plugin = tmp_path / "repo", tmp_path / "brain", tmp_path / "plugin"
+    (repo / ".git").mkdir(parents=True, exist_ok=True)
+    for name, head in (("tidy-up", "engine-role: none\n"), ("engine-work", "")):
+        (plugin / "skills" / name).mkdir(parents=True, exist_ok=True)
+        (plugin / "skills" / name / "SKILL.md").write_text(f"---\nname: {name}\n{head}---\n", encoding="utf-8")
+    log = brain / conv / ".system_generated" / "logs" / "transcript_full.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text("".join(json.dumps({
+        "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": f"<USER_REQUEST>\n{p}\n</USER_REQUEST>",
+    }) + "\n" for p in prompts), encoding="utf-8")
+    monkeypatch.setenv("AGY_BRAIN_DIR", str(brain))
+    monkeypatch.setattr(skill_engine_role, "resolve_plugin_root", lambda: str(plugin))
+    return {"conversationId": conv, "workspacePaths": [str(repo)]}
+
+
+def test_no_note_for_a_prompt_naming_an_engine_free_skill_until_an_ordinary_prompt(monkeypatch, tmp_path):
+    monkeypatch.setenv("COORDINATOR_ALLOW_HEADLESS_EM_TOKEN", "tok-123")
+    monkeypatch.setattr(pretool, "_proven_child", lambda conv: False)
+    note = {"systemMessage": {"systemMessage": pretool.HEADLESS_EM_NOTE}}
+    payload = _agy_prompt(monkeypatch, tmp_path, "conv-free", "/tidy-up the branches")
+    assert note not in pretool.pre_invocation_reply(payload, str(ENGINE_ROOT)).get("injectSteps", [])
+    payload = _agy_prompt(monkeypatch, tmp_path, "conv-free", "/tidy-up the branches", "now fix the parser")
+    assert note in pretool.pre_invocation_reply(payload, str(ENGINE_ROOT)).get("injectSteps", [])
+
+
+def test_a_prompt_naming_an_engine_skill_gets_the_note(monkeypatch, tmp_path):
+    monkeypatch.setenv("COORDINATOR_ALLOW_HEADLESS_EM_TOKEN", "tok-123")
+    monkeypatch.setattr(pretool, "_proven_child", lambda conv: False)
+    payload = _agy_prompt(monkeypatch, tmp_path, "conv-engine", "/engine-work on the parser")
+    steps = pretool.pre_invocation_reply(payload, str(ENGINE_ROOT))["injectSteps"]
+    assert {"systemMessage": {"systemMessage": pretool.HEADLESS_EM_NOTE}} in steps

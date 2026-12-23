@@ -384,7 +384,7 @@ from coordinator_core.ops.review_mint.execute_review import (
     owner_repo_clause_js,
 )
 from coordinator_core.verify_coverage.contract import RED_VERDICTS as _COVERAGE_RED_VERDICTS
-from coordinator_core.ops.review_mint.roster import EMIT_ROUTE_PLAN, parse_execute_review
+from coordinator_core.ops.review_mint.roster import EMIT_ROUTE_PLAN, is_compile_not_run_reason, parse_execute_review
 from coordinator_core.ops.review_mint.wave_bookkeeping import review_wave_bookkeeping_stem
 from coordinator_core.ops.requirement_register import REGISTER_PIN_DRIFT_KIND, REPIN_OP
 from coordinator_core.ops.review_mint.wave_not_run import WAVE_NOT_RUN_VAR
@@ -14802,7 +14802,10 @@ def _stage_residual_runs(script: str, stager: Stager) -> str:
         if any(t is None for t in texts) or (len(run) > 1 and script[end : end + 1] in (".", "[", "(")):
             continue
         text = "".join(texts)  # type: ignore[arg-type]
-        if _route_pref.SCOUT_BLOCK_HEADING in text or _RESIDUAL_POINTER_MARK in text or not is_prompt_prose(text):
+        if (
+            _route_pref.SCOUT_BLOCK_HEADING in text or _RESIDUAL_POINTER_MARK in text
+            or is_compile_not_run_reason(text) or not is_prompt_prose(text)
+        ):
             continue
         if _run_is_compared(script, start, end):
             continue

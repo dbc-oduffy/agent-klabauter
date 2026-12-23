@@ -11,6 +11,14 @@ journal is absent, empty or has a bad line, ``no-journal`` or ``unreadable-journ
 evidence. Landing evidence is exactly one record: a ``halted.json`` with status ``landed`` and a 40-hex
 ``sha`` that is HEAD or an ancestor of HEAD. An ended, superseded, closed or abandoned status, a ``landed``
 marker with no ``sha``, a landed run stage and a tracked ``outcome.json`` are not evidence.
+
+Three kinds of otherwise held run may also end; each stays held, under ``open-plan`` or ``unresolved-plan``,
+unless its plan is closed. A ``driver-unknown`` run whose halt never finished minting or died
+(`_DEAD_HALT_KINDS`), is 14 days old and has no live fire. A ``resumed`` run one of whose successors
+(``run.json`` ``resumed_from``, followed to the end) landed in HEAD while none is live or halted. A
+``no-journal`` run of a never-started kind (`_UNSTARTED_HALT_KINDS`) that meets the first rule, has a
+committed distillation row, and records no blob, ``returns.json`` or ``write_prints.json``: it needs no
+landing evidence.
 """
 
 from __future__ import annotations
@@ -19,10 +27,12 @@ import json
 import os
 import re
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, NamedTuple, Optional
 
 from coordinator_core.ipc import register_op
+from coordinator_core.run_plan_state import CLOSED, OPEN, run_plan_state
 
 OP_NAME = "dispatch.clearable_runs"
 
@@ -51,8 +61,27 @@ DRIVER_UNKNOWN = "driver-unknown"
 UNCOMMITTED_EDIT = "uncommitted-own-edit"
 UNREADABLE_JOURNAL = "unreadable-journal"
 NO_JOURNAL = "no-journal"
+OPEN_PLAN = "open-plan"
+UNRESOLVED_PLAN = "unresolved-plan"
+#: The handler's time ran out before every ``run.json`` was read; `clearable_runs` has no such stop.
+SUCCESSORS_UNREAD = "successor-index-incomplete"
 
 _HELD_HALT_KINDS = ("parked", "commit", "ledger-check")
+_UNSTARTED_HALT_KINDS = ("abandoned_at_minted", "minted_never_launched", "minted_without_dispatch")
+_DEAD_HALT_KINDS = ("abandoned", "died_mid_stage", *_UNSTARTED_HALT_KINDS)
+MIN_DEAD_AGE_SECONDS = 14 * 86400
+#: Process time from the handler's start after which it stops building the successor index.
+PAGE_INDEX_BUDGET_SECONDS = 0.4
+#: Process time from the handler's start after which ``detail`` stops naming plans.
+PAGE_DETAIL_BUDGET_SECONDS = 0.45
+#: ``run.json`` files a cut-off index build still reads, so each call makes progress.
+SUCCESSOR_READ_BATCH = 64
+#: Repositories whose ``run.json`` answers one process keeps.
+_SUCCESSOR_CACHE_ROOTS = 4
+#: ``{root: {run.json path: (st_mtime_ns, st_size, resumed_from)}}``
+_SUCCESSOR_CACHE: dict = {}
+_ID_STAMP = re.compile(r"\d{8}T\d{6}")
+_RESUMED_FROM = b'"resumed_from"'
 _SHA40 = re.compile(r"[0-9a-f]{40}")
 
 
@@ -219,10 +248,12 @@ def _gather(root: Path, run_id: str) -> "_Run | Verdict":
                 if kind in _HELD_HALT_KINDS or halted_run.halt_is_resumable(kind):
                     return _keep(NOT_ENDED)
                 halted = marker
+            elif status == halted_run.STATUS_RESUMED:
+                halted = marker
             elif status not in (halted_run.STATUS_LANDED, halted_run.STATUS_SUPERSEDED, halted_run.STATUS_CLOSED):
                 return _keep(NOT_ENDED)
             sha = marker.get("sha")
-            if isinstance(sha, str) and _SHA40.fullmatch(sha):
+            if status != halted_run.STATUS_RESUMED and isinstance(sha, str) and _SHA40.fullmatch(sha):
                 landed_sha = sha
 
         blobs, withheld = _held_records(record, names, marker)
@@ -355,6 +386,254 @@ def _registry_scan(root: Path, owners: dict) -> Optional[object]:
     return owners[None]
 
 
+def _plan_hold(root: Path, run_id: str) -> Optional[Verdict]:
+    """None when the run's plan is closed, else why the run is held."""
+    found = run_plan_state(root, run_id, stop_at_landed=False)
+    if found.state == CLOSED:
+        return None
+    return _keep(OPEN_PLAN if found.state == OPEN else UNRESOLVED_PLAN)
+
+
+def _fire_hold(root: Path, run_id: str, owners: dict) -> Optional[str]:
+    """None when the registry is readable and shows no live fire for the run, else the hold reason."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.workflow_fire import fire
+
+    scan = _registry_scan(root, owners)
+    if scan is None or scan.unreadable_for(run_id):
+        return DRIVER_UNKNOWN
+    for rows in scan.by_run.values():
+        for _fire_id, record in rows:
+            if (
+                halted_run.fire_record_matches_run(record, run_id)
+                and record.get("state") in ("pending", "running")
+                and fire._driver_live(dict(record))
+            ):
+                return DRIVER_LIVE
+    return None
+
+
+def _old_enough(run_id: str, marker: dict, now: float) -> bool:
+    """True when the later of ``halted_at`` and the run id's time stamp is `MIN_DEAD_AGE_SECONDS` old.
+    False with neither, or with one that does not parse."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    times = []
+    try:
+        halted_at = marker.get(halted_run.HALTED_AT_FIELD)
+        if halted_at is not None:
+            at = datetime.fromisoformat(str(halted_at).replace("Z", "+00:00"))
+            times.append((at if at.tzinfo else at.replace(tzinfo=timezone.utc)).timestamp())
+        for stamp in _ID_STAMP.findall(run_id):
+            times.append(datetime.strptime(stamp, "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc).timestamp())
+    except ValueError:
+        return False
+    return bool(times) and now - max(times) >= MIN_DEAD_AGE_SECONDS
+
+
+def _dead_verdict(root: Path, run: _Run, owners: dict) -> Verdict:
+    """The verdict of a ``driver-unknown`` run: clearable when it is a dead kind, old, unfired and its
+    plan is closed."""
+    from coordinator_core.ops.dispatch_emit.run_terminality import classify_marker
+
+    if run.marker.get("halted") not in _DEAD_HALT_KINDS or not _old_enough(run.run_id, run.marker, time.time()):
+        return _keep(DRIVER_UNKNOWN)
+    held = _fire_hold(root, run.run_id, owners)
+    if held:
+        return _keep(held)
+    plan = _plan_hold(root, run.run_id)
+    if plan:
+        return plan
+    answer = classify_marker(root, run.run_id, run.marker, reconcile=False)
+    if not answer["terminal"] or answer["resumable"]:
+        return _keep(NOT_ENDED)
+    return Verdict(True, CLEARABLE)
+
+
+def _resumed_from(path: str) -> Optional[str]:
+    """The run id a ``run.json`` says it resumed, None when it names none."""
+    handle = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    try:
+        data = os.read(handle, 65536)
+        while data and (more := os.read(handle, 65536)):
+            data += more
+    finally:
+        os.close(handle)
+    if _RESUMED_FROM not in data:
+        return None
+    record = json.loads(data.decode("utf-8"))
+    prior = record.get("resumed_from") if isinstance(record, dict) else None
+    return prior if isinstance(prior, str) else None
+
+
+def _successor_index(root: Path, deadline: Optional[float]) -> "dict | str":
+    """``{run_id: [successor run ids]}`` from every ``run.json``, or the reason every ``resumed`` run is held.
+
+    A ``run.json`` with unchanged mtime and size is not read again; a cut-off build keeps what it read."""
+    from coordinator_core.ops._path_guard import safe_id
+    from coordinator_core.ops.dispatch_emit import ask_contract
+
+    key = os.fspath(root)
+    cache = _SUCCESSOR_CACHE.get(key)
+    if cache is None:
+        while len(_SUCCESSOR_CACHE) >= _SUCCESSOR_CACHE_ROOTS:
+            _SUCCESSOR_CACHE.pop(next(iter(_SUCCESSOR_CACHE)), None)
+        cache = _SUCCESSOR_CACHE[key] = {}
+    index: dict = {}
+    seen: set = set()
+    live: set = set()
+    read = 0
+    try:
+        for base in (ask_contract.RECORD_DIR_ROOT, ask_contract.RUN_DIR_ROOT):
+            top = os.path.join(root, base)
+            try:
+                with os.scandir(top) as entries:
+                    names = [e.name for e in entries if e.is_dir()]
+            except FileNotFoundError:
+                continue
+            for name in names:
+                if name in seen or not safe_id(name):
+                    continue
+                path = os.path.join(top, name, "run.json")
+                # invariant: stat before read, so a rewrite in between is read again next time.
+                try:
+                    stat = os.stat(path)
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
+                seen.add(name)
+                live.add(path)
+                known = cache.get(path)
+                if known is not None and known[:2] == (stat.st_mtime_ns, stat.st_size):
+                    prior = known[2]
+                else:
+                    if deadline is not None and read >= SUCCESSOR_READ_BATCH and time.process_time() >= deadline:
+                        return SUCCESSORS_UNREAD
+                    prior = _resumed_from(path)
+                    cache[path] = (stat.st_mtime_ns, stat.st_size, prior)
+                    read += 1
+                if prior is not None and prior != name:
+                    index.setdefault(prior, []).append(name)
+    except (OSError, ValueError):
+        return READ_ERROR
+    for path in list(cache):
+        if path not in live:
+            cache.pop(path, None)
+    return index
+
+
+class _Successor(NamedTuple):
+    run_id: str
+    status: Optional[str]  # None without a marker
+    sha: Optional[str]  # the landed sha of a `landed` marker
+
+
+def _successors(root: Path, run_id: str, index: dict, owners: dict) -> "list | Verdict":
+    """Every run reached from `run_id` over `index`, or the `Verdict` one of them holds it with."""
+    from coordinator_core.git.git_state import head_blobs
+    from coordinator_core.ops.dispatch_emit import ask_contract, halted_run
+
+    found: list = []
+    seen = {run_id}
+    queue = list(index.get(run_id, ()))
+    try:
+        while queue:
+            name = queue.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            queue.extend(index.get(name, ()))
+            held = _fire_hold(root, name, owners)
+            if held:
+                return _keep(held)
+            record = ask_contract.record_dir(root, name)
+            with os.scandir(record) as entries:
+                names = {e.name for e in entries}
+            status = sha = None
+            if halted_run.HALTED_FILE in names:
+                marker = halted_run.read_strict(record)
+                status = marker.get("status")
+                if status not in (
+                    halted_run.STATUS_LANDED, halted_run.STATUS_SUPERSEDED,
+                    halted_run.STATUS_CLOSED, halted_run.STATUS_RESUMED,
+                ):
+                    return _keep(NOT_ENDED)
+                value = marker.get("sha")
+                if status == halted_run.STATUS_LANDED and isinstance(value, str) and _SHA40.fullmatch(value):
+                    sha = value
+            else:
+                ended = _ended_without_marker(root, name, record, names)
+                # A str is an evidence path: it ends the run only when HEAD tracks it.
+                if not ended or (isinstance(ended, str) and ended not in head_blobs(root, [ended])):
+                    return _keep(NOT_ENDED)
+            found.append(_Successor(name, status, sha))
+    except _Unreadable:
+        return _keep(UNREADABLE)
+    except Exception:  # noqa: BLE001 -- an unjudged successor holds its predecessor
+        return _keep(READ_ERROR)
+    return found
+
+
+def _resumed_chains(root: Path, runs: list, owners: dict, deadline: Optional[float]) -> dict:
+    """``{run_id: Verdict or [_Successor]}`` for each ``resumed`` run of `runs`; one index for all of them."""
+    out: dict = {}
+    index = None
+    for run in runs:
+        try:
+            held = _plan_hold(root, run.run_id)
+            if held is None:
+                fired = _fire_hold(root, run.run_id, owners)
+                held = _keep(fired) if fired else None
+        except Exception:  # noqa: BLE001
+            held = _keep(READ_ERROR)
+        if held is None:
+            if index is None:
+                index = _successor_index(root, deadline)
+            held = _keep(index) if isinstance(index, str) else _successors(root, run.run_id, index, owners)
+        out[run.run_id] = held
+    return out
+
+
+def _harvested(root: Path, cache: dict) -> set:
+    """Run names a committed distillation row consumes and no row, committed or not, holds; empty when the log is unreadable."""
+    if None not in cache:
+        from coordinator_core.distill import warp_consumed
+
+        rows = warp_consumed.read_committed_log_rows(root)
+        on_disk = warp_consumed.read_log_rows(root)
+        names: set = set()
+        if rows is not None and on_disk is not None:
+            consuming = [r for r in rows if r.disposition in warp_consumed.CONSUMING_DISPOSITIONS]
+            names = warp_consumed.consumed_run_names(consuming) - warp_consumed.held_run_names([*rows, *on_disk])
+        cache[None] = names
+    return cache[None]
+
+
+def _unstarted_verdict(root: Path, run: _Run, owners: dict, harvest: dict) -> Verdict:
+    """The verdict of a ``no-journal`` run without landing evidence: clearable only when it never started."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.own_edit_journal import journal_path
+
+    marker = run.marker
+    if marker is None or run.status != halted_run.STATUS_HALTED or marker.get("halted") not in _UNSTARTED_HALT_KINDS:
+        return _keep(NO_JOURNAL)
+    folders = {run.folder, run.record}
+    if (
+        run.blobs
+        or not _old_enough(run.run_id, marker, time.time())
+        or any(
+            os.path.lexists(path)
+            for f in folders
+            for path in (journal_path(f), f / "returns.json", f / "write_prints.json")
+        )
+        or run.run_id not in _harvested(root, harvest)
+    ):
+        return _keep(NO_JOURNAL)
+    held = _fire_hold(root, run.run_id, owners)
+    if held:
+        return _keep(held)
+    return _plan_hold(root, run.run_id) or Verdict(True, CLEARABLE)
+
+
 def _driver_verdict(root: Path, run: _Run, owners: dict) -> Verdict:
     """The verdict of a `halted` run that holds nothing: clearable only when terminal with no driver.
 
@@ -373,14 +652,14 @@ def _driver_verdict(root: Path, run: _Run, owners: dict) -> Verdict:
             if scan is not None and run.run_id in scan.by_run:
                 owner = session_runs._ownership(root, run.run_id, scan)
             if owner is None or owner.fire_id is None:
-                return _keep(DRIVER_UNKNOWN)
+                return _dead_verdict(root, run, owners)
             marker = {**marker, halted_run.HALT_FIRE_FIELD: owner.fire_id}
             record = owner.record
         state = halt_driver_state(root, run.run_id, marker, record=record)["state"]
         if state == LIVE:
             return _keep(DRIVER_LIVE)
         if state == UNKNOWN:
-            return _keep(DRIVER_UNKNOWN)
+            return _dead_verdict(root, run, owners)
         answer = classify_marker(root, run.run_id, marker, reconcile=False)
     except Exception:  # noqa: BLE001 -- an unclassified run is kept
         return _keep(READ_ERROR)
@@ -417,7 +696,8 @@ def _journal_verdict(root: Path, run: _Run, check, landed: bool) -> Verdict:
 
 
 def _verdicts(
-    root: Path, names: list, deadline: Optional[float] = None, journal_deadline: Optional[float] = None
+    root: Path, names: list, deadline: Optional[float] = None, journal_deadline: Optional[float] = None,
+    index_deadline: Optional[float] = None,
 ) -> dict:
     """Verdicts for a name-ordered prefix of `names`, at least one.
 
@@ -463,12 +743,18 @@ def _verdicts(
     landing_shas = {r.run_id: r.landed_sha for r in ended if r.status == halted_run.STATUS_LANDED and r.landed_sha}
     shas = {run.landed_sha for run, _left in open_.values() if run.landed_sha}
     shas.update(landing_shas.values())
+    resumed = [r for r in ended if r.status == halted_run.STATUS_RESUMED]
+    chains = _resumed_chains(root, resumed, owners, index_deadline) if resumed else {}
+    for chain in chains.values():
+        if isinstance(chain, list):
+            shas.update(s.sha for s in chain if s.sha)
     trees = _reachable_trees(root, shas) if shas else {}
     held = _unlanded(root, open_, trees)
 
     by_name = {run.run_id: run for run in pending}
     check = None
     verdicts: dict = {}
+    harvest: dict = {}
     for name, settled in out.items():
         run = by_name.get(name)
         if run is None:
@@ -478,6 +764,14 @@ def _verdicts(
             verdict = _keep(NOT_ENDED)
         elif name in held:
             verdict = _keep(UNLANDED_BLOB, held[name])
+        elif run.status == halted_run.STATUS_RESUMED:
+            chain = chains[name]
+            if isinstance(chain, Verdict):
+                verdict = chain
+            elif any(s.sha in trees for s in chain):
+                verdict = Verdict(True, CLEARABLE)
+            else:
+                verdict = _keep(NOT_ENDED)
         elif run.marker is not None:
             verdict = _driver_verdict(root, run, owners)
         else:
@@ -488,6 +782,8 @@ def _verdicts(
             try:
                 check = check or JournalCheck(root)
                 verdict = _journal_verdict(root, run, check, landing_shas.get(name) in trees)
+                if verdict.reason == NO_JOURNAL:
+                    verdict = _unstarted_verdict(root, run, owners, harvest)
             except Exception:  # noqa: BLE001 -- an unjudged journal holds its run
                 verdict = _keep(READ_ERROR)
         verdicts[name] = verdict
@@ -513,7 +809,9 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "dispatch.clearable_runs": one page of `clearable_runs` in name order.
 
     Params: ``run_ids`` (list, narrows), ``after`` (run id, exclusive), ``detail`` (bool). Reply:
-    ``{ok, clearable, held_counts, examined, next_after}``; ``detail`` adds ``held``."""
+    ``{ok, clearable, held_counts, examined, next_after}``; ``detail`` adds ``held``, each with ``plan``
+    when the run's sizing names one, and ``plans_truncated`` when time ran out before every plan was
+    looked up."""
     from coordinator_core.lifecycle import main_worktree_root
     from coordinator_core.ops._path_guard import safe_id
 
@@ -545,6 +843,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         names,
         deadline=started + PAGE_BUDGET_SECONDS,
         journal_deadline=started + PAGE_JOURNAL_BUDGET_SECONDS,
+        index_deadline=started + PAGE_INDEX_BUDGET_SECONDS,
     )
 
     counts: dict = {}
@@ -559,8 +858,18 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         "next_after": names[len(verdicts) - 1] if len(verdicts) < len(names) else None,
     }
     if params.get("detail") is True:
-        reply["held"] = [
-            {"run_id": n, "reason": v.reason, "paths": list(v.paths)}
-            for n, v in verdicts.items() if not v.clearable
-        ]
+        held = []
+        for n, v in verdicts.items():
+            if v.clearable:
+                continue
+            entry = {"run_id": n, "reason": v.reason, "paths": list(v.paths)}
+            plan = None
+            if time.process_time() >= started + PAGE_DETAIL_BUDGET_SECONDS:
+                reply["plans_truncated"] = True
+            elif safe_id(n):
+                plan = run_plan_state(root, n, stop_at_landed=False).plan
+            if plan:
+                entry["plan"] = plan
+            held.append(entry)
+        reply["held"] = held
     return reply

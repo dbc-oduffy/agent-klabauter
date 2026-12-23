@@ -514,6 +514,7 @@ def main(argv=None) -> int:
             if isinstance(payload, dict)
             and os.environ.get("COORDINATOR_ALLOW_HEADLESS_EM_TOKEN", "").strip()
             and not _child_session(payload, root)
+            and not load_sibling("unimatrix-agy-hook-pretool").engine_free_turn(payload, payload.get("conversationId"), root)
             else None
         )
         out = reply(registered, pointer, failure, repo_doctrine, headless_em_note=headless_em_note)

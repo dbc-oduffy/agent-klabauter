@@ -34,6 +34,7 @@ import yaml
 
 from coordinator_core.ipc import register_op
 from coordinator_core.locked_write import LockTimeout, MutateAbort, locked_rmw
+from coordinator_core.ops.dispatch_emit.verdict_supersession import repo_rel
 from coordinator_core.ops.fleet._common import main_worktree_root
 from coordinator_core.ops.plan_tasks_mutate import _PathNotContained, _resolve_path, evidence_sidecar_path
 
@@ -104,7 +105,8 @@ def _criterion_evidence_record(params: dict, repo_root: Optional[Path] = None) -
         clause (str) -- the exit-criterion clause id or its verbatim text.
         command (str) -- the exact command the EM ran.
         output_path (str) -- file holding the command's raw output (absolute, or relative to
-            the worktree root).
+            the worktree root). Stored repo-relative (POSIX) when it resolves inside the
+            worktree, else absolute.
         exit_code (int) -- the command's exit status; required, since a tail alone does not say
             whether the command passed.
         reviews (list[dict]) -- instead of clause/command/output_path/exit_code: rows with
@@ -167,7 +169,7 @@ def _criterion_evidence_record(params: dict, repo_root: Optional[Path] = None) -
             "clause": clause,
             "command": command,
             "exit_code": exit_code,
-            "output_path": str(out_file),
+            "output_path": repo_rel(worktree, out_file),
             "output_sha256": hashlib.sha256(raw).hexdigest(),
             "output_tail": raw.decode("utf-8", errors="replace")[-EXCERPT_TAIL_CHARS:],
         }]

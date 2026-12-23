@@ -14,6 +14,8 @@ Spec backlink: pln-message-text-stops-naming-a-re-5c92dd, chunk C5a.
 
 from __future__ import annotations
 
+import json
+import time
 from unittest import mock
 
 from coordinator_core.hooks import example_retrieval_repo_detect
@@ -61,13 +63,31 @@ def _make_marker(tmp_path):
     example_retrieval_repo_dir.mkdir()
     (example_retrieval_repo_dir / "state.json").write_text("{}")
     (example_retrieval_repo_dir / "graph.db").write_text("db")
+    _record(tmp_path)
     return example_retrieval_repo_dir
+
+
+def _record(root: Path) -> None:
+    cache = root / ".coordinator-local"
+    cache.mkdir(exist_ok=True)
+    (cache / "index-freshness-verdict.json").write_text(
+        json.dumps(
+            {
+                "cache_version": 1,
+                "verdict": "stale",
+                "reason": "behind_head",
+                "checked_epoch": time.time(),
+                "row": {"indexed_commit": "deadbeef"},
+            }
+        ),
+        encoding="utf-8",
+    )
 
 
 def test_stale_banner_names_no_repo(tmp_path: Path) -> None:
     _make_marker(tmp_path)
 
-    with mock.patch.object(example_retrieval_repo_detect, "_git", side_effect=["deadbeef", "5"]), mock.patch(
+    with mock.patch.object(example_retrieval_repo_detect, "_git", return_value="5"), mock.patch(
         "shutil.which", return_value="/usr/bin/git"
     ):
         banner = example_retrieval_repo_detect.detect_banner(str(tmp_path))
@@ -79,7 +99,7 @@ def test_stale_banner_names_no_repo(tmp_path: Path) -> None:
 def test_stale_escalated_banner_names_no_repo(tmp_path: Path) -> None:
     _make_marker(tmp_path)
 
-    with mock.patch.object(example_retrieval_repo_detect, "_git", side_effect=["deadbeef", "80"]), mock.patch(
+    with mock.patch.object(example_retrieval_repo_detect, "_git", return_value="80"), mock.patch(
         "shutil.which", return_value="/usr/bin/git"
     ):
         banner = example_retrieval_repo_detect.detect_banner(str(tmp_path))
@@ -102,7 +122,7 @@ def test_stale_banner_states_queued_refresh_and_spawns_once(tmp_path: Path) -> N
     _make_marker(tmp_path)
     spawn = mock.Mock()
 
-    with mock.patch.object(example_retrieval_repo_detect, "_git", side_effect=["deadbeef", "5"]), mock.patch(
+    with mock.patch.object(example_retrieval_repo_detect, "_git", return_value="5"), mock.patch(
         "shutil.which", return_value="/usr/bin/git"
     ):
         banner = example_retrieval_repo_detect.detect_banner(
@@ -134,7 +154,7 @@ def test_live_marker_states_already_queued_and_does_not_respawn(tmp_path: Path) 
     spawn = mock.Mock()
     kwargs = dict(verdict_fn=_stale_verdict, spawn_fn=spawn, marker_root=tmp_path / "m")
 
-    with mock.patch.object(example_retrieval_repo_detect, "_git", side_effect=["deadbeef", "5", "deadbeef", "5"]), mock.patch(
+    with mock.patch.object(example_retrieval_repo_detect, "_git", return_value="5"), mock.patch(
         "shutil.which", return_value="/usr/bin/git"
     ):
         example_retrieval_repo_detect.detect_banner(str(tmp_path), **kwargs)
@@ -148,14 +168,14 @@ def test_fresh_index_queues_nothing(tmp_path: Path) -> None:
     _make_marker(tmp_path)
     spawn = mock.Mock()
 
-    with mock.patch.object(example_retrieval_repo_detect, "_git", side_effect=["deadbeef", "0"]), mock.patch(
+    with mock.patch.object(example_retrieval_repo_detect, "_git", return_value="0"), mock.patch(
         "shutil.which", return_value="/usr/bin/git"
     ):
         banner = example_retrieval_repo_detect.detect_banner(
             str(tmp_path), verdict_fn=_stale_verdict, spawn_fn=spawn, marker_root=tmp_path / "m"
         )
 
-    assert banner == "example-retrieval-repo: fresh (HEAD aligned)"
+    assert banner == "project-rag: fresh (HEAD aligned)"
     spawn.assert_not_called()
 
 
@@ -168,8 +188,9 @@ def test_settings_home_indexed_repo_is_not_silent(tmp_path: Path, monkeypatch: p
     db.write_text("db")
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
     spawn = mock.Mock()
+    _record(repo)
 
-    with mock.patch.object(example_retrieval_repo_detect, "_git", side_effect=["deadbeef", "5"]), mock.patch(
+    with mock.patch.object(example_retrieval_repo_detect, "_git", return_value="5"), mock.patch(
         "shutil.which", return_value="/usr/bin/git"
     ):
         banner = example_retrieval_repo_detect.detect_banner(

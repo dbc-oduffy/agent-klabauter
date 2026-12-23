@@ -70,7 +70,7 @@ def test_a_damaged_file_without_a_copy_is_an_error_not_a_new_id(tmp_path: Path) 
     assert main.read_text(encoding="utf-8") == "{cut" and not copy.exists()
 
 
-def test_an_unopenable_file_is_an_error_not_a_new_id(tmp_path: Path, monkeypatch) -> None:
+def test_an_unopenable_file_never_gives_a_new_id(tmp_path: Path, monkeypatch) -> None:
     import builtins
 
     import pytest
@@ -86,6 +86,8 @@ def test_an_unopenable_file_is_an_error_not_a_new_id(tmp_path: Path, monkeypatch
 
     monkeypatch.setattr(builtins, "open", refuse)
     assert box_registry.local_box_id(tmp_path) == first
+    assert box_registry.ensure_identity(tmp_path) == first
+    box_registry._identity_copy_path(tmp_path).unlink()
     with pytest.raises(PermissionError):
         box_registry.ensure_identity(tmp_path)
     monkeypatch.undo()
@@ -114,6 +116,54 @@ def test_a_file_refused_once_is_read_again(tmp_path: Path, monkeypatch) -> None:
 
     monkeypatch.setattr(builtins, "open", refuse_once)
     assert box_registry.ensure_identity(tmp_path) == first and refused
+
+
+def test_the_second_copy_wins_over_an_id_an_older_program_wrote(tmp_path: Path) -> None:
+    first = box_registry.ensure_identity(tmp_path)
+    main, copy = _files(tmp_path)
+    box_registry._write(main, {"schema_version": 1, "box_id": "box-wrong", "capability": {"os": "mac"}})
+    assert box_registry.local_box_id(tmp_path) == first
+    assert box_registry.ensure_identity(tmp_path) == first
+    data = json.loads(main.read_text(encoding="utf-8"))
+    assert data["box_id"] == first and data["capability"] == {"os": "mac"}
+    assert json.loads(copy.read_text(encoding="utf-8"))["box_id"] == first
+    log = copy.with_name(box_registry.MINT_LOG_NAME).read_text(encoding="utf-8").splitlines()
+    assert json.loads(log[-1])["event"] == "restored" and json.loads(log[-1])["displaced"] == "box-wrong"
+
+
+def test_a_home_that_changes_during_the_call_leaves_the_other_home_alone(tmp_path: Path, monkeypatch) -> None:
+    real, test = tmp_path / "real", tmp_path / "test"
+    mine, theirs = box_registry.ensure_identity(real), box_registry.ensure_identity(test)
+    for switch_after in (1, 2, 3):
+        asked = []
+
+        def home():
+            asked.append(1)
+            return test if len(asked) <= switch_after else real
+
+        monkeypatch.setattr(box_registry, "settings_home", home)
+        assert box_registry.ensure_identity() == theirs
+        assert [json.loads(p.read_text(encoding="utf-8"))["box_id"] for p in _files(real)] == [mine, mine]
+
+
+def test_a_home_without_hard_links_still_gets_one_id(tmp_path: Path, monkeypatch) -> None:
+    def refuse(*_a, **_k):
+        raise OSError(45, "Operation not supported")
+
+    monkeypatch.setattr(box_registry.os, "link", refuse)
+    first = box_registry.ensure_identity(tmp_path)
+    assert first.startswith("box-") and box_registry.ensure_identity(tmp_path) == first
+    assert box_registry._claim_copy(_files(tmp_path)[1], {"box_id": "box-late"}) == first
+
+
+def test_former_ids_are_own_and_survive_a_lost_copy(tmp_path: Path) -> None:
+    assert box_registry.own_box_ids(tmp_path) == () and not box_registry.is_own_box_id("local", tmp_path)
+    main, copy = _files(tmp_path)
+    box_registry._write(main, {"box_id": "box-now", "former_ids": ["box-once", 7, "../evil", "local"]})
+    box_registry.ensure_identity(tmp_path)
+    assert json.loads(copy.read_text(encoding="utf-8"))["former_ids"][0] == "box-once"
+    assert box_registry.own_box_ids(tmp_path) == ("box-now", "box-once")
+    assert box_registry.is_own_box_id("box-once", tmp_path) and not box_registry.is_own_box_id("box-x", tmp_path)
 
 
 def test_racing_mints_agree_on_one_id(tmp_path: Path) -> None:

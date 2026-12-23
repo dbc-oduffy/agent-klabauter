@@ -359,3 +359,22 @@ def test_refresh_installs_brings_a_stale_vibe_installer_copy_level_and_leaves_a_
     copy.write_bytes(shipped + b"\n# edited locally\n")
     assert engine_roll.refresh_installs(clone)["vibe"] == "current"
     assert copy.read_bytes().endswith(b"# edited locally\n")
+
+
+@pytest.mark.parametrize("answers_after, ok", [(2, True), (None, False)])
+def test_a_roll_is_ok_only_once_the_front_door_answers(tmp_path, monkeypatch, answers_after, ok) -> None:
+    from coordinator_core.warm import engine_converge, front_door
+
+    asked = []
+
+    def door(_clone):
+        asked.append(1)
+        return "http://door" if answers_after and len(asked) >= answers_after else None
+
+    monkeypatch.setattr(front_door, "ensure_front_door", door)
+    monkeypatch.setattr(engine_roll, "roll", lambda clone, now=False: {"outcome": "rolled", "ok": True, "reason": ""})
+    monkeypatch.setattr(engine_roll.wait_for_front_door, "__defaults__", (0.6,))
+    monkeypatch.setattr(engine_converge, "record_path", lambda: tmp_path / "engine-converge.json")
+    payload = engine_roll._run_roll(tmp_path, True)
+    assert payload["ok"] is ok
+    assert payload["outcome"] == ("rolled" if ok else "front_door_unanswered")

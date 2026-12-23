@@ -1513,12 +1513,12 @@ def _missing_run_outcome(params: object, task_output: Optional[str] = None) -> O
     )
 
 
-def _delivery_not_rostered(inline_review: dict) -> bool:
-    from coordinator_core.ops.review_mint.roster import DELIVERY_NOT_ROSTERED
+def _delivery_not_rostered(inline_review: dict, root: Optional[Path] = None) -> bool:
+    from coordinator_core.ops.review_mint.roster import DELIVERY_NOT_ROSTERED, delivery_not_run_reason
 
     return (
         not isinstance(inline_review.get("delivery"), dict)
-        and inline_review.get("delivery_not_run") == DELIVERY_NOT_ROSTERED
+        and delivery_not_run_reason(inline_review.get("delivery_not_run"), root) == DELIVERY_NOT_ROSTERED
     )
 
 
@@ -1531,7 +1531,7 @@ def _anchor_request(root: Path, params: dict, inline_review: Optional[dict]):
     if not isinstance(plan_rel, str) or not isinstance(inline_review, dict):
         return None
     delivery = inline_review.get("delivery")
-    if _delivery_not_rostered(inline_review):
+    if _delivery_not_rostered(inline_review, root):
         delivery = inline_review.get("prep")
     elif not isinstance(delivery, dict) or delivery.get("verdict") != "PASS":
         return None
@@ -1694,15 +1694,17 @@ def _record_objective_outcome(root: Path, run_id: object, inline_review: object,
         return
 
 
-def _stage_returns(inline_review: dict) -> Optional[dict]:
+def _stage_returns(inline_review: dict, root: Optional[Path] = None) -> Optional[dict]:
     """The run record's stage-return fields out of the digest's ``inline_review``; None when the
-    digest carries no ``prep`` block."""
+    digest carries no ``prep`` block. ``delivery_not_run`` is stored as the stated reason."""
+    from coordinator_core.ops.review_mint.roster import delivery_not_run_reason
+
     if not isinstance(inline_review.get("prep"), dict):
         return None
     out: dict = {k: inline_review.get(k) for k in ("prep", "delivery", "tests", "criterion")}
     if isinstance(inline_review.get("objective_gate"), dict):
         out["objective_gate"] = inline_review["objective_gate"]
-    not_run = inline_review.get("delivery_not_run")
+    not_run = delivery_not_run_reason(inline_review.get("delivery_not_run"), root)
     if isinstance(not_run, str) and not_run:
         out["delivery_not_run"] = not_run
     wave_not_run = inline_review.get("wave_not_run")
@@ -6373,7 +6375,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     record_abs: Optional[Path] = None
     bookkeeping_path: Optional[str] = None
     own_evidence_write: Optional[tuple] = None
-    stage_returns = _stage_returns(inline_review)
+    stage_returns = _stage_returns(inline_review, root)
     if (
         inline_review.get("plan_id") and isinstance(inline_review.get("wave_sidecar_paths"), list)
         and (inline_review.get("prep_sidecar") or stage_returns)

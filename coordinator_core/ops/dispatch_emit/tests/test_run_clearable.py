@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
 
 import pytest
 
@@ -508,3 +510,301 @@ def test_registered_op_reports_each_journal_reason_and_its_paths(repo: Path) -> 
         {"run_id": "none", "reason": "no-journal", "paths": []},
         {"run_id": "torn", "reason": "unreadable-journal", "paths": ["state/warp/torn/own-edits.jsonl"]},
     ]
+
+
+_OLD = "20200101T000000"
+_SIZING = "state/sizings/x.yaml"
+_PLAN = "docs/plans/p.md"
+_DEAD = f"dead-{_OLD}"
+_PRED = "pred"
+_UNSTARTED = ("abandoned_at_minted", "minted_never_launched", "minted_without_dispatch")
+
+
+def _plan_files(root: Path, status: str = "implemented") -> None:
+    """The sizing, the plan, and a readable (empty) fire registry."""
+    from coordinator_core.ops.workflow_fire import fire
+
+    fire._registry_dir(str(root)).mkdir(parents=True, exist_ok=True)
+    _write(root / _SIZING, f"plan: {_PLAN}\n")
+    _write(root / _PLAN, f"---\nstatus: {status}\n---\n")
+
+
+def _break_plan(root: Path, how: str) -> None:
+    if how == "open":
+        _plan_files(root, "executing")
+    elif how == "missing":
+        (root / _PLAN).unlink()
+    else:
+        _write(root / _SIZING, b"\xff\xfe")
+
+
+_PLAN_BREAKS = [("open", "open-plan"), ("missing", "unresolved-plan"), ("unreadable-sizing", "unresolved-plan")]
+
+
+def _fire(root: Path, name: str, record: object) -> None:
+    from coordinator_core.ops.workflow_fire import fire
+
+    _write(fire._registry_dir(str(root)) / f"{name}.json", record)
+
+
+def _live_fire(root: Path, monkeypatch: pytest.MonkeyPatch, run_id: str) -> None:
+    """A running fire that reaches `run_id` only as a child workflow."""
+    from coordinator_core.ops.workflow_fire import fire
+
+    monkeypatch.setattr(fire, "_driver_live", lambda record: True)
+    _fire(root, "f1", {
+        "fire_id": "f1", "run_id": "outer", "state": "running", "pid": 1,
+        "child_workflows": [f"{run_id}.workflow.mjs"],
+    })
+
+
+def _dead(root: Path, run_id: str = _DEAD, kind: str = "abandoned", journal: bool = True, **marker: object) -> Path:
+    _plan_files(root)
+    marker.setdefault("halted_at", "2020-01-01T00:00:00Z")
+    files = {"halted.json": _marker("halted", halted=kind, **marker), "run.json": {"sizing_rel": _SIZING}}
+    if journal:
+        files.update(_committed_journal())
+    return _run(root, run_id, files)
+
+
+@pytest.mark.parametrize("kind", ["abandoned", "died_mid_stage", *_UNSTARTED])
+def test_an_old_dead_run_with_a_closed_plan_is_clearable(repo: Path, kind: str) -> None:
+    _dead(repo, kind=kind)
+    assert _verdict(repo, _DEAD) == (True, "clearable", ())
+
+
+def test_a_dead_rule_needs_a_dead_kind(repo: Path) -> None:
+    _dead(repo, kind="refusal")
+    assert _verdict(repo, _DEAD).reason == "driver-unknown"
+
+
+@pytest.mark.parametrize("run_id,halted_at", [
+    (_DEAD, "now"),
+    ("dead-now", "2020-01-01T00:00:00Z"),
+    (_DEAD, "not-a-time"),
+])
+def test_a_young_or_undatable_dead_run_is_held(repo: Path, run_id: str, halted_at: str) -> None:
+    now = datetime.now(timezone.utc)
+    run_id = run_id.replace("now", now.strftime("%Y%m%dT%H%M%S"))
+    _dead(repo, run_id, halted_at=now.isoformat() if halted_at == "now" else halted_at)
+    assert _verdict(repo, run_id).reason == "driver-unknown"
+
+
+def test_a_live_fire_holds_a_dead_run(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _dead(repo)
+    _live_fire(repo, monkeypatch, _DEAD)
+    assert _verdict(repo, _DEAD).reason == "driver-live"
+
+
+def test_an_unreadable_fire_record_holds_a_dead_run(repo: Path) -> None:
+    _dead(repo)
+    _fire(repo, "bad", "{nope")
+    assert _verdict(repo, _DEAD).reason == "driver-unknown"
+
+
+def test_an_unreadable_fire_registry_holds_a_dead_run(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.workflow_fire import session_runs
+
+    _dead(repo)
+    monkeypatch.setattr(session_runs, "_scan_registry", lambda root: (None, "unreadable"))
+    assert _verdict(repo, _DEAD).reason == "driver-unknown"
+
+
+@pytest.mark.parametrize("how,reason", _PLAN_BREAKS)
+def test_a_dead_run_is_held_by_its_plan(repo: Path, how: str, reason: str) -> None:
+    _dead(repo)
+    _break_plan(repo, how)
+    assert _verdict(repo, _DEAD).reason == reason
+
+
+def _resumed(root: Path) -> None:
+    _plan_files(root)
+    _run(root, _PRED, {
+        "halted.json": _marker("resumed"), "run.json": {"sizing_rel": _SIZING}, **_committed_journal(),
+    })
+
+
+def _successor(root: Path, name: str, prior: str = _PRED, marker: Optional[dict] = None) -> None:
+    marker = _landed(root) if marker is None else marker
+    _run(root, name, {"halted.json": marker, "run.json": {"resumed_from": prior}})
+
+
+def test_a_resumed_run_with_a_landed_successor_is_clearable(repo: Path) -> None:
+    _resumed(repo)
+    _successor(repo, "s1")
+    assert _verdict(repo, _PRED) == (True, "clearable", ())
+
+
+def test_a_resumed_run_follows_a_chain_of_successors(repo: Path) -> None:
+    _resumed(repo)
+    _successor(repo, "s1", marker=_marker("resumed"))
+    _successor(repo, "s2", "s1")
+    assert _verdict(repo, _PRED).clearable
+
+
+def test_a_halted_end_of_a_chain_holds(repo: Path) -> None:
+    _resumed(repo)
+    _successor(repo, "s1")
+    _successor(repo, "s2", "s1", _marker("halted", halted="refusal"))
+    assert _verdict(repo, _PRED).reason == "not-ended"
+
+
+def test_a_resumed_run_with_no_successor_is_held(repo: Path) -> None:
+    _resumed(repo)
+    assert _verdict(repo, _PRED).reason == "not-ended"
+
+
+def test_a_successor_cycle_ends_and_holds(repo: Path) -> None:
+    _resumed(repo)
+    _successor(repo, "s1", marker=_marker("resumed"))
+    _write(repo / WARP / _PRED / "run.json", {"sizing_rel": _SIZING, "resumed_from": "s1"})
+    assert _verdict(repo, _PRED).reason == "not-ended"
+
+
+def test_a_halted_successor_holds(repo: Path) -> None:
+    _resumed(repo)
+    _successor(repo, "s1", marker=_marker("halted", halted="refusal"))
+    assert _verdict(repo, _PRED).reason == "not-ended"
+
+
+def test_a_successor_recorded_only_in_scratch_holds(repo: Path) -> None:
+    _resumed(repo)
+    _successor(repo, "s1")
+    _run(repo, "s2", {})
+    _write(repo / "scratch/warp/s2/run.json", {"resumed_from": _PRED})
+    assert _verdict(repo, _PRED).reason == "not-ended"
+
+
+def test_a_successor_ended_only_by_an_untracked_outcome_holds(repo: Path) -> None:
+    _resumed(repo)
+    _successor(repo, "s1")
+    _run(repo, "s2", {"run.json": {"resumed_from": _PRED}})
+    _write(repo / "state/run-evidence/s2/outcome.json", {"state": "abandoned"})
+    assert _verdict(repo, _PRED).reason == "not-ended"
+
+
+def test_a_live_successor_holds(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _resumed(repo)
+    _successor(repo, "s1")
+    _live_fire(repo, monkeypatch, "s1")
+    assert _verdict(repo, _PRED).reason == "driver-live"
+
+
+def test_a_successor_landed_outside_head_holds(repo: Path) -> None:
+    _git(repo, "checkout", "-q", "-b", "side")
+    sha = _commit(repo, {"src/side.py": b"s\n"})
+    _git(repo, "checkout", "-q", "-")
+    _resumed(repo)
+    _successor(repo, "s1", marker=_marker(sha=sha))
+    assert _verdict(repo, _PRED).reason == "not-ended"
+
+
+@pytest.mark.parametrize("how,reason", _PLAN_BREAKS)
+def test_a_resumed_run_is_held_by_its_plan(repo: Path, how: str, reason: str) -> None:
+    _resumed(repo)
+    _successor(repo, "s1")
+    _break_plan(repo, how)
+    assert _verdict(repo, _PRED).reason == reason
+
+
+def _harvest_row(root: Path, run_id: str) -> None:
+    row = f"## Run d1\n- {WARP}/{run_id}/ -> EPHEMERAL, dropped (run: d1)\n"
+    _commit(root, {"state/distillation-log.md": row})
+
+
+def _unstarted(root: Path, kind: str = "minted_never_launched", harvested: bool = True, **marker: object) -> Path:
+    folder = _dead(root, kind=kind, journal=False, **marker)
+    if harvested:
+        _harvest_row(root, _DEAD)
+    return folder
+
+
+@pytest.mark.parametrize("kind", _UNSTARTED)
+def test_a_harvested_never_started_run_needs_no_journal(repo: Path, kind: str) -> None:
+    _unstarted(repo, kind)
+    assert _verdict(repo, _DEAD) == (True, "clearable", ())
+
+
+@pytest.mark.parametrize("kind", ["abandoned", "died_mid_stage"])
+def test_a_started_dead_run_without_a_journal_is_held(repo: Path, kind: str) -> None:
+    _unstarted(repo, kind)
+    assert _verdict(repo, _DEAD).reason == "no-journal"
+
+
+@pytest.mark.parametrize("name", ["own-edits.jsonl", "returns.json", "write_prints.json"])
+def test_a_never_started_run_with_a_work_record_is_held(repo: Path, name: str) -> None:
+    _write(_unstarted(repo) / name, "")
+    assert _verdict(repo, _DEAD).reason == "no-journal"
+
+
+def test_a_never_started_run_with_a_recorded_blob_is_held(repo: Path) -> None:
+    folder = _unstarted(repo)
+    for name, data in _evicted("src/a.py", b"a\n").items():
+        _write(folder / name, data)
+    assert _verdict(repo, _DEAD).reason == "no-journal"
+
+
+def test_an_unharvested_never_started_run_is_held(repo: Path) -> None:
+    _unstarted(repo, harvested=False)
+    assert _verdict(repo, _DEAD).reason == "no-journal"
+
+
+def test_an_uncommitted_preserve_row_holds_a_never_started_run(repo: Path) -> None:
+    _unstarted(repo)
+    log = repo / "state" / "distillation-log.md"
+    log.write_text(log.read_text(encoding="utf-8") + f"- {WARP}/{_DEAD}/ -> PRESERVE, still needed (run: d1)\n", encoding="utf-8")
+    assert _verdict(repo, _DEAD).reason == "no-journal"
+
+
+def test_a_young_never_started_run_is_held(repo: Path) -> None:
+    _unstarted(repo, halted_at=datetime.now(timezone.utc).isoformat())
+    assert not _verdict(repo, _DEAD).clearable
+
+
+def test_a_never_started_run_with_an_unreadable_journal_is_held(repo: Path) -> None:
+    _write(_unstarted(repo) / "own-edits.jsonl", _BAD)
+    assert _verdict(repo, _DEAD).reason == "unreadable-journal"
+
+
+@pytest.mark.parametrize("how,reason", _PLAN_BREAKS)
+def test_a_never_started_run_is_held_by_its_plan(repo: Path, how: str, reason: str) -> None:
+    _unstarted(repo)
+    _break_plan(repo, how)
+    assert _verdict(repo, _DEAD).reason == reason
+
+
+def test_detail_names_each_held_runs_plan(repo: Path) -> None:
+    _dead(repo, kind="refusal")
+    reply = run_clearable._handler({"detail": True}, repo_root=repo / ".git")
+    assert reply["held"] == [{"run_id": _DEAD, "reason": "driver-unknown", "paths": [], "plan": _PLAN}]
+    assert "plans_truncated" not in reply
+
+
+def test_detail_leaves_plans_out_when_time_is_up(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _dead(repo, kind="refusal")
+    monkeypatch.setattr(run_clearable, "PAGE_DETAIL_BUDGET_SECONDS", -1000.0)
+    reply = run_clearable._handler({"detail": True}, repo_root=repo / ".git")
+    assert reply["ok"] and reply["plans_truncated"] is True
+    assert reply["held"] == [{"run_id": _DEAD, "reason": "driver-unknown", "paths": []}]
+
+
+def test_a_cut_off_successor_index_holds_then_completes_and_rereads(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _resumed(repo)
+    _successor(repo, "s1")
+    monkeypatch.setattr(run_clearable, "_SUCCESSOR_CACHE", {})
+    monkeypatch.setattr(run_clearable, "SUCCESSOR_READ_BATCH", 1)
+    monkeypatch.setattr(run_clearable, "PAGE_INDEX_BUDGET_SECONDS", -1000.0)
+    monkeypatch.setattr(run_clearable, "PAGE_JOURNAL_BUDGET_SECONDS", 1000.0)
+
+    def page() -> dict:
+        return run_clearable._handler({"run_ids": [_PRED]}, repo_root=repo / ".git")
+
+    assert page()["held_counts"] == {"successor-index-incomplete": 1}
+    assert page()["clearable"] == [_PRED]
+    _write(repo / WARP / "s1" / "run.json", {"resumed_from": "someone-else"})
+    assert page()["held_counts"] == {"not-ended": 1}
+    (repo / WARP / "s1" / "run.json").unlink()
+    page()
+    assert [p for c in run_clearable._SUCCESSOR_CACHE.values() for p in c if "s1" in Path(p).parts] == []

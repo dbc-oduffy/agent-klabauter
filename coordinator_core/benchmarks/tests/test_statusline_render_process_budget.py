@@ -3,7 +3,7 @@
 The status line redraws on every assistant message across every concurrent
 session; a slow render blanks bars fleet-wide. This gate measures one render per
 cost-field state and the field's increment over the same render with no
-transcript_path.
+transcript_path, and the increment of a draw that reads a live workflow run.
 
 UNIT: process time and spawn count from `batched_process_time_ms` (k=K_INVOCATIONS),
 never wall clock (CLAUDE.md, The brightline). A mode's render cost is the driver's
@@ -50,7 +50,8 @@ def _sample(workdir, mode: str, *extra: str) -> dict:
     return result
 
 
-_MODES = ("baseline", *INCREMENT_BUDGET_MS)
+LIVE_INCREMENT_BUDGET_MS = 30.0
+_MODES = ("baseline", "live", *INCREMENT_BUDGET_MS)
 _RUNS = {"setup": ("--setup-only",), "full": ()}
 
 
@@ -135,6 +136,13 @@ def test_a_real_throttled_cost_is_still_over_its_limit():
     assert _increment(costs, "throttled") == 20.0 > INCREMENT_BUDGET_MS["throttled"]
 
 
+def test_a_real_live_run_cost_is_still_over_its_limit() -> None:
+    costs = _reduce_costs(
+        _made_up_results(lambda mode, run, i: 40.0 if (mode, run) == ("live", "full") else 0.0)
+    )
+    assert _increment(costs, "live") == 40.0 > LIVE_INCREMENT_BUDGET_MS
+
+
 def test_every_round_draws_each_run_of_each_mode_once(monkeypatch):
     drawn = []
 
@@ -151,7 +159,7 @@ def test_every_round_draws_each_run_of_each_mode_once(monkeypatch):
     assert all(len(r) == len(every) and set(r) == every for r in rounds)
 
 
-@pytest.mark.parametrize("mode", ["baseline", *INCREMENT_BUDGET_MS])
+@pytest.mark.parametrize("mode", _MODES)
 def test_render_is_under_the_total_budget(measurements, mode):
     ms = measurements[mode]["ms"]
     assert ms < TOTAL_BUDGET_MS, f"{mode} render {ms}ms is over {TOTAL_BUDGET_MS}ms: {measurements!r}"
@@ -163,4 +171,11 @@ def test_cost_field_increment_is_within_its_budget(measurements, mode):
     budget = INCREMENT_BUDGET_MS[mode]
     assert increment <= budget, (
         f"{mode}: cost field adds {round(increment, 3)}ms over baseline, budget {budget}ms: {measurements!r}"
+    )
+
+
+def test_live_run_increment_is_within_its_budget(measurements):
+    increment = _increment(measurements, "live")
+    assert increment <= LIVE_INCREMENT_BUDGET_MS, (
+        f"live run adds {increment}ms over baseline, budget {LIVE_INCREMENT_BUDGET_MS}ms: {measurements!r}"
     )

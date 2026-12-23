@@ -93,6 +93,7 @@ def test_not_met_judge_sidecar_records_nothing(tmp_path):
     before = p.read_text(encoding="utf-8")
     result = m.rejudge(p, tmp_path)
     assert result["status"] == "unchanged" and "not_met" in result["reason"]
+    assert result["record"] in result["reason"]
     assert p.read_text(encoding="utf-8") == before
 
 
@@ -108,7 +109,25 @@ def test_stale_or_foreign_judge_sidecars_are_ignored(tmp_path):
 def test_met_stamp_keeps_the_falsifier_flag_path(tmp_path):
     p = _plan(tmp_path, "met")
     assert m.criterion_refusal(p, p.read_text(encoding="utf-8")) is None
-    assert m.rejudge(p, tmp_path)["reason"] == "criterion already met"
+    result = m.rejudge(p, tmp_path)
+    assert result["reason"] == "criterion already met; no judge result is recorded for this plan"
+    assert result["record"] is None
+
+
+@pytest.mark.parametrize("stamped, stale", [("met", False), ("met", True), ("not_met", True)])
+def test_every_outcome_names_the_newest_record_and_both_statuses(tmp_path, capsys, stamped, stale):
+    p = _plan(tmp_path, stamped)
+    record = _judge(tmp_path, "not_met", stale=stale)
+    fm = yaml.safe_load(record.read_text(encoding="utf-8").split("---\n")[1])
+    fm["criterion"]["judge_status"] = "met"
+    record.write_text("---\n" + yaml.safe_dump(fm) + "---\n", encoding="utf-8")
+    rel = record.relative_to(tmp_path).as_posix()
+
+    rc = m.main(["rejudge", "--plan", str(p), "--repo-root", str(tmp_path)])
+
+    printed = capsys.readouterr().out
+    assert rc == (0 if stamped == "met" else 1)
+    assert rel in printed and "judge said met, recorded as not_met" in printed
 
 
 def test_auto_flip_accepts_a_rejudged_met(tmp_path):
@@ -258,13 +277,17 @@ def test_met_stamp_with_newer_met_row_verdicts_refreshes_the_register_row(tmp_pa
     assert result["status"] == "rejudged" and result.get("register_sizing") == _SIZING, result
     assert _sizing_row(tmp_path)["status"] == "met"
     assert p.read_text(encoding="utf-8") == before
-    assert m.rejudge(p, tmp_path) == {"status": "unchanged", "reason": "criterion already met"}
+    again = m.rejudge(p, tmp_path)
+    assert again["status"] == "unchanged" and again["reason"].startswith("criterion already met")
+    assert again["record"] in again["reason"]
 
 
 def test_met_stamp_without_newer_row_verdicts_stays_unchanged(tmp_path):
     p = _met_stamped(tmp_path, None)
     sizing_before = (tmp_path / _SIZING).read_text(encoding="utf-8")
-    assert m.rejudge(p, tmp_path) == {"status": "unchanged", "reason": "criterion already met"}
+    result = m.rejudge(p, tmp_path)
+    assert result["status"] == "unchanged" and result["reason"].startswith("criterion already met")
+    assert result["record"] in result["reason"]
     assert (tmp_path / _SIZING).read_text(encoding="utf-8") == sizing_before
 
 

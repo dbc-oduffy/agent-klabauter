@@ -398,15 +398,21 @@ def _read_record_content(fh: BinaryIO) -> tuple[bool, Optional[str]]:
 
 
 def read_spawn_prompt(transcript_path: object) -> Optional[str]:
-    """The spawn's computed-task record, or None. Never raises.
+    """`read_prompt_record` restricted to a workflow spawn's own transcript. Never raises."""
+    if not isinstance(transcript_path, str) or not _is_workflow_spawn_path(transcript_path):
+        return None
+    return read_prompt_record(transcript_path)
+
+
+def read_prompt_record(transcript_path: str) -> Optional[str]:
+    """The dispatch prompt record of any subagent transcript, or None. Never raises.
 
     The first `type: user` string record that is not the harness's relayed user request,
     within the first `MAX_PROMPT_RECORDS` lines: the harness can place `attachment` records
     (instruction files, hook context) ahead of it. The relay record's content is discarded
     unsearched because relayed user text can quote a block. Over-cap lines are skipped unparsed.
+    Grants nothing about who wrote the transcript; a params-block reader takes `read_spawn_prompt`.
     """
-    if not isinstance(transcript_path, str) or not _is_workflow_spawn_path(transcript_path):
-        return None
     try:
         with open(transcript_path, "rb") as fh:
             for _ in range(MAX_PROMPT_RECORDS):

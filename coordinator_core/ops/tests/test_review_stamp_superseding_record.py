@@ -113,6 +113,38 @@ def test_mint_refuses_a_record_of_the_wrong_kind(tmp_path):
         m.mint(_plan(repo), repo, build_test_path=None, superseding_record=record)
 
 
+def test_mint_refuses_a_replaced_record_and_names_the_end_of_the_chain(tmp_path):
+    repo = _repo(tmp_path)
+    head = _git(repo, "rev-parse", "HEAD")
+    first = _record(repo, head)
+    paths = [first]
+    for suffix in (".2", ".3"):
+        later = first.with_name(f"rec{suffix}.md")
+        text = _record(repo, head, supersedes=paths[-1].relative_to(repo).as_posix()).read_text(encoding="utf-8")
+        later.write_text(text, encoding="utf-8")
+        paths.append(later)
+        _record(repo, head)  # restore rec.md, which the helper overwrote
+
+    for replaced in paths[:-1]:
+        with pytest.raises(m.MintRefusal, match=r"replaced; mint against .*rec\.3\.md"):
+            m.mint(_plan(repo), repo, build_test_path=None, superseding_record=replaced)
+    assert m.mint(_plan(repo), repo, build_test_path=None, superseding_record=paths[-1])
+
+
+def test_mint_ignores_a_commit_id_supersedes_and_another_plans_replacement(tmp_path):
+    repo = _repo(tmp_path)
+    head = _git(repo, "rev-parse", "HEAD")
+    record = _record(repo, head, supersedes=head)
+    other = record.with_name("other.md")
+    other.write_text(
+        record.read_text(encoding="utf-8")
+        .replace(json.dumps(_PLAN_ID), json.dumps("pln-other"))
+        .replace(f"supersedes: {json.dumps(head)}", f"supersedes: {json.dumps(record.relative_to(repo).as_posix())}"),
+        encoding="utf-8",
+    )
+    assert m.mint(_plan(repo), repo, build_test_path=None, superseding_record=record)
+
+
 def test_mint_refuses_a_fail_delivery_with_mints_exact_message(tmp_path):
     repo = _repo(tmp_path)
     record = _record(

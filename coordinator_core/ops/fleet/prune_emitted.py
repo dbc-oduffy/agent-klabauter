@@ -6,7 +6,8 @@ Purpose: delete untracked `<plan>[.<variant>].workflow.mjs` scripts and their
 `executing`. Also sweeps `state/**/fire-*.mjs` and `state/**/*.mjs.emitted.json`
 older than 24h whose owning plan (the receipt's `plan` field, resolved in
 docs/plans/, or every plan in its `plans` list) is implemented or abandoned. An unresolvable
-owner is kept until 7 days old, then deleted as `aged-out`.
+owner is kept until 7 days old, then deleted as `aged-out`, unless it belongs to a warp run
+whose plan is open or which has not landed.
 A plan-blitz fire/repair-fire unit is also closed by a landing file in its dir. Zero
 spawns, no YAML parse; tracked-at-HEAD comes from one `read_tree_spine` call
 (object store). Fails closed: an unreadable HEAD tree deletes nothing.
@@ -32,6 +33,7 @@ from coordinator_core.git.git_state import read_tree_spine
 from coordinator_core.ipc import register_op
 from coordinator_core.ops.fleet._common import main_worktree_root
 from coordinator_core.ops.fleet.archive_plans import _is_claim_live, _primary_for_sidecar
+from coordinator_core.run_plan_state import LANDED, OPEN, UNREADABLE, UNRESOLVABLE, run_plan_state
 from coordinator_core.session.output_tree_layout import is_month_dir, locate
 
 _LOG = logging.getLogger(__name__)
@@ -50,6 +52,7 @@ _STATE_AGED_OUT_S = 7 * 24 * 3600.0
 _STATE_CLOSED_STATUSES = frozenset({"implemented", "abandoned", "closed"})
 _STATE_RECEIPT_SUFFIX = ".mjs.emitted.json"
 _BLITZ_DIR_PREFIX = f"{_STATE_REL}/plan-blitz/"
+_WARP_DIR_PREFIX = f"{_STATE_REL}/warp/"
 _FIRE_RE = re.compile(r"^fire-(\d+)-\d+\.mjs$")
 _REPAIR_RE = re.compile(r"^repair-fire-\d+\.mjs$")
 _LANDING_RE = re.compile(r"^wave-(\d+)\.landing\.json$")
@@ -339,6 +342,18 @@ def prune_emitted_output(worktree_root: Path, common_dir: Path, *, dry_run: bool
     return result
 
 
+def _run_holds(worktree_root: Path, rel_dir: str) -> Optional[str]:
+    """Why the warp run whose folder holds ``rel_dir`` still needs its scripts; None when it does not."""
+    if not rel_dir.startswith(_WARP_DIR_PREFIX):
+        return None
+    run_id = rel_dir[len(_WARP_DIR_PREFIX):].split("/", 1)[0]
+    state = run_plan_state(worktree_root, run_id, stop_at_landed=False).state
+    if state == UNRESOLVABLE:
+        state = run_plan_state(worktree_root, run_id).state
+        return None if state == LANDED else "run-not-landed"
+    return {OPEN: "run-plan-open", UNREADABLE: "run-unreadable"}.get(state)
+
+
 def _classify_state_dir(
     rel_dir: str,
     entries: Dict[str, os.DirEntry],
@@ -357,7 +372,8 @@ def _classify_state_dir(
     non-fire script is never touched. Owner = the receipt's `plan` (or, for a multi-plan fire,
     every plan in `plans`) resolved in docs/plans/. An open owner keeps the unit; an
     unresolved owner (no receipt, null plan, missing plan file) keeps it until every file is
-    older than _STATE_AGED_OUT_S, then it is deleted as `aged-out` unless a claim is live.
+    older than _STATE_AGED_OUT_S, then it is deleted as `aged-out` unless a claim is live or
+    its warp run holds it (`_run_holds`).
     """
     units: Dict[str, List[str]] = {}
     for name in sorted(entries):
@@ -445,6 +461,10 @@ def _classify_state_dir(
             continue
         if young:
             retain("owner-unresolved" if aging_out else "too-young")
+            continue
+        held = _run_holds(worktree_root, rel_dir) if aging_out else None
+        if held is not None:
+            retain(held)
             continue
         for p in paths:
             result["candidates"].append({"path": p, "plan": plan_name, "reason": closed_reason})

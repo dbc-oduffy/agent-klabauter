@@ -34,11 +34,10 @@ silently coexist on an already-bound port -- measured in
 both bind the same fixed port with no error on the second, and which one serves
 a connection is indeterminate. `SO_EXCLUSIVEADDRUSE` is the Windows flag that
 turns that into a loud, immediate `EADDRINUSE` on the second bind attempt.
-POSIX has no equivalent hardening flag and needs none: this module never sets
-`SO_REUSEADDR` there, so the OS's ordinary first-bind-wins behaviour is the
-whole guarantee -- asserted by test, the way `http_listener.bind_host()`
-asserts its own bind contract, rather than left to a future edit to notice a
-missing flag.
+POSIX has no equivalent hardening flag: the first bind there goes without
+`SO_REUSEADDR`, so the OS's ordinary first-bind-wins behaviour is the guarantee.
+Only when that bind is refused AND nothing accepts a connection on the port (the
+old door's closed connections in TIME_WAIT) does a second bind use the flag.
 
 EADDRINUSE DISCRIMINATION (AC4, absorbing the former AC16). A second bind
 attempt failing `EADDRINUSE` could mean two different things, and they carry
@@ -96,7 +95,8 @@ NEGATIVE SPEC:
     module never calls `election.elect`, `election.pipe_name`, or
     `election.current_user_sid`; the whole point of the revision this module
     implements is that none of those apply to a port-contested resource.
-  - No `SO_REUSEADDR` on either platform, and no `allow_reuse_address`
+  - No `SO_REUSEADDR` on Windows, nor on POSIX while anything listens on the
+    port (macOS would let it bind beside a wildcard listener); no `allow_reuse_address`
     convenience wrapper (e.g. `http.server.ThreadingHTTPServer`'s default) is
     used to construct the election socket, for the identical reason.
   - This module never spawns a process, never writes a discovery record, and
@@ -454,9 +454,8 @@ def in_flight_count(
 
 def _apply_exclusivity(sock: socket.socket) -> None:
     """Set the platform-correct exclusivity flag -- `SO_EXCLUSIVEADDRUSE` on
-    Windows, nothing on POSIX (module docstring's negative spec: no
-    `SO_REUSEADDR` on either platform, so POSIX gets the OS's ordinary
-    first-bind-wins guarantee with no flag at all)."""
+    Windows, nothing on POSIX (first-bind-wins there; `_reclaim_closed_port`
+    is the one place that adds `SO_REUSEADDR`)."""
     if sys.platform == "win32":
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
 
@@ -472,6 +471,45 @@ def _is_addr_in_use(exc: OSError) -> bool:
     if getattr(exc, "errno", None) == errno.EADDRINUSE:
         return True
     return getattr(exc, "winerror", None) == 10048
+
+
+def _listen_on(port: int, *, reuse: bool = False) -> socket.socket:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        _apply_exclusivity(sock)
+        if reuse:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((bind_host(), port))
+        # trap: on Linux two reuse binds can both succeed; the second `listen` is what is refused.
+        sock.listen(socket.SOMAXCONN)
+    except BaseException:
+        sock.close()
+        raise
+    return sock
+
+
+def _nothing_listens(port: int, timeout: float) -> bool:
+    """True only when a connection to `port` is refused; any other answer counts as a listener."""
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        probe.settimeout(timeout)
+        return probe.connect_ex((bind_host(), port)) == errno.ECONNREFUSED
+    except OSError:
+        return False
+    finally:
+        probe.close()
+
+
+def _reclaim_closed_port(port: int, timeout: float) -> Optional[socket.socket]:
+    """POSIX: bind a port that only a closed door's connections in TIME_WAIT still hold, else None."""
+    if sys.platform == "win32" or not _nothing_listens(port, timeout):
+        return None
+    try:
+        return _listen_on(port, reuse=True)
+    except OSError as exc:
+        if _is_addr_in_use(exc):
+            return None
+        raise
 
 
 def elect_front_door(
@@ -506,20 +544,23 @@ def elect_front_door(
     if not is_engine_root(root):
         raise UnstampedRootYield(root)
 
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    _apply_exclusivity(sock)
     try:
-        sock.bind((bind_host(), port))
+        sock = _listen_on(port)
     except OSError as exc:
-        sock.close()
         if not _is_addr_in_use(exc):
             raise
         payload = probe_existing_holder(port, timeout=probe_timeout, opener=probe_opener)
         if payload is not None:
             raise ElectionLost(port) from exc
-        raise ForeignHolderError(port, detail=str(exc)) from exc
+        reclaimed = _reclaim_closed_port(port, probe_timeout)
+        if reclaimed is None:
+            raise ForeignHolderError(port, detail=str(exc)) from exc
+        sock = reclaimed
 
-    sock.listen(socket.SOMAXCONN)
+    if sys.platform != "win32":
+        # external-constraint: Linux lets a successor reuse the port only if this door's connections,
+        # which inherit the flag from the listener, carried it too.
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     return sock
 
 
@@ -1544,8 +1585,8 @@ def _make_handler(ctx: "_FrontDoorContext"):
 
 
 #: How long a new door waits for a held port that no door answers on, and how often it asks.
-#: external-constraint: the stop ask goes over HTTP and the old door closes that connection, so on
-#: POSIX the port stays in TIME_WAIT (60 s on Linux) and a bind without `SO_REUSEADDR` is refused.
+#: external-constraint: a door from before `SO_REUSEADDR` was set leaves connections in TIME_WAIT that
+#: Linux holds against any bind for 60 s; `_reclaim_closed_port` covers every other case at once.
 ELECTION_RETRY_SECS = 75.0
 ELECTION_RETRY_INTERVAL_SECS = 1.0
 

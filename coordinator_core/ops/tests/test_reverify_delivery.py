@@ -7,6 +7,7 @@ from coordinator_core.session_hub_path import session_dir_for
 from pathlib import Path
 
 import pytest
+import yaml
 
 from coordinator_core.ops import review_stamp as m
 from coordinator_core.ops.dispatch_emit import reverify_delivery as rd
@@ -192,7 +193,65 @@ def test_record_cli_accepts_bare_and_wrapped_results_and_rejects_others(tmp_path
     assert rd.main(argv + [json.dumps({"result": bare, "status": "completed"})]) == 0
     assert rd.main(argv + [json.dumps({"output": json.dumps(bare)})]) == 0
     assert rd.main(argv + [json.dumps({"nothing": 1})]) == 1
-    assert rd.latest_criterion_supersession(repo, rel)["status"] == "met"
+    recorded = rd.latest_criterion_supersession(repo, rel)
+    assert recorded["status"] == "met" and recorded["judge_status"] == "met"
+
+
+def _unscoped_m_plan(repo):
+    """An M-sized plan with a command falsifier and no `requirement_scope`."""
+    sizing = repo / "state" / "sizings" / "s.yaml"
+    sizing.parent.mkdir(parents=True, exist_ok=True)
+    sizing.write_text("estimate:\n  tshirt: M\n", encoding="utf-8")
+    plan = repo / "docs" / "plans" / "unscoped.md"
+    plan.write_text(
+        "---\nplan_id: pln-example-abc123\nsizing_object: state/sizings/s.yaml\n"
+        "prime_exit_criterion:\n  statement: s\n  falsifier:\n    how: make check\n"
+        "    expected_when_true: exit 0\n---\n\nbody\n",
+        encoding="utf-8",
+    )
+    return "docs/plans/unscoped.md"
+
+
+@pytest.mark.parametrize(
+    "judged, status, carries_remedy",
+    [
+        ({"status": "met", "observation": "ran it"}, "not_met", True),
+        ({"status": "not_met", "observation": "ran it"}, "not_met", False),
+    ],
+)
+def test_record_keeps_the_judge_status_beside_the_computed_one(tmp_path, capsys, judged, status, carries_remedy):
+    import json
+
+    repo = _repo(tmp_path)
+    result = {
+        "reverify_delivery": {"rejudge": True, "plan_id": "pln-example-abc123", "head_sha": "h" * 40,
+                              "plan_path": _unscoped_m_plan(repo)},
+        "criterion": judged,
+    }
+    assert rd.main(["record", "--repo-root", str(repo), "--result-json", json.dumps(result)]) == 0
+    criterion = _recorded(repo, capsys.readouterr().out)
+    assert criterion["status"] == status
+    assert criterion["judge_status"] == judged["status"]
+    assert ("falsifier.requirement_scope" in criterion["observation"]) is carries_remedy
+    assert ("UNCHECKABLE" in criterion["observation"]) is carries_remedy
+
+
+def test_record_keeps_met_over_an_uncheckable_coverage(tmp_path, capsys):
+    import json
+
+    repo = _repo(tmp_path)
+    result = {
+        "reverify_delivery": {"rejudge": True, "plan_id": "pln-example-abc123", "head_sha": "h" * 40},
+        "criterion": {"status": "met", "observation": "ran it", "coverage": {"verdict": "UNCHECKABLE"}},
+    }
+    assert rd.main(["record", "--repo-root", str(repo), "--result-json", json.dumps(result)]) == 0
+    criterion = _recorded(repo, capsys.readouterr().out)
+    assert criterion["status"] == "met" and criterion["judge_status"] == "met"
+
+
+def _recorded(repo, printed):
+    rel = printed.strip().splitlines()[-1]
+    return yaml.safe_load((repo / rel).read_text(encoding="utf-8").split("---\n")[1])["criterion"]
 
 
 def _fix_forward(repo):

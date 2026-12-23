@@ -14,6 +14,9 @@ enforces every gate.
 
 Usage:
   plan-evidence-append --plan <plan-path> --id <row-id> (--file <path|-> | --text <text>)
+                       [--met | --not-met]
+
+On an EM row only --met closes the row; --not-met, or neither, leaves it open.
 
 Exit codes:
   0 — evidence recorded.
@@ -46,6 +49,9 @@ def _build_parser() -> argparse.ArgumentParser:
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--file", dest="file", help="file holding the evidence text ('-' reads stdin)")
     source.add_argument("--text", dest="text", help="the evidence text")
+    verdict = parser.add_mutually_exclusive_group()
+    verdict.add_argument("--met", action="store_true", dest="met", help="the row is met; closes an EM row")
+    verdict.add_argument("--not-met", action="store_false", dest="met", help="the row stays open (the default)")
     return parser
 
 
@@ -90,7 +96,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         result = cc_invoke.route_mutation(
             _OP,
-            {"verb": "evidence-append", "plan_path": args.plan_path, "id": args.row_id, "text": text},
+            {
+                "verb": "evidence-append", "plan_path": args.plan_path, "id": args.row_id, "text": text,
+                "met": args.met,
+            },
             repo_root,
             _no_legacy,
         )

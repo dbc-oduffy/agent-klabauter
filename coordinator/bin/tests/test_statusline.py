@@ -13,6 +13,8 @@ import os
 import re
 import subprocess
 import sys
+import time
+import types
 from pathlib import Path
 
 import pytest
@@ -591,3 +593,132 @@ def test_group_em_marker_removed_after_displacement(monkeypatch):
     nomination = sl._group_em_helper("nomination")
     monkeypatch.setattr(nomination, "box_holder", lambda *a, **k: {"session_id": "sid-other"})
     assert sl._group_em(_GEM_PAYLOAD, "sid-gem") is None
+
+
+def test_the_line_takes_the_live_run_from_the_run_records_when_the_store_has_none(monkeypatch, tmp_path):
+    statusline = _load_statusline()
+    live = object()
+    asked = []
+
+    def engine(dotted):
+        if dotted.endswith("session_status"):
+            return types.SimpleNamespace(SessionStatusStore=lambda: types.SimpleNamespace(read=lambda sid: None))
+        return types.SimpleNamespace(line_run=lambda workspace, sid: asked.append((workspace, sid)) or live)
+
+    monkeypatch.setattr(statusline, "_engine_module", engine)
+    assert statusline._session_run("s", str(tmp_path)) is live
+    assert asked == [(tmp_path, "s")]
+    assert statusline._session_run("s") is None
+
+
+_ROOT = Path(__file__).resolve().parents[3]
+_LIVE_SID = "sl-live"
+_LIVE_RUN = "ask-20260101T000000-aaaaaa"
+
+
+@pytest.fixture
+def live_run(tmp_path, monkeypatch):
+    """A repo holding one unspent, staged run token of the drawn session, and its settings home."""
+    monkeypatch.syspath_prepend(str(_ROOT))
+    home = tmp_path / "settings"
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+    from coordinator_core.ops.dispatch_emit import run_pointers, run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir, write_run_stage
+
+    root = tmp_path / "repo"
+    (root / ".git").mkdir(parents=True)
+    minted = time.time() - 120
+    assert run_pointers.put(root, _LIVE_RUN, "live", {"session_id": _LIVE_SID, "minted_at": minted})
+    token = run_token._record_path(root, _LIVE_RUN)
+    token.parent.mkdir(parents=True, exist_ok=True)
+    token.write_text(json.dumps({"script_path": "scratch/warp/run.mjs"}), encoding="utf-8")
+    write_run_stage(root, _LIVE_RUN, "staged")
+    return types.SimpleNamespace(
+        root=root, home=home, token=token, minted=minted, directory=record_dir(root, _LIVE_RUN),
+        stage=lambda name: write_run_stage(root, _LIVE_RUN, name))
+
+
+def _draw(run) -> str:
+    payload = json.loads(_payload(_LIVE_SID))
+    payload["workspace"] = {"project_dir": str(run.root), "current_dir": str(run.root)}
+    done = _run(json.dumps(payload).encode("utf-8"), run.home, engine_root=str(_ROOT))
+    assert done.returncode == 0, done.stderr
+    return done.stdout.decode("utf-8")
+
+
+def _halt_marker(run, status: str = "halted", age: float = 60) -> None:
+    run.stage("halted")
+    run.directory.mkdir(parents=True, exist_ok=True)
+    marker = run.directory / "halted.json"
+    marker.write_text(json.dumps({"status": status}), encoding="utf-8")
+    os.utime(marker, (time.time() - age,) * 2)
+
+
+def _resume(run) -> None:
+    (run.directory / "refire-pending.json").write_text(
+        json.dumps({"script_path": "scratch/warp/run.mjs", "launched_at": time.time() - 30}), encoding="utf-8")
+
+
+def _halted_again(run) -> None:
+    _halt_marker(run)
+    _resume(run)
+    _halt_marker(run, age=0)
+
+
+def _ended_note(run) -> None:
+    from coordinator_core.ops.workflow_fire.session_runs import ended_note_path
+
+    note = ended_note_path(_LIVE_SID, _LIVE_RUN)
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text(repr(time.time()), encoding="ascii")
+
+
+def _session_ended(run) -> None:
+    record = run.home / "host-sessions" / "claude" / f"{_LIVE_SID}.json"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(json.dumps({"ended_at": time.time()}), encoding="utf-8")
+
+
+def _requested_only(run) -> None:
+    _halt_marker(run)
+    (run.directory / "resume-requested-at.txt").write_text(repr(time.time() - 30), encoding="ascii")
+
+
+def _snapshot(run) -> dict:
+    files = [p for p in run.root.rglob("*") if p.is_file()] + [run.token]
+    return {str(p): (p.stat().st_mtime_ns, p.read_bytes()) for p in files}
+
+
+def test_a_first_launch_is_on_the_line_and_the_draw_writes_nothing(live_run):
+    assert not list(live_run.root.rglob("submission.json"))
+    assert not (live_run.home / "session-status").exists()
+    before = _snapshot(live_run)
+    line = _draw(live_run)
+    assert _LIVE_RUN[-6:] in line and "staged" in line and "wf idle" not in line, line
+    assert _snapshot(live_run) == before
+
+
+def test_a_resumed_run_is_on_the_line(live_run):
+    _halt_marker(live_run)
+    _resume(live_run)
+    before = _snapshot(live_run)
+    line = _draw(live_run)
+    assert _LIVE_RUN[-6:] in line and "wf idle" not in line, line
+    assert _snapshot(live_run) == before
+
+
+@pytest.mark.parametrize("end", [
+    lambda run: _halt_marker(run, "landed"), _halted_again, _ended_note, _session_ended, _requested_only,
+], ids=["landed", "halted-again", "task-ended", "session-ended", "requested-never-started"])
+def test_the_line_is_idle_once_no_run_is_live(live_run, end):
+    end(live_run)
+    assert "wf idle" in _draw(live_run)
+
+
+def test_a_published_run_outranks_the_run_records(monkeypatch, tmp_path):
+    statusline = _load_statusline()
+    published = types.SimpleNamespace(run="published")
+    store = types.SimpleNamespace(read=lambda sid: published)
+    monkeypatch.setattr(statusline, "_engine_module",
+                        lambda dotted: types.SimpleNamespace(SessionStatusStore=lambda: store))
+    assert statusline._session_run("s", str(tmp_path)) == "published"

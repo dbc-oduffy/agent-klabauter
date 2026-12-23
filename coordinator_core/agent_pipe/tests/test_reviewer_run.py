@@ -93,7 +93,8 @@ def test_missing_provider_executable_is_failed(monkeypatch, home):
 def test_unknown_agent_and_unsupported_provider_are_failed(monkeypatch, tmp_path, home):
     _install_fake(monkeypatch, tmp_path, "ok")
     assert run_reviewer("coord:ghost", "b", CHOICE, home=home)["verdict"] == FAILED
-    assert run_reviewer("coord:rev", "b", ProviderChoice("grok", "grok-4"), home=home)["verdict"] == FAILED
+    out = run_reviewer("coord:rev", "b", ProviderChoice("no-such-provider", "m"), home=home)
+    assert out["verdict"] == FAILED and "no headless argv adapter" in out["error"]
 
 
 def test_codex_argv_carries_model_flag_before_prompt(monkeypatch):

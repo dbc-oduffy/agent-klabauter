@@ -53,6 +53,9 @@ def shared_branch(tmp_path: Path):
         },
     }.items():
         (share / name).write_text("---\n" + yaml.safe_dump(fm) + "---\nobserved\n", encoding="utf-8")
+    plan_file = tmp_path / "docs" / "plans" / "x.md"
+    plan_file.parent.mkdir(parents=True)
+    plan_file.write_text(f"---\nplan_id: {PLAN}\n---\nbody\n", encoding="utf-8")
     return tmp_path, base, head
 
 

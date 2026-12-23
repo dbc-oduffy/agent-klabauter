@@ -35,7 +35,15 @@ def repo(tmp_path: Path):
         _git(tmp_path, "add", ".")
         _git(tmp_path, "commit", "-q", "-m", f"c{i}\n\nDeliverable-Id: dlv-sup-1{trailer}")
         shas.append(_git(tmp_path, "rev-parse", "HEAD"))
+    _write_plan(tmp_path)
     return tmp_path, shas
+
+
+def _write_plan(root: Path, extra: str = "") -> Path:
+    path = root / "docs" / "plans" / "x.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"---\nplan_id: pln-x-123456\n{extra}---\nbody\n", encoding="utf-8")
+    return path
 
 
 def _call(root, base, head, **kw):
@@ -109,7 +117,7 @@ def test_spawn_count_at_most_two(repo, monkeypatch: pytest.MonkeyPatch) -> None:
 def test_plan_path_resolves_to_frontmatter_plan_id(repo) -> None:
     root, s = repo
     plan = root / "docs" / "plans" / "p.md"
-    plan.parent.mkdir(parents=True)
+    plan.parent.mkdir(parents=True, exist_ok=True)
     plan.write_text("---\nplan_id: pln-from-fm-abcdef\n---\nbody\n", encoding="utf-8")
     res = record_superseding_review(
         repo_root=root, plan="docs/plans/p.md",
@@ -432,3 +440,131 @@ def test_frontmatter_product_files_wins_over_the_body(repo) -> None:
     text = REAL_PREP.format(count=5).replace("status: complete", "status: complete\nproduct_files: 0")
     with pytest.raises(SupersedeRefused, match=r"prep\.md records no product_files"):
         _prep_call(root, s, text)
+
+
+def _cli(root, base, head, *extra, plan: str = "docs/plans/x.md", session: str = "sess-1") -> int:
+    return supersede.main([
+        "--plan", plan, "--session-id", session, "--base", base, "--head", head,
+        "--repo-root", str(root), *extra,
+    ])
+
+
+def _fm(root, record_path):
+    return yaml.safe_load((root / record_path).read_text(encoding="utf-8").split("---\n")[1])
+
+
+@pytest.mark.parametrize("form", ["symbolic", "abbreviated", "full"])
+def test_range_is_stored_as_full_ids(repo, form) -> None:
+    root, s = repo
+    base, head = {"symbolic": ("HEAD~2", "HEAD"), "abbreviated": (s[0][:8], s[2][:8]), "full": (s[0], s[2])}[form]
+    res = _call(root, base, head)
+    assert res["record"]["commit_range"] == {"base": s[0], "head": s[2]}
+
+
+def test_unresolvable_ref_is_refused_with_git_stderr(repo) -> None:
+    root, s = repo
+    with pytest.raises(SupersedeRefused, match="no-such-ref.*fatal"):
+        _call(root, "no-such-ref", "HEAD")
+    assert not (root / "state").exists()
+
+
+def test_two_refs_naming_one_commit_are_an_empty_range(repo) -> None:
+    root, s = repo
+    with pytest.raises(SupersedeRefused, match="empty range"):
+        _call(root, "HEAD", s[2])
+
+
+def test_replacement_names_the_newest_record_and_chains(repo, capsys) -> None:
+    root, s = repo
+    assert _cli(root, "HEAD~1", "HEAD") == 0
+    first = capsys.readouterr().out.strip()
+    assert _fm(root, first)["commit_range"] == {"base": s[1], "head": s[2]}
+    before = (root / first).read_bytes()
+
+    assert _cli(root, "HEAD~1", "HEAD") == 1
+    assert f"--supersedes {first}" in capsys.readouterr().err
+
+    assert _cli(root, "HEAD~1", "HEAD", "--supersedes", first) == 0
+    second = capsys.readouterr().out.strip()
+    assert second.endswith(".superseding.2.md") and _fm(root, second)["supersedes"] == first
+    assert (root / first).read_bytes() == before
+
+    for wrong in (first, s[1]):
+        assert _cli(root, "HEAD~1", "HEAD", "--supersedes", wrong) == 1
+        assert f"--supersedes {second}" in capsys.readouterr().err
+
+    assert _cli(root, "HEAD~1", "HEAD", "--supersedes", str(root / second), session="sess-2") == 0
+    third = capsys.readouterr().out.strip()
+    assert third.endswith(".superseding.3.md") and _fm(root, third)["supersedes"] == second
+
+
+def test_numbering_continues_across_month_directories(repo) -> None:
+    root, s = repo
+    first = _call(root, s[0], s[2])["record_path"]
+    old = root / "state" / "superseding-reviews" / "2000-01" / Path(first).name
+    old.parent.mkdir(parents=True)
+    (root / first).rename(old)
+    moved = old.relative_to(root).as_posix()
+    with pytest.raises(SupersedeRefused, match=moved):
+        _call(root, s[0], s[2])
+    assert _call(root, s[0], s[2], supersedes=moved)["record_path"].endswith(".superseding.2.md")
+
+
+@pytest.mark.parametrize("content,message", [
+    (None, "missing record"),
+    ("---\nkind: delivery-verdict\nplan_id: pln-x-123456\n---\n", "is not a superseding-review"),
+    ("---\nkind: superseding-review\nplan_id: pln-other-654321\n---\n", "belongs to plan"),
+])
+def test_a_record_path_that_is_not_this_plans_record_is_refused(repo, content, message) -> None:
+    root, s = repo
+    if content is not None:
+        (root / "rec.md").write_text(content, encoding="utf-8")
+    with pytest.raises(SupersedeRefused, match=message):
+        _call(root, s[0], s[2], supersedes="rec.md")
+
+
+def _undeclared_scope_plan(root: Path) -> None:
+    (root / "sizing.yaml").write_text("estimate:\n  tshirt: M\n", encoding="utf-8")
+    _write_plan(root, (
+        "sizing_object: sizing.yaml\nprime_exit_criterion:\n  statement: s\n  falsifier:\n"
+        "    how: python3 -m pytest -q t.py\n    expected_when_true: exit 0\n"
+    ))
+
+
+@pytest.mark.parametrize("plan", ["docs/plans/x.md", "pln-x-123456"])
+def test_a_met_over_an_undeclared_scope_is_recorded_not_met(repo, capsys, plan) -> None:
+    root, s = repo
+    _undeclared_scope_plan(root)
+    returns = '{"criterion": {"status": "met", "observation": "green"}}'
+    assert _cli(root, s[0], s[2], "--stage-returns-json", returns, plan=plan) == 0
+    out = capsys.readouterr()
+    criterion = _fm(root, out.out.strip())["criterion"]
+    assert criterion["status"] == "not_met" and criterion["judge_status"] == "met"
+    assert "falsifier.requirement_scope" in criterion["observation"]
+    assert "falsifier.requirement_scope" in out.err
+
+
+def test_from_share_applies_the_same_rule(repo) -> None:
+    root, s = repo
+    _undeclared_scope_plan(root)
+    _full_share(root)
+    record = _share_call(root, s)["record"]
+    assert record["criterion"]["status"] == "not_met" and record["criterion"]["judge_status"] == "met"
+
+
+def test_from_share_binds_a_target_plan_path_when_given_the_plan_id(repo) -> None:
+    root, s = repo
+    _full_share(root, plan="docs/plans/x.md")
+    assert _share_call(root, s)["record"]["criterion"]["status"] == "met"
+
+
+def test_a_met_with_no_locatable_plan_is_refused(repo) -> None:
+    root, s = repo
+    (root / "docs" / "plans" / "x.md").unlink()
+    with pytest.raises(SupersedeRefused, match="pass --plan <plan file path>"):
+        record_superseding_review(
+            repo_root=root, plan=PLAN, commit_range={"base": s[0], "head": s[2]},
+            wave_sidecar_paths=[], prep_sidecar=None, session_id="sess-1",
+            stage_returns={"criterion": {"status": "met", "observation": "green"}},
+        )
+    assert not (root / "state").exists()

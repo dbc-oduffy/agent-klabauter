@@ -3,30 +3,27 @@ coordinator_core.hooks.example_retrieval_repo_detect — SessionStart banner: ge
 Example-retrieval-repo freshness (Port of: example-retrieval-repo-detect.sh, DoE d39ab164,
 2026-07-16 / example-retrieval-repo-detect.ps1, W4b bash-to-python-migration cohort).
 
-Emits one of four banner shapes as a single string (empty string == silent
-exit, no stdout):
-  fresh         — graph.db mtime >= HEAD commit time
+Emits one banner as a single string (empty string == silent exit, no stdout):
+  fresh         — HEAD holds nothing past the recorded indexed commit
   STALE (N)     — N commits behind HEAD (escalates to a wrapped
-                  <system-reminder> block when N > 50 or age > 7 days)
-  UNINITIALIZED — marker present but no graph.db, or graph.db predates all
-                  git history
-  SKIP          — fail-open message when a required probe (stat/git) itself
-                  fails
+                  <system-reminder> block when N > 50), or a stale index whose
+                  distance cannot be measured (no number stated)
+  unknown       — no recorded indexed commit git can measure from
+  UNINITIALIZED — no index, or marker present but no graph.db
+  SKIP          — fail-open message when git is not found
   ""            — kill-switch set, example-game-repo context detected, or no index
                   marker found walking up from cwd (see find_example_retrieval_repo_dir)
 
-Disposition: PORT (the Staff Engineer adjudication item, W4b §2.8). Both `.ps1` and `.sh`
-oracles implement IDENTICAL logic — a bounded upward directory walk for two
-marker files, a single file-mtime stat, and two `git` subprocess calls. There
-is no pwsh-only primitive (no registry read, no WMI query) anywhere in the
-oracle pair, so this ports cleanly; nothing here falls back to stays-bash.
+Both the banner and the freshness line take the distance from `_index_record`:
+the recorded `indexed_commit` of the more recently checked verdict record,
+counted against the current HEAD. No index file time or cached count is used.
 
 Kill-switch: env COORDINATOR_HOOK_PROJECT_RAG_DETECT_DISABLED=1 disables.
 
 Example-Game-Repo dedupe: `.example-game-repo/` or `Saved/ExampleGameRepoProjectRag` found walking up
 from cwd => silent exit; the example-game-repo-specific hook owns that banner.
 
-`hooks.example_retrieval_repo_detect` serves the SessionStart entry: the banner, the
+`hooks.example_retrieval_repo_detect` serves the SessionStart entry: the banner or the
 freshness-verdict line, the "not connected" line, then the tier-1 nudge. Its only
 side effect is the detached refresh that `rag_freshness.freshness_precondition`
 queues for a stale or absent index (advisory, fail-open). An index under the
@@ -39,8 +36,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -50,15 +47,19 @@ from coordinator_core.ipc import register_op
 from coordinator_core import request_cwd
 
 _MAX_LEVELS = 6
-_FALLBACK = "use Grep/Read"
 _CACHE_REL = Path(".coordinator-local") / "index-freshness-verdict.json"
 _CACHE_VERSION = 1
+_COMMIT_RE = re.compile(r"[0-9a-f]{7,64}")
 _TIER1_TOOLS = (
     "project_symbol_brief",
     "project_lsp_definition",
     "project_lsp_hover",
     "project_code_outline",
     "project_symbol",
+)
+_STALE_INSTRUCTION = (
+    f'load project-rag (ToolSearch("select:mcp__project-rag__{_TIER1_TOOLS[0]}")) and query it first; '
+    "Grep/Read only for what it cannot answer, such as files changed since the indexed commit"
 )
 
 
@@ -151,10 +152,75 @@ def _refresh_queued(banner: str) -> bool:
     return "; refresh queued" in banner or "; refresh already queued" in banner
 
 
+def _repo_record(root: str) -> Optional[dict]:
+    """The verdict record example-retrieval-repo writes in the repo, or None."""
+    try:
+        data = json.loads((Path(root) / _CACHE_REL).read_text(encoding="utf-8"))
+        if data["cache_version"] != _CACHE_VERSION or not isinstance(data["verdict"], str):
+            return None
+        row = data.get("row") if isinstance(data.get("row"), dict) else {}
+        return {
+            "checked": float(data["checked_epoch"]),
+            "verdict": data["verdict"],
+            "reason": data.get("reason"),
+            "commit": row.get("indexed_commit"),
+        }
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _settings_record(root: str, marker_root=None) -> Optional[dict]:
+    """The verdict record ``rag_freshness`` caches under the settings home, or None."""
+    try:
+        from coordinator_core.ops import rag_freshness
+
+        path = rag_freshness._marker_path(root, marker_root, ".verdict.json")
+        blob = json.loads(path.read_text(encoding="utf-8"))
+        if blob["reply"].get("schema_version") != rag_freshness.SCHEMA_VERSION:
+            return None
+        checked = float(blob["fetched_at"])
+        slugs = rag_freshness._slugs_for(root)
+        rows = [r for r in blob["reply"]["repos"] if r.get("slug") in slugs]
+        if len(rows) != 1 or not isinstance(rows[0].get("verdict"), str):
+            return None
+        return {
+            "checked": checked,
+            "verdict": rows[0]["verdict"],
+            "reason": rows[0].get("reason"),
+            "commit": rows[0].get("indexed_commit"),
+        }
+    except Exception:  # noqa: BLE001 -- an unreadable cache is no record
+        return None
+
+
+def _index_record(root: str, marker_root=None) -> Optional[dict]:
+    """The more recently checked verdict record for ``root``, with ``behind``: commits
+    from its indexed commit to HEAD, None when there is no commit git can measure."""
+    found = [r for r in (_repo_record(root), _settings_record(root, marker_root)) if r]
+    if not found:
+        return None
+    record = max(found, key=lambda r: r["checked"])
+    commit = record["commit"]
+    record["behind"] = None
+    if isinstance(commit, str) and _COMMIT_RE.fullmatch(commit):
+        raw = _git(root, "rev-list", "--count", f"{commit}..HEAD")
+        if raw is not None and raw.isdigit():
+            record["behind"] = int(raw)
+    else:
+        record["commit"] = None
+    return record
+
+
+def _flagged(record: dict) -> bool:
+    """True when the record is stale or absent for a reason the commit distance does not measure."""
+    return record["verdict"] in ("stale", "absent") and record["reason"] != "behind_head"
+
+
 def detect_banner(cwd: str, *, verdict_fn=None, spawn_fn=None, marker_root=None) -> str:
-    """Session-start banner. A stale or absent index queues example-retrieval-repo's refresh
-    through ``rag_freshness.freshness_precondition`` and the banner states that
-    outcome. The keyword seams pass through to the adapter."""
+    """Session-start banner. The distance behind HEAD is measured from the recorded
+    indexed commit. A stale or absent index queues example-retrieval-repo's refresh through
+    ``rag_freshness.freshness_precondition`` and the banner states that outcome.
+    The keyword seams pass through to the adapter."""
     if os.environ.get("COORDINATOR_HOOK_PROJECT_RAG_DETECT_DISABLED") == "1":
         return ""
 
@@ -188,50 +254,58 @@ def detect_banner(cwd: str, *, verdict_fn=None, spawn_fn=None, marker_root=None)
     if not os.path.isfile(db_path):
         return f"project-rag: UNINITIALIZED — no graph.db; {_acted(_precondition(repo_root))}"
 
-    try:
-        db_mtime_epoch = Path(db_path).stat().st_mtime
-    except OSError:
-        return "example-retrieval-repo: SKIP — could not stat graph.db (fail open)"
-
-    now_epoch = time.time()
-    age_days = int((now_epoch - db_mtime_epoch) // 86400)
-
     import shutil
 
     if shutil.which("git") is None:
-        return "example-retrieval-repo: SKIP — git not found (fail open)"
+        return "project-rag: SKIP — git not found (fail open)"
 
-    mtime_str = datetime.fromtimestamp(db_mtime_epoch, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    git_root = _git_root_upward(repo_root) or repo_root
+    record = _index_record(git_root, marker_root)
+    behind = record["behind"] if record else None
+    since = ""
+    if record:
+        elapsed = time.time() - record["checked"]
+        if elapsed > rag_freshness.VERDICT_CACHE_TTL_SECONDS:
+            since = f", index record checked {_age(elapsed)} ago"
 
-    built_commit = _git(repo_root, "log", "-1", f"--before={mtime_str}", "--format=%H")
-    if not built_commit:
-        return f"project-rag: UNINITIALIZED — graph.db predates git history; {_acted(_precondition(repo_root))}"
+    if behind == 0 and not _flagged(record):
+        from coordinator_core.git import git_state
 
-    delta_raw = _git(repo_root, "rev-list", f"{built_commit}..HEAD", "--count")
-    if delta_raw is None:
-        return "example-retrieval-repo: SKIP — git rev-list failed (fail open)"
-    try:
-        delta = int(delta_raw)
-    except ValueError:
-        return "example-retrieval-repo: SKIP — git rev-list failed (fail open)"
+        try:
+            head = git_state.head_sha(git_root, fresh=True)
+        except Exception:  # noqa: BLE001 -- unreadable HEAD keeps the plain label
+            head = None
+        ahead = head and not head.startswith(record["commit"])
+        label = "no HEAD commits past the indexed commit" if ahead else "HEAD aligned"
+        return f"project-rag: fresh ({label}){since}"
 
-    if delta == 0:
-        return "example-retrieval-repo: fresh (HEAD aligned)"
+    pre = _precondition(repo_root)
 
-    acted = _acted(_precondition(repo_root))
-    base_msg = (
-        f"project-rag: STALE — {delta} commits behind HEAD; {acted}; "
-        "example-retrieval-repo queries may miss recent changes"
-    )
+    if behind is None:
+        commit = record["commit"] if record else None
+        why = (
+            f"git cannot measure from recorded indexed commit {commit[:12]}"
+            if commit
+            else "no recorded indexed commit"
+        )
+        stale = pre["state"] in ("stale", "absent") or (record and record["verdict"] in ("stale", "absent"))
+        if not stale:
+            return f"project-rag: freshness unknown — {why}{since}"
+        return f"project-rag: STALE — distance from HEAD unknown ({why}{since}); {_acted(pre)}; {_STALE_INSTRUCTION}"
 
-    if delta > 50 or age_days > 7:
-        lines = ["<system-reminder>", base_msg]
-        if delta > 50:
-            lines.append(f"  WARNING: {delta} commits — index is significantly out of date.")
-        if age_days > 7:
-            lines.append(f"  WARNING: index is {age_days} days old.")
-        lines.append("</system-reminder>")
-        return "\n".join(lines)
+    reason = f" ({record['reason']})" if record["reason"] else ""
+    distance = f"{behind} commits behind HEAD" if behind else f"at HEAD but recorded {record['verdict']}{reason}"
+    base_msg = f"project-rag: STALE — {distance}{since}; {_acted(pre)}; {_STALE_INSTRUCTION}"
+
+    if behind > 50:
+        return "\n".join(
+            [
+                "<system-reminder>",
+                base_msg,
+                f"  WARNING: {behind} commits — index is significantly out of date.",
+                "</system-reminder>",
+            ]
+        )
 
     return base_msg
 
@@ -246,29 +320,33 @@ def _age(seconds: float) -> str:
 
 
 def staleness_line(cwd: str, now: Optional[float] = None) -> Optional[str]:
-    """One line from the freshness-verdict cache (verdict, reason, commits behind, cache age); None when absent or unreadable."""
+    """One line from the recorded verdict (state, commits behind the current HEAD, record
+    age, and the stale-index instruction when stale); None when there is no record."""
     try:
         for candidate in (Path(cwd), *Path(cwd).parents):
             if (candidate / ".git").exists():
                 break
         else:
             return None
-        data = json.loads((candidate / _CACHE_REL).read_text(encoding="utf-8"))
-        if not isinstance(data, dict) or data.get("cache_version") != _CACHE_VERSION:
+        record = _index_record(str(candidate))
+        if record is None:
             return None
-        verdict = data.get("verdict")
-        epoch = data.get("checked_epoch")
-        if not isinstance(verdict, str) or not isinstance(epoch, (int, float)):
-            return None
-        row = data.get("row") if isinstance(data.get("row"), dict) else {}
-        parts = [f"Index freshness (example-retrieval-repo): {verdict}"]
-        if data.get("reason"):
-            parts[0] += f" ({data['reason']}"
-            behind = row.get("index_behind_head")
-            parts[0] += f", {behind} commits behind HEAD)" if isinstance(behind, int) else ")"
-        parts.append(f"checked {_age((time.time() if now is None else now) - epoch)} ago")
-        if verdict != "current":
-            parts.append(_FALLBACK)
+        behind, verdict, reason = record["behind"], record["verdict"], record["reason"]
+        stale = True
+        if behind:
+            state = f"stale, {behind} commits behind HEAD"
+        elif behind == 0 and not _flagged(record):
+            state, stale = "current", False
+        elif verdict in ("stale", "absent"):
+            state = f"{verdict} ({reason})" if reason else verdict
+        else:
+            state, stale = "unknown (no measurable recorded indexed commit)", False
+        parts = [
+            f"Index freshness (project-rag): {state}",
+            f"checked {_age((time.time() if now is None else now) - record['checked'])} ago",
+        ]
+        if stale:
+            parts.append(_STALE_INSTRUCTION)
         return "; ".join(parts) + "."
     except Exception:  # noqa: BLE001
         return None
@@ -311,23 +389,24 @@ def nudge_text(cwd: str, plugin_root: Optional[str] = None) -> str:
 
 
 def compose_session_context(cwd: str, plugin_root: Optional[str] = None) -> str:
-    """The SessionStart lines: banner, freshness line, "not connected", then the nudge when an index dir sits above cwd."""
+    """The SessionStart lines: banner or freshness line, "not connected", then the nudge when
+    an index dir sits above cwd and no line already carries the stale-index instruction."""
     lines: list = []
     banner = None
     try:
         banner = detect_banner(cwd)
     except Exception:  # noqa: BLE001
         banner = None
-    line = staleness_line(cwd)
+    line = None if banner else staleness_line(cwd)
     if banner:
         if not _refresh_queued(banner):
             lines.append(banner)
     elif line:
         lines.append(line)
     if not banner and not line and not example_retrieval_repo_present():
-        lines.append("example-retrieval-repo not connected")
+        lines.append("project-rag not connected")
     try:
-        if _rag_dir_present(cwd) and not (line and _FALLBACK in line):
+        if _rag_dir_present(cwd) and not any(_STALE_INSTRUCTION in emitted for emitted in lines):
             lines.append(nudge_text(cwd, plugin_root))
     except Exception:  # noqa: BLE001
         pass

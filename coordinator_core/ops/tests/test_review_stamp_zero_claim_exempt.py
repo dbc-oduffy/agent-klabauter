@@ -112,3 +112,16 @@ def test_unjudged_criterion_refuses_and_hint_names_rejudge_not_the_looping_rerun
     text = str(exc.value)
     assert "--rejudge" in text
     assert "--reverify-delivery" not in text
+
+
+def test_a_size_exclusion_is_a_benign_absence(tmp_path):
+    repo, terminal = _repo(tmp_path, delivery_not_run="size M excludes coordinator:delivery-verifier")
+    assert _mint(repo, terminal)["terminal_commit_sha"] == terminal
+
+
+def test_a_size_exclusion_followed_by_other_text_still_refuses(tmp_path):
+    repo, terminal = _repo(
+        tmp_path, delivery_not_run="size M excludes coordinator:delivery-verifier; verifier crashed"
+    )
+    with pytest.raises(m.MintRefusal, match="delivery verdict is None"):
+        _mint(repo, terminal)

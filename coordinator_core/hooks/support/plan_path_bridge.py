@@ -37,7 +37,7 @@ import re
 import sys
 import time
 from pathlib import Path, PureWindowsPath
-from typing import Optional
+from typing import Iterator, Optional
 
 from coordinator_core.session.claimed_write import replace_text
 from coordinator_core import request_cwd
@@ -84,6 +84,8 @@ _PLAN_PATH_RE = re.compile(
 
 _PREFIX_RE = re.compile(r"(docs[/\\]plans[/\\]|~[/\\]\.claude[/\\]plans[/\\])")
 
+_PLAN_LINE_RE = re.compile(r"^\s*(?:plan_path|plan):[ \t]*(\S+)")
+
 
 def extract_plan_path(prompt: str) -> Optional[str]:
     """First genuine `docs/plans/*.md` (or `~/.claude/plans/*.md`) citation in
@@ -95,8 +97,39 @@ def extract_plan_path(prompt: str) -> Optional[str]:
     them as its separator class), while a literal backslash in the filename
     REMAINDER is a legal character on POSIX and is left alone there.
     """
+    return next(_cited_plan_paths(prompt), None) if prompt else None
+
+
+def dispatched_plan_path(prompt: str) -> Optional[str]:
+    """The plan a dispatch prompt was sent to work on, repo-relative, or `None` when ambiguous.
+
+    A line starting `plan_path:` or `plan:` and naming a repo-relative `.md` file wins (the file
+    may live outside `docs/plans/`); else the one distinct plan cited; else `None`.
+    """
     if not prompt:
         return None
+    for line in prompt.split("\n"):
+        label = _PLAN_LINE_RE.match(line)
+        if label is None:
+            continue
+        value = label.group(1).strip("`\"'").rstrip(".,;:")
+        if (
+            not value.endswith(".md")
+            or "://" in value
+            or "<" in value
+            or value.startswith(("/", "\\", "~"))
+            or ":" in value
+        ):
+            continue
+        cited = PureWindowsPath(value).as_posix()
+        if ".." not in cited.split("/"):
+            return cited
+    distinct = set(_cited_plan_paths(prompt))
+    return distinct.pop() if len(distinct) == 1 else None
+
+
+def _cited_plan_paths(prompt: str) -> Iterator[str]:
+    """Every genuine plan citation in `prompt`, in order, under `extract_plan_path`'s rules."""
     for match in _PLAN_PATH_RE.finditer(prompt):
         start = match.start(1)
         token_start = start
@@ -107,14 +140,14 @@ def extract_plan_path(prompt: str) -> Optional[str]:
         matched = match.group(1)
         prefix_match = _PREFIX_RE.match(matched)
         if not prefix_match:
-            return matched
+            yield matched
+            continue
         boundary = prefix_match.end()
         prefix = PureWindowsPath(matched[:boundary]).as_posix() + "/"
         remainder = matched[boundary:]
         if sys.platform.startswith("win"):
             remainder = PureWindowsPath(remainder).as_posix()
-        return prefix + remainder
-    return None
+        yield prefix + remainder
 
 
 def _repo_root(cwd: Optional[str]) -> Optional[Path]:

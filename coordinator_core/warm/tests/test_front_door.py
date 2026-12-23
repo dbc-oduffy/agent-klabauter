@@ -277,13 +277,46 @@ def test_elect_front_door_sets_so_exclusiveaddruse_on_windows(tmp_path: Path) ->
         sock.close()
 
 
-def test_elect_front_door_never_sets_so_reuseaddr(tmp_path: Path) -> None:
+def test_elect_front_door_sets_so_reuseaddr_on_posix_only(tmp_path: Path) -> None:
     root = _stamped(tmp_path)
     sock = front_door.elect_front_door(engine_root=root, port=0)
     try:
-        assert sock.getsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR) == 0
+        value = sock.getsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR)
+        assert (value == 0) if sys.platform == "win32" else (value != 0)
     finally:
         sock.close()
+
+
+def test_a_new_door_takes_the_port_at_once_after_the_old_one_closed_its_connections(tmp_path: Path) -> None:
+    root = _stamped(tmp_path)
+    old = front_door.elect_front_door(engine_root=root, port=0)
+    port = old.getsockname()[1]
+    client = socket.create_connection((front_door.bind_host(), port), timeout=2.0)
+    served, _ = old.accept()
+    served.close()
+    assert client.recv(1) == b""
+    client.close()
+    old.close()
+    new = front_door.elect_front_door(engine_root=root, port=port, probe_timeout=0.5)
+    try:
+        assert new.getsockname()[1] == port
+        with pytest.raises(front_door.ForeignHolderError):
+            front_door.elect_front_door(engine_root=root, port=port, probe_timeout=0.2)
+    finally:
+        new.close()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows binds 127.0.0.1 beside a listener on 0.0.0.0")
+def test_a_wildcard_listener_is_still_a_foreign_holder(tmp_path: Path) -> None:
+    root = _stamped(tmp_path)
+    holder = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    holder.bind(("0.0.0.0", 0))
+    holder.listen(8)
+    try:
+        with pytest.raises(front_door.ForeignHolderError):
+            front_door.elect_front_door(engine_root=root, port=holder.getsockname()[1], probe_timeout=0.2)
+    finally:
+        holder.close()
 
 
 # ---------------------------------------------------------------------------

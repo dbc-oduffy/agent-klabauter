@@ -19,8 +19,9 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from coordinator_core._settings_home import settings_home
 from coordinator_core.atomic_replace import atomic_write_bytes
-from coordinator_core.group_em.box_registry import _group_em_dir, _valid_id
+from coordinator_core.group_em.box_registry import _OPEN_PAUSES_S, BoxIdentityError, _group_em_dir, _valid_id
 
 SCHEMA_VERSION = 1
 KEY_BYTES = 32
@@ -59,9 +60,25 @@ def _read_own_key(home: Optional[Path]) -> Optional[bytes]:
 
 
 def ensure_key(home: Optional[Path] = None) -> bytes:
-    """Return this box's signing key, minting 32 random bytes once; never rewrites an extant key."""
-    existing = _read_own_key(home)
-    if existing is not None:
+    """Return this box's signing key, minting 32 random bytes once; never rewrites an extant key.
+
+    Raises the OSError of a key file that exists but cannot be opened, and ``BoxIdentityError`` for one that holds
+    no key: a new key would break every peer's pin."""
+    home = Path(home) if home is not None else settings_home()  # one lookup: read and write the same home
+    for pause in (*_OPEN_PAUSES_S, None):
+        try:
+            existing = _decode_key(_key_path(home).read_text(encoding="ascii"))
+        except FileNotFoundError:
+            break
+        except ValueError:
+            existing = None
+        except PermissionError:
+            if pause is None:
+                raise
+            time.sleep(pause)
+            continue
+        if existing is None:
+            raise BoxIdentityError(f"{_key_path(home)} holds no key; restore it, or delete it to get a new one")
         return existing
     key = secrets.token_bytes(KEY_BYTES)
     path = _key_path(home)

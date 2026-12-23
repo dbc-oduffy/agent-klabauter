@@ -274,6 +274,8 @@ def assemble_from_share(
         observation = str(judge_result.get("observation") or "").strip()
         if not observation:
             raise missing("criterion", "the judge result records no observation")
+        judge_rows = judge_result.get("register_rows")
+        judge_returned = judge_result
     else:
         if not judge_cands:
             raise missing("criterion", "no plan-scoped judge sidecar carries a met/not_met/indeterminate status")
@@ -295,6 +297,8 @@ def assemble_from_share(
             observation = (split_at[1] if len(split_at) == 2 else "").strip()
         if not observation:
             raise missing("criterion", f"{_rel(judge_path, repo_root)} records no observation")
+        judge_rows = judge_fm.get("register_rows")
+        judge_returned = judge_fm
 
     delivery_cands: List[Tuple[Path, Dict[str, Any]]] = []
     for p, fm in bound:
@@ -367,6 +371,12 @@ def assemble_from_share(
                 "status": "met",
                 "observation": observation.strip(),
                 "sidecar": _rel(judge_path, repo_root) if judge_path else None,
+                **({"register_rows": judge_rows} if isinstance(judge_rows, list) and judge_rows else {}),
+                **{
+                    key: judge_returned[key]
+                    for key in ("coverage", "judged_files", "judge_status")
+                    if judge_returned.get(key) is not None
+                },
             },
         },
         "used": {

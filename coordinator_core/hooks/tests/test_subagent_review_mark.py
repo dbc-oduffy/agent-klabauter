@@ -1031,6 +1031,64 @@ def test_completion_stamp_only_fires_for_the_payloads_own_session_id(
     assert "review_completion" not in fm
 
 
+def _reviewer_transcript(worktree: Path, subdir: str, body: str) -> str:
+    d = worktree / subdir
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / f"agent-{_AGENT_ID}.jsonl"
+    prompt = f"{body}\nsidecar_path: {_SIDECAR_REL}\n"
+    path.write_text(
+        json.dumps({"type": "user", "message": {"role": "user", "content": prompt}}) + "\n",
+        encoding="utf-8",
+    )
+    return str(path)
+
+
+@pytest.mark.parametrize("subdir", ["s/subagents/workflows/wf_1", "s/subagents"])
+@pytest.mark.parametrize(
+    "before, body, after",
+    [
+        ("target_plan: null\n", "  plan_path: docs/plans/x.md", "docs/plans/x.md"),
+        ("", "  plan_path: docs/plans/x.md", "docs/plans/x.md"),
+        ("target_plan: docs/plans/kept.md\n", "plan_path: docs/plans/x.md", "docs/plans/kept.md"),
+        ("target_plan: null\n", "compare docs/plans/a.md with docs/plans/b.md", None),
+    ],
+)
+def test_the_stop_binds_target_plan_from_the_reviewers_own_prompt(
+    tmp_path: Path, subdir: str, before: str, body: str, after
+) -> None:
+    sidecar = _write_sidecar(tmp_path, None)
+    sidecar.write_text(sidecar.read_text(encoding="utf-8").replace("---\n", "---\n" + before, 1), encoding="utf-8")
+
+    _invoke(tmp_path, _GitStub({}), [], transcript=_reviewer_transcript(tmp_path, subdir, body))
+
+    assert _read_fm(sidecar).get("target_plan") == after
+
+
+def test_the_stop_binds_only_the_share_sidecars_the_reviewer_wrote(tmp_path: Path) -> None:
+    share = tmp_path / ".coordinator-local" / "subagent-share" / _SESSION_ID
+    share.mkdir(parents=True)
+    names = ("self.whole-slice.md", "read-only.md", "kept.md")
+    for name in names:
+        kept = "target_plan: docs/plans/kept.md\n" if name == "kept.md" else ""
+        (share / name).write_text(f"---\nagent_type: review-findings\n{kept}---\nbody\n", encoding="utf-8")
+    calls = [("Edit", "self.whole-slice.md"), ("Read", "read-only.md"), ("Write", "kept.md")]
+    records = [{"type": "user", "message": {"role": "user", "content": "plan_path: docs/plans/x.md"}}]
+    records += [
+        {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": tool, "input": {"file_path": str(share / name)}}
+        ]}}
+        for tool, name in calls
+    ]
+    transcript = tmp_path / "agent-self.jsonl"
+    transcript.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+
+    _invoke(tmp_path, _GitStub({}), [], transcript=str(transcript))
+
+    assert [_read_fm(share / n).get("target_plan") for n in names] == [
+        "docs/plans/x.md", None, "docs/plans/kept.md",
+    ]
+
+
 def test_an_unreadable_review_trail_record_does_not_break_the_bound(tmp_path: Path) -> None:
     """AC7: one corrupt record is skipped; the remaining records still form
     the bound. A single bad file must not silently empty it."""

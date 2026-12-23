@@ -140,7 +140,11 @@ Cost: pending — measured cold (one CLI freeze with ``--paths`` against one
 
 from __future__ import annotations
 
-MUTATES = ["state/review-trail/diffs/*.diff", "state/review-trail/diffs/*.head.sha"]  # slice_id-keyed, data-dependent set
+MUTATES = [  # slice_id-keyed, data-dependent set
+    "state/review-trail/diffs/*.diff",
+    "state/review-trail/diffs/*.head.sha",
+    ".coordinator-local/review-freeze/*.uncovered.txt",
+]
 
 import re
 from contextlib import contextmanager
@@ -208,6 +212,28 @@ def _validate_slice_id(slice_id: str) -> Optional[str]:
     if ".." in slice_id:
         return f"slice_id must not contain '..': {slice_id!r}"
     return None
+
+
+_UNCOVERED_SAMPLE = 5
+
+
+def _uncovered_refusal(repo_root: Path, slice_id: str, uncovered: List[str]) -> str:
+    """The coverage refusal. Past `_UNCOVERED_SAMPLE` entries it prints a sample and writes the full
+    list, one path per line, under `.coordinator-local/review-freeze/`; never raises on a failed write."""
+    lead = "--paths entries matched no change in the range: "
+    if len(uncovered) <= _UNCOVERED_SAMPLE:
+        return f"{lead}{', '.join(uncovered)} — re-run without them."
+    rel = Path(".coordinator-local") / "review-freeze" / f"{slice_id}.uncovered.txt"
+    try:
+        target = repo_root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("".join(f"{p}\n" for p in uncovered), encoding="utf-8", newline="\n")
+        declare_write(target)
+        where = f"full list: {rel.as_posix()}"
+    except OSError:
+        where = "full list: the result's `uncovered_paths`"
+    sample = ", ".join(uncovered[:_UNCOVERED_SAMPLE])
+    return f"{lead}{len(uncovered)} entries, first {_UNCOVERED_SAMPLE}: {sample}; {where} — re-run without them."
 
 
 def _error(message: str, uncovered_paths: Optional[List[str]] = None) -> dict:
@@ -1088,8 +1114,7 @@ def freeze_diffs_batch(
         uncovered = _uncovered_paths(diff_text, normalized[i]["paths"])
         if uncovered:
             results[i] = _error(
-                "--paths entries matched no change in the range: "
-                f"{', '.join(uncovered)} — re-run without them.",
+                _uncovered_refusal(repo_root, slice_id, uncovered),
                 uncovered_paths=uncovered,
             )
             continue

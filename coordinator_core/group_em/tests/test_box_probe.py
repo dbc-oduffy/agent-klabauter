@@ -131,3 +131,25 @@ def test_stored_capability_reads_recorded_and_refuses_absent_or_empty(tmp_path: 
     assert box_probe.stored_capability(tmp_path) is None
     box_probe.write_capability(tmp_path)
     assert box_probe.stored_capability(tmp_path)["os"]
+
+
+def test_an_unopenable_box_json_is_never_replaced_by_a_record_without_an_id(tmp_path, monkeypatch) -> None:
+    import builtins
+
+    import pytest
+
+    box_id = box_registry.ensure_identity(tmp_path)
+    path = box_registry._identity_path(tmp_path)
+    before, real = path.read_bytes(), builtins.open
+
+    def refuse(file, *args, **kwargs):
+        if str(file) == str(path):
+            raise PermissionError(13, "in use", str(file))
+        return real(file, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", refuse)
+    with pytest.raises(PermissionError):
+        box_probe.write_capability(tmp_path)
+    monkeypatch.undo()
+    assert path.read_bytes() == before
+    assert box_probe.write_capability(tmp_path)["box_id"] == box_id

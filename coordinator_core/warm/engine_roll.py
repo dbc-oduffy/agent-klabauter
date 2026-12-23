@@ -33,6 +33,8 @@ from typing import Callable, Optional
 ROLL_DRAIN_BOUND_SECS = 20.0
 #: Longest the swap waits for the successor to answer before leaving the old pair serving.
 ROLL_LATE_BUDGET_SECS = 60.0
+#: Longest a finished roll waits for the front door; above `front_door.ELECTION_RETRY_SECS`.
+FRONT_DOOR_WAIT_SECS = 80.0
 SCRIPT = "coordinator_core/warm/engine_roll.py"
 HOLD_NAME = "engine-roll-hold.json"
 _FIRE_MODULE = "coordinator_core.ops.workflow_fire.headless"
@@ -420,11 +422,32 @@ def ensure_serving(clone: Path) -> str:
         return f"error: {type(exc).__name__}: {exc}"
 
 
+def wait_for_front_door(clone: Path, bound_s: float = FRONT_DOOR_WAIT_SECS) -> Optional[float]:
+    """Seconds until the front door answered, starting one if none boots; None when it never did."""
+    from coordinator_core.warm import front_door
+
+    started = time.monotonic()
+    while front_door.ensure_front_door(clone) is None:
+        if time.monotonic() - started >= bound_s:
+            return None
+        time.sleep(0.25)
+    return round(time.monotonic() - started, 1)
+
+
 def _run_roll(clone: Path, now: bool) -> dict:
     """Roll `clone`, stamp the check time and the source head, and record the payload in engine-converge.json."""
     from coordinator_core.warm import engine_converge, skew
 
     payload = {"checked_at": time.time(), **roll(clone, now=now)}
+    if payload.get("ok"):
+        waited = wait_for_front_door(clone)
+        payload["front_door_wait_s"] = waited
+        if waited is None:
+            payload.update(
+                ok=False,
+                outcome="front_door_unanswered",
+                reason=f"the engine is level but its front door did not answer in {FRONT_DOOR_WAIT_SECS:g}s",
+            )
     head = skew.read_engine_source_head_bytes(clone) or b""
     payload["source_head"] = head.decode("utf-8", "replace").strip()
     try:

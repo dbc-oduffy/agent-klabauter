@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from math import isfinite
 from pathlib import Path
+from typing import Iterator
 
 from coordinator_core.ops._path_guard import safe_id
 from coordinator_core.ops.workflow_fire.intended_stop import INTENDED_STOP_OUTCOMES
@@ -759,3 +760,289 @@ def open_runs_for_session(repo_root: Path, session_id: str) -> list[dict]:
         open_runs.append({"fire_id": record.get("fire_id"), "run_id": run_id,
                           "stage": stage_name, "fire_state": fire_state})
     return open_runs
+
+
+# invariant: every line-read helper below is read-only; the status line calls them on each draw.
+# invariant: equals warp_live.UNLAUNCHED_GRACE_SECONDS, which is too costly to import per draw.
+_UNLAUNCHED_SECONDS = 15 * 60
+# invariant: with "halted", equals warp_live._ENDED_STATUSES.
+_ENDED_MARKERS = ("landed", "superseded", "closed")
+_REFIRE_TAIL_BYTES = 65536
+# invariant: equals halted_run.HALT_TIME_KEPT_SLACK_SECS; that module is too costly to import per draw.
+_HALT_KEPT_SLACK_SECONDS = 5.0
+
+
+def _json_dict(path: Path) -> dict:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _session_tokens(repo_root: Path, session_id: str) -> list[tuple[str, float]]:
+    """(run id, minted_at) of the session's unspent run tokens, each found through the pointer file.
+
+    Never `run_pointers.held`: its first read in a process lists the token dirs and rewrites the file."""
+    from coordinator_core.ops.dispatch_emit import run_pointers
+
+    path = run_pointers.pointer_path(repo_root)
+    entries = run_pointers._read_file(path) if path is not None else None
+    pointed = [
+        (state, run_id, minted)
+        for state in ("live", "claimed")
+        for run_id, fields in ((entries or {}).get(state) or {}).items()
+        if fields.get("session_id") == session_id and safe_id(run_id)
+        and (minted := _epoch(fields.get("minted_at"))) is not None
+    ]
+    if not pointed:
+        return []
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    found = []
+    for state, run_id, minted in pointed:
+        if datetime.now().timestamp() - minted > run_token.TTL_SECONDS:
+            continue
+        token = run_token._record_path(repo_root, run_id, claimed=state == "claimed")
+        if token is not None and token.is_file():
+            found.append((run_id, minted))
+    return found
+
+
+def _last_logged_refire(directory: Path) -> dict:
+    """The newest unrefused `refire-launches.jsonl` line, which outlives the parked file once a fire binds it."""
+    try:
+        with open(directory / "refire-launches.jsonl", "rb") as handle:
+            size = handle.seek(0, 2)
+            handle.seek(max(0, size - _REFIRE_TAIL_BYTES))
+            lines = handle.read().splitlines()
+    except OSError:
+        return {}
+    for line in reversed(lines):
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(value, dict) and value.get("refused") is not True:
+            return value
+    return {}
+
+
+def _launch_proof(repo_root: Path, run_id: str) -> tuple[float, dict, dict]:
+    """(latest epoch a launch of this run was submitted, submission record, newest refire line).
+
+    The refire line is the parked one when present, else the last logged one; a refused launch is no proof."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, record_dir
+
+    submission = _json_dict(repo_root / RUN_DIR_ROOT / run_id / "submission.json")
+    directory = record_dir(repo_root, run_id)
+    refire = _json_dict(directory / "refire-pending.json")
+    if refire.get("refused") is True:
+        refire = {}
+    refire = refire or _last_logged_refire(directory)
+    stamps = (_epoch(submission.get("submitted_at")), _epoch(refire.get("launched_at")))
+    return max((s for s in stamps if s is not None), default=0.0), submission, refire
+
+
+def ended_note_path(session_id: str, run_id: str) -> Path:
+    """Where a session hook records that the task running `run_id` ended; holds that launch's `fired_at`."""
+    from coordinator_core._settings_home import settings_home
+
+    return settings_home() / "session-status" / session_id / "ended-runs" / run_id
+
+
+def _delivered_by_later_run(repo_root: Path, run_id: str, since: float) -> bool:
+    """True when the run's sizing is resolved by another run that started at or after `since` and landed.
+
+    An ask run's own stage stays `staged` after its warp run delivers the work."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage, record_dir
+
+    rel = _json_dict(record_dir(repo_root, run_id) / "run.json").get("sizing_rel")
+    if not isinstance(rel, str) or not rel.startswith("state/sizings/") or ".." in rel:
+        return False
+    try:
+        text = (repo_root / rel).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return False
+    found = re.search(r'^resolution:\n(?:[ \t]+.*\n)*?[ \t]+run_id:[ \t]*"?([^"\s]+)', text, re.MULTILINE)
+    successor = found[1].removesuffix(".workflow") if found else ""
+    if successor == run_id or not safe_id(successor):
+        return False
+    stage = read_run_stage(repo_root, successor) or {}
+    started = _epoch(str(stage.get("started_at")).replace("Z", "+00:00"))
+    # Stamps carry whole seconds.
+    return stage.get("stage") == "landed" and started is not None and started >= int(since)
+
+
+def _resumed_at(directory: Path, stage: dict) -> float:
+    """Epoch of the run's `dispatch.resume_paused` resume (`resumed_live.json`), else 0.
+
+    That op stamps it when it hands out the script, before any launch: past the unlaunched grace it counts only
+    with a later stage stamp or leg binding."""
+    resumed = _epoch(_json_dict(directory / "resumed_live.json").get("resumed_at")) or 0.0
+    if not resumed or datetime.now().timestamp() - resumed <= _UNLAUNCHED_SECONDS:
+        return resumed
+    active = _epoch(str(stage.get("last_activity_at")).replace("Z", "+00:00")) or 0.0
+    try:
+        active = max(active, (directory / "agent_runs.json").stat().st_mtime)
+    except OSError:
+        pass
+    # trap: the handout itself writes run-stage in the same second, so only a later stamp proves a start.
+    return resumed if active >= resumed + 1 else 0.0
+
+
+def _line_view(repo_root: Path, session_id: str, run_id: str, minted: float) -> tuple[float, SessionRun] | None:
+    """(last start or resume, the run) while the records show it live, else None."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import PHASE_FIELD, record_dir, read_run_stage
+
+    directory = record_dir(repo_root, run_id)
+    launched, submission, _ = _launch_proof(repo_root, run_id)
+    stage = read_run_stage(repo_root, run_id) or {}
+    marker_path = directory / "halted.json"
+    marker = _json_dict(marker_path)
+    halted_at = 0.0
+    if marker.get("status") in _ENDED_MARKERS:
+        return None
+    halted = marker.get("status") == "halted"
+    # trap: a `resumed` marker is rewritten by later revisions, so only a `halted` one dates a halt.
+    if halted:
+        try:
+            halted_at = marker_path.stat().st_mtime
+        except OSError:
+            return None
+        # trap: a revise rewrites the marker of a live resumed run; its mtime then dates the revise.
+        kept = marker.get("halt_time_kept")
+        if isinstance(kept, dict) and abs(halted_at - (_epoch(kept.get("rewritten")) or 0.0)) <= _HALT_KEPT_SLACK_SECONDS:
+            halted_at = _epoch(kept.get("halt")) or halted_at
+    resumed = _resumed_at(directory, stage)
+    if stage.get("stage") == "landed":
+        return None
+    if halted:
+        # trap: the halt's own bookkeeping stamps run-stage after the marker, so a stage stamp proves no resume.
+        if max(launched, resumed) <= halted_at:
+            return None
+    elif stage.get("stage") == "halted" and not (marker.get("status") == "resumed" and resumed):
+        return None
+    if stage.get("stage") in (None, "minted") and "plan_started_at" not in stage and not submission \
+            and datetime.now().timestamp() - minted > _UNLAUNCHED_SECONDS:
+        return None
+    try:
+        ended = float(ended_note_path(session_id, run_id).read_text(encoding="ascii"))
+    except (OSError, ValueError):
+        ended = None
+    if ended is not None and ended >= int(max(launched, halted_at)):
+        return None
+    if run_id.startswith("ask-") and _delivered_by_later_run(repo_root, run_id, max(minted, launched)):
+        return None
+    name = stage.get("stage")
+    name = name if name in ("minted", "staged") else "staged" if name else "minted"
+    phase = stage.get(PHASE_FIELD)
+    if name == "staged" and isinstance(phase, str) and phase:
+        name = phase
+    return max(minted, launched, resumed), SessionRun(run_id, name)
+
+
+def line_run(workspace: Path, session_id: str) -> SessionRun | None:
+    """The session's live run in the repo holding `workspace`, the last started or resumed when several; else None.
+
+    Reads records by exact path: no token is spent, nothing is written and no directory is listed."""
+    if not session_id or not safe_id(session_id):
+        return None
+    workspace = Path(workspace)
+    repo_root = next((p for p in (workspace, *workspace.parents) if (p / ".git").exists()), None)
+    if repo_root is None:
+        return None
+    tokens = _session_tokens(repo_root, session_id)
+    if not tokens:
+        return None
+    from coordinator_core._settings_home import settings_home
+
+    session_end = _epoch(_json_dict(settings_home() / "host-sessions" / "claude" / f"{session_id}.json").get("ended_at"))
+    views = [
+        view for run_id, minted in tokens
+        if (session_end is None or session_end < minted)
+        and (view := _line_view(repo_root, session_id, run_id, minted)) is not None
+    ]
+    return max(views, key=lambda v: v[0])[1] if views else None
+
+
+def _runs_launching(repo_root: Path, session_id: str, script: str) -> Iterator[str]:
+    """Run ids of the session's unspent runs whose script is the Workflow `script` launched.
+
+    `repo_root` may be any path inside the repo."""
+    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    script = Path(script).as_posix()
+    repo_root = Path(repo_root)
+    repo_root = next((p for p in (repo_root, *repo_root.parents) if (p / ".git").exists()), repo_root)
+    for run_id, _ in _session_tokens(repo_root, session_id):
+        _, submission, refire = _launch_proof(repo_root, run_id)
+        # A redeemed token's record sits under the claimed path.
+        token = (_json_dict(run_token._record_path(repo_root, run_id))
+                 or _json_dict(run_token._record_path(repo_root, run_id, claimed=True)))
+        # trap: `dispatch.resume_paused` hands out this script and no record names its path.
+        composed = (record_dir(repo_root, run_id) / "resume-script.workflow.mjs").as_posix()
+        for candidate in (token.get("script_path"), submission.get("script_path"), refire.get("script_path"), composed):
+            if not isinstance(candidate, str) or not candidate:
+                continue
+            candidate = Path(candidate).as_posix()
+            if script == candidate or script.endswith("/" + candidate):
+                yield run_id
+                break
+
+
+def note_task_ended(repo_root: Path, session_id: str, task_id: str) -> None:
+    """For a session hook that saw `task_id` end: record the end against each of the session's runs whose
+    script that task launched. Writes only under the settings home; never raises."""
+    try:
+        from coordinator_core import launch_records
+        from coordinator_core.temp_layout import managed_tempdir
+
+        if not safe_id(session_id) or not safe_id(task_id):
+            return
+        launch = _json_dict(Path(launch_records.session_dir(str(managed_tempdir()), session_id)) / f"{task_id}.json")
+        script, fired = launch.get("scriptPath"), _epoch(launch.get("fired_at"))
+        if not isinstance(script, str) or fired is None:
+            return
+        for run_id in _runs_launching(repo_root, session_id, script):
+            note = ended_note_path(session_id, run_id)
+            note.parent.mkdir(parents=True, exist_ok=True)
+            note.write_text(repr(fired), encoding="ascii")
+    except Exception:  # noqa: BLE001 -- a hook must not fail on the note
+        return
+
+
+def note_task_started(repo_root: Path, session_id: str, script: str) -> dict[str, str]:
+    """For a session hook that saw a Workflow launch or resume of `script`: drop the ended note of each of the
+    session's runs on that script, returning the dropped text by run id. Writes only under the settings home;
+    never raises."""
+    dropped: dict[str, str] = {}
+    try:
+        if not safe_id(session_id):
+            return dropped
+        for run_id in _runs_launching(repo_root, session_id, script):
+            note = ended_note_path(session_id, run_id)
+            try:
+                dropped[run_id] = note.read_text(encoding="ascii")
+            except (OSError, ValueError):
+                continue
+            note.unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001 -- a hook must not fail on the note
+        pass
+    return dropped
+
+
+def restore_ended_notes(session_id: str, dropped: dict) -> None:
+    """Put back the ended notes `note_task_started` dropped for a launch that was then refused. Writes only
+    under the settings home; never raises."""
+    try:
+        if not safe_id(session_id):
+            return
+        for run_id, text in dropped.items():
+            if safe_id(run_id):
+                note = ended_note_path(session_id, run_id)
+                note.parent.mkdir(parents=True, exist_ok=True)
+                note.write_text(str(text), encoding="ascii")
+    except Exception:  # noqa: BLE001 -- a hook must not fail on the note
+        return

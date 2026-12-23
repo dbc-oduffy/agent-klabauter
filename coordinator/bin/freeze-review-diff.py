@@ -118,7 +118,8 @@ Exit codes:
     retirement it is rather than as a dropped row.
     4 — coverage refusal: `--paths` carried an entry that matched no change
         in `--range` (`result["uncovered_paths"]` non-empty). One stderr line
-        names the unmatched entries and the remedy ("re-run without them").
+        names the unmatched entries (past five: the count, a sample and the file
+        listing them all) and the remedy ("re-run without them").
         STDOUT STAYS EMPTY on 4 — neither output file is written, mirroring
         exit 1's write-nothing contract rather than exit 0's one-line stdout.
 
@@ -269,15 +270,8 @@ def main(argv: list[str]) -> int:
         print(f"{_PROG}: {exc}", file=sys.stderr)
         return 1
     if result["error"] is not None:
-        if result["uncovered_paths"]:
-            print(
-                f"{_PROG}: --paths entries matched no change in the range: "
-                f"{', '.join(result['uncovered_paths'])} — re-run without them.",
-                file=sys.stderr,
-            )
-            return 4
         print(f"{_PROG}: {result['error']}", file=sys.stderr)
-        return 1
+        return 4 if result["uncovered_paths"] else 1
 
     if result["empty"]:
         print(

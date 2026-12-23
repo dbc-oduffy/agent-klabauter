@@ -15,6 +15,7 @@ from coordinator_core.roadmap import census
 from coordinator_core.verify_coverage.contract import (
     COVERED,
     REQUIREMENT_SCOPE_UNDECLARED,
+    REQUIREMENT_SCOPE_UNDECLARED_REMEDY,
     SCOPE_SMALLER_THAN_REQUIREMENT,
     UNCHECKABLE,
     CoverageReport,
@@ -337,7 +338,7 @@ def instrument_coverage(
     invariant: roots and match are read from the instrument's AST; the declared match applies too and a site must pass both.
     """
     if scope is None:
-        return _report(REQUIREMENT_SCOPE_UNDECLARED, [], [], None, [], "no requirement_scope declared")
+        return _report(REQUIREMENT_SCOPE_UNDECLARED, [], [], None, [], REQUIREMENT_SCOPE_UNDECLARED_REMEDY)
     root = Path(repo_root)
     try:
         spec = scope if isinstance(scope, RequirementScope) else RequirementScope.from_dict(scope)

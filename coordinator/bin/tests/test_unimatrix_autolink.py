@@ -56,6 +56,7 @@ def env(tmp_path, monkeypatch):
     real_ssh = al.ssh_identity_file
     real_pull = al.pull_membership
     monkeypatch.setattr(al, "pull_membership", lambda *a, **k: False)
+    monkeypatch.setattr(al, "supervisor_code_since", lambda *a: 0.0)  # the fake pids may be real, older processes
     monkeypatch.setattr(al, "live_name", lambda *a, **k: None)
     monkeypatch.setattr(al, "ssh_config_aliases", lambda *a, **k: [])
     monkeypatch.setattr(al, "_known_hosts_entries", lambda *a, **k: [])

@@ -1,11 +1,19 @@
 """open_runs_for_session: a session's fires whose run is neither landed nor halted."""
 import json
+import os
+import time
+from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 
+from coordinator_core import launch_records, temp_layout, warp_live
+from coordinator_core.ops.dispatch_emit import halted_run, run_pointers, run_token
 from coordinator_core.ops.dispatch_emit.ask_contract import adopt_run_stage_at, record_dir, write_run_stage, write_run_stage_at
-from coordinator_core.ops.workflow_fire import fire, fire_owner_index
-from coordinator_core.ops.workflow_fire.session_runs import SessionRun, open_runs_for_session, session_run_status
+from coordinator_core.ops.workflow_fire import fire, fire_owner_index, session_runs
+from coordinator_core.ops.workflow_fire.session_runs import (
+    SessionRun, line_run, note_task_ended, open_runs_for_session, session_run_status,
+)
 
 SESSION = "sess-mine"
 
@@ -743,3 +751,414 @@ def test_receipt_fingerprint_uses_path_identity_for_inventory_and_reseal(registr
         assert after["fingerprint"] != before
         assert after["fingerprint"] == format(idx._registry_fingerprint(registry)[1], "064x")
         assert idx.is_complete(registry)
+
+
+LINE_RUN_ID = "ask-20260101T000000-aaaaaa"
+
+
+@pytest.fixture
+def line_repo(tmp_path, monkeypatch):
+    """A repo holding one unspent run token of SESSION, staged and submitted."""
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    root = tmp_path / "repo"
+    (root / ".git").mkdir(parents=True)
+    minted = time.time() - 60
+    assert run_pointers.put(root, LINE_RUN_ID, "live", {"session_id": SESSION, "minted_at": minted})
+    token = run_token._record_path(root, LINE_RUN_ID)
+    token.parent.mkdir(parents=True, exist_ok=True)
+    token.write_text(json.dumps({"script_path": "scratch/warp/run.mjs"}), encoding="utf-8")
+    write_run_stage(root, LINE_RUN_ID, "staged")
+    submission = root / "scratch" / "warp" / LINE_RUN_ID / "submission.json"
+    submission.parent.mkdir(parents=True, exist_ok=True)
+    submission.write_text(json.dumps({"submitted_at": minted, "script_path": "scratch/warp/run.mjs"}),
+                          encoding="utf-8")
+    return root
+
+
+def _halt(root, status="halted"):
+    write_run_stage(root, LINE_RUN_ID, "halted")
+    marker = record_dir(root, LINE_RUN_ID) / "halted.json"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps({"status": status}), encoding="utf-8")
+    os.utime(marker, (time.time() - 30,) * 2)
+
+
+def _refire(root, name, **extra):
+    line = {"script_path": "scratch/warp/run.mjs", "launched_at": time.time(), "kind": "stored", **extra}
+    (record_dir(root, LINE_RUN_ID) / name).write_text(json.dumps(line) + "\n", encoding="utf-8")
+
+
+def _files(root):
+    return {str(p): p.stat().st_mtime_ns for p in root.parent.rglob("*") if p.is_file()}
+
+
+def test_line_run_names_a_first_launch_and_writes_nothing(line_repo):
+    before = _files(line_repo)
+    assert line_run(line_repo, SESSION) == SessionRun(LINE_RUN_ID, "staged")
+    assert line_run(line_repo, "sess-other") is None
+    assert _files(line_repo) == before
+
+
+@pytest.mark.parametrize("status", ["halted", "landed", "superseded", "closed"])
+def test_line_run_drops_an_ended_run(line_repo, status):
+    _halt(line_repo, status)
+    assert line_run(line_repo, SESSION) is None
+
+
+@pytest.mark.parametrize("name", ["refire-pending.json", "refire-launches.jsonl"])
+def test_line_run_names_a_run_resumed_after_a_halt(line_repo, name):
+    _halt(line_repo)
+    _refire(line_repo, name)
+    assert line_run(line_repo, SESSION) == SessionRun(LINE_RUN_ID, "staged")
+
+
+@pytest.mark.parametrize("name", ["refire-pending.json", "refire-launches.jsonl"])
+def test_a_refused_refire_leaves_the_run_halted(line_repo, name):
+    _halt(line_repo)
+    _refire(line_repo, name, refused=True)
+    assert line_run(line_repo, SESSION) is None
+
+
+def test_note_task_ended_drops_the_run_whose_script_the_task_launched(line_repo, tmp_path, monkeypatch):
+    monkeypatch.setattr(temp_layout, "managed_tempdir", lambda *a, **k: tmp_path / "managed")
+    for task, script in (("task-other", "scratch/warp/other.mjs"), ("task-mine", "scratch/warp/run.mjs")):
+        record = Path(launch_records.record_path(str(tmp_path / "managed"), SESSION, task))
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text(json.dumps({"scriptPath": str(line_repo / script), "fired_at": time.time()}),
+                          encoding="utf-8")
+    note_task_ended(line_repo, SESSION, "task-other")
+    assert line_run(line_repo, SESSION) is not None
+    note_task_ended(line_repo, SESSION, "task-mine")
+    assert line_run(line_repo, SESSION) is None
+
+
+def test_a_resume_after_a_stopped_task_puts_the_run_back_on_the_line(line_repo, tmp_path, monkeypatch):
+    from coordinator_core.hooks.postuse_advisory_dispatch import resolve_workflow_run_records
+
+    managed = tmp_path / "managed"
+    monkeypatch.setattr(temp_layout, "managed_tempdir", lambda *a, **k: managed)
+    script = str(line_repo / "scratch/warp/run.mjs")
+    record = Path(launch_records.record_path(str(managed), SESSION, "task-mine"))
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(json.dumps({"scriptPath": script, "fired_at": time.time()}), encoding="utf-8")
+    note_task_ended(line_repo, SESSION, "task-mine")
+
+    def resume(tool_use_id, path):
+        transcript = tmp_path / f"{tool_use_id}.jsonl"
+        use = {"type": "tool_use", "name": "Workflow", "id": tool_use_id,
+               "input": {"scriptPath": path, "resumeFromRunId": "wf_1"}}
+        transcript.write_text(json.dumps({"message": {"content": [use]}}) + "\n", encoding="utf-8")
+        resolve_workflow_run_records(SESSION, str(transcript), str(managed))
+
+    resume("toolu_other", str(line_repo / "scratch/warp/other.mjs"))
+    assert line_run(line_repo, SESSION) is None
+    resume("toolu_mine", script)
+    assert line_run(line_repo, SESSION) == SessionRun(LINE_RUN_ID, "staged")
+
+
+def test_a_refused_resume_puts_the_ended_note_back(line_repo, tmp_path, monkeypatch) -> None:
+    from coordinator_core.hooks.postuse_advisory_dispatch import resolve_workflow_run_records
+
+    managed = tmp_path / "managed"
+    monkeypatch.setattr(temp_layout, "managed_tempdir", lambda *a, **k: managed)
+    script = str(line_repo / "scratch/warp/run.mjs")
+    _launch_record(managed, script, "task-mine")
+    note_task_ended(line_repo, SESSION, "task-mine")
+    use = {"type": "tool_use", "name": "Workflow", "id": "toolu_no",
+           "input": {"scriptPath": script, "resumeFromRunId": "wf_1"}}
+    refusal = {"type": "tool_result", "tool_use_id": "toolu_no", "content": "denied", "is_error": True}
+    transcript = tmp_path / "refused.jsonl"
+    transcript.write_text(json.dumps({"message": {"content": [use]}}) + "\n", encoding="utf-8")
+    resolve_workflow_run_records(SESSION, str(transcript), str(managed))
+    with transcript.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"message": {"content": [refusal]}}) + "\n")
+    resolve_workflow_run_records(SESSION, str(transcript), str(managed))
+    assert line_run(line_repo, SESSION) is None
+
+
+def test_a_resumed_run_that_lands_leaves_the_line_despite_its_old_halt_marker(line_repo) -> None:
+    _halt(line_repo)
+    _refire(line_repo, "refire-pending.json")
+    write_run_stage(line_repo, LINE_RUN_ID, "landed")
+    assert line_run(line_repo, SESSION) is None
+
+
+def _launch_in_tail(tmp_path, script, task_id):
+    """A transcript whose tail already holds a Workflow call and its launch result."""
+    use = {"type": "tool_use", "name": "Workflow", "id": f"toolu_{task_id}",
+           "input": {"scriptPath": script, "resumeFromRunId": "wf_1"}}
+    result = {"type": "tool_result", "tool_use_id": f"toolu_{task_id}", "content": "ok"}
+    launch = {"status": "async_launched", "taskType": "local_workflow", "taskId": task_id, "runId": "wf_1",
+              "transcriptDir": str(tmp_path / "wf")}
+    transcript = tmp_path / f"{task_id}.jsonl"
+    transcript.write_text(json.dumps({"message": {"content": [use]}}) + "\n"
+                          + json.dumps({"message": {"content": [result]}, "toolUseResult": launch}) + "\n",
+                          encoding="utf-8")
+    return str(transcript)
+
+
+def _launch_record(managed, script, task_id):
+    record = Path(launch_records.record_path(str(managed), SESSION, task_id))
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(json.dumps({"scriptPath": script, "fired_at": time.time()}), encoding="utf-8")
+    return record
+
+
+def test_a_resume_whose_launch_result_is_already_in_the_tail_clears_the_ended_note(line_repo, tmp_path, monkeypatch):
+    from coordinator_core.hooks.postuse_advisory_dispatch import resolve_workflow_run_records
+
+    managed = tmp_path / "managed"
+    monkeypatch.setattr(temp_layout, "managed_tempdir", lambda *a, **k: managed)
+    script = str(line_repo / "scratch/warp/run.mjs")
+    _launch_record(managed, script, "task-old")
+    note_task_ended(line_repo, SESSION, "task-old")
+    resolve_workflow_run_records(SESSION, _launch_in_tail(tmp_path, script, "task-new"), str(managed))
+    assert line_run(line_repo, SESSION) == SessionRun(LINE_RUN_ID, "staged")
+
+
+def test_rereading_the_launch_of_a_stopped_task_keeps_the_ended_note(line_repo, tmp_path, monkeypatch):
+    from coordinator_core.hooks.postuse_advisory_dispatch import resolve_workflow_run_records
+    from coordinator_core.workflow_watch.stall import stopped_marker_path
+
+    managed = tmp_path / "managed"
+    monkeypatch.setattr(temp_layout, "managed_tempdir", lambda *a, **k: managed)
+    script = str(line_repo / "scratch/warp/run.mjs")
+    record = _launch_record(managed, script, "task-mine")
+    note_task_ended(line_repo, SESSION, "task-mine")
+    Path(stopped_marker_path(str(managed), SESSION, "task-mine")).touch()
+    record.unlink()
+    resolve_workflow_run_records(SESSION, _launch_in_tail(tmp_path, script, "task-mine"), str(managed))
+    assert line_run(line_repo, SESSION) is None
+
+
+def test_the_taskstop_hook_takes_the_stopped_run_off_the_line(line_repo, tmp_path, monkeypatch):
+    from coordinator_core.hooks import taskstop_reaper
+
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    monkeypatch.setattr(temp_layout, "managed_tempdir", lambda *a, **k: managed)
+    monkeypatch.setattr(taskstop_reaper, "managed_tempdir", lambda: managed)
+    monkeypatch.setattr(taskstop_reaper.sys, "platform", "linux")
+    _launch_record(managed, str(line_repo / "scratch/warp/run.mjs"), "task-mine")
+
+    def post(tool_name):
+        taskstop_reaper._handler({"payload": {
+            "tool_name": tool_name, "session_id": SESSION, "cwd": str(line_repo),
+            "tool_input": {"task_id": "task-mine"}}})
+
+    post("Bash")
+    assert line_run(line_repo, SESSION) is not None
+    post("TaskStop")
+    assert line_run(line_repo, SESSION) is None
+
+
+@pytest.mark.parametrize("tail, ended", [
+    ("<task-notification><task-id>task-mine</task-id><status>completed</status></task-notification>", True),
+    ("No task found with ID: task-other", False),
+])
+def test_the_stall_check_takes_a_finished_task_off_the_line(line_repo, tmp_path, monkeypatch, tail, ended):
+    from coordinator_core.hooks import postuse_advisory_dispatch as pad
+
+    managed = tmp_path / "managed"
+    monkeypatch.setattr(temp_layout, "managed_tempdir", lambda *a, **k: managed)
+    monkeypatch.setattr(pad, "_managed_tmpdir", lambda: str(managed))
+    record = _launch_record(managed, str(line_repo / "scratch/warp/run.mjs"), "task-mine")
+    data = json.loads(record.read_text(encoding="utf-8"))
+    data.update(run_id="wf_1", session_id=SESSION, task_id="task-mine", transcript_dir=str(tmp_path / "wf"))
+    record.write_text(json.dumps(data), encoding="utf-8")
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(json.dumps({"type": "user", "message": {"content": tail}}) + "\n", encoding="utf-8")
+    pad.workflow_stall_resume_text(SESSION, str(transcript), time.time())
+    assert (line_run(line_repo, SESSION) is None) is ended
+
+
+def test_an_accepted_abandonment_stays_off_the_line_when_its_launch_is_reread(line_repo, tmp_path, monkeypatch) -> None:
+    from coordinator_core.hooks import postuse_advisory_dispatch as pad
+
+    managed = tmp_path / "managed"
+    monkeypatch.setattr(temp_layout, "managed_tempdir", lambda *a, **k: managed)
+    monkeypatch.setattr(pad, "_managed_tmpdir", lambda: str(managed))
+    monkeypatch.setattr(pad, "_abandonment_of_record", lambda record: {"abandonment": "accepted"})
+    script = str(line_repo / "scratch/warp/run.mjs")
+    record = _launch_record(managed, script, "task-mine")
+    data = json.loads(record.read_text(encoding="utf-8"))
+    data.update(run_id="wf_1", session_id=SESSION, task_id="task-mine", transcript_dir=str(tmp_path / "wf"))
+    record.write_text(json.dumps(data), encoding="utf-8")
+    transcript = _launch_in_tail(tmp_path, script, "task-mine")
+    pad.workflow_stall_resume_text(SESSION, transcript, time.time())
+    pad.resolve_workflow_run_records(SESSION, transcript, str(managed))
+    assert line_run(line_repo, SESSION) is None
+
+
+def _successor(root, stage, started_offset=0, sizing="state/sizings/s.yaml"):
+    """The line run's sizing, resolved by a later run that stands at `stage`."""
+    successor = "warp-2026-01-01-s-20260101T000100-bbbbbb"
+    write_run_stage(root, successor, stage)
+    path = record_dir(root, successor) / "run-stage.json"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["started_at"] = datetime.fromtimestamp(time.time() + started_offset, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    path.write_text(json.dumps(record), encoding="utf-8")
+    (record_dir(root, LINE_RUN_ID) / "run.json").write_text(json.dumps({"sizing_rel": sizing}), encoding="utf-8")
+    (root / sizing).parent.mkdir(parents=True, exist_ok=True)
+    (root / sizing).write_text(
+        f'status: shipped\nresolution:\n  sha: "abc"\n  run_id: "{successor}.workflow"\n', encoding="utf-8")
+
+
+def test_line_run_drops_an_ask_run_whose_sizing_a_later_run_landed(line_repo):
+    _successor(line_repo, "landed")
+    before = _files(line_repo)
+    assert line_run(line_repo, SESSION) is None
+    assert _files(line_repo) == before
+
+
+@pytest.mark.parametrize("stage, started_offset", [("staged", 0), ("landed", -3600)])
+def test_line_run_keeps_an_ask_run_without_a_later_landed_run(line_repo, stage, started_offset):
+    _successor(line_repo, stage, started_offset)
+    assert line_run(line_repo, SESSION) == SessionRun(LINE_RUN_ID, "staged")
+
+
+def test_a_launch_after_the_landed_run_puts_the_ask_run_back_on_the_line(line_repo):
+    _successor(line_repo, "landed", -30)
+    assert line_run(line_repo, SESSION) is None
+    _refire(line_repo, "refire-pending.json")
+    assert line_run(line_repo, SESSION) == SessionRun(LINE_RUN_ID, "staged")
+
+
+def _stamp(at: float) -> str:
+    return datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _stage_record(root: Path, **fields: str) -> None:
+    path = record_dir(root, LINE_RUN_ID) / "run-stage.json"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**record, **fields}), encoding="utf-8")
+
+
+def test_a_stage_stamp_from_the_halts_own_bookkeeping_is_no_resume(line_repo: Path) -> None:
+    _halt(line_repo)
+    marker = record_dir(line_repo, LINE_RUN_ID) / "halted.json"
+    _stage_record(line_repo, stage="staged", phase="executing", last_activity_at=_stamp(marker.stat().st_mtime + 3))
+    assert line_run(line_repo, SESSION) is None
+
+
+def _resume_paused_records(root: Path, handed_out: float, status: str = "halted") -> Path:
+    """The records of a run halted 22s before `dispatch.resume_paused` handed out its script at `handed_out`."""
+    _halt(root, status)
+    (root / "scratch" / "warp" / LINE_RUN_ID / "submission.json").write_text(
+        json.dumps({"submitted_at": handed_out - 2944, "script_path": "scratch/warp/run.mjs"}), encoding="utf-8")
+    directory = record_dir(root, LINE_RUN_ID)
+    os.utime(directory / "halted.json", (handed_out - 22,) * 2)
+    _stage_record(root, stage="halted", phase="executing", last_activity_at=_stamp(handed_out - 27))
+    _refire(root, "refire-pending.json", launched_at=handed_out - 2944)
+    (directory / "resumed_live.json").write_text(
+        json.dumps({"resumed_at": handed_out, "sessions": [SESSION]}), encoding="utf-8")
+    return directory
+
+
+@pytest.mark.parametrize("status", ["halted", "resumed"])
+def test_a_run_resumed_through_resume_paused_is_named_running(line_repo: Path, status: str) -> None:
+    _resume_paused_records(line_repo, time.time() - 5, status)
+    assert line_run(line_repo, SESSION) == SessionRun(LINE_RUN_ID, "executing")
+
+
+def test_a_later_halt_takes_a_resume_paused_run_off_the_line(line_repo: Path) -> None:
+    directory = _resume_paused_records(line_repo, time.time() - 60)
+    os.utime(directory / "halted.json")
+    assert line_run(line_repo, SESSION) is None
+
+
+def _revise(directory: Path) -> None:
+    assert halted_run.mark_revised(directory, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+
+def test_a_revise_does_not_take_a_resume_paused_run_off_the_line(line_repo: Path) -> None:
+    directory = _resume_paused_records(line_repo, time.time() - 5)
+    _revise(directory)
+    _revise(directory)
+    assert line_run(line_repo, SESSION) == SessionRun(LINE_RUN_ID, "executing")
+
+
+def test_a_revise_does_not_put_a_later_halted_run_back_on_the_line(line_repo: Path) -> None:
+    directory = _resume_paused_records(line_repo, time.time() - 60)
+    os.utime(directory / "halted.json")
+    _revise(directory)
+    _revise(directory)
+    assert line_run(line_repo, SESSION) is None
+
+
+def test_a_halt_written_after_a_revise_takes_the_run_off_the_line(line_repo: Path) -> None:
+    directory = _resume_paused_records(line_repo, time.time() - 5)
+    _revise(directory)
+    later = time.time() + 30
+    os.utime(directory / "halted.json", (later, later))
+    assert line_run(line_repo, SESSION) is None
+
+
+@pytest.mark.parametrize(("proof", "live"), [(None, False), ("stage", True), ("leg", True)])
+def test_an_old_resume_handout_counts_only_with_later_activity(line_repo: Path, proof: str | None, live: bool) -> None:
+    handed_out = time.time() - session_runs._UNLAUNCHED_SECONDS - 60
+    directory = _resume_paused_records(line_repo, handed_out)
+    if proof == "stage":
+        _stage_record(line_repo, last_activity_at=_stamp(handed_out + 90))
+    elif proof == "leg":
+        (directory / "agent_runs.json").write_text("{}", encoding="utf-8")
+    assert (line_run(line_repo, SESSION) is not None) is live
+
+
+def test_note_task_ended_covers_the_resume_paused_script(line_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    directory = _resume_paused_records(line_repo, time.time() - 5)
+    monkeypatch.setattr(temp_layout, "managed_tempdir", lambda *a, **k: tmp_path / "managed")
+    record = Path(launch_records.record_path(str(tmp_path / "managed"), SESSION, "task-resumed"))
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(json.dumps({"scriptPath": str(directory / "resume-script.workflow.mjs"),
+                                  "fired_at": time.time()}), encoding="utf-8")
+    note_task_ended(line_repo, SESSION, "task-resumed")
+    assert line_run(line_repo, SESSION) is None
+
+
+def test_a_revision_of_a_resumed_marker_does_not_outdate_the_ended_note(line_repo: Path) -> None:
+    _halt(line_repo)
+    _refire(line_repo, "refire-pending.json", launched_at=time.time() - 20)
+    marker = record_dir(line_repo, LINE_RUN_ID) / "halted.json"
+    marker.write_text(json.dumps({"status": "resumed"}), encoding="utf-8")
+    write_run_stage(line_repo, LINE_RUN_ID, "staged")
+    note = session_runs.ended_note_path(SESSION, LINE_RUN_ID)
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text(repr(time.time() - 10), encoding="ascii")
+    os.utime(marker, (time.time() + 5,) * 2)
+    assert line_run(line_repo, SESSION) is None
+    note.unlink()
+    assert line_run(line_repo, SESSION) == SessionRun(LINE_RUN_ID, "staged")
+
+
+def test_a_release_stamp_does_not_take_a_resume_paused_run_off_the_line(line_repo: Path) -> None:
+    directory = _resume_paused_records(line_repo, time.time() - 5)
+    assert halted_run.record_released(directory, "abc1234", "declared hold released")
+    assert line_run(line_repo, SESSION) == SessionRun(LINE_RUN_ID, "executing")
+
+
+@pytest.mark.parametrize("rewrite", [
+    lambda d, root: halted_run.record_withheld(d, {"a.py": "r"}),
+    lambda d, root: halted_run.record_tests_not_landed(d, {"test_a.py": "r"}),
+    lambda d, root: halted_run.reopen_red(d, "c" * 40, ["t"]),
+    lambda d, root: halted_run.halted_run_named(root, LINE_RUN_ID, "state/sizings/s.yaml"),
+], ids=["withheld", "tests-not-landed", "reopen-red", "sizing-rebind"])
+def test_a_non_halt_marker_rewrite_keeps_a_resumed_run_on_the_line(line_repo: Path, rewrite) -> None:
+    directory = _resume_paused_records(line_repo, time.time() - 5)
+    rewrite(directory, line_repo)
+    assert "halt_time_kept" in json.loads((directory / "halted.json").read_text(encoding="utf-8"))
+    assert line_run(line_repo, SESSION) == SessionRun(LINE_RUN_ID, "executing")
+
+
+def test_a_refused_refire_line_does_not_hide_the_launch_before_it(line_repo: Path) -> None:
+    _halt(line_repo)
+    path = record_dir(line_repo, LINE_RUN_ID) / "refire-launches.jsonl"
+    launch = {"script_path": "scratch/warp/run.mjs", "launched_at": time.time()}
+    path.write_text(json.dumps(launch) + "\n" + json.dumps({**launch, "refused": True}) + "\n", encoding="utf-8")
+    assert line_run(line_repo, SESSION) == SessionRun(LINE_RUN_ID, "staged")
+
+
+def test_line_read_constants_match_warp_live():
+    assert session_runs._HALT_KEPT_SLACK_SECONDS == halted_run.HALT_TIME_KEPT_SLACK_SECS
+    assert session_runs._UNLAUNCHED_SECONDS == warp_live.UNLAUNCHED_GRACE_SECONDS
+    assert {*session_runs._ENDED_MARKERS, "halted"} == set(warp_live._ENDED_STATUSES)

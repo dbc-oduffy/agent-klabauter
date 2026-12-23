@@ -207,6 +207,22 @@ class TestPlanPathBridge:
         assert plan_path_bridge.extract_plan_path("nothing relevant here") is None
         assert plan_path_bridge.extract_plan_path("") is None
 
+    @pytest.mark.parametrize(
+        "prompt, expected",
+        [
+            ("see docs/plans/a.md\n  plan_path: docs/plans/x.md (the sizing)\n", "docs/plans/x.md"),
+            ("plan: `state/warp/run/plan.md`\ndocs/plans/a.md docs/plans/b.md", "state/warp/run/plan.md"),
+            ("read docs/plans/a.md, then docs/plans/a.md again", "docs/plans/a.md"),
+            ("docs/plans/a.md and docs/plans/b.md", None),
+            ("plan_path: /abs/x.md\ndocs/plans/a.md docs/plans/b.md", None),
+            ("plan_path: ../x.md\n", None),
+            ("plan_path: <plan_path>\nplan: none yet", None),
+            ("", None),
+        ],
+    )
+    def test_dispatched_plan_path(self, prompt: str, expected) -> None:
+        assert plan_path_bridge.dispatched_plan_path(prompt) == expected
+
     def test_record_and_read_plan_path_round_trip(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         _init_git_dir(tmp_path)
         monkeypatch.chdir(tmp_path)

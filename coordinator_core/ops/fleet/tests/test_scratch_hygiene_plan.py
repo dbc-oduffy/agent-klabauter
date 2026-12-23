@@ -16,6 +16,14 @@ pytestmark = pytest.mark.complete
 from coordinator_core.install.junction import is_junction
 from coordinator_core.ops.fleet import scratch_hygiene_plan as plan
 from coordinator_core.ops.fleet.tests._scratch_hygiene_fixture import build_two_root_fixture
+from coordinator_core.run_plan_state import (
+    CLOSED,
+    LANDED,
+    OPEN,
+    UNRESOLVABLE,
+    PlanState,
+    run_plan_state,
+)
 
 
 def _backdate(path: Path) -> None:
@@ -592,8 +600,8 @@ def _warp_run(repo: Path, *, plan_status="executing", halt="halted", stage="halt
     warp = repo / "scratch" / "warp"
     (warp / run).mkdir(parents=True)
     names = (
-        f"{run}/notes.md", f"{run}.workflow.mjs", f"{run}.workflow.mjs.emitted.json",
-        f"{run}.staged-0d7cc0e5.workflow.mjs", f"resume-{run}-bccd9d.launcher.workflow.mjs",
+        f"{run}/notes.md", f"{run}.workflow.mjs", f"{run}.workflow.mjs.emitted.json", f"{run}.workflow.mjs.start-args.json",
+        f"{run}.staged-0d7cc0e5.workflow.mjs", f"{run}.start-0d7cc0e5.workflow.mjs", f"resume-{run}-bccd9d.launcher.workflow.mjs",
     )
     for name in names:
         (warp / name).write_text("x", encoding="utf-8")
@@ -610,7 +618,7 @@ def _actions(repo: Path, entries: list[Path]) -> set[str]:
 @pytest.mark.parametrize("edge", [_PLAN_REL, "docs/plans/2026-11-20-hnd-x.md"])
 def test_files_of_a_halted_run_with_an_open_plan_are_kept(repo, edge) -> None:
     entries = _warp_run(repo, plan_edge=edge)
-    assert len(entries) == 5
+    assert len(entries) == 7
     assert {_classify(repo, p)["reason"] for p in entries} == {
         "unlanded-run-open-plan:warp-2026-11-20-x-20261120T010101-abc123"
     }
@@ -638,3 +646,29 @@ def test_an_unreadable_plan_keeps_the_files(repo) -> None:
     entries = _warp_run(repo)
     (repo / _PLAN_REL).write_bytes(b"---\nstatus: implemented\n\xff\xfe")
     assert _actions(repo, entries) == {"skipped-live"}
+
+
+_PLAN_RUN = "warp-2026-11-20-x-20261120T010101-abc123"
+
+
+def test_run_plan_state_names_the_plan_and_reads_a_landed_run_only_on_request(repo) -> None:
+    _warp_run(repo, halt="landed")
+    assert run_plan_state(repo, _PLAN_RUN) == PlanState(LANDED)
+    assert run_plan_state(repo, _PLAN_RUN, stop_at_landed=False) == PlanState(OPEN, _PLAN_REL)
+
+
+def test_run_plan_state_reads_a_record_kept_only_in_scratch(repo) -> None:
+    _warp_run(repo, plan_status="implemented")
+    (repo / "state" / "warp" / _PLAN_RUN).rename(repo / "scratch" / "warp" / "moved")
+    (repo / "scratch" / "warp" / _PLAN_RUN / "run.json").write_bytes(
+        (repo / "scratch" / "warp" / "moved" / "run.json").read_bytes()
+    )
+    assert run_plan_state(repo, _PLAN_RUN) == PlanState(CLOSED, _PLAN_REL)
+
+
+@pytest.mark.parametrize("sizing", ["route: plan\n", "plan: docs/plans/x.yaml\n", None])
+def test_run_plan_state_without_a_plan_edge_is_unresolvable(repo, sizing) -> None:
+    _warp_run(repo)
+    path = repo / "state/sizings/2026-11/2026-11-20-x.yaml"
+    path.unlink() if sizing is None else path.write_text(sizing, encoding="utf-8")
+    assert run_plan_state(repo, _PLAN_RUN) == PlanState(UNRESOLVABLE)

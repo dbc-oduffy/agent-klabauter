@@ -224,14 +224,16 @@ def test_zero_spawns(env, monkeypatch):
     assert len(res["pruned"]) == 2
 
 
-def test_single_scandir(env, monkeypatch):
+@pytest.mark.parametrize("variants", [1, 6])
+def test_plans_folder_is_listed_once_and_once_more_to_prove_a_plan_gone(env, monkeypatch, variants):
     plans, _, root = env
-    emit(plans, "2026-01-02-gone")
+    for i in range(variants):
+        emit(plans, "2026-01-02-gone", variant=f".v{i}" if i else "", plan_field="2026-01-02-gone.md")
     calls = []
     real = os.scandir
     monkeypatch.setattr(os, "scandir", lambda p: (calls.append(str(p)), real(p))[1])
     run(root)
-    assert sum(1 for c in calls if c.endswith("plans")) == 1
+    assert sum(1 for c in calls if c.endswith("plans")) == 2
 
 
 def test_unlink_oserror_goes_to_failed(env, monkeypatch):
