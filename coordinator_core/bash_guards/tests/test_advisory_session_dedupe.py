@@ -1,11 +1,18 @@
 
 from __future__ import annotations
 
+import json
 import os
+import sys
 
 import pytest
 
-from coordinator_core.bash_guards import _advisory_dedupe, dispatch, guard_plumbing_and_loops
+from coordinator_core.bash_guards import (
+    _advisory_dedupe,
+    dispatch,
+    guard_head_tail_rewrite,
+    guard_plumbing_and_loops,
+)
 from coordinator_core.bash_guards._advisory_value import AdvisoryValue
 from coordinator_core.bash_guards.dispatch import GuardBand, GuardEntry
 from pathlib import Path
@@ -81,7 +88,7 @@ class TestFirstFiringDeliversFullText:
         monkeypatch.setattr(dispatch, "_resolve_gitdir_for_dedupe", lambda cwd: tmp_path)
 
         payload = _payload(cwd=str(tmp_path))
-        out = dispatch.evaluate_payload_json(__import__("json").dumps(payload))
+        out = dispatch.evaluate_payload_json(json.dumps(payload))
 
         assert out == _ADVISORY_ENVELOPE
 
@@ -100,7 +107,7 @@ class TestSecondIdenticalFiringSuppressed:
         monkeypatch.setattr(dispatch, "_resolve_gitdir_for_dedupe", lambda cwd: tmp_path)
 
         payload = _payload(cwd=str(tmp_path))
-        raw = __import__("json").dumps(payload)
+        raw = json.dumps(payload)
         first = dispatch.evaluate_payload_json(raw)
         second = dispatch.evaluate_payload_json(raw)
 
@@ -127,7 +134,7 @@ class TestDifferentShapeStillFires:
         monkeypatch.setattr(dispatch, "_resolve_gitdir_for_dedupe", lambda cwd: tmp_path)
 
         payload = _payload(cwd=str(tmp_path))
-        raw = __import__("json").dumps(payload)
+        raw = json.dumps(payload)
         first = dispatch.evaluate_payload_json(raw)
         second = dispatch.evaluate_payload_json(raw)
 
@@ -140,8 +147,6 @@ class TestNewSessionFiresAgain:
         entry = _advisory_entry("fake-guard", _ADVISORY_ENVELOPE)
         monkeypatch.setattr(dispatch, "_build_guard_chain", lambda *a, **k: [entry])
         monkeypatch.setattr(dispatch, "_resolve_gitdir_for_dedupe", lambda cwd: tmp_path)
-
-        import json
 
         first = dispatch.evaluate_payload_json(
             json.dumps(_payload(session_id="sess-a", cwd=str(tmp_path)))
@@ -160,8 +165,6 @@ class TestBlockNeverSuppressed:
         monkeypatch.setattr(dispatch, "_build_guard_chain", lambda *a, **k: [entry])
         monkeypatch.setattr(dispatch, "_resolve_gitdir_for_dedupe", lambda cwd: tmp_path)
 
-        import json
-
         raw = json.dumps(_payload(cwd=str(tmp_path)))
         first = dispatch.evaluate_payload_json(raw)
         second = dispatch.evaluate_payload_json(raw)
@@ -176,8 +179,6 @@ class TestFailOpenPaths:
         monkeypatch.setattr(dispatch, "_build_guard_chain", lambda *a, **k: [entry])
         monkeypatch.setattr(dispatch, "_resolve_gitdir_for_dedupe", lambda cwd: tmp_path)
 
-        import json
-
         raw = json.dumps(_payload(session_id="", cwd=str(tmp_path)))
         first = dispatch.evaluate_payload_json(raw)
         second = dispatch.evaluate_payload_json(raw)
@@ -188,7 +189,6 @@ class TestFailOpenPaths:
     def test_unresolvable_gitdir_dedupes_through_temp_store(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """No gitdir (cloud session above its checkouts): the once-per-session
         contract holds through a temp-dir store, redirected here to tmp_path."""
-        import json
         import tempfile
 
         entry = _advisory_entry("fake-guard", _ADVISORY_ENVELOPE)
@@ -213,8 +213,6 @@ class TestFailOpenPaths:
 
         monkeypatch.setattr(dispatch, "_advisory_dedupe_key", _boom)
 
-        import json
-
         raw = json.dumps(_payload(cwd=str(tmp_path)))
         first = dispatch.evaluate_payload_json(raw)
         second = dispatch.evaluate_payload_json(raw)
@@ -236,14 +234,140 @@ class TestFailOpenPaths:
         monkeypatch.setattr(dispatch, "_resolve_gitdir_for_dedupe", lambda cwd: tmp_path)
         monkeypatch.setattr(dispatch, "_mark_advised", lambda *a, **k: None)
 
-        import json
-
         raw = json.dumps(_payload(cwd=str(tmp_path)))
         first = dispatch.evaluate_payload_json(raw)
         second = dispatch.evaluate_payload_json(raw)
 
         assert first == _ADVISORY_ENVELOPE
         assert second == _ADVISORY_ENVELOPE
+
+
+_WIN32_LISTING = pytest.mark.skipif(
+    sys.platform != "win32", reason="PowerShell listings are answered in-process on win32 only"
+)
+
+
+class TestInProcessAnswerNeverSilenced:
+    """A command replaced by a no-op carries its answer in `additionalContext`:
+    every repeat keeps it. An advisory rewriting to a real command does not."""
+
+    @pytest.fixture
+    def repo(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+        monkeypatch.delenv("COORDINATOR_DISABLE_INPROCESS_SEARCH", raising=False)
+        monkeypatch.setattr(dispatch, "_resolve_gitdir_for_dedupe", lambda cwd: tmp_path / "gitdir")
+        root = tmp_path / "repo"
+        (root / "docs").mkdir(parents=True)
+        (root / "docs" / "alpha.md").write_text("Source: one\n", encoding="utf-8")
+        return root
+
+    def _send(self, repo: Path, command: str, tool_name: str = "Bash") -> dict:
+        payload = dict(_payload(command, cwd=str(repo)), tool_name=tool_name)
+        return dispatch.evaluate_payload_json(json.dumps(payload))["hookSpecificOutput"]
+
+    @pytest.mark.parametrize(
+        ("tool_name", "command", "noop", "expected"),
+        [
+            ("Bash", "ls docs", "true", "alpha.md"),
+            ("Bash", "rg -n Source docs/alpha.md", "true", "Source: one"),
+            ("Bash", "cat docs/alpha.md | head -5", "true", "Source: one"),
+            ("Bash", "find docs -name '*.md' | head -5", "true", "alpha.md"),
+            pytest.param("PowerShell", "ls docs", "$null", "alpha.md", marks=_WIN32_LISTING),
+            pytest.param("PowerShell", "Get-ChildItem docs", "$null", "alpha.md", marks=_WIN32_LISTING),
+        ],
+    )
+    def test_repeat_returns_full_answer(
+        self, repo: Path, tool_name: str, command: str, noop: str, expected: str
+    ) -> None:
+        first = self._send(repo, command, tool_name)
+        second = self._send(repo, command, tool_name)
+
+        for reply in (first, second):
+            assert reply["updatedInput"]["command"] == noop
+            assert expected in reply["additionalContext"]
+        assert not (repo.parent / "gitdir" / "advisory-dedupe").exists()
+
+    def test_answers_differing_only_after_instead_both_shown(self, repo: Path) -> None:
+        for word in ("one", "two"):
+            (repo / "docs" / "alpha.md").write_text("Source: instead %s\n" % word, encoding="utf-8")
+
+            reply = self._send(repo, "rg -n Source docs/alpha.md")
+
+            assert "instead %s" % word in reply["additionalContext"]
+
+    @pytest.mark.parametrize(
+        ("tool_name", "command", "noop"),
+        [
+            ("Bash", "find docs -name '*.md' | head -5", "true"),
+            pytest.param(
+                "PowerShell",
+                "find docs -name '*.md' | Select-Object -First 5",
+                "true",
+                marks=_WIN32_LISTING,
+            ),
+        ],
+    )
+    def test_find_answer_ignores_the_process_folder(
+        self,
+        repo: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        tool_name: str,
+        command: str,
+        noop: str,
+    ) -> None:
+        monkeypatch.chdir(repo.parent)
+
+        for _ in range(2):
+            reply = self._send(repo, command, tool_name)
+
+            assert reply["updatedInput"]["command"] == noop
+            assert "alpha.md" in reply["additionalContext"]
+
+    def test_ls_into_head_resolves_the_session_folder(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(repo.parent)
+        command = "ls docs | head -5"
+
+        result = guard_head_tail_rewrite.check_head_tail_plumbing_rewrite(
+            command, payload=_payload(command, cwd=str(repo))
+        )
+
+        assert result.updated_input["command"] != command
+
+    def test_repeat_listing_shows_new_content(self, repo: Path) -> None:
+        self._send(repo, "ls docs")
+        (repo / "docs" / "beta.md").write_text("two\n", encoding="utf-8")
+
+        assert "beta.md" in self._send(repo, "ls docs")["additionalContext"]
+
+    @pytest.mark.parametrize("noop", ["true", "$null"])
+    def test_noop_answer_has_no_dedupe_key(self, noop: str) -> None:
+        env = {"hookSpecificOutput": {"updatedInput": {"command": noop}, "additionalContext": "a"}}
+
+        assert _advisory_dedupe.advisory_dedupe_key("g", env) is None
+
+    def test_advisory_with_real_rewrite_still_silenced(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        envelope = {
+            "hookSpecificOutput": {
+                "permissionDecision": "allow",
+                "updatedInput": {"command": "git --no-optional-locks status"},
+                "additionalContext": "ADVISORY: rewritten.",
+            }
+        }
+        entry = _advisory_entry("fake-guard", envelope)
+        monkeypatch.setattr(dispatch, "_build_guard_chain", lambda *a, **k: [entry])
+        monkeypatch.setattr(dispatch, "_resolve_gitdir_for_dedupe", lambda cwd: tmp_path)
+        raw = json.dumps(_payload(cwd=str(tmp_path)))
+
+        first = dispatch.evaluate_payload_json(raw)["hookSpecificOutput"]
+        second = dispatch.evaluate_payload_json(raw)["hookSpecificOutput"]
+
+        assert first["additionalContext"] == "ADVISORY: rewritten."
+        assert "additionalContext" not in second
+        assert second["updatedInput"] == envelope["hookSpecificOutput"]["updatedInput"]
 
 
 class TestAdvisoryDedupeKeyUnit:
@@ -555,7 +679,7 @@ class TestDegradeNotSilence:
         monkeypatch.setattr(dispatch, "_resolve_gitdir_for_dedupe", lambda cwd: tmp_path)
 
         payload = _payload(cwd=str(tmp_path))
-        raw = __import__("json").dumps(payload)
+        raw = json.dumps(payload)
         first = dispatch.evaluate_payload_json(raw)
         second = dispatch.evaluate_payload_json(raw)
 
@@ -571,7 +695,7 @@ class TestDegradeNotSilence:
         monkeypatch.setattr(dispatch, "_resolve_gitdir_for_dedupe", lambda cwd: tmp_path)
 
         payload = _payload(cwd=str(tmp_path))
-        raw = __import__("json").dumps(payload)
+        raw = json.dumps(payload)
         first = dispatch.evaluate_payload_json(raw)
         second = dispatch.evaluate_payload_json(raw)
 
@@ -592,7 +716,7 @@ class TestDegradeNotSilence:
         monkeypatch.setattr(dispatch, "_resolve_gitdir_for_dedupe", lambda cwd: tmp_path)
 
         payload = _payload(cwd=str(tmp_path))
-        raw = __import__("json").dumps(payload)
+        raw = json.dumps(payload)
         first = dispatch.evaluate_payload_json(raw)
         second = dispatch.evaluate_payload_json(raw)
 
@@ -612,7 +736,7 @@ class TestDegradeNotSilence:
         monkeypatch.setattr(dispatch, "_resolve_gitdir_for_dedupe", lambda cwd: tmp_path)
 
         payload = _payload(cwd=str(tmp_path))
-        raw = __import__("json").dumps(payload)
+        raw = json.dumps(payload)
         first = dispatch.evaluate_payload_json(raw)
         second = dispatch.evaluate_payload_json(raw)
 
@@ -630,7 +754,7 @@ class TestDegradeNotSilence:
         monkeypatch.setattr(dispatch, "_resolve_gitdir_for_dedupe", lambda cwd: tmp_path)
 
         payload = _payload(cwd=str(tmp_path))
-        raw = __import__("json").dumps(payload)
+        raw = json.dumps(payload)
         first = dispatch.evaluate_payload_json(raw)
         second = dispatch.evaluate_payload_json(raw)
 
@@ -766,8 +890,6 @@ class TestSpawnAdvisoryIsOneLineOncePerSession:
     _LOOP_B = "for f in *.log; do wc -l $f; done"
 
     def _run(self, cmd: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session_id: str) -> dict:
-        import json
-
         monkeypatch.setattr(dispatch, "_resolve_gitdir_for_dedupe", lambda cwd: tmp_path)
         return dispatch.evaluate_payload_json(
             json.dumps(_payload(cmd, session_id=session_id, cwd=str(tmp_path)))
@@ -795,8 +917,6 @@ class TestEquivalentRewriteIsSilentAndGrepAdvisesOnce:
     changes what runs, so it emits one line on the first fire and nothing on the second."""
 
     def _run(self, cmd: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session_id: str) -> dict:
-        import json
-
         monkeypatch.setattr(dispatch, "_resolve_gitdir_for_dedupe", lambda cwd: tmp_path)
         return dispatch.evaluate_payload_json(
             json.dumps(_payload(cmd, session_id=session_id, cwd=str(tmp_path)))

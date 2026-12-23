@@ -353,6 +353,15 @@ def _python_slice_offer(binary: str) -> Any:
     )
 
 
+def _bt_session_cwd(payload: Optional[Dict[str, Any]]) -> str:
+    return (payload or {}).get("cwd") or os.getcwd()
+
+
+def _bt_root_exists(path: str, payload: Optional[Dict[str, Any]]) -> bool:
+    """Whether a `find`/`ls` operand resolves against the session folder (payload `cwd`)."""
+    return bool(path) and os.path.exists(os.path.join(_bt_session_cwd(payload), path))
+
+
 def _bt_serve_find_census(
     up_tokens: List[str],
     is_head: bool,
@@ -382,10 +391,9 @@ def _bt_serve_find_census(
         from coordinator_core.search.engine import Unanswerable
     except Exception:
         return None
-    cwd = (payload or {}).get("cwd") or os.getcwd()
     try:
         spec = _census.parse_find_census_segment(up_tokens)
-        entries = sorted(_census.run(spec, cwd=cwd))
+        entries = sorted(_census.run(spec, cwd=_bt_session_cwd(payload)))
     except Unanswerable:
         return None
     except Exception:
@@ -467,6 +475,10 @@ def _check_head_tail_plumbing_powershell(
         return None
     if not _is_select_object(ht_tokens[0]):
         return None
+    # The PowerShell tokenizer keeps quotes; a quoted `-name` pattern would match nothing.
+    up_tokens = [
+        t[1:-1] if len(t) > 1 and t[0] == t[-1] and t[0] in "'\"" else t for t in up_tokens
+    ]
 
     is_head, is_tail, n = _bt_select_object_first_last(ht_tokens[1:])
     if n is None:
@@ -500,7 +512,7 @@ def _check_head_tail_plumbing_powershell(
     if kind is None or parsed is None:
         return None
 
-    if kind in ("find", "ls") and not os.path.exists(parsed["path"]):
+    if kind in ("find", "ls") and not _bt_root_exists(parsed["path"], payload):
         return None
 
     if kind == "find":
@@ -727,7 +739,7 @@ def check_head_tail_plumbing_rewrite(
     # not `_advisory`) lets the original command run and produce its own
     # error -- no guess at intent, no attempt to repair the path. A root
     # that DOES exist is completely unaffected by this check.
-    if kind in ("find", "ls") and not os.path.exists(parsed["path"]):
+    if kind in ("find", "ls") and not _bt_root_exists(parsed["path"], payload):
         return None
 
     # SERVE the answer in-process instead of handing back a python3 one-liner,

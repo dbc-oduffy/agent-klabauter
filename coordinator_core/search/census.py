@@ -141,64 +141,48 @@ def parse_find_census_segment(tokens: Sequence[str]) -> FindCensusSpec:
 def run(spec: FindCensusSpec, cwd: str = ".") -> List[str]:
     """Execute a FindCensusSpec, returning the paths real `find` would print for it.
 
-    Walks with the process cwd temporarily set to `cwd` (restored in `finally`, even on
-    an exception) so `os.walk(spec.path)` joins paths the identical way the guard's own
-    generated `python3 -c` script would when it actually ran as a subprocess inheriting
-    that same shell cwd -- this is what keeps the emitted path PREFIXES byte-identical
-    to real `find`'s own output (`find src -name '*.py'` prints `src/foo.py`, not an
-    absolute or differently-rooted path). The hook process this runs in is short-lived
-    and single-threaded (same premise `guard_inprocess_search.py`'s own module docstring
-    states for its locale/session-latch mutations), so a temporary cwd change is safe
-    for the duration of one call.
+    Walks `spec.path` joined onto `cwd` and prefixes each printed path with the operand
+    as typed (`find src` prints `src/foo.py`). Never changes the process cwd.
 
     Declines (raises Unanswerable) rather than approximating on: a nonexistent path, a
-    file operand (not a directory), an unreadable directory, or a walk that exceeds
-    `WALK_BUDGET_ENTRIES` before finishing.
+    file operand (not a directory), or a walk that exceeds `WALK_BUDGET_ENTRIES` before
+    finishing. An unreadable directory contributes no entries below it.
     """
-    original_cwd = os.getcwd()
+    target = os.path.join(os.fspath(cwd), spec.path)
+    if not spec.path or not os.path.exists(target):
+        raise Unanswerable("find target %r does not exist" % spec.path)
+    if not os.path.isdir(target):
+        raise Unanswerable("find target %r is not a directory" % spec.path)
+
+    out: List[str] = []
+    scanned = 0
+
+    def _matches(name: str) -> bool:
+        return spec.name_pattern is None or fnmatch.fnmatchcase(name, spec.name_pattern)
+
+    def _count_entry() -> None:
+        nonlocal scanned
+        scanned += 1
+        if scanned > WALK_BUDGET_ENTRIES:
+            raise Unanswerable(
+                "walk exceeded the %d-entry budget -- bail to None per "
+                "C0's measured bound rather than occupy the hook past "
+                "its slice" % WALK_BUDGET_ENTRIES
+            )
+
+    if not spec.only_files and _matches(os.path.basename(os.path.normpath(spec.path))):
+        _count_entry()
+        out.append(spec.path)
+
     try:
-        try:
-            os.chdir(cwd)
-        except OSError as exc:
-            raise Unanswerable("cannot enter cwd %r: %s" % (cwd, exc))
-
-        if not os.path.exists(spec.path):
-            raise Unanswerable("find target %r does not exist" % spec.path)
-        if not os.path.isdir(spec.path):
-            raise Unanswerable("find target %r is not a directory" % spec.path)
-
-        out: List[str] = []
-        scanned = 0
-
-        def _matches(name: str) -> bool:
-            return spec.name_pattern is None or fnmatch.fnmatchcase(name, spec.name_pattern)
-
-        if not spec.only_files and _matches(os.path.basename(os.path.normpath(spec.path))):
-            scanned += 1
-            if scanned > WALK_BUDGET_ENTRIES:
-                raise Unanswerable(
-                    "walk exceeded the %d-entry budget -- bail to None per "
-                    "C0's measured bound rather than occupy the hook past "
-                    "its slice" % WALK_BUDGET_ENTRIES
-                )
-            out.append(spec.path)
-
-        try:
-            walker = os.walk(spec.path)
-            for root, dirs, files in walker:
-                entries = files if spec.only_files else files + dirs
-                for fn in entries:
-                    scanned += 1
-                    if scanned > WALK_BUDGET_ENTRIES:
-                        raise Unanswerable(
-                            "walk exceeded the %d-entry budget -- bail to None per "
-                            "C0's measured bound rather than occupy the hook past "
-                            "its slice" % WALK_BUDGET_ENTRIES
-                        )
-                    if _matches(fn):
-                        out.append(posixpath.join(root, fn))
-        except OSError as exc:
-            raise Unanswerable("cannot walk %r: %s" % (spec.path, exc))
-        return out
-    finally:
-        os.chdir(original_cwd)
+        for root, dirs, files in os.walk(target):
+            below = root[len(target) :].lstrip("/" + os.sep)
+            printed = os.path.join(spec.path, below) if below else spec.path
+            entries = files if spec.only_files else files + dirs
+            for fn in entries:
+                _count_entry()
+                if _matches(fn):
+                    out.append(posixpath.join(printed, fn))
+    except OSError as exc:
+        raise Unanswerable("cannot walk %r: %s" % (spec.path, exc))
+    return out

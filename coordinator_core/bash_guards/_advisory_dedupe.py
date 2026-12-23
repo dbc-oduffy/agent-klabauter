@@ -72,6 +72,9 @@ envelope already confirmed to be a non-hard-deny (``permissionDecision !=
 that is a caller-side gate, deliberately, so this module cannot itself
 develop an opinion about what counts as a block.
 
+NEVER APPLIED TO AN ANSWER. An envelope whose ``updatedInput.command`` is a
+no-op carries the command's own output: it gets no key and no marker.
+
 STORAGE -- reuses ``_write_bump_marker.resolve_gitdir`` (not reimplemented;
 same worktree-safe ``git rev-parse --git-dir`` resolution, same per-process
 memo) rather than inventing a second git-dir resolver. Markers live under
@@ -180,6 +183,9 @@ _CUE_WINDOW_MAX_CHARS = 600
 
 _DEDUPE_SUBDIR = "advisory-dedupe"
 
+#: The Bash and PowerShell no-ops an in-process answer substitutes for the command.
+_NOOP_COMMANDS = ("true", "$null")
+
 _STALE_SESSION_DIR_AGE_SECONDS = 48 * 60 * 60
 
 #: Cost throttle (module docstring, "THROTTLED") -- `_sweep_stale_session_
@@ -227,12 +233,16 @@ def advisory_dedupe_key(guard_name: str, envelope: Optional[Dict[str, Any]]) -> 
     Builders that echo neither are unaffected -- both strips are no-ops when
     their span is absent.
 
-    Returns ``None`` (never dedupe-eligible) whenever ``envelope`` is not a
-    dict, carries no ``hookSpecificOutput`` dict, or that dict's
-    ``additionalContext`` is missing/empty/non-string -- there is no advisory
-    text to fingerprint, so this is not a shape this module has an opinion
-    about (the caller's own hard-deny gate is a separate, prior check; this
-    function does not re-derive it). Never raises.
+    Returns ``None`` (never dedupe-eligible) for an envelope whose
+    ``updatedInput.command`` is a no-op: its ``additionalContext`` is the
+    command's own answer, not an advisory, and every repeat must carry it.
+
+    Also returns ``None`` whenever ``envelope`` is not a dict, carries no
+    ``hookSpecificOutput`` dict, or that dict's ``additionalContext`` is
+    missing/empty/non-string -- there is no advisory text to fingerprint, so
+    this is not a shape this module has an opinion about (the caller's own
+    hard-deny gate is a separate, prior check; this function does not
+    re-derive it). Never raises.
     """
     if not isinstance(envelope, dict):
         return None
@@ -243,6 +253,9 @@ def advisory_dedupe_key(guard_name: str, envelope: Optional[Dict[str, Any]]) -> 
     if not isinstance(ctx, str) or not ctx:
         return None
     if not guard_name:
+        return None
+    updated = hsp.get("updatedInput")
+    if isinstance(updated, dict) and updated.get("command") in _NOOP_COMMANDS:
         return None
     normalized = _COMMAND_LINE_RE.sub("", ctx)
     alternative = terse_alternative_text(normalized)
@@ -334,8 +347,8 @@ def gate_once_per_session(
 
     Call per guard, before envelopes are merged -- gating a merged envelope
     would silence ungated sites riding in it. Pass-through unchanged on a deny,
-    a missing session id, an envelope with no ``additionalContext``, or any
-    error (fail open). Never raises.
+    a missing session id, an envelope with no ``additionalContext``, a no-op
+    answer (``advisory_dedupe_key``), or any error (fail open). Never raises.
     """
     try:
         if not isinstance(envelope, dict) or not isinstance(payload, dict):
