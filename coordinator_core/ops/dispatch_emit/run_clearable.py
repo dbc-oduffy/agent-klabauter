@@ -52,7 +52,7 @@ UNCOMMITTED_EDIT = "uncommitted-own-edit"
 UNREADABLE_JOURNAL = "unreadable-journal"
 NO_JOURNAL = "no-journal"
 
-_HELD_HALT_KINDS = ("parked", "commit", "ledger_check")
+_HELD_HALT_KINDS = ("parked", "commit", "ledger-check")
 _SHA40 = re.compile(r"[0-9a-f]{40}")
 
 

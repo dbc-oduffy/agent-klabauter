@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ipc import get_op_handler
-from coordinator_core.ops.dispatch_emit import halt_driver_liveness, run_clearable, run_clearable_journal
+from coordinator_core.ops.dispatch_emit import ask_contract, halt_driver_liveness, run_clearable, run_clearable_journal
 from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
 from coordinator_core.ops.dispatch_emit.run_clearable import clearable_runs
 from coordinator_core.testing.git_template import git_template_session, init_repo_from_template  # noqa: F401
@@ -126,7 +126,7 @@ def test_halted_with_live_or_unknown_driver_is_held(
     assert _verdict(repo, "r") == (False, reason, ())
 
 
-@pytest.mark.parametrize("kind", ["usage_limit", "parked", "commit", "ledger_check"])
+@pytest.mark.parametrize("kind", ["usage_limit", ask_contract.HALT_PARKED, "commit", ask_contract.LEDGER_HALT_KIND])
 def test_resumable_parked_and_paused_halts_are_not_ended(
     repo: Path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
