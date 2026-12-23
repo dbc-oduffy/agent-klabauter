@@ -20,13 +20,16 @@ _TABLE_RE = re.compile(r"door_irreversible_command_shapes\[\]\s*=\s*\{(?P<body>.
 _ROW_RE = re.compile(r'\{\s*"(?P<name>[^"]+)",\s*"(?P<tool>[^"]*)",\s*"(?P<verb>[^"]*)",\s*"(?P<sub>[^"]*)"\s*\}')
 
 #: Each IRREVERSIBLE_EXTERNAL guard -> the table names it needs. A new guard of that class
-#: fails the coverage test until it is mapped here and given a table row.
+#: fails the coverage test until it is mapped here, to its table rows or to an empty set with the reason.
 _GUARD_TO_NAMES = {
     "block-push-pr-non-owned-remote": {"git push", "gh pr merge", "gh release create"},
     "block-empty-source-push": {"git push"},
     "block-held-push": {"git push"},
     "block-perforce-submit": {"p4 submit"},
     "p4-verb-fence": {"p4 shelve"},
+    # invariant: no row. The guard denies only on a dirty tree and passes when it cannot check one;
+    # the door cannot check one either, and `_IRREVERSIBLE` is a closed list without deploys.
+    "deploy-dirty-tree": set(),
 }
 
 
@@ -80,7 +83,6 @@ _NO_NATIVE_ANSWER = {
     "block-worktree-tool",
     "check-test-suite-invocation",
     "deny-kill-by-port-or-tree",
-    "deploy-dirty-tree",
     "destructive-git-clean",
     "destructive-git-orphan",
     "destructive-git-revert",

@@ -215,6 +215,13 @@ def _disposition(text: str) -> tuple[str, str]:
     return "UNREADABLE", f"outcome: {raw[:60]}"
 
 
+def _engine_on_path() -> None:
+    import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+    from cc_invoke import require_colocated_engine_on_path
+
+    require_colocated_engine_on_path(__file__)
+
+
 def _slot_order(run_dir: Path, rec: Path):
     """`coordinator_core.ops.dispatch_emit.slot_order.slot_order`, imported rather than
     re-derived.
@@ -228,13 +235,26 @@ def _slot_order(run_dir: Path, rec: Path):
     Engine import happens here, inside a function, never at module scope -- keeps this module's
     body pure so `serve_classifier` still classifies this file warm-servable.
     """
-    import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
-    from cc_invoke import require_colocated_engine_on_path
-
-    require_colocated_engine_on_path(__file__)
+    _engine_on_path()
     from coordinator_core.ops.dispatch_emit.slot_order import slot_order
 
     return slot_order(run_dir, rec)
+
+
+def _trail_dirs(root: Path) -> list:
+    """Run trail dirs under `root`, flat or one month folder down, in run-name order."""
+    _engine_on_path()
+    from coordinator_core.session.output_tree_layout import is_month_dir
+
+    dirs = []
+    for p in root.iterdir():
+        if not p.is_dir():
+            continue
+        if is_month_dir(p.name):
+            dirs.extend(c for c in p.iterdir() if c.is_dir())
+        else:
+            dirs.append(p)
+    return sorted(dirs, key=lambda d: (d.name, str(d)))
 
 
 def scan(repo_root: Path, baton_ids, trail_root: str, exclude_run: str | None, live=None):
@@ -254,7 +274,7 @@ def scan(repo_root: Path, baton_ids, trail_root: str, exclude_run: str | None, l
     # records sit in per-fire slot directories and `_slot_order` puts those in wave order, because
     # a re-plan of one baton in a later wave of the SAME run is now a second record too.
     latest: dict = {}
-    for run_dir in sorted(p for p in root.iterdir() if p.is_dir()):
+    for run_dir in _trail_dirs(root):
         if exclude_run and run_dir.name == exclude_run:
             continue
         for rec in sorted(run_dir.rglob("*.execution.md"), key=lambda r: _slot_order(run_dir, r)):

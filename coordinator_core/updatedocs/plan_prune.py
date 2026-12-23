@@ -41,12 +41,14 @@ Spec backlink: pln-bucket-2-extraction-four-deter-e121fa (chunk C3)
 from __future__ import annotations
 
 import functools
+import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from coordinator_core.frontmatter import primitives as _frontmatter_primitives
 from coordinator_core.frontmatter.primitives import read_fm_field, split_frontmatter
+from coordinator_core.session.output_tree_layout import is_month_dir
 from coordinator_core.updatedocs import _common, _stamp_cache
 from coordinator_core.updatedocs._common import UpdatedocsTargetMissing, read_head
 from coordinator_core.updatedocs._stamp_cache import MISS, StampCache
@@ -122,6 +124,23 @@ def _archived_spec_basenames(repo_root: Path) -> set[str]:
     return {Path(p).name for p, _ in _stamp_cache.walk_md(base)}
 
 
+def _list_plans(plans_dir: Path) -> list[tuple[str, tuple[int, int] | None]]:
+    """`list_md` of the plans root and of each `YYYY-MM` child; names are relative to `plans_dir`."""
+    out: list[tuple[str, tuple[int, int] | None]] = []
+    try:
+        out.extend(_stamp_cache.list_md(plans_dir))
+        with os.scandir(plans_dir) as it:
+            months = [e.name for e in it if is_month_dir(e.name) and e.is_dir()]
+    except OSError:
+        return sorted(out)
+    for month in months:
+        try:
+            out.extend((f"{month}/{name}", stamp) for name, stamp in _stamp_cache.list_md(plans_dir / month))
+        except OSError:
+            continue
+    return sorted(out)
+
+
 def compute_plan_prune_candidates(
     repo_root: str | Path,
     age_days: float = DEFAULT_AGE_FLOOR_DAYS,
@@ -144,10 +163,7 @@ def compute_plan_prune_candidates(
     now = time.time()
     archived_specs = functools.cache(lambda: _archived_spec_basenames(root))
 
-    try:
-        listing = sorted(_stamp_cache.list_md(plans_dir))
-    except OSError:
-        listing = []
+    listing = _list_plans(plans_dir)
     rel_prefix = plans_dir.relative_to(root).as_posix() + "/"
     for name, stamp in listing:
         plan_path = plans_dir / name

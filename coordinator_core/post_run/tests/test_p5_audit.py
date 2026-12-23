@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 
 from coordinator_core.ops import post_run_finish
 from coordinator_core.post_run import p5_audit
@@ -63,9 +64,10 @@ def test_unexplained_both_sides(tmp_path: Path) -> None:
 
 def test_evidence_files(tmp_path: Path) -> None:
     out = p5_audit.run(RESULT, [], repo_root=tmp_path)
+    month = date.today().strftime("%Y-%m")
     assert out["evidence"] == [
-        "state/post-run/r-1/p5-delete-md.txt",
-        "state/post-run/r-1/p5-distillation-log-rows.jsonl",
+        f"state/post-run/{month}/r-1/p5-delete-md.txt",
+        f"state/post-run/{month}/r-1/p5-distillation-log-rows.jsonl",
     ]
     assert (tmp_path / out["evidence"][0]).read_text() == "tasks/x.md\n"
     rows = [json.loads(l) for l in (tmp_path / out["evidence"][1]).read_text().splitlines()]
@@ -79,6 +81,11 @@ def test_empty_result_writes_nothing(tmp_path: Path) -> None:
     out = p5_audit.run({}, [" M a.md"], repo_root=tmp_path)
     assert out["evidence"] == [] and out["unexplained"] == ["a.md"]
     assert not (tmp_path / "state").exists()
+
+
+def test_a_dated_run_id_picks_its_own_month(tmp_path: Path) -> None:
+    out = p5_audit.run({**RESULT, "run_id": "warp-2026-01-05-x"}, [], repo_root=tmp_path)
+    assert out["evidence"][0] == "state/post-run/2026-01/warp-2026-01-05-x/p5-delete-md.txt"
 
 
 def test_run_id_cannot_escape_evidence_dir(tmp_path: Path) -> None:

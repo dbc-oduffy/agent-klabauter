@@ -3319,7 +3319,7 @@ def _evaluate_session_handoff_leg_a(root: Path, frontmatter: dict[str, Any]) -> 
         }
     plan_frontmatter = parse_frontmatter(plan_text).get("frontmatter")
     plan_status = plan_frontmatter.get("status") if isinstance(plan_frontmatter, dict) else None
-    plan_display = f"docs/plans/{resolved_plan.name}"
+    plan_display = resolved_plan.relative_to(root).as_posix()
     if isinstance(plan_status, str) and plan_status in _LEG_A_TERMINAL_PLAN_STATUS:
         close_out_last_partial = (
             plan_frontmatter.get("close_out_last_partial") if isinstance(plan_frontmatter, dict) else None

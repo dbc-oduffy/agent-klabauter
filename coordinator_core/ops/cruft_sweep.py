@@ -181,9 +181,11 @@ from coordinator_core.bash_guards._unborn_scratch_repo import scratch_clone_fail
 from coordinator_core.git.repo_root import git_dir, show_toplevel
 from coordinator_core.git.run import LOCAL_PLUMBING_BUDGET_SECS, run_git
 from coordinator_core.ipc import register_op
+from coordinator_core.ops._distill_containment import unsafe_path
 from coordinator_core.ops.claude_home_census import DEFAULT_MAX_AGE_HOURS as _CENSUS_DEFAULT_MAX_AGE_HOURS
 from coordinator_core.session.declared_writes import declare_write
 from coordinator_core.session.machinery_paths import ledgers_dir
+from coordinator_core.session.output_tree_layout import iter_dir_entries
 from coordinator_core.session.record_homes import home_dir
 from coordinator_core.wire_paths import rel_id
 from coordinator_core.win_portability import (
@@ -655,7 +657,7 @@ def _delete_path(target: Path) -> bool:
 
 
 def _delete_paths_batch(
-    targets: Sequence[Path], *, watchdog: Optional["_Watchdog"] = None
+    targets: Sequence[Path], *, watchdog: Optional["_Watchdog"] = None, root: Optional[Path] = None
 ) -> dict:
     """Batched replacement for a per-item `_delete_path` loop: one `rm -rf`
     subprocess call removing every target, rather than one call per target.
@@ -699,17 +701,26 @@ def _delete_paths_batch(
     `watchdog` is optional because one caller (`sweep_subagent_sandbox_files`)
     has no watchdog by design; that path keeps the flat per-spawn bound alone.
 
+    With `root`, a target reached through a link or junction below `root`, or resolving outside it,
+    is refused and reported not gone.
+
     Returns {str(target): confirmed_gone_bool} for every entry in `targets`.
     """
+    results: dict = {}
+    if root is not None:
+        refused = {str(t): bad for t in targets if (bad := unsafe_path(root, t))}
+        for bad in sorted(set(refused.values())):
+            print(f"_delete_paths_batch: refused, {bad} is a link or outside {root}", file=sys.stderr)
+        results.update(dict.fromkeys(refused, False))
+        targets = [t for t in targets if str(t) not in refused]
     if not targets:
-        return {}
+        return results
     if len(targets) == 1:
         # Single-target call: delegate to the single-item primitive rather
         # than constructing a one-element batch argv -- identical outcome,
         # identical stderr message on failure, and keeps `_delete_path`
         # itself as the seam a caller/test mocks for the N==1 case.
-        return {str(targets[0]): _delete_path(targets[0])}
-    results: dict = {}
+        return {**results, str(targets[0]): _delete_path(targets[0])}
     for start in range(0, len(targets), _DELETE_BATCH_CHUNK_SIZE):
         chunk = targets[start:start + _DELETE_BATCH_CHUNK_SIZE]
         chunk_timeout = float(_DELETE_TIMEOUT_SECS)
@@ -1184,15 +1195,15 @@ def build_uuid_blocklist(handoffs_dir: Path) -> Tuple[set, bool]:
     complete = True
     if not handoffs_dir.is_dir():
         return blocklist, complete
-    # NOTE: uses iterdir(), NOT glob("*.md") — Path.glob()'s selector silently
+    # NOTE: strict listing, NOT glob("*.md") — Path.glob()'s selector silently
     # swallows PermissionError while walking (an unreadable handoffs_dir itself
     # yields an empty iterator, no exception), which would make an
     # `except OSError` around the glob() call dead code for the exact
-    # permission-denied case it's meant to guard. iterdir() raises OSError
+    # permission-denied case it's meant to guard. A strict listing raises OSError
     # as expected, so an unreadable directory now trips complete=False
     # instead of silently returning (set(), True).
     try:
-        entries = list(handoffs_dir.iterdir())
+        entries = iter_dir_entries(handoffs_dir, ".md", strict=True)
     except OSError as exc:
         # --- Tier 2 (behaviour change -- PM sign-off required) ---
         print(
@@ -1203,8 +1214,6 @@ def build_uuid_blocklist(handoffs_dir: Path) -> Tuple[set, bool]:
         return blocklist, False
         # --- end Tier 2 ---
     for md_file in entries:
-        if not (md_file.suffix == ".md" and md_file.is_file()):
-            continue
         try:
             content = md_file.read_text(encoding="utf-8", errors="replace")
         except OSError as exc:
@@ -2053,12 +2062,15 @@ def sweep_warp_prompts(
     warp_root = Path(home_dir(str(repo_root), "warp"))
     window = WARP_PROMPTS_RETENTION_DAYS * 86400
     wd = _Watchdog(watchdog_ceiling_secs)
+    if bad := unsafe_path(repo_root, warp_root):
+        _banner(f"[cruft-sweep] warp sweep skipped: {bad} is a link or outside the repo", quiet=quiet)
+        return 0, 0
     total_bytes = 0
     total_items = 0
     due: List[Tuple[Path, int]] = []
     try:
         with os.scandir(warp_root) as it:
-            runs = sorted((e.path for e in it if e.is_dir(follow_symlinks=False)))
+            runs = sorted(e.path for e in it if e.is_dir(follow_symlinks=False) and not _is_link_entry(e))
     except OSError:
         return 0, 0
     read = distill_read_runs(repo_root)
@@ -2100,7 +2112,7 @@ def sweep_warp_prompts(
         return sum(s for _, s in due), len(due)
     if not due:
         return 0, 0
-    results = _delete_paths_batch([p for p, _ in due], watchdog=wd)
+    results = _delete_paths_batch([p for p, _ in due], watchdog=wd, root=repo_root)
     for prompts, size in due:
         if not results.get(str(prompts), False):
             _banner(f"[cruft-sweep] WARNING: delete failed, not counted as pruned: {prompts}", quiet=quiet)
@@ -2191,9 +2203,12 @@ def sweep_warp_runs(
     warp_root = Path(home_dir(str(repo_root), "warp"))
     window = WARP_PROMPTS_RETENTION_DAYS * 86400
     wd = _Watchdog(watchdog_ceiling_secs)
+    if bad := unsafe_path(repo_root, warp_root):
+        _banner(f"[cruft-sweep] warp sweep skipped: {bad} is a link or outside the repo", quiet=quiet)
+        return 0, 0
     try:
         with os.scandir(warp_root) as it:
-            runs = sorted(e.path for e in it if e.is_dir(follow_symlinks=False))
+            runs = sorted(e.path for e in it if e.is_dir(follow_symlinks=False) and not _is_link_entry(e))
     except OSError:
         return 0, 0
     due: dict = {}
@@ -2240,7 +2255,7 @@ def sweep_warp_runs(
         return sum(s for _, _, s in targets), len(targets)
     if not targets:
         return 0, 0
-    results = _delete_paths_batch([p for _, paths, _ in targets for p in paths], watchdog=wd)
+    results = _delete_paths_batch([p for _, paths, _ in targets for p in paths], watchdog=wd, root=repo_root)
     total_bytes = total_items = 0
     for run_dir, paths, size in targets:
         if not all(results.get(str(p), False) for p in paths):

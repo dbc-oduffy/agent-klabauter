@@ -398,7 +398,7 @@ def _land_closure(
     from coordinator_core.ops.dispatch_emit import run_artifacts
 
     try:
-        target = worktree_root / run_artifacts.outcome_rel(run_id)
+        target = worktree_root / run_artifacts.outcome_locate(worktree_root, run_id)
         before = target.read_bytes() if target.is_file() else None
         rel = run_artifacts.write_tracked_outcome(
             worktree_root, run_id, "landed", ledger_verdict=ledger_verdict, cited_sizing=sizing_rel,

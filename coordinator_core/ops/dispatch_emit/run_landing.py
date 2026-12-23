@@ -615,7 +615,7 @@ def _prepare_bookkeeping(root: Path, params: dict, request, ask_run_dir: Optiona
             book.ledger = requirements_ledger.read_ledger(root, ask_run_dir)
         except (ValueError, OSError):
             book.ledger = None
-        outcome_rel = run_artifacts.outcome_rel(ask_run_dir.name)
+        outcome_rel = run_artifacts.outcome_locate(root, ask_run_dir.name)
         try:
             book.restore[outcome_rel] = (root / outcome_rel).read_bytes()
         except OSError:

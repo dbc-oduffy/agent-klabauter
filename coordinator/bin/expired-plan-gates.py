@@ -138,8 +138,13 @@ def main(argv: list[str]) -> int:
         print(f"no plans directory at {plans}", file=sys.stderr)
         return 0
 
+    lib = str(Path(__file__).resolve().parent.parent / "lib")
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    from output_tree_layout import iter_tree_entries
+
     findings = 0
-    for plan in sorted(plans.glob("*.md")):
+    for plan in sorted(iter_tree_entries(repo_root, "docs/plans", "*.md"), key=lambda p: p.name):
         try:
             text = plan.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:

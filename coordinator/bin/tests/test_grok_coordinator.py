@@ -17,6 +17,67 @@ gc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gc)
 
 
+@pytest.fixture(autouse=True)
+def _isolated_homes(tmp_path_factory, monkeypatch):
+    """`main` refreshes the plugin copy; keep it off the real settings and Grok homes."""
+    base = tmp_path_factory.mktemp("homes")
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(base / "settings"))
+    monkeypatch.setenv("GROK_HOME", str(base / "grok"))
+
+
+@pytest.mark.parametrize("launch, argv", [
+    ("run_interactive", []), ("_run_headless", ["-p", "x"]),
+    ("_run_headless", ["--single", "x"]), ("_run_headless", ["--prompt-file", "f"]),
+])
+@pytest.mark.parametrize("fails", [False, True])
+def test_each_launch_kind_refreshes_before_the_spawn_and_a_fault_never_stops_it(
+    launch, argv, fails, monkeypatch, capsys,
+):
+    from coordinator_core.install import host_install_grok as hig
+
+    order = []
+
+    def refresh():
+        order.append("refresh")
+        if fails:
+            raise RuntimeError("boom\nsecond")
+
+    monkeypatch.setattr(hig, "refresh_managed_plugin", refresh)
+    monkeypatch.setattr(gc, launch, lambda *a: order.append("spawn") or 7)
+    assert gc.main(argv) == 7
+    assert order == ["refresh", "spawn"]
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err == ("grok-coordinator: plugin copy not refreshed: RuntimeError: boom second\n" if fails else "")
+
+
+def test_a_failed_refresh_result_is_one_stderr_line(monkeypatch, capsys):
+    from coordinator_core.install import host_install_grok as hig
+
+    monkeypatch.setattr(hig, "refresh_managed_plugin",
+                        lambda: hig.PluginApply(hig.PLUGIN_FAILED, "p", ("managed copy: no space",)))
+    gc.refresh_plugin_copy()
+    assert capsys.readouterr() == ("", "grok-coordinator: plugin copy not refreshed: managed copy: no space\n")
+
+
+def test_an_unimportable_engine_says_the_refresh_did_not_run(monkeypatch, capsys):
+    import coordinator_core.install
+
+    monkeypatch.delattr(coordinator_core.install, "host_install_grok", raising=False)
+    monkeypatch.setitem(sys.modules, "coordinator_core.install.host_install_grok", None)
+    gc.refresh_plugin_copy()
+    err = capsys.readouterr().err
+    assert err.startswith("grok-coordinator: plugin copy refresh did not run: ") and err.count("\n") == 1
+
+
+@pytest.mark.parametrize("flag", ["--help", "--version"])
+def test_help_and_version_do_not_refresh(flag, monkeypatch):
+    monkeypatch.setattr(gc, "refresh_plugin_copy", lambda: pytest.fail("refreshed"))
+    monkeypatch.setattr(gc, "grok_binary", lambda: "grok")
+    monkeypatch.setattr(gc.subprocess, "call", lambda *a, **k: 0)
+    assert gc.main([flag]) == 0
+
+
 def test_interactive_argv_skips_permissions_and_does_not_resume():
     from coordinator_core.agent_pipe.model_tiers import GROK_EM_EFFORT, resolve
 

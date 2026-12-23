@@ -105,6 +105,7 @@ from typing import Dict, List, Optional, Tuple
 
 from coordinator_core.git.repo_root import show_toplevel
 from coordinator_core.ops import extract_cited_sidecars
+from coordinator_core.session import output_tree_layout
 from coordinator_core.git.run import run_git
 
 _LOG_PREFIX = "fleet-machinery-sweep"
@@ -450,7 +451,8 @@ def append_audit(agent_klabauter_root: str, result: Dict[str, object]) -> str:
     """Appends one repo's before/after counts to the sweep's audit record
     (leg 5), which lives in AGENT-KLABAUTER's own tree regardless of which repo was
     swept."""
-    audit_path = os.path.join(agent_klabauter_root, _AUDIT_PATH.replace("/", os.sep))
+    audit_rel = output_tree_layout.locate(agent_klabauter_root, _AUDIT_PATH)
+    audit_path = os.path.join(agent_klabauter_root, audit_rel.replace("/", os.sep))
     os.makedirs(os.path.dirname(audit_path), exist_ok=True)
     header = (
         "# Fleet machinery sweep (C14)\n\n"

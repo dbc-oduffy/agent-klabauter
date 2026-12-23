@@ -1,22 +1,36 @@
 """host_install_grok.apply: trust tables appended, existing bytes kept, idempotent, lock-gated, check mode."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
+import subprocess
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
 from coordinator_core.install import host_install_grok as hig
 from coordinator_core.install.host_install_agy import HostInstallRefused
+from coordinator_core.win_portability import no_console_creationflags
 
 
 @pytest.fixture(autouse=True)
-def _mutation_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
+def _mutation_allowed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # The suite sets COORDINATOR_DISABLE_MACHINE_MUTATION=1; these tests write only under tmp_path.
     monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+
+
+def _managed(tmp_path: Path, name: str = "coord-demo") -> Path:
+    return tmp_path / "settings" / "unimatrix" / "grok-plugin" / name
+
+
+def _beside(tmp_path: Path) -> list[str]:
+    """What lies in the managed folder's parent, without the rebuild lock, which stays in place."""
+    return sorted(p.name for p in _managed(tmp_path).parent.iterdir() if p.suffix != ".lock")
 
 
 def _env(tmp_path: Path, **extra: str) -> dict[str, str]:
@@ -34,6 +48,26 @@ def _dirs(tmp_path: Path) -> tuple[Path, Path]:
     a.mkdir()
     b.mkdir()
     return a, b
+
+
+def test_publish_workflow_stubs_links_js_and_leaves_a_personal_file(tmp_path: Path) -> None:
+    plugin = tmp_path / "plugin" / "workflows"
+    plugin.mkdir(parents=True)
+    (plugin / "bug-blitz.js").write_text("export const meta = {}\n", encoding="utf-8")
+    (plugin / "engine-ask.js").write_text("export const meta = {}\n", encoding="utf-8")
+    (plugin / "plan-blitz.mjs").write_text("not a grok workflow\n", encoding="utf-8")
+    home = tmp_path / ".grok"
+    (home / "workflows").mkdir(parents=True)
+    personal = home / "workflows" / "bug-blitz.js"
+    personal.write_text("mine\n", encoding="utf-8")
+    notes = hig.publish_workflow_stubs(home, tmp_path / "plugin")
+    assert personal.read_text(encoding="utf-8") == "mine\n"
+    link = home / "workflows" / "engine-ask.js"
+    assert link.is_symlink() and link.resolve() == (plugin / "engine-ask.js").resolve()
+    assert not (home / "workflows" / "plan-blitz.js").exists()
+    assert "left existing workflow bug-blitz.js" in notes
+    again = hig.publish_workflow_stubs(home, tmp_path / "plugin")
+    assert "workflow engine-ask.js already linked" in again
 
 
 def test_fresh_home_writes_a_trusted_table_per_checkout(tmp_path: Path) -> None:
@@ -315,7 +349,8 @@ def test_fresh_home_registers_one_effective_copy_matching_the_source(tmp_path: P
     r = _reconcile(tmp_path, fake, src)
     assert (r.status, r.ok) == (hig.PLUGIN_REGISTERED, True)
     (entry,) = fake._repos().values()
-    assert entry["kind"]["source_path"] == str(src)
+    assert entry["kind"]["source_path"] == str(_managed(tmp_path))
+    assert _tree(_managed(tmp_path)) == _tree(src)
     assert _tree(Path(entry["path"])) == _tree(src)
     assert (fake.dir / "config.toml").read_text().startswith(PERSONAL_CONFIG)
 
@@ -458,7 +493,7 @@ def test_stale_bytes_after_a_successful_update_are_refreshed(tmp_path: Path) -> 
     (entry,) = fake._repos().values()
     assert _tree(Path(entry["path"])) != _tree(src)
     r = _reconcile(tmp_path, fake, src)
-    assert r.status == hig.PLUGIN_REGISTERED and any("bytes differ" in n for n in r.notes)
+    assert r.status == hig.PLUGIN_REGISTERED and any("differs from the source" in n for n in r.notes)
     (entry,) = fake._repos().values()
     assert _tree(Path(entry["path"])) == _tree(src)
     assert len(list((fake.dir / hig.BACKUP_DIR).glob("coord-demo-*"))) == 1
@@ -476,9 +511,9 @@ def test_moved_source_leaves_one_registration_and_keeps_personal_files(tmp_path:
     skills, rules = _tree(fake.dir / "skills"), _tree(fake.dir / "rules")
     r = _reconcile(tmp_path, fake, new)
     assert (r.status, r.ok) == (hig.PLUGIN_REGISTERED, True)
-    assert any("source is missing" in n for n in r.notes)
+    assert any(f"registered from {new}" in n for n in r.notes)
     (entry,) = fake._repos().values()
-    assert entry["kind"]["source_path"] == str(new) and _tree(Path(entry["path"])) == _tree(new)
+    assert entry["kind"]["source_path"] == str(_managed(tmp_path)) and _tree(Path(entry["path"])) == _tree(new)
     assert _tree(fake.dir / "skills") == skills and _tree(fake.dir / "rules") == rules
     assert (fake.dir / "config.toml").read_text().startswith(PERSONAL_CONFIG)
 
@@ -487,7 +522,7 @@ def test_refused_overwrite_of_the_same_source_key_is_resolved_by_replacing(tmp_p
     fake, src = FakeGrok(tmp_path), _plugin(tmp_path / "src")
     _reconcile(tmp_path, fake, src)
     (src / "skills" / "demo" / "SKILL.md").write_text("---\nname: demo\n---\nv2\n")
-    assert fake._install(src)[0] == 1
+    assert fake._install(_managed(tmp_path))[0] == 1
     assert _reconcile(tmp_path, fake, src).status == hig.PLUGIN_REGISTERED
     assert [c[1] for c in _mutating(fake)] == ["install", "uninstall", "install"]
 
@@ -578,6 +613,7 @@ def test_check_mode_reports_the_drift_and_runs_nothing(tmp_path: Path) -> None:
     fake, src = FakeGrok(tmp_path), _plugin(tmp_path / "src")
     r = _reconcile(tmp_path, fake, src, check=True)
     assert r.status == hig.PLUGIN_WOULD_CHANGE and fake.calls == [] and not fake.dir.exists()
+    assert not (tmp_path / "settings").exists()
 
 
 def test_absent_grok_cli_is_unavailable_and_writes_nothing(tmp_path: Path) -> None:
@@ -607,6 +643,7 @@ def test_mutation_switch_refuses_the_registration(tmp_path: Path, monkeypatch: p
     with pytest.raises(HostInstallRefused):
         _reconcile(tmp_path, fake, src)
     assert _mutating(fake) == [] and not fake.dir.exists()
+    assert not (tmp_path / "settings").exists()
 
 
 def test_tree_digest_tracks_bytes_and_paths_and_skips_git(tmp_path: Path) -> None:
@@ -632,7 +669,7 @@ def test_stale_pre_rename_registration_is_migrated_and_its_marketplace_removed(t
     assert (r.status, r.ok) == (hig.PLUGIN_REGISTERED, True)
     assert ["plugin", "marketplace", "remove", "coordinator-claude"] in fake.calls
     (entry,) = fake._repos().values()
-    assert entry["kind"]["source_path"] == str(new)
+    assert entry["kind"]["source_path"] == str(_managed(tmp_path))
 
 
 def test_a_moved_non_legacy_source_does_not_touch_marketplaces(tmp_path: Path) -> None:
@@ -670,6 +707,153 @@ def test_the_installed_copy_drops_the_raw_claude_tree_and_a_leftover_is_a_fault(
     assert _reconcile(tmp_path, fake, src, check=True).status == hig.PLUGIN_CURRENT
     (installed / "tests").mkdir()
     assert _reconcile(tmp_path, fake, src, check=True).status == hig.PLUGIN_WOULD_CHANGE
+
+
+def _raw_source(root: Path) -> Path:
+    src = _plugin(root)
+    (src / "tests").mkdir()
+    (src / "tests" / "test_x.py").write_text("x")
+    (src / "hooks").mkdir()
+    (src / "hooks" / "hooks.json").write_text("{}")
+    (src / "workflows").mkdir()
+    (src / "workflows" / "ask.js").write_text("export const meta = {}\n")
+    return src
+
+
+def _refresh(fake: FakeGrok) -> Path:
+    """What Grok does on session open: copy again from the recorded source_path."""
+    (entry,) = fake._repos().values()
+    installed = Path(entry["path"])
+    shutil.rmtree(installed)
+    shutil.copytree(entry["kind"]["source_path"], installed)
+    return installed
+
+
+def test_a_refresh_from_the_recorded_source_leaves_no_raw_entry(tmp_path: Path) -> None:
+    fake, src = FakeGrok(tmp_path), _raw_source(tmp_path / "src")
+    source_before = _tree(src)
+    assert _reconcile(tmp_path, fake, src).status == hig.PLUGIN_REGISTERED
+    assert hig.raw_leftovers(_refresh(fake)) == []
+    assert hig.raw_leftovers(_managed(tmp_path)) == []
+    assert _tree(src) == source_before
+    assert _reconcile(tmp_path, fake, src, check=True).status == hig.PLUGIN_CURRENT
+
+
+def test_a_source_change_reaches_the_managed_and_the_installed_copy(tmp_path: Path) -> None:
+    fake, src = FakeGrok(tmp_path), _plugin(tmp_path / "src")
+    _reconcile(tmp_path, fake, src)
+    (src / "skills" / "demo" / "SKILL.md").write_text("---\nname: demo\n---\nv2\n")
+    before = _tree(_managed(tmp_path))
+    drift = _reconcile(tmp_path, fake, src, check=True)
+    assert drift.status == hig.PLUGIN_WOULD_CHANGE and any("differs from the source" in n for n in drift.notes)
+    assert _tree(_managed(tmp_path)) == before
+    assert _reconcile(tmp_path, fake, src).status == hig.PLUGIN_REGISTERED
+    (entry,) = fake._repos().values()
+    assert _tree(_managed(tmp_path)) == _tree(src) == _tree(Path(entry["path"]))
+    assert _beside(tmp_path) == ["coord-demo"]
+
+
+@pytest.mark.parametrize("damage", ["missing", "raw"])
+def test_managed_copy_drift_is_reported_and_repaired(tmp_path: Path, damage: str) -> None:
+    fake, src = FakeGrok(tmp_path), _plugin(tmp_path / "src")
+    _reconcile(tmp_path, fake, src)
+    if damage == "missing":
+        shutil.rmtree(_managed(tmp_path))
+    else:
+        (_managed(tmp_path) / "tests").mkdir()
+    drift = _reconcile(tmp_path, fake, src, check=True)
+    assert drift.status == hig.PLUGIN_WOULD_CHANGE and any(n.startswith("managed copy") for n in drift.notes)
+    assert _reconcile(tmp_path, fake, src).status == hig.PLUGIN_REGISTERED
+    assert _tree(_managed(tmp_path)) == _tree(src) and hig.raw_leftovers(_managed(tmp_path)) == []
+
+
+def test_an_old_registration_from_the_live_source_is_moved_over(tmp_path: Path) -> None:
+    fake, src = FakeGrok(tmp_path), _raw_source(tmp_path / "src")
+    assert fake._install(src)[0] == 0
+    (old,) = fake._repos().values()
+    workflows = fake.dir / "workflows"
+    workflows.mkdir()
+    try:
+        (workflows / "ask.js").symlink_to(Path(old["path"]) / "workflows" / "ask.js")
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+    (workflows / "gone.js").symlink_to(Path(old["path"]) / "workflows" / "gone.js")
+    personal = tmp_path / "personal.js"
+    personal.write_text("mine\n")
+    (workflows / "mine.js").symlink_to(personal)
+
+    r = _reconcile(tmp_path, fake, src)
+
+    assert (r.status, r.ok) == (hig.PLUGIN_REGISTERED, True)
+    (entry,) = fake._repos().values()
+    assert entry["kind"]["source_path"] == str(_managed(tmp_path))
+    assert entry["path"] != old["path"]
+    assert (workflows / "ask.js").resolve() == (Path(entry["path"]) / "workflows" / "ask.js").resolve()
+    assert not (workflows / "gone.js").is_symlink()
+    assert (workflows / "mine.js").resolve() == personal.resolve()
+
+
+@pytest.mark.parametrize("had_copy", [False, True])
+def test_a_failed_install_leaves_a_complete_managed_copy(tmp_path: Path, had_copy: bool) -> None:
+    fake, src = FakeGrok(tmp_path), _raw_source(tmp_path / "src")
+    if had_copy:
+        _reconcile(tmp_path, fake, src)
+        (src / "skills" / "demo" / "SKILL.md").write_text("---\nname: demo\n---\nv2\n")
+    fake.fail = "install"
+    assert _reconcile(tmp_path, fake, src).status == hig.PLUGIN_FAILED
+    assert hig.tree_digest(_managed(tmp_path)) == hig.tree_digest(src)
+    assert hig.raw_leftovers(_managed(tmp_path)) == []
+
+
+def test_a_copy_that_fails_keeps_the_old_managed_copy_and_grok(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake, src = FakeGrok(tmp_path), _plugin(tmp_path / "src")
+    _reconcile(tmp_path, fake, src)
+    old = _tree(_managed(tmp_path))
+    (src / "skills" / "demo" / "SKILL.md").write_text("---\nname: demo\n---\nv2\n")
+
+    def partial(source, dest, **kw):
+        Path(dest).mkdir()
+        raise OSError("disk full")
+
+    fake.calls.clear()
+    real = shutil.copytree
+    monkeypatch.setattr(hig.shutil, "copytree", lambda s, d, *a, **kw: partial(s, d) if Path(s) == src else real(s, d, *a, **kw))
+    r = _reconcile(tmp_path, fake, src)
+    assert r.status == hig.PLUGIN_FAILED and "managed copy not built" in r.notes[-1]
+    assert _mutating(fake) == []
+    assert _tree(_managed(tmp_path)) == old
+    assert _beside(tmp_path) == ["coord-demo"]
+
+
+def test_a_publish_rename_that_fails_puts_the_old_managed_copy_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake, src = FakeGrok(tmp_path), _plugin(tmp_path / "src")
+    _reconcile(tmp_path, fake, src)
+    old = _tree(_managed(tmp_path))
+    (src / "skills" / "demo" / "SKILL.md").write_text("---\nname: demo\n---\nv2\n")
+    real = os.rename
+
+    def fail_publish(source, dest):
+        if Path(source).name == "new":
+            raise OSError("busy")
+        real(source, dest)
+
+    fake.calls.clear()
+    monkeypatch.setattr(hig.os, "rename", fail_publish)
+    r = _reconcile(tmp_path, fake, src)
+    assert r.status == hig.PLUGIN_FAILED and "managed copy not built" in r.notes[-1]
+    assert _mutating(fake) == []
+    assert _tree(_managed(tmp_path)) == old
+    assert _beside(tmp_path) == ["coord-demo"]
+
+
+def test_the_managed_copy_leaves_local_only_files_behind(tmp_path: Path) -> None:
+    fake, src = FakeGrok(tmp_path), _plugin(tmp_path / "src")
+    (src / ".claude").mkdir()
+    (src / ".claude" / "settings.local.json").write_text("{}")
+    assert _reconcile(tmp_path, fake, src).status == hig.PLUGIN_REGISTERED
+    assert not (_managed(tmp_path) / ".claude" / "settings.local.json").exists()
 
 
 def _backups(fake: FakeGrok) -> list[Path]:
@@ -729,3 +913,314 @@ def test_trash_is_a_raw_tree_dir_and_never_reaches_the_skill_walk(tmp_path: Path
     empty = tmp_path / "e"
     empty.mkdir()
     assert hig.tree_digest(tmp_path) == hig.tree_digest(empty)
+
+
+@pytest.mark.parametrize("name", [".", "..", ".hidden", "a/b", "a\\b"])
+def test_a_manifest_name_that_is_not_one_plain_folder_is_refused(tmp_path: Path, name: str) -> None:
+    fake, src = FakeGrok(tmp_path), _plugin(tmp_path / "src")
+    for rel in hig._MANIFESTS:
+        if (src / rel).is_file():
+            (src / rel).write_text(json.dumps({"name": name}))
+    assert _reconcile(tmp_path, fake, src).status == hig.PLUGIN_REFUSED
+    assert fake.calls == [] and not (tmp_path / "settings").exists()
+
+
+def test_a_copy_that_cannot_be_put_back_is_kept_and_named(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake, src = FakeGrok(tmp_path), _plugin(tmp_path / "src")
+    _reconcile(tmp_path, fake, src)
+    old = _tree(_managed(tmp_path))
+    (src / "skills" / "demo" / "SKILL.md").write_text("---\nname: demo\n---\nv2\n")
+    real = os.rename
+
+    def fail_both(source, dest):
+        if Path(source).name in ("new", "old"):
+            raise OSError("busy")
+        real(source, dest)
+
+    monkeypatch.setattr(hig.os, "rename", fail_both)
+    r = _reconcile(tmp_path, fake, src)
+    assert r.status == hig.PLUGIN_FAILED and "the previous copy is at" in r.notes[-1]
+    (kept,) = _managed(tmp_path).parent.glob(".coord-demo.*/old")
+    assert _tree(kept) == old
+
+
+def _installer():
+    path = Path(__file__).resolve().parents[3] / "coordinator" / "bin" / "unimatrix-install.py"
+    spec = importlib.util.spec_from_file_location("unimatrix_install_grok_refresh", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+         "-c", "core.autocrlf=false", "-C", str(repo), *args],
+        check=True, capture_output=True, **no_console_creationflags())
+
+
+def _register(tmp_path: Path, source_path: Path) -> None:
+    registry = tmp_path / ".grok" / hig.REGISTRY_FILE
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    entry = {"kind": {"type": "Local", "source_path": str(source_path)}, "plugins": {"coord-demo": {}}}
+    registry.write_text(json.dumps({"repos": {"coord-demo-1": entry}}), encoding="utf-8")
+
+
+def _launch_refresh(tmp_path: Path, **kw):
+    return hig.refresh_managed_plugin(home=tmp_path, env=_env(tmp_path), **kw)
+
+
+def _enrolled(tmp_path: Path, *, git: bool = True) -> Path:
+    """A recorded grok source in a repo subfolder, its managed copy built, and Grok registered from it."""
+    repo = tmp_path / "repo"
+    source = _raw_source(repo / "plugin")
+    if git:
+        _git(repo, "init", "-q")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-qm", "one")
+    _installer()._record_enrolled_source(None, "grok", source)
+    hig._build_managed(source, _managed(tmp_path), hig.tree_digest(source))
+    _register(tmp_path, _managed(tmp_path))
+    return source
+
+
+def _no_digest(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(hig, "tree_digest", lambda root: pytest.fail(f"digested {root}"))
+
+
+def _assert_matches(tmp_path: Path, source: Path) -> None:
+    assert hig.tree_digest(_managed(tmp_path)) == hig.tree_digest(source)
+    assert hig.raw_leftovers(_managed(tmp_path)) == []
+    assert not (_managed(tmp_path) / "hooks" / "hooks.json").exists()
+
+
+def test_an_unchanged_source_is_answered_without_a_digest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _enrolled(tmp_path)
+    assert _launch_refresh(tmp_path).status == hig.PLUGIN_CURRENT  # first launch may digest once
+    (tmp_path / "repo" / "elsewhere.txt").write_text("not the plugin")
+    _git(tmp_path / "repo", "add", "-A")
+    _git(tmp_path / "repo", "commit", "-qm", "elsewhere")
+    before = os.stat(_managed(tmp_path)).st_ino
+    _no_digest(monkeypatch)
+    assert _launch_refresh(tmp_path).status == hig.PLUGIN_CURRENT
+    assert os.stat(_managed(tmp_path)).st_ino == before
+
+
+def test_an_unchanged_dirty_source_is_answered_without_a_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _enrolled(tmp_path)
+    (source / "skills" / "demo" / "SKILL.md").write_text("dirty\n")
+    assert _launch_refresh(tmp_path).status == hig.PLUGIN_REFRESHED
+    _no_digest(monkeypatch)
+    assert _launch_refresh(tmp_path).status == hig.PLUGIN_CURRENT
+
+
+def test_an_inherited_git_dir_does_not_hide_a_change(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = _enrolled(tmp_path)
+    _launch_refresh(tmp_path)
+    (source / "skills" / "demo" / "SKILL.md").write_text("changed\n")
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere.git"))
+    assert _launch_refresh(tmp_path).status == hig.PLUGIN_REFRESHED
+    _assert_matches(tmp_path, source)
+
+
+def test_a_source_renamed_away_from_the_registration_is_reported(tmp_path: Path) -> None:
+    source = _enrolled(tmp_path)
+    old = _tree(_managed(tmp_path))
+    manifest = source / ".grok-plugin" / "plugin.json"
+    manifest.write_text(json.dumps({"name": "renamed"}), encoding="utf-8")
+    result = _launch_refresh(tmp_path)
+    assert result.status == hig.PLUGIN_FAILED and "renamed" in result.notes[0]
+    assert _tree(_managed(tmp_path)) == old
+
+
+@pytest.mark.parametrize("change", ["commit", "unstaged", "staged", "untracked", "deleted"])
+def test_each_kind_of_source_change_rebuilds_the_copy(tmp_path: Path, change: str) -> None:
+    source = _enrolled(tmp_path)
+    _launch_refresh(tmp_path)
+    skill = source / "skills" / "demo" / "SKILL.md"
+    if change == "untracked":
+        (source / "skills" / "demo" / "new file.md").write_text("new")
+    elif change == "deleted":
+        (source / "workflows" / "ask.js").unlink()
+    else:
+        skill.write_text("changed\n")
+        if change != "unstaged":
+            _git(tmp_path / "repo", "add", "-A")
+        if change == "commit":
+            _git(tmp_path / "repo", "commit", "-qm", "two")
+    assert _launch_refresh(tmp_path).status == hig.PLUGIN_REFRESHED
+    _assert_matches(tmp_path, source)
+
+
+def test_a_second_edit_and_a_revert_of_a_dirty_file_both_reach_the_copy(tmp_path: Path) -> None:
+    source = _enrolled(tmp_path)
+    skill = source / "skills" / "demo" / "SKILL.md"
+    original = skill.read_bytes()
+    for body in (b"first edit\n", b"other edit\n", original):
+        skill.write_bytes(body)
+        assert _launch_refresh(tmp_path).status == hig.PLUGIN_REFRESHED
+        assert (_managed(tmp_path) / "skills" / "demo" / "SKILL.md").read_bytes() == body
+
+
+def test_a_rebuild_by_enrolment_voids_the_recorded_match(tmp_path: Path) -> None:
+    source = _enrolled(tmp_path)
+    _launch_refresh(tmp_path)
+    skill = source / "skills" / "demo" / "SKILL.md"
+    original = skill.read_bytes()
+    skill.write_bytes(b"enrolled while edited\n")
+    hig._build_managed(source, _managed(tmp_path), hig.tree_digest(source))
+    skill.write_bytes(original)
+    assert _launch_refresh(tmp_path).status == hig.PLUGIN_REFRESHED
+    _assert_matches(tmp_path, source)
+
+
+def test_an_edit_during_the_copy_is_picked_up_by_the_next_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _enrolled(tmp_path)
+    skill = source / "skills" / "demo" / "SKILL.md"
+    skill.write_text("one\n")
+    build = hig._build_managed
+
+    def build_then_edit(*args):
+        build(*args)
+        skill.write_text("two\n")
+
+    monkeypatch.setattr(hig, "_build_managed", build_then_edit)
+    _launch_refresh(tmp_path)
+    monkeypatch.setattr(hig, "_build_managed", build)
+    assert _launch_refresh(tmp_path).status == hig.PLUGIN_REFRESHED
+    _assert_matches(tmp_path, source)
+
+
+def test_a_source_outside_git_is_still_compared(tmp_path: Path) -> None:
+    source = _enrolled(tmp_path, git=False)
+    assert _launch_refresh(tmp_path).status == hig.PLUGIN_CURRENT
+    (source / "skills" / "demo" / "SKILL.md").write_text("changed\n")
+    assert _launch_refresh(tmp_path).status == hig.PLUGIN_REFRESHED
+    _assert_matches(tmp_path, source)
+
+
+def test_a_missing_managed_folder_is_rebuilt(tmp_path: Path) -> None:
+    source = _enrolled(tmp_path)
+    _launch_refresh(tmp_path)
+    shutil.rmtree(_managed(tmp_path))
+    assert _launch_refresh(tmp_path).status == hig.PLUGIN_REFRESHED
+    _assert_matches(tmp_path, source)
+
+
+@pytest.mark.parametrize("fault", ["copy", "publish", "missing source", "refused", "locked"])
+def test_a_failed_refresh_keeps_the_old_copy_and_the_next_launch_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    source = _enrolled(tmp_path)
+    old = _tree(_managed(tmp_path))
+    (source / "skills" / "demo" / "SKILL.md").write_text("changed\n")
+    manifest = source / ".grok-plugin" / "plugin.json"
+    manifest_bytes = manifest.read_bytes()
+
+    def boom(*args, **kwargs):
+        raise OSError("no space")
+
+    with monkeypatch.context() as broken:
+        kw = {}
+        if fault == "copy":
+            broken.setattr(hig.shutil, "copytree", boom)
+        elif fault == "publish":
+            rename = os.rename
+            broken.setattr(hig.os, "rename", lambda a, b: boom() if Path(a).name == "new" else rename(a, b))
+        elif fault == "missing source":
+            manifest.unlink()
+        elif fault == "refused":
+            broken.setenv("COORDINATOR_DISABLE_MACHINE_MUTATION", "1")
+        else:
+            broken.setattr(hig, "_try_lock", lambda fd: False)
+            kw["lock_wait"] = 0
+        result = _launch_refresh(tmp_path, **kw)
+    assert not result.ok and result.notes
+    assert _tree(_managed(tmp_path)) == old
+    if fault == "missing source":
+        manifest.write_bytes(manifest_bytes)
+    assert _launch_refresh(tmp_path).status == hig.PLUGIN_REFRESHED
+    _assert_matches(tmp_path, source)
+
+
+@pytest.mark.parametrize("state", ["no registration", "live source", "git registration", "unreadable", "no record"])
+def test_a_box_not_registered_from_the_managed_folder_is_left_alone(tmp_path: Path, state: str) -> None:
+    source = _enrolled(tmp_path)
+    (source / "skills" / "demo" / "SKILL.md").write_text("changed\n")
+    registry = tmp_path / ".grok" / hig.REGISTRY_FILE
+    if state == "no registration":
+        registry.unlink()
+    elif state == "live source":
+        _register(tmp_path, source)
+    elif state == "git registration":
+        registry.write_text(registry.read_text().replace('"Local"', '"Git"'))
+    elif state == "unreadable":
+        registry.write_text("{not json")
+    else:
+        (tmp_path / "settings" / "unimatrix" / hig.ENROLLED_SOURCE_FILE).unlink()
+    before = _tree(tmp_path / "settings"), _tree(tmp_path / ".grok")
+    result = _launch_refresh(tmp_path)
+    assert result is None if state != "unreadable" else result.status == hig.PLUGIN_REFUSED
+    assert (_tree(tmp_path / "settings"), _tree(tmp_path / ".grok")) == before
+
+
+def test_two_launches_at_once_leave_one_complete_copy(tmp_path: Path) -> None:
+    source = _enrolled(tmp_path)
+    (source / "skills" / "demo" / "SKILL.md").write_text("changed\n")
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda _: _launch_refresh(tmp_path), range(2)))
+    assert all(r.ok for r in results), [r.notes for r in results]
+    _assert_matches(tmp_path, source)
+    assert not list(_managed(tmp_path).parent.glob(".coord-demo.*"))
+
+
+@pytest.mark.parametrize("registry_text", [None, "registered", "{not json"])
+def test_full_uninstall_keeps_the_managed_copy_unless_grok_is_known_not_to_use_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry_text: str | None
+) -> None:
+    from coordinator_core.install import uninstall_legs
+
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    monkeypatch.delenv("VIBE_HOME", raising=False)
+    managed = _managed(tmp_path)
+    managed.mkdir(parents=True)
+    unimatrix = tmp_path / "settings" / "unimatrix"
+    (unimatrix / "peers").mkdir()
+    (unimatrix / "state.json").write_text("{}")
+    if registry_text is not None:
+        registry = tmp_path / ".grok" / hig.REGISTRY_FILE
+        registry.parent.mkdir(parents=True)
+        entry = {"kind": {"source_path": str(managed)}, "plugins": {"coord-demo": {}}}
+        text = json.dumps({"repos": {"coord-demo-1": entry}}) if registry_text == "registered" else registry_text
+        registry.write_text(text)
+    errors: list[str] = []
+    uninstall_legs._uninstall_remove_receipt_surfaces(str(tmp_path), str(tmp_path / "settings"), errors)
+    assert errors == []
+    assert managed.is_dir() is (registry_text is not None)
+    assert not (unimatrix / "peers").exists() and not (unimatrix / "state.json").exists()
+
+
+def test_a_rebuild_removes_the_work_folders_of_killed_ones(tmp_path: Path) -> None:
+    fake = FakeGrok(tmp_path)
+    source = _plugin(tmp_path / "src")
+    managed = _managed(tmp_path)
+    left = managed.parent / f".{managed.name}.ab12_xyz"
+    other = managed.parent / f".{managed.name}.notes"
+    for folder in (left, other):
+        (folder / "new").mkdir(parents=True)
+    assert _reconcile(tmp_path, fake, source).status == hig.PLUGIN_REGISTERED
+    assert managed.is_dir() and not left.exists() and other.is_dir()
+
+
+def test_enrolment_does_not_build_while_a_refresh_holds_the_lock(tmp_path: Path) -> None:
+    fake = FakeGrok(tmp_path)
+    source = _plugin(tmp_path / "src")
+    managed = _managed(tmp_path)
+    with hig._managed_lock(managed, 0.0):
+        r = _reconcile(tmp_path, fake, source, lock_wait=0.0)
+    assert r.status == hig.PLUGIN_FAILED and "holds the lock" in r.notes[-1]
+    assert not managed.exists() and _mutating(fake) == []

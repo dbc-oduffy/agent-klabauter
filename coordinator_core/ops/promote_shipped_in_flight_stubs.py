@@ -128,6 +128,7 @@ from __future__ import annotations
 import asyncio
 import io
 import subprocess
+from coordinator_core.session.output_tree_layout import iter_dir_entries
 from coordinator_core.win_portability import no_console_creationflags
 import sys
 from contextlib import redirect_stdout
@@ -390,7 +391,7 @@ async def _run_promotions(handoffs_dir: Path, repo_root_path: Path) -> _Promotio
     result = _PromotionResult()
     git_common_dir_cache: Optional[Path] = None
 
-    for f in sorted(handoffs_dir.glob("*.md")):
+    for f in iter_dir_entries(handoffs_dir, ".md"):
         if not f.is_file():
             continue
 

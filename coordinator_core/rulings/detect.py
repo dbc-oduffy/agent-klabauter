@@ -100,6 +100,7 @@ from typing import Iterable
 from coordinator_core.rulings import store
 from coordinator_core.rulings.contract import GATE_ROUTE, STATUS_ACCEPTED, Ruling
 from coordinator_core.session import record_homes
+from coordinator_core.session.output_tree_layout import locate
 
 _ACTOR = r"(?:(?:the|a|an|our|their)\s+)?(?:PM|human|(?:product\s+)?owner)(?:'s)?\b(?!/\w)"
 _SINGLE_QUOTED_RE = re.compile(r"(?<![\w'])'[^'\n]{1,200}'(?![\w'])")
@@ -1101,7 +1102,7 @@ def _silent_negation(
     return None
 
 
-_APM_CITE_RE = re.compile(rf"{re.escape(record_homes.home_rel('apm-rulings'))}/[\w][\w.-]*\.md")
+_APM_CITE_RE = re.compile(rf"{re.escape(record_homes.home_rel('apm-rulings'))}/(?:\d{{4}}-\d{{2}}/)?[\w][\w.-]*\.md")
 _TURN_CITE_RE = re.compile(r"pm_turn:\s*(\S+)\s+\d{4}-\d{2}-\d{2}\s+(\S+)")
 
 
@@ -1123,7 +1124,7 @@ def _cited_basis_lines(lines: list[str], rulings: list[Ruling], root: Path) -> d
         block = lines[start:end]
         span = {start + k + 1 for k in range(len(block))}
         for ln in block:
-            if any(_probe_file(root / m.group(0)) for m in _APM_CITE_RE.finditer(ln)):
+            if any(_probe_file(root / locate(str(root), m.group(0))) for m in _APM_CITE_RE.finditer(ln)):
                 out.setdefault(None, set()).update(span)
             for m in _TURN_CITE_RE.finditer(ln):
                 ref, rid = m.group(1), m.group(2).rstrip(".,;)")

@@ -74,11 +74,16 @@ from typing import Optional
 
 import yaml
 
+from coordinator_core.session import output_tree_layout
+
 _PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
 _REPO_ROOT = os.path.dirname(os.path.dirname(_PACKAGE_DIR))
 
 DEFAULT_JOIN_PATH = os.path.join(
-    _REPO_ROOT, "state", "audits", "2026-09-07-guard-enforcement-join", "guard-enforcement-join.yaml"
+    _REPO_ROOT,
+    output_tree_layout.locate(
+        _REPO_ROOT, "state/audits/2026-09-07-guard-enforcement-join/guard-enforcement-join.yaml"
+    ),
 )
 
 #: NO VERDICT IS TREATED AS MEANING "THIS GUARD DOES NOT FIRE HERE", and that

@@ -25,6 +25,7 @@ import yaml
 from coordinator_core.frontmatter.primitives import split_frontmatter
 from coordinator_core.ops.goal_kr_status import set_kr_status
 from coordinator_core.session import record_homes
+from coordinator_core.session.output_tree_layout import iter_entries
 
 MET = "met"
 
@@ -59,7 +60,7 @@ def _find_goal_file(goals_dir: Path, goal_id: str) -> Optional[Path]:
 def _outstanding_plans(repo_root: Path, ref: Tuple[str, str]) -> list:
     needle = f"{ref[0]}#{ref[1]}"
     pending = []
-    files = list((repo_root / "docs" / "plans").glob("*.md"))
+    files = [repo_root / rel for rel in iter_entries(str(repo_root), "docs/plans", ".md")]
     files += (repo_root / "archive" / "specs").glob("**/*.md")
     for f in files:
         try:

@@ -308,3 +308,11 @@ def test_a_state_receipt_finds_its_open_plan_in_a_month_folder(env):
     os.utime(receipt, (old, old))
     assert reasons(run(root, dry=False), "retained")[receipt.name] == "owner-open"
     assert receipt.exists()
+
+
+def test_a_running_plan_in_another_month_than_its_date_keeps_its_script(env):
+    plans, _, root = env
+    plan(_month(plans, "2026-02"), "2026-01-02-p.md", "executing")
+    files = emit(plans, "2026-01-02-p")
+    assert reasons(run(root, dry=False), "retained")[files[0].name] == "plan-executing"
+    assert all(f.exists() for f in files)

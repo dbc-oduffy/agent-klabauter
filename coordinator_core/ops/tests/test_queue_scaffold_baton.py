@@ -634,7 +634,7 @@ class TestWriteMechanics:
         assert result.get("status") == "ok", f"unexpected: {result}"
         hpath = Path(result["handoff_path"])
         assert hpath.is_absolute()
-        assert hpath.parent == repo_root / "state" / "handoffs"
+        assert hpath.parent == repo_root / "state" / "handoffs" / hpath.name[:7]
         assert result["handoff_id"] == hpath.stem
 
     def test_session_ledger_block_appended_when_absent(self, tmp_path, monkeypatch):

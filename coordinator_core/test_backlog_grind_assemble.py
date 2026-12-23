@@ -2750,7 +2750,13 @@ class TestMiseRunIdentityInferenceIsDeletedNotDormant:
                 imported.update(alias.name for alias in node.names)
             elif isinstance(node, ast.ImportFrom):
                 imported.add(node.module or "")
-        assert not any("session" in name for name in imported), (
+        def session_state_imports(names):
+            # output_tree_layout is the path-layout library; it holds no session state.
+            layout = "coordinator_core.session.output_tree_layout"
+            return sorted(n for n in names if "session" in n and n != layout)
+
+        assert session_state_imports({"coordinator_core.session.core"}) == ["coordinator_core.session.core"]
+        assert not session_state_imports(imported), (
             f"reader imports a session module: {sorted(imported)}"
         )
         assert "os" not in imported and "tempfile" not in imported
@@ -3234,7 +3240,8 @@ class TestMintRunIdShapeAC1:
         )
         assert minted is not None
         assert minted.run_id
-        assert minted.inventory_path == f"state/mise-inventory/{minted.run_id}.md"
+        month = f"{minted.run_id[:4]}-{minted.run_id[4:6]}"
+        assert minted.inventory_path == f"state/mise-inventory/{month}/{minted.run_id}.md"
 
     def test_mint_inventory_path_is_repo_relative_posix(self, tmp_path):
         # AC1 specifies `state/mise-inventory/<run_id>.md` -- repo-relative,
@@ -3258,8 +3265,9 @@ class TestMintRunIdShapeAC1:
         assert exit_code == bga.EXIT_OK
         payload = json.loads(capsys.readouterr().out)
         assert set(payload) == {"run_id", "inventory_path"}
+        month = f"{payload['run_id'][:4]}-{payload['run_id'][4:6]}"
         assert payload["inventory_path"].endswith(
-            f"mise-inventory/{payload['run_id']}.md"
+            f"mise-inventory/{month}/{payload['run_id']}.md"
         )
 
     @pytest.mark.parametrize("argv_tail", [["--plain", "mise-en-place"], ["mise-en-place", "--plain"]])

@@ -56,15 +56,15 @@ def _evidence_root() -> str:
 
 def _run_names(root: Path) -> list:
     """Sorted safe run ids with a dir under the record root or the evidence root."""
+    from coordinator_core.baton_index import iter_run_evidence
     from coordinator_core.ops._path_guard import safe_id
 
-    names: set = set()
-    for home in (_record_root(), _evidence_root()):
-        try:
-            with os.scandir(root / home) as it:
-                names.update(e.name for e in it if e.is_dir(follow_symlinks=False) and safe_id(e.name))
-        except OSError:
-            continue
+    names: set = {r for r, path in iter_run_evidence(root) if safe_id(r) and not os.path.islink(path)}
+    try:
+        with os.scandir(root / _record_root()) as it:
+            names.update(e.name for e in it if e.is_dir(follow_symlinks=False) and safe_id(e.name))
+    except OSError:
+        pass
     return sorted(names)
 
 
@@ -185,10 +185,10 @@ def _window_hits(root: Path, names: list, specs: Optional[list] = None) -> set:
     `specs` replaces the per-name pathspecs (the whole-tree call passes the two roots alone).
     """
     from coordinator_core.git.run import run_git
-    from coordinator_core.ops.dispatch_emit.run_artifacts import outcome_rel
+    from coordinator_core.ops.dispatch_emit.run_artifacts import outcome_locate
 
     prefix = _record_root()
-    specs = specs if specs is not None else [*(f"{prefix}/{n}" for n in names), *(outcome_rel(n) for n in names)]
+    specs = specs if specs is not None else [*(f"{prefix}/{n}" for n in names), *(outcome_locate(root, n) for n in names)]
     proc = run_git(
         ["-C", str(root), "--no-optional-locks", "ls-files", "-m", "-o", "--exclude-standard", "-z", "--", *specs],
         binary=True,
@@ -205,7 +205,7 @@ def _window_hits(root: Path, names: list, specs: Optional[list] = None) -> set:
         if rel.startswith(prefix + "/"):
             if len(parts) > depth and parts[depth] in wanted:
                 hits.add(parts[depth])
-        elif len(parts) > 1 and parts[-2] in wanted and rel == outcome_rel(parts[-2]):
+        elif len(parts) > 1 and parts[-2] in wanted and rel == outcome_locate(root, parts[-2]):
             hits.add(parts[-2])
     return hits
 
@@ -237,7 +237,7 @@ def _commit(root: Path, batch: list, dirty: dict) -> dict:
     from coordinator_core.lifecycle import git_common_dir
     from coordinator_core.ops.ceremony import commit_v2
 
-    from coordinator_core.ops.dispatch_emit.run_artifacts import outcome_rel
+    from coordinator_core.ops.dispatch_emit.run_artifacts import outcome_locate
     from coordinator_core.ops.dispatch_emit.run_record_set import split_oversize
 
     runs = [rid for rid, _ps in batch]
@@ -246,7 +246,8 @@ def _commit(root: Path, batch: list, dirty: dict) -> dict:
     held: list = []
     paths: list = []
     for rid, ps in batch:
-        mine = [p for p in ps if p in dirty.get(rid, ()) and p != outcome_rel(rid)]
+        own = outcome_locate(root, rid)
+        mine = [p for p in ps if p in dirty.get(rid, ()) and p != own]
         got, withheld = checkpoint_own_blobs(root, rid, mine, message) if mine else ({}, [])
         blobs.update(got)
         held.extend(withheld)

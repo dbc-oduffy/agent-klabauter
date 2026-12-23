@@ -284,3 +284,17 @@ def test_render_part_inventory_keeps_in_part_dependencies_and_stale_check():
     assert [r["id"] for r in parsed] == ["R0", "R1"] and parsed[1]["deps"] == "R0"
     with pytest.raises(LaneMapStaleError):
         render_part_inventory(_master(rows[:2]), lm, p1)
+
+
+@pytest.mark.parametrize(
+    "source, folder",
+    [
+        (None, "state/mise-inventory"),
+        ("state/mise-inventory/m.md", "state/mise-inventory"),
+        ("state/mise-inventory/2026-11/m.md", "state/mise-inventory/2026-11"),
+        ("/r/state/mise-inventory/2026-11/m.md", "state/mise-inventory/2026-11"),
+        ("elsewhere/2026-11/m.md", "state/mise-inventory"),
+    ],
+)
+def test_run_sidecars_stay_beside_their_record(source, folder):
+    assert lanes.lane_map_path("m", source) == f"{folder}/m.lanes.json"

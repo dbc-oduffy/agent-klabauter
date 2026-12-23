@@ -213,6 +213,7 @@ from coordinator_core.lifecycle_constants import (
 from coordinator_core.loe_thresholds import _TIER_ORDER
 from coordinator_core.memo_corpus import memo_corpus_root
 from coordinator_core.ops.fleet._common import main_worktree_root
+from coordinator_core.session.output_tree_layout import is_month_dir
 from coordinator_core.text.query_record_display import (
     TYPE_DISPLAY as _TYPE_DISPLAY,
     _default_display,
@@ -463,6 +464,12 @@ _YAML_WHOLE_FILE_TYPES: frozenset[str] = frozenset({'bug', 'debt', 'improvement'
 _WILDCARD_DIR_TYPES: frozenset[str] = frozenset({
     'roadmap', 'completion', 'handoff-archived', 'cutover', 'completion-receipt',
     'delivery-verdict', 'sizing-object-archived',
+})
+
+# Types whose glob names a month tree's root: its `<YYYY-MM>/` folders are listed too.
+_MONTH_LISTED_TYPES: frozenset[str] = frozenset({
+    'review', 'health-status', 'subtractive-adjudication-record', 'ruling',
+    'plan', 'handoff', 'handoff-ledger', 'sizing-object',
 })
 
 # Synthetic types: one source FILE yields N records (one `## Session Ledger`
@@ -1499,12 +1506,24 @@ def _collect_files_for_glob(worktree_root: Path, record_type: str, glob_pat: str
         )
         raise _RecordsCollectError(f'cannot list directory {base_dir}: {exc}') from exc
         # --- end Tier 2 ---
+    listed = [(base_dir, entries)]
+    if record_type in _MONTH_LISTED_TYPES:
+        for entry in entries:
+            if is_month_dir(entry.name) and _entry_is_dir(entry):
+                month_dir = base_dir / entry.name
+                try:
+                    listed.append((month_dir, _sorted_entries(month_dir)))
+                except OSError as exc:
+                    _LOG.warning('records.query: cannot list directory %s: %s', month_dir, exc)
+                    raise _RecordsCollectError(f'cannot list directory {month_dir}: {exc}') from exc
     candidates = []
-    for entry in entries:
-        if filename_re.match(entry.name) and _entry_is_file(entry):
-            path = base_dir / entry.name
-            _LISTING[path] = entry
-            candidates.append(path)
+    for directory, directory_entries in listed:
+        for entry in directory_entries:
+            if filename_re.match(entry.name) and _entry_is_file(entry):
+                path = directory / entry.name
+                _LISTING[path] = entry
+                candidates.append(path)
+    candidates.sort(key=lambda p: p.name)
     return _apply_sibling_exclusion(candidates, record_type, base_dir)
 
 

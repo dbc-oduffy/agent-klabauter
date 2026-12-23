@@ -2074,7 +2074,7 @@ def _write_deliverable_carry_degradation(
     C1's newly-reached-type fallthrough (AC9's body: "reuse that code
     path — do not author a second copy"). Emits one stderr line naming the
     error type, then writes the same durable
-    `state/audits/<date>-*-deliverable-carry-degradation.jsonl` record the
+    `state/audits/<YYYY-MM>/<date>-*-deliverable-carry-degradation.jsonl` record the
     `handoff` arm originally established (2026-08-03 deliverable-id-carry-
     plan-handoff-agree).
 
@@ -2091,13 +2091,13 @@ def _write_deliverable_carry_degradation(
     )
     if not repo_root:
         return
-    audit_dir = os.path.join(repo_root, "state", "audits")
+    today = datetime.date.today().isoformat()
+    audit_dir = os.path.join(repo_root, "state", "audits", today[:7])
     try:
         os.makedirs(audit_dir, exist_ok=True)
         audit_path = os.path.join(
             audit_dir,
-            f"{datetime.date.today().isoformat()}"
-            f"-{doc_type}-deliverable-carry-degradation.jsonl",
+            f"{today}-{doc_type}-deliverable-carry-degradation.jsonl",
         )
         with open(audit_path, "a", encoding="utf-8", newline="\n") as audit_fh:
             audit_fh.write(
@@ -6483,8 +6483,8 @@ def _scaffold_sidecar(doc_type: str, plan_stem: str) -> str:
 
     Emits conformant frontmatter against the matching sidecar schema (review-sidecar,
     prior-art-check, plan-coverage-check, docs-check-sidecar). The plan_stem is the
-    bare plan filename stem (e.g. '2026-06-25-foo'), NOT the full path. The canonical
-    plan path is derived as docs/plans/<plan_stem>.md.
+    bare plan filename stem (e.g. '2026-06-25-foo'), NOT the full path. The plan path
+    is where docs/plans/<plan_stem>.md lives now, flat or in its month folder.
 
     All four sidecar types share the section grammar: ## Summary (verdict line) +
     ## Findings, per the shared sidecar-family grammar (D5).
@@ -6494,6 +6494,11 @@ def _scaffold_sidecar(doc_type: str, plan_stem: str) -> str:
     _bootstrap_engine()
     today = _today()
     plan_path = f"docs/plans/{plan_stem}.md"
+    repo_root = _current_repo_root()
+    if repo_root:
+        from coordinator_core.session.output_tree_layout import locate  # noqa: PLC0415
+
+        plan_path = locate(repo_root, plan_path)
 
     if doc_type == "review":
         # review-sidecar schema: required plan:; kind: from kinds list + optional reviewer/verdict.
@@ -7001,7 +7006,7 @@ def _default_output_path(
         slug = _slug(title)
         return _shard_rel("state/sizings", f"{today}-{slug}.yaml")
     elif doc_type == "health-status":
-        return os.path.join("state", "health", f"{today}-health-summary.md")
+        return _shard_rel("state/health", f"{today}-health-summary.md")
     elif doc_type == "strategic-self-description":
         # Single canonical per-repo path (schema applies_to) — not date/slug-derived,
         # this artifact class is one-per-repo, never one-per-day.

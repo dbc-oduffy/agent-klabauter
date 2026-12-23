@@ -98,6 +98,7 @@ from coordinator_core.session import claim_index
 from coordinator_core.session import claim_neighbours
 from coordinator_core.session import core
 from coordinator_core.session import liveness
+from coordinator_core.session.output_tree_layout import flat_rel, is_month_dir, locate
 from coordinator_core.session import path_dialect
 from coordinator_core.session import scope
 from coordinator_core.session import shape
@@ -950,6 +951,9 @@ def _report_claim_neighbours(class_: str, basename: str, cwd: Optional[str]) -> 
         if path_fmt is None:
             return
         artifact_path = path_fmt(basename)
+        root = core.git_root(cwd)
+        if root:
+            artifact_path = locate(root, artifact_path)
         result = claim_neighbours.find_neighbours(artifact_path, cwd=cwd)
         message = _format_claim_neighbour_report(class_, basename, result)
         if message:
@@ -1924,7 +1928,7 @@ def _concurrent_executing_plan_overlaps(
     live-claim corpus), one frontmatter read per live executing peer; never a
     ``docs/plans/`` walk. Degrades to ``[]`` on any read failure — advisory.
     """
-    mine = claim_neighbours._read_frontmatter_dict(Path(root) / "docs" / "plans" / f"{slug}.md")
+    mine = claim_neighbours._read_frontmatter_dict(Path(root) / locate(root, f"docs/plans/{slug}.md"))
     scope_value = mine.get("scope") if mine else None
     if not isinstance(scope_value, list):
         return []
@@ -1952,7 +1956,7 @@ def _concurrent_executing_plan_overlaps(
         except Exception:  # noqa: BLE001 -- advisory: an unreadable holder is skipped
             continue
         peer = claim_neighbours._read_frontmatter_dict(
-            Path(root) / "docs" / "plans" / f"{entry.name}.md"
+            Path(root) / locate(root, f"docs/plans/{entry.name}.md")
         )
         if not peer or peer.get("status") != "executing":
             continue
@@ -3389,7 +3393,7 @@ def _evidence_still_holds(
                 return False
             governing_plan = read_frontmatter_field(str(handoff_path), "governing_plan")
             plan_path = f"docs/plans/{claim_dir.name}.md"
-            return governing_plan.replace("\\", "/") == plan_path
+            return flat_rel(governing_plan) == plan_path
         except Exception:  # noqa: BLE001 - fails closed, see module negative-spec
             return False
     return False
@@ -3892,7 +3896,7 @@ def reconcile_dead_handoff_claim_frontmatter(basename: str, sessions_dir: Path) 
 
     common_dir = _common_dir_of_hub(sessions_dir)
     worktree = main_worktree_root(common_dir)
-    handoff_path = worktree / "state" / "handoffs" / basename
+    handoff_path = worktree / locate(str(worktree), f"state/handoffs/{basename}")
 
     if not handoff_path.is_file():
         return  # claim referenced a handoff that's already gone — nothing to reconcile
@@ -4102,6 +4106,8 @@ def _collect_live_handoff_paths(worktree: Path) -> "Tuple[List[str], List[str]]"
     if state_dir.is_dir():
         try:
             entries = list(state_dir.iterdir())
+            for sub in [e for e in entries if is_month_dir(e.name) and e.is_dir()]:
+                entries.extend(sub.iterdir())
         except OSError as exc:
             scan_errors.append(f"{state_dir}: {exc}")
         else:

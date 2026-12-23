@@ -57,7 +57,7 @@ solved:
                             the SAME shipped reader `PredicateContext.
                             from_paths` itself already uses for the plan
                             this context was built from — over the identical
-                            `sorted(plans_dir.glob("*.md"))` enumeration
+                            live-plan enumeration (flat and month folders)
                             `_collect_plans` uses. Composition over the
                             reader primitive, not over a return shape that
                             structurally cannot carry the field this row
@@ -106,6 +106,7 @@ from coordinator_core.ops.dispatch_emit.spine_read import (
 )
 from coordinator_core.ops.dispatch_emit.wave_map import _normalize_path, _paths_overlap
 from coordinator_core.plan_assemble.predicates import PredicateContext, undetermined
+from coordinator_core.session.output_tree_layout import iter_entries
 from coordinator_core.win_portability import no_console_creationflags
 
 _NO_CONSOLE = no_console_creationflags()
@@ -597,7 +598,7 @@ def cross_plan_conflict(ctx: PredicateContext) -> dict[str, Any]:
 
     this_plan_path = ctx.plan_path.resolve() if ctx.plan_path is not None else None
     hits: list[dict[str, Any]] = []
-    for fpath in sorted(plans_dir.glob("*.md")):
+    for fpath in _live_plan_files(ctx.repo_root):
         if this_plan_path is not None and fpath.resolve() == this_plan_path:
             continue
         try:
@@ -648,6 +649,14 @@ def cross_plan_conflict(ctx: PredicateContext) -> dict[str, Any]:
             )
 
     return {"hits": hits}
+
+
+def _live_plan_files(repo_root) -> list:
+    """Live plan docs, flat and month-foldered, by filename."""
+    return sorted(
+        (repo_root / rel for rel in iter_entries(str(repo_root), "docs/plans", ".md")),
+        key=lambda p: p.name,
+    )
 
 
 def _extract_assumption_rows(body: str) -> list[str]:
@@ -710,7 +719,7 @@ def amends_assumption(ctx: PredicateContext) -> dict[str, Any]:
         return {"candidate": False, "matched_plan": None}
 
     this_plan_path = ctx.plan_path.resolve()
-    for fpath in sorted(plans_dir.glob("*.md")):
+    for fpath in _live_plan_files(ctx.repo_root):
         if fpath.resolve() == this_plan_path:
             continue
         try:

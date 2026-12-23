@@ -210,6 +210,7 @@ from coordinator_core.pickup_brief import (
     resolve_artifact,
 )
 from coordinator_core.session import liveness as _liveness
+from coordinator_core.session.output_tree_layout import is_month_dir
 from coordinator_core.session.claims import (
     CLAIM_STAGE_APPLY,
     CLAIM_STAGE_BRIEF,
@@ -2458,7 +2459,10 @@ def adjudicate_claimed_batons(repo_root: Optional[Path] = None) -> tuple[int, di
 
     handoffs_dir = root / "state" / "handoffs"
     try:
-        paths = sorted(handoffs_dir.glob("*.md")) if handoffs_dir.is_dir() else []
+        entries = list(handoffs_dir.iterdir()) if handoffs_dir.is_dir() else []
+        for sub in [e for e in entries if is_month_dir(e.name) and e.is_dir()]:
+            entries.extend(sub.iterdir())
+        paths = sorted((e for e in entries if e.name.endswith(".md") and e.is_file()), key=lambda p: p.name)
     except OSError as exc:
         return APPLY_EXIT_TRANSPORT_FAIL, {"error": f"could not list {handoffs_dir}: {exc}"}
 

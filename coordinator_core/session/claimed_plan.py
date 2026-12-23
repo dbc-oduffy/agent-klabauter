@@ -98,6 +98,7 @@ import json
 from pathlib import Path
 from typing import Optional
 from coordinator_core.session import core, shape
+from coordinator_core.session.output_tree_layout import locate
 
 # ``plan_claim_dir`` is imported lazily inside ``list_held_plan_claims``, NOT at
 # module scope. ``coordinator_core.ops`` eagerly imports all ~161 op modules on
@@ -164,6 +165,9 @@ def _resolve_plan_slug_path(root: Optional[str], slug: str) -> str:
     root_path = Path(root)
     if (root_path / live).is_file():
         return live
+    located = locate(root, live)
+    if located != live and (root_path / located).is_file():
+        return located
     for archive_dir in _PLAN_ARCHIVE_DIRS:
         base = root_path / archive_dir
         if not base.is_dir():

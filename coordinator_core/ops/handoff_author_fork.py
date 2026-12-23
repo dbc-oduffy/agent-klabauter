@@ -157,6 +157,8 @@ from coordinator_core.ops.match_core import (
 from coordinator_core.ops.plan_match import _collect_plans
 from coordinator_core.ops.session_context import resolve_current_session_id
 from coordinator_core.person_resolver import resolve_operating_person
+from coordinator_core.session import record_homes
+from coordinator_core.session.output_tree_layout import is_month_dir
 from coordinator_core.session.producer_resolve import resolve_producer_for_creation
 from coordinator_core.session_ledger import (
     SESSION_LEDGER_BLOCK_LINES,
@@ -531,7 +533,10 @@ def _resolve_origin_handoff(
         return None, None
     if not handoffs_dir.is_dir():
         return None, None
-    md_files = sorted(p for p in handoffs_dir.iterdir() if p.suffix == ".md" and p.is_file())
+    entries = list(handoffs_dir.iterdir())
+    for month in [p for p in entries if is_month_dir(p.name) and p.is_dir()]:
+        entries += month.iterdir()
+    md_files = sorted(p for p in entries if p.suffix == ".md" and p.is_file())
     candidates: List[Dict[str, object]] = []
     for hfile in md_files:
         # Before routing the claim read
@@ -1261,8 +1266,8 @@ async def _handler(
     created_date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
     filename = _fork_handoff_filename(title)
 
-    handoffs_dir.mkdir(parents=True, exist_ok=True)
-    out_path = handoffs_dir / filename
+    out_path = Path(record_homes.record_path(str(worktree_root), "handoffs", filename))
+    out_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Resolved once, in this function's own scope, so
     # a fork-handoff authored while a plan is claimed carries that plan's

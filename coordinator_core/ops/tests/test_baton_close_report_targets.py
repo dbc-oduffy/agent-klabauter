@@ -428,3 +428,16 @@ def test_ac_citations_falls_back_to_ac_labelled_lines(tmp_path: Path) -> None:
 
 def test_resolve_commits_without_a_repo_resolves_nothing(tmp_path: Path) -> None:
     assert t._resolve_commits(str(tmp_path), {"b96a0a2"}) == {}
+
+
+@pytest.mark.parametrize("cite, live", [
+    ("state/handoffs/2026-12-01-b.md", "state/handoffs/2026-12/2026-12-01-b.md"),
+    ("state/handoffs/2026-12/2026-12-01-b.md", "state/handoffs/2026-12-01-b.md"),
+])
+def test_reverse_joins_ignore_the_month_folder(tmp_path: Path, cite: str, live: str) -> None:
+    _w(tmp_path, "docs/plans/a.md", f"---\nstatus: implemented\npredecessor_handoff: {cite}\n---\n")
+    _w(tmp_path, "docs/plans/s.md",
+       "---\nstatus: implemented\nsizing_object: state/sizings/2026-12-01-s.yaml\n---\n")
+    _w(tmp_path, "state/sizings/2026-12/2026-12-01-s.yaml", f"baton: {cite}\n")
+    out = _batons(tmp_path, **{live: {}})[live]
+    assert {e["target_path"] for e in out} == {"docs/plans/a.md", "docs/plans/s.md"}

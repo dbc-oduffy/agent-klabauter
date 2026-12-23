@@ -33,6 +33,7 @@ from typing import Mapping, Optional
 
 from coordinator_core.git.ref_cas_retry import commit_v2_retrying
 from coordinator_core.git.run import run_git
+from coordinator_core.baton_index import iter_run_evidence
 from coordinator_core.ipc import register_op
 from coordinator_core.lifecycle import main_worktree_root
 from coordinator_core.ops.dispatch_emit import process_artifact_policy, run_artifacts, run_token
@@ -242,7 +243,7 @@ def _already_reaped(root: Path, run_id: str, newest: Optional[float], changed: s
 
     A run whose ``abandoned`` reap was superseded (its halted marker carries ``superseded_basis``) is not
     reaped already: its owner may die later and the run must be judged again."""
-    outcome = run_artifacts.outcome_rel(run_id)
+    outcome = run_artifacts.outcome_locate(root, run_id)
     if outcome not in changed and run_artifacts.read_tracked_outcome(root, run_id).get("state") in ("abandoned", STATUS_CLOSED):
         return not _superseded(root, run_id)
     try:
@@ -372,14 +373,9 @@ def _halted_closed(root: Path, run_id: str) -> bool:
 
 def _mislabeled_closed(root: Path) -> list[str]:
     """Run ids whose tracked outcome reads ``shipped`` while the run's ``halted.json`` reads ``closed``:
-    the outcomes an earlier reaper mislabeled. One scandir plus two small reads per evidence dir."""
-    try:
-        with os.scandir(root / run_artifacts.EVIDENCE_ROOT) as it:
-            names = sorted(e.name for e in it if e.is_dir())
-    except OSError:
-        return []
+    the outcomes an earlier reaper mislabeled. Two small reads per evidence dir."""
     return [
-        r for r in names
+        r for r, _ in iter_run_evidence(root)
         if run_artifacts.read_tracked_outcome(root, r).get("state") == "shipped" and _halted_closed(root, r)
     ]
 
@@ -694,7 +690,7 @@ def _reap(params: dict, repo_root: Optional[Path] = None) -> dict:
     for run_id in list(reaped):
         try:
             allowed_of[run_id] = run_record_pathspec(
-                run_id, f"{RECORD_DIR_ROOT}/{run_id}", [p for p in (sizing_of.get(run_id), run_artifacts.outcome_rel(run_id)) if p]
+                run_id, f"{RECORD_DIR_ROOT}/{run_id}", [p for p in (sizing_of.get(run_id), run_artifacts.outcome_locate(root, run_id)) if p]
             )
         except RecordPathspecError:
             reaped.remove(run_id)

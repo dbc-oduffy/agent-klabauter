@@ -87,7 +87,8 @@ def test_past_wall_orphan_with_recent_mtime_lands_with_its_named_artifacts(repo)
 
     assert out["ok"] is True, out.get("error")
     assert out["reaped"] == [RUN] and out["committed_sha"]
-    assert _committed(repo) == {SIZING, BATON, PLAN, f"state/run-evidence/{RUN}/outcome.json"}
+    record = {f"state/warp/{RUN}/{name}" for name in ("ask.md", "run.json", "halted.json")}
+    assert _committed(repo) == {SIZING, BATON, PLAN, ar.run_artifacts.outcome_locate(repo, RUN), *record}
     assert set(out["artifacts"][RUN]) == {SIZING, BATON, PLAN}
 
 

@@ -101,3 +101,34 @@ def test_load_sorted_by_id(tmp_path):
     for rid in ("b", "a", "c"):
         store.append(tmp_path, _ruling(rid))
     assert [r.id for r in store.load(tmp_path)] == ["a", "b", "c"]
+
+
+def _relay(root, rel, sha):
+    path = root / "state" / "apm-rulings" / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        f"---\nrelays_pm_turn: x.yaml R1\nclears: [{{text_sha256: {sha}, ruling: r-one}}]\n---\n\n# APM\n\nsaid\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_apm_rulings_are_read_flat_sharded_and_after_a_move(tmp_path):
+    flat = _relay(tmp_path, "2026-11-03-flat.md", "a" * 64)
+    _relay(tmp_path, "2026-12/apm-000000000001.md", "b" * 64)
+    ids = {"2026-11-03-flat", "apm-000000000001"}
+    assert {r.id for r in store.load(tmp_path)} == ids
+    assert store.line_clearances(tmp_path) == {("a" * 64, "r-one"), ("b" * 64, "r-one")}
+
+    before = store.state_signature(tmp_path)
+    (tmp_path / "state" / "apm-rulings" / "2026-11").mkdir()
+    flat.rename(flat.parent / "2026-11" / flat.name)
+    assert store.state_signature(tmp_path) != before
+    assert {r.id for r in store.load(tmp_path)} == ids
+    assert len(store.line_clearances(tmp_path)) == 2
+
+
+def test_apm_non_month_subfolders_are_not_read(tmp_path):
+    _relay(tmp_path, "drafts/2026-11-03-draft.md", "a" * 64)
+    assert store.load(tmp_path) == []
+    assert store.line_clearances(tmp_path) == set()

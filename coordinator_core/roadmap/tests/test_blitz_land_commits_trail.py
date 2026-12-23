@@ -62,6 +62,19 @@ def _status(root: Path, *pathspec: str) -> list[str]:
     return [l for l in _git(root, "status", "--porcelain", "-uall", "--", *spec).splitlines() if l]
 
 
+@pytest.mark.parametrize("sits", ["", "2026-10"])
+def test_trail_is_found_flat_sharded_and_moved_from_its_flat_cite(tmp_path, sits):
+    run = tmp_path / "state" / "plan-blitz" / sits / "20261015T000000Z"
+    (run / "wave-0-abc").mkdir(parents=True)
+    (run / "wave-0-abc" / "b-1.sizing.yaml").write_text("a: 1\n", encoding="utf-8")
+    cited = "state/plan-blitz/20261015T000000Z/wave-0-abc"
+    wave = bl._located_trail(tmp_path, {"waveIndex": 0, "trailSlotDir": cited})
+    assert bl._trail_run_dir(tmp_path, wave) == run
+    assert bl._wave_trail_files(tmp_path, run, wave) == [
+        (run / "wave-0-abc" / "b-1.sizing.yaml").relative_to(tmp_path).as_posix()
+    ]
+
+
 def test_land_trail_leaves_the_waves_trail_clean_in_one_commit(repo):
     wave = _trail(repo)
     before = int(_git(repo, "rev-list", "--count", "HEAD"))

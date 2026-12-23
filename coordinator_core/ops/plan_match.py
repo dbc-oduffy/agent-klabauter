@@ -52,6 +52,7 @@ from coordinator_core.ipc import register_op
 from coordinator_core.ops.fleet._common import main_worktree_root
 from coordinator_core.ops.match_core import QuarantineLog, rank_candidates
 from coordinator_core.session.machinery_paths import cache_dir as machinery_cache_dir
+from coordinator_core.session.output_tree_layout import is_month_dir
 
 _LOG = logging.getLogger(__name__)
 
@@ -194,20 +195,27 @@ def _collect_plans(plans_dir: Path, cache_dir: Optional[str] = None) -> List[dic
 
     quarantine = QuarantineLog("plan.match_candidates", _LOG)
     stamps: List[tuple] = []
-    try:
-        with os.scandir(plans_dir) as it:
-            for de in it:
-                if not de.name.lower().endswith(".md"):
-                    continue
-                try:
-                    st = de.stat()
-                except OSError as exc:
-                    quarantine.scanned()
-                    quarantine.skip(de.name, "parse error", str(exc))
-                    continue
-                stamps.append((de.name, (st.st_mtime_ns, st.st_size)))
-    except OSError:
-        return items
+    folders = [("", str(plans_dir))]
+    for shard, folder in folders:
+        try:
+            with os.scandir(folder) as it:
+                for de in it:
+                    if not shard and is_month_dir(de.name) and de.is_dir():
+                        folders.append((de.name + os.sep, de.path))
+                        continue
+                    if not de.name.lower().endswith(".md"):
+                        continue
+                    name = shard + de.name
+                    try:
+                        st = de.stat()
+                    except OSError as exc:
+                        quarantine.scanned()
+                        quarantine.skip(name, "parse error", str(exc))
+                        continue
+                    stamps.append((name, (st.st_mtime_ns, st.st_size)))
+        except OSError as exc:
+            quarantine.scanned()
+            quarantine.skip(shard or str(plans_dir), "unreadable folder", str(exc))
     stamps.sort()
 
     prefix = str(plans_dir) + os.sep
@@ -220,7 +228,7 @@ def _collect_plans(plans_dir: Path, cache_dir: Optional[str] = None) -> List[dic
         entry = cached[1] if cached is not None and cached[0] == stamp else None
         over = time.process_time() - yaml_start >= _YAML_BUDGET_S
         if entry is None or (len(entry) == 4 and not over):
-            entry = _plan_entry(key, name[:-3], allow_fast=over)
+            entry = _plan_entry(key, os.path.basename(name)[:-3], allow_fast=over)
             _ENTRY_CACHE[key] = (stamp, entry)
             dirty = True
         if entry[0] == "skip":

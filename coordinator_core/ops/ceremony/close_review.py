@@ -39,6 +39,7 @@ from coordinator_core.ops.ceremony.close_background import (
 )
 from coordinator_core.ops.dispatch_emit import run_close
 from coordinator_core.ops.dispatch_emit.run_close import LegResult
+from coordinator_core.session.output_tree_layout import iter_entries
 
 GENERATES = []
 
@@ -79,7 +80,9 @@ def _plan_tips(root: Path, ids: frozenset[str], own_receipt: str) -> list[str]:
     plans = root / "docs" / "plans"
     if not plans.is_dir():
         return tips
-    for path in sorted(plans.glob("*.md")):
+    for path in sorted(
+        (root / rel for rel in iter_entries(str(root), "docs/plans", ".md")), key=lambda p: p.name,
+    ):
         if path.relative_to(root).as_posix() == own_receipt:
             continue
         head = _head(path)

@@ -990,7 +990,7 @@ class TestArtifactWrite:
         assert result.get("status") == "ok", f"unexpected: {result}"
         handoffs_dir = repo_root / "state" / "handoffs"
         assert handoffs_dir.is_dir()
-        md_files = list(handoffs_dir.glob("*.md"))
+        md_files = list(handoffs_dir.glob("????-??/*.md"))
         assert len(md_files) == 1, f"expected 1 handoff file, got {md_files}"
 
     def test_minted_by_stamped_end_to_end_via_creation_door(self, tmp_path, monkeypatch):
@@ -1458,7 +1458,7 @@ class TestArchivedTwinGuard:
         repo_root, result = self._invoke_fork_no_collision(tmp_path, monkeypatch)
         assert result.get("status") == "ok", f"unexpected: {result}"
         handoffs_dir = repo_root / "state" / "handoffs"
-        assert len(list(handoffs_dir.glob("*.md"))) == 1
+        assert len(list(handoffs_dir.glob("????-??/*.md"))) == 1
 
     def _invoke_fork_no_collision(self, tmp_path, monkeypatch):
         repo_root = tmp_path / "repo"

@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 from datetime import date, datetime, time
 
 
@@ -192,13 +193,12 @@ def main(argv: "list[str] | None" = None) -> int:
 
     print("== Active handoffs ==")
     if os.path.isdir(handoffs_dir):
-        files = sorted(
-            fn for fn in os.listdir(handoffs_dir)
-            if fn.endswith(".md") and os.path.isfile(os.path.join(handoffs_dir, fn))
-        )
+        handoffs_root = Path(handoffs_dir)
+        found = [*handoffs_root.glob("*.md"), *handoffs_root.glob("[0-9][0-9][0-9][0-9]-[0-9][0-9]/*.md")]
+        files = sorted((p for p in found if p.is_file()), key=lambda p: p.name)
         if files:
-            for fn in files:
-                print(f"  {fn:<50}  # {_heading(os.path.join(handoffs_dir, fn))}")
+            for p in files:
+                print(f"  {p.name:<50}  # {_heading(str(p))}")
         else:
             print("  (no active handoffs)")
     else:

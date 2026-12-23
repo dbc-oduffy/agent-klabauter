@@ -2429,7 +2429,7 @@ def test_cross_repo_commitment_valid_write() -> None:
             raise AssertionError(f"{name}: " + (f"CLI exited {result.returncode}: {result.stderr!r}"))
             return
 
-        expected_dir = os.path.join(tmpdir, "state", "cross-repo-commitments")
+        expected_dir = os.path.join(tmpdir, "state", "cross-repo-commitments", _today_iso()[:7])
         if not os.path.isdir(expected_dir):
             raise AssertionError(f"{name}: " + (f"output directory not created: {expected_dir}"))
             return
@@ -2693,3 +2693,14 @@ def test_plain_help_states_status_is_required_outside_lessons() -> None:
     text = " ".join(result.stdout.split())
     assert "Required for every shared-base schema" in text
     assert "defaults to open only for --schema lessons" in text
+
+
+def test_engine_append_shards_commitments_and_keeps_other_queues_flat(tmp_path, monkeypatch) -> None:
+    from coordinator_core.ops import queue_append
+
+    monkeypatch.delenv("QUEUE_APPEND_OUTPUT_ROOT", raising=False)
+    path = queue_append._output_path("cross-repo-commitment", "t", tmp_path, None, "0" * 12)
+    month_dir = tmp_path / "state" / "cross-repo-commitments" / _today_iso()[:7]
+    assert Path(path).parent == month_dir
+    flat = queue_append._output_path("debt-backlog", "t", tmp_path, None, "0" * 12)
+    assert Path(flat).parent == tmp_path / "state" / "debt-backlog"

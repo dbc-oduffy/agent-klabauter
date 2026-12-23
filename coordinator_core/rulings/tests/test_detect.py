@@ -611,3 +611,22 @@ def test_follow_up_exit_in_gated_row_cleared_by_independent_citing_row(tmp_path)
         "waits for the PM to decide? no-pending-pm", "the rest of plan.prep_gate goes to a follow-up ask"
     )
     assert _run(plan, tmp_path)["verdict"] == "pass"
+
+
+def test_apm_citation_resolves_flat_sharded_and_moved_rulings(tmp_path):
+    home = tmp_path / "state" / "apm-rulings"
+    (home / "2026-12").mkdir(parents=True)
+    (home / "2026-10-01-flat.md").write_text("x", encoding="utf-8")
+    (home / "2026-12" / "apm-000000000001.md").write_text("x", encoding="utf-8")
+    (home / "2026-11").mkdir()
+    (home / "2026-11" / "2026-11-02-moved.md").write_text("x", encoding="utf-8")
+
+    def cleared(cite):
+        return None in detect_module._cited_basis_lines([f"APM ruling: {cite}."], [R], tmp_path)
+
+    assert cleared("state/apm-rulings/2026-10-01-flat.md")
+    assert cleared("state/apm-rulings/2026-12/apm-000000000001.md")
+    assert cleared("state/apm-rulings/2026-11-02-moved.md")
+    assert cleared("state/apm-rulings/apm-000000000001.md")
+    assert not cleared("state/apm-rulings/2026-11-02-missing.md")
+    assert not cleared("state/apm-rulings/drafts/2026-10-01-flat.md")

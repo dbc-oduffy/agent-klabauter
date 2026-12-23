@@ -87,6 +87,23 @@ def test_predict_hook_capture_path_matches_derive_hook_slug(tmp_path):
     assert path.name == f"{local_day()}-a-title.md"
 
 
+def test_predict_hook_capture_path_prefers_the_month_folder_over_the_flat_twin(tmp_path):
+    text = "# A Title\n\nbody\n"
+    name = f"{local_day()}-a-title.md"
+    sharded = tmp_path / "docs" / "plans" / local_day()[:7] / name
+    flat = tmp_path / "docs" / "plans" / name
+
+    assert predict_hook_capture_path(tmp_path, text) == sharded
+
+    flat.parent.mkdir(parents=True)
+    flat.write_text(text, encoding="utf-8")
+    assert predict_hook_capture_path(tmp_path, text) == flat
+
+    sharded.parent.mkdir()
+    sharded.write_text(text, encoding="utf-8")
+    assert predict_hook_capture_path(tmp_path, text) == sharded
+
+
 # ---------------------------------------------------------------------------
 # Parsing
 # ---------------------------------------------------------------------------

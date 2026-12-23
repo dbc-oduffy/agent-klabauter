@@ -139,7 +139,7 @@ with the plan) rather than generic categories, per this repo's own
 discharge test in CLAUDE.md ("the operator remembers" is not an answer). The
 scan is bounded and string-prefiltered before any I/O:
 ``os.scandir(state/handoffs/)`` and ``os.scandir(state/sizings/)``, each
-capped at ``_SCAN_CAP`` entries, non-recursive; a STRING-ONLY filename-token
+capped at ``_SCAN_CAP`` entries over the tree root and its month folders; a STRING-ONLY filename-token
 overlap prefilter runs before the one disk read per matching candidate (to
 confirm ``status: open`` for a handoff, or a NON-terminal status —
 ``_SIZING_TERMINAL_STATUSES``, added 2026-08-10 alongside the sizing-object
@@ -190,8 +190,9 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterator, Optional, Tuple
 
+from coordinator_core.session.output_tree_layout import is_month_dir
 from coordinator_core.write_guards._slash_normalize import collapse_slashes
 from coordinator_core.frontmatter.primitives import (
     frontmatter_body_text,
@@ -311,6 +312,25 @@ def _slug_tokens(stem: str) -> set:
     }
 
 
+def _tree_files(repo_root: Path, tree: str) -> Iterator[Tuple[str, "os.DirEntry[str]"]]:
+    """Yield `(repo-relative path, DirEntry)`: newest month folder first, then the tree root."""
+    try:
+        root_entries = sorted(os.scandir(repo_root / tree), key=lambda e: e.name)
+    except OSError:
+        return
+    months = [e for e in root_entries if is_month_dir(e.name) and e.is_dir()]
+    for month in reversed(months):
+        try:
+            entries = sorted(os.scandir(month.path), key=lambda e: e.name)
+        except OSError:
+            continue
+        for entry in entries:
+            yield f"{tree}/{month.name}/{entry.name}", entry
+    for entry in root_entries:
+        if not entry.is_dir():
+            yield f"{tree}/{entry.name}", entry
+
+
 def _handoff_candidates(repo_root: Path, plan_tokens: set, limit: int = 1) -> list:
     """Return up to `limit` `state/handoffs/*.md` paths sharing topic tokens with the
     plan AND carrying `status: open` -- confirmed via a bounded, prefiltered disk read
@@ -320,11 +340,7 @@ def _handoff_candidates(repo_root: Path, plan_tokens: set, limit: int = 1) -> li
     if not handoffs_dir.is_dir():
         return []
     scored = []
-    try:
-        entries = sorted(os.scandir(handoffs_dir), key=lambda e: e.name)
-    except OSError:
-        return []
-    for i, entry in enumerate(entries):
+    for i, (rel, entry) in enumerate(_tree_files(repo_root, "state/handoffs")):
         if i >= _SCAN_CAP:
             break
         if not entry.name.endswith(".md"):
@@ -340,7 +356,7 @@ def _handoff_candidates(repo_root: Path, plan_tokens: set, limit: int = 1) -> li
         m = _HANDOFF_STATUS_RE.search(head)
         if not m or m.group(1).strip().lower() != "open":
             continue
-        scored.append((len(overlap), f"state/handoffs/{entry.name}"))
+        scored.append((len(overlap), rel))
     scored.sort(key=lambda t: -t[0])
     return [path for _, path in scored[:limit]]
 
@@ -370,11 +386,7 @@ def _sizing_candidates(repo_root: Path, plan_tokens: set, limit: int = 1) -> lis
     if not sizings_dir.is_dir():
         return []
     scored = []
-    try:
-        entries = sorted(os.scandir(sizings_dir), key=lambda e: e.name)
-    except OSError:
-        return []
-    for i, entry in enumerate(entries):
+    for i, (rel, entry) in enumerate(_tree_files(repo_root, "state/sizings")):
         if i >= _SCAN_CAP:
             break
         if not (entry.name.endswith(".yaml") or entry.name.endswith(".yml")):
@@ -386,12 +398,12 @@ def _sizing_candidates(repo_root: Path, plan_tokens: set, limit: int = 1) -> lis
             with open(entry.path, "r", encoding="utf-8", errors="replace") as fh:
                 head = fh.read(4096)
         except OSError:
-            scored.append((len(overlap), f"state/sizings/{entry.name}"))
+            scored.append((len(overlap), rel))
             continue
         m = _SIZING_STATUS_RE.search(head)
         if m and m.group(1).strip().lower() in _SIZING_TERMINAL_STATUSES:
             continue  # a terminal sizing is not a live alternative to offer
-        scored.append((len(overlap), f"state/sizings/{entry.name}"))
+        scored.append((len(overlap), rel))
     scored.sort(key=lambda t: -t[0])
     return [path for _, path in scored[:limit]]
 

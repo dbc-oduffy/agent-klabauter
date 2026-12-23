@@ -174,6 +174,7 @@ from coordinator_core.frontmatter.primitives import (
 )
 from coordinator_core.session import record_homes
 from coordinator_core.session.declared_writes import declare_write
+from coordinator_core.session.output_tree_layout import iter_dir_entries, locate
 from coordinator_core.wire_paths import rel_id, resolve_plan_pointer
 from coordinator_core.win_portability import leaf_spawn_creationflags
 
@@ -282,12 +283,13 @@ def _find_all_md_files(root: str) -> List[str]:
 def _build_moved_plan_map(root: str) -> Dict[str, str]:
     archive_specs = os.path.join(root, "archive", "specs")
     mvpath: Dict[str, str] = {}
+    live = {p.name for p in iter_dir_entries(os.path.join(root, "docs", "plans"), ".md")}
     for rel in _find_all_md_files(archive_specs):
         full_rel = "archive/specs/" + rel
         base = os.path.basename(rel)
         if _is_sidecar(base):
             continue
-        if os.path.exists(os.path.join(root, "docs", "plans", base)):
+        if base in live:
             continue
         mvpath[base] = full_rel
     return mvpath
@@ -460,11 +462,7 @@ def scan_missing_ids(root: str) -> List[str]:
                     if fn.endswith(".md"):
                         candidates.append(os.path.join(dirpath, fn))
         else:
-            candidates = [
-                os.path.join(base_dir, fn)
-                for fn in sorted(os.listdir(base_dir))
-                if fn.endswith(".md") and os.path.isfile(os.path.join(base_dir, fn))
-            ]
+            candidates = [str(p) for p in iter_dir_entries(base_dir, ".md", strict=True)]
         for full_path in sorted(candidates):
             norm = full_path.replace(os.sep, "/")
             artifact_class = classify_artifact(norm)
@@ -488,7 +486,7 @@ def scan_handoff_governing_plan_pointers(
     root, unreadable: Optional[List[str]] = None
 ) -> List[Tuple[str, str]]:
     """Return [(rel_file, pointer), ...] for every live baton under
-    `<root>/state/handoffs/*.md` (top level only) whose `governing_plan`
+    `<root>/state/handoffs/` (flat and month folders) whose `governing_plan`
     resolves to no plan, live or archived. An unreadable baton is appended to
     `unreadable` (fail-closed), never skipped silently."""
     base = Path(root)
@@ -496,7 +494,7 @@ def scan_handoff_governing_plan_pointers(
     results: List[Tuple[str, str]] = []
     if not handoffs.is_dir():
         return results
-    for path in sorted(handoffs.glob("*.md")):
+    for path in iter_dir_entries(handoffs, ".md"):
         if not path.is_file():
             continue
         rel_file = rel_id(path, base)
@@ -519,7 +517,10 @@ def scan_handoff_governing_plan_pointers(
         pointer = pointer.strip()
         if not pointer or pointer.lower() in ("null", "none", "~"):
             continue
-        if resolve_plan_pointer(base, pointer) is None:
+        if (
+            resolve_plan_pointer(base, pointer) is None
+            and resolve_plan_pointer(base, locate(str(base), pointer)) is None
+        ):
             results.append((rel_file, pointer))
     return results
 

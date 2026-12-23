@@ -6305,7 +6305,7 @@
       "name": "warm_guard__evaluate"
     },
     {
-      "description": "warp.consumed_cleanup handler.\n\nParams:\n    dry_run (bool, default false) — classify only; nothing is deleted or committed.\n    runs (list[str], optional) — restrict to these run directory names; a named run that is\n        not terminal or not consumed is refused with its reason (``refused`` in the result).\n    harvest_committed_sha (str, REQUIRED unless dry_run) — drain-ordering gate: must be an\n        ancestor of HEAD and touch the canonical log or the wiki tree.\n\nrepo_root (injected by ipc.dispatch_message): git_common_dir of the originating worktree.\n\nReturns: dry_run, removable, kept, refused, already_deleted, blocked, removed_tracked,\nremoved_untracked, removed_paths, failed.",
+      "description": "warp.consumed_cleanup handler.\n\nParams:\n    dry_run (bool, default false) — classify only; nothing is deleted or committed.\n    runs (list[str], optional) — restrict to these run directory names; a named run that is\n        not terminal or not consumed is refused with its reason (``refused`` in the result).\n    harvest_committed_sha (str, REQUIRED unless dry_run) — drain-ordering gate: must be an\n        ancestor of HEAD and touch the canonical log or the wiki tree.\n\nrepo_root (injected by ipc.dispatch_message): git_common_dir of the originating worktree.\n\nReturns: dry_run, removable, kept, refused, already_deleted, blocked, removed_tracked,\nremoved_untracked, removed_paths, failed, checks.",
       "inputSchema": {
         "type": "object"
       },

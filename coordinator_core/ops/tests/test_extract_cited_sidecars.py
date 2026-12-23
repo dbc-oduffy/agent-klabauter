@@ -132,8 +132,8 @@ def test_main_writes_both_audit_files(tmp_path: Path) -> None:
     rc = main(["--root", root])
     assert rc == 0
 
-    uuid_out = os.path.join(root, "state", "audits", "2026-09-02-cited-subagent-share-sidecars.md")
-    sha_out = os.path.join(root, "state", "audits", "2026-09-02-cited-commit-shas.md")
+    uuid_out = os.path.join(root, "state", "audits", "2026-09", "2026-09-02-cited-subagent-share-sidecars.md")
+    sha_out = os.path.join(root, "state", "audits", "2026-09", "2026-09-02-cited-commit-shas.md")
     assert os.path.isfile(uuid_out)
     assert os.path.isfile(sha_out)
 

@@ -125,7 +125,7 @@ def test_a_run_in_a_repo_without_coordinator_state_commits_product_paths_only(re
     # than riding the product commit; a fix to that must update this count.
     assert _commits(repo) == before + 2
     stage = _git(["show", "--name-only", "--format=", "HEAD"], repo).split()
-    assert stage == [f"state/run-evidence/{RUN}/outcome.json"], stage
+    assert stage == [f"state/run-evidence/2026-10/{RUN}/outcome.json"], stage
     paths = _git(["show", "--name-only", "--format=", "HEAD~1"], repo).split()
     assert paths == [PRODUCT], paths
     assert out["run_artifacts"]["landed"] == []

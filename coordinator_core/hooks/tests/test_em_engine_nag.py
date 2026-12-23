@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.hooks import em_engine_nag as nag
+from coordinator_core.session import skill_engine_role
 
 _SID = "11111111-1111-4111-8111-111111111111"
 _RECORDED = {
@@ -69,6 +70,24 @@ def test_every_accepted_prompt_opens_a_task_turn_and_reaps_old_markers(repo: Pat
 def test_non_em_and_harness_payloads_are_silent(repo: Path, extra: dict) -> None:
     assert _fire(repo, **extra) == {}
     assert not _sdir(repo).exists()
+
+
+def test_an_engine_free_skill_is_not_nagged_and_the_turn_says_so(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plugin = repo / "plugin"
+    for name, role in (("free", "engine-role: none\n"), ("plain", "")):
+        skill = plugin / "skills" / name
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(f"---\nname: {name}\n{role}---\n", encoding="utf-8")
+    monkeypatch.setattr(skill_engine_role, "resolve_plugin_root", lambda: str(plugin))
+
+    assert _fire(repo, "/coordinator:free build a nightly pipeline") == {}
+    assert skill_engine_role.engine_free_in_force(str(repo), _SID) is True
+    assert not (_sdir(repo) / "em-engine-nag-barked.txt").exists()
+
+    assert _fire(repo, "/coordinator:plain build a nightly pipeline") == _RECORDED
+    assert skill_engine_role.engine_free_in_force(str(repo), _SID) is False
 
 
 def test_dispatched_child_is_silent(repo: Path) -> None:

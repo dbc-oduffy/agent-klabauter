@@ -201,7 +201,10 @@ def test_wiki_page_tripwire_and_audit_types() -> None:
     assert kind["derive"]["prefixes"] == {
         "coordinator/docs/wiki/coordinator-tripwires/tripwire-registry/": "mechanism"
     }
-    assert audit["path_globs"] == ["state/audits/*.md", "state/audits/*/README.md"]
+    month = "state/audits/[0-9][0-9][0-9][0-9]-[0-9][0-9]"
+    assert audit["path_globs"] == [
+        "state/audits/*.md", "state/audits/*/README.md", f"{month}/*.md", f"{month}/*/README.md",
+    ]
     assert audit["identity"] == {"from": "path"}
     assert set(audit["fields"]) == {"title"}
     for src in ("wiki-page", "tripwire"):

@@ -1414,6 +1414,22 @@ def _host_home(claude_home: str, env_name: str, default_dir: str) -> Path:
     return Path(override) if override else Path(claude_home) / default_dir
 
 
+def _grok_registered_from(grok_dir: Path, folder: Path) -> bool:
+    """True when Grok's registry names a source under `folder`, or cannot be read."""
+    from coordinator_core.install.host_install_grok import _read_registry
+
+    repos = _read_registry(grok_dir)
+    if repos is None:
+        return True
+    root = os.path.normcase(os.path.realpath(folder))
+    for entry in repos.values():
+        kind = entry.get("kind")
+        source = kind.get("source_path") if isinstance(kind, dict) else None
+        if isinstance(source, str) and os.path.normcase(os.path.realpath(source)).startswith(root + os.sep):
+            return True
+    return False
+
+
 def _uninstall_remove_receipt_surfaces(claude_home: str, sh: str, errors: List[str]) -> None:
     """Full-remove reversal of the receipt surfaces the dry run lists: settings-home
     ``engine-site/`` (and its staging/retired siblings) and ``unimatrix/``, the coordinator-managed
@@ -1425,6 +1441,20 @@ def _uninstall_remove_receipt_surfaces(claude_home: str, sh: str, errors: List[s
         if name == "engine-site":
             targets += sorted(sh_path.glob("engine-site.*")) if sh_path.is_dir() else []
         for target in targets:
+            managed = target / "grok-plugin"
+            if name == "unimatrix" and managed.is_dir() and _grok_registered_from(
+                _host_home(claude_home, "GROK_HOME", ".grok"), managed
+            ):
+                # invariant: Grok copies the plugin again from this folder, so it outlives the uninstall.
+                for child in target.iterdir():
+                    if child != managed:
+                        real_dir = child.is_dir() and not child.is_symlink()
+                        (_rmtree_target if real_dir else _rm_target)(child, child.name, errors)
+                print(
+                    f"uninstall_remove_substrate: {managed}: cannot-reverse-safely: Grok is registered from it "
+                    "or its registry is unreadable; manual command: grok plugin uninstall <name> --confirm"
+                )
+                continue
             existed = target.exists() or target.is_symlink()
             _rmtree_target(target, target.name, errors)
             print(

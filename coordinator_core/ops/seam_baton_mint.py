@@ -45,6 +45,7 @@ from coordinator_core.ipc import register_op
 from coordinator_core.lifecycle import main_worktree_root
 from coordinator_core.ops import mint_deliverable_id
 from coordinator_core.session import record_homes
+from coordinator_core.session.output_tree_layout import locate
 
 GENERATES: list = []
 MUTATES = ["state/handoffs/*.md", "state/seam-baton-index.json"]
@@ -100,7 +101,7 @@ def _is_live(root: Path, rel: str) -> bool:
     if not rel.startswith(_HANDOFFS_REL + "/") or ".." in rel.split("/"):
         return False
     try:
-        with open(root / rel, encoding="utf-8") as fh:
+        with open(root / locate(str(root), rel), encoding="utf-8") as fh:
             head = fh.read(4096)
     except OSError:
         return False
@@ -194,12 +195,14 @@ def _validate(content: str, rel: str) -> None:
 
 
 def _free_path(root: Path, today: str, stem: str) -> str:
-    rel = f"{_HANDOFFS_REL}/{today}-{stem}.md"
     n = 1
-    while (root / rel).exists():
+    suffix = ""
+    while True:
+        path = Path(record_homes.record_path(str(root), "handoffs", f"{today}-{stem}{suffix}.md"))
+        if not path.exists():
+            return path.relative_to(root).as_posix()
         n += 1
-        rel = f"{_HANDOFFS_REL}/{today}-{stem}-{n}.md"
-    return rel
+        suffix = f"-{n}"
 
 
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:

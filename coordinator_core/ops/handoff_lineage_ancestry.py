@@ -87,6 +87,7 @@ from coordinator_core.dag import walk_forward
 from coordinator_core.ipc import register_op
 from coordinator_core.ops._path_guard import contained_path, safe_id
 from coordinator_core.ops.fleet._common import main_worktree_root
+from coordinator_core.session.output_tree_layout import locate
 
 _LOG = logging.getLogger(__name__)
 
@@ -101,7 +102,7 @@ def _resolve_start_path(
         handoff_id = handoff_id.strip()
         if not safe_id(handoff_id):
             return None
-        candidate = worktree_root / "state" / "handoffs" / f"{handoff_id}.md"
+        candidate = worktree_root / locate(str(worktree_root), f"state/handoffs/{handoff_id}.md")
         if candidate.is_file():
             return candidate
         return None
@@ -111,7 +112,7 @@ def _resolve_start_path(
         raw_path = raw_path.strip()
         candidate = Path(raw_path)
         if not candidate.is_absolute():
-            candidate = worktree_root / candidate
+            candidate = worktree_root / locate(str(worktree_root), raw_path)
         allowed_roots = [
             worktree_root / "state" / "handoffs",
             worktree_root / "archive" / "handoffs",

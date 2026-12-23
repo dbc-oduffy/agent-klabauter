@@ -269,3 +269,15 @@ def test_run_claims_reads_nothing_when_no_header_qualifies(tmp_path: Path, monke
     with monkeypatch.context() as m:
         m.setattr(readers.os, "listdir", boom)
         assert readers.run_claims(str(tmp_path), {"x": _hdr(kind=None)}) == {}
+
+
+def test_run_joins_a_baton_cited_by_its_flat_path(tmp_path):
+    from coordinator_core.ops import baton_close_report_readers as readers
+
+    live = "state/handoffs/2026-12/2026-12-01-b.md"
+    d = tmp_path / "state" / "warp" / "run-1"
+    d.mkdir(parents=True)
+    (d / "run-baton.json").write_text(json.dumps({"baton": "state/handoffs/2026-12-01-b.md"}))
+    headers = {live: {"status": "claimed", "kind": None, "sizing_object": None}}
+    claims = readers.run_claims(str(tmp_path), headers)
+    assert [e["field"] for e in claims[live]] == [readers.RUN_FIELD_BATON]

@@ -7,6 +7,7 @@ import asyncio
 import json
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,7 @@ from coordinator_core.ops.ceremony import detached_spawn
 from coordinator_core.ops.dispatch_emit import em_family as em_family_mod
 from coordinator_core.agent_pipe.model_tiers import model_for_agent
 from coordinator_core.session import core as session_core
+from coordinator_core.session.output_tree_layout import write_rel
 
 
 @pytest.fixture
@@ -74,6 +76,11 @@ def test_submit_returns_consult_id_and_spawns_one_worker(env):
     assert "ship it?" in body["prompt"] and "- a.md" in body["prompt"]
 
 
+def _month_memo(consult_id):
+    month = datetime.now(timezone.utc).strftime("%Y-%m")
+    return write_rel("state/apm-rulings", f"{consult_id}.md", month)
+
+
 def test_result_is_pending_until_the_worker_runs_then_done(env):
     consult_id = _submit(env)["consult_id"]
     assert _result(consult_id) == {"status": "pending"}
@@ -81,7 +88,7 @@ def test_result_is_pending_until_the_worker_runs_then_done(env):
     assert apm_consult.run_worker(request) == 0
     out = _result(consult_id)
     assert out == {"status": "done", "verdict": "go", "rationale": "because",
-                   "ruling_ref": f"state/apm-rulings/{consult_id}.md"}
+                   "ruling_ref": _month_memo(consult_id)}
 
 
 def test_done_result_names_an_existing_repo_relative_ruling_memo_carrying_the_turn_verbatim(env):
@@ -190,7 +197,7 @@ def test_no_warp_run_or_handoff_is_minted(env):
     consult_id = _submit(env)["consult_id"]
     apm_consult.run_worker(env["scratch"] / "apm-consult" / f"{consult_id}.request.json")
     assert {p.relative_to(env["repo"]).as_posix() for p in env["repo"].rglob("*") if p.is_file()} == {
-        f"state/apm-rulings/{consult_id}.md"}
+        _month_memo(consult_id)}
     assert not list(env["repo"].rglob("warp*"))
     assert {p.name for p in env["scratch"].iterdir()} == {"apm-consult"}
 

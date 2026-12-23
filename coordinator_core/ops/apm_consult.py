@@ -12,7 +12,7 @@ The worker composes `codex_runner.workflow.run_agent(backend=<family>)` with the
 schema and the `read_only` option, so the turn carries no write-capable tool. The family is the calling EM's when
 it has a read-only mode (claude, codex), else the first installed of those; never mistral; an unresolved family is refused. The model is
 `family_model(family, "coordinator:apm")`. On a verdict the worker writes the ruling memo
-`state/apm-rulings/<consult_id>.md` under the repo root; `ruling_ref` is its repo-relative path, the value
+`state/apm-rulings/<YYYY-MM>/<consult_id>.md` under the repo root; `ruling_ref` is its repo-relative path, the value
 `plan.signoff` and `sizing.accept_exit_criterion` take with the verdict as `apm_ruling`. Self-registration:
 importing this module registers the op.
 
@@ -37,10 +37,11 @@ from typing import Any, Optional
 
 from coordinator_core.ipc import CallerFacingValidationError, register_op
 from coordinator_core.session import record_homes
+from coordinator_core.session.output_tree_layout import write_rel
 
 SCRATCH_KEY = "paths.scratch_root"
 CONSULT_DIRNAME = "apm-consult"
-RULINGS_DIR = tuple(record_homes.home_rel("apm-rulings").split("/"))
+RULINGS_DIR = record_homes.home_rel("apm-rulings")
 READ_ONLY_FAMILIES = ("claude", "codex")
 _CONSULT_TIMEOUT_S = 1800
 _STALE_GRACE_S = 300
@@ -234,8 +235,9 @@ def _model_options(family: str, model: str) -> dict:
 
 
 def _write_ruling(root: Path, request: dict, model: str, value: dict) -> str:
-    """Write `state/apm-rulings/<consult_id>.md` and return its repo-relative POSIX path."""
-    rel = Path(*RULINGS_DIR) / f"{request['consult_id']}.md"
+    """Write `state/apm-rulings/<YYYY-MM>/<consult_id>.md` and return its repo-relative POSIX path."""
+    ruled_on = datetime.now(timezone.utc).date()
+    rel = write_rel(RULINGS_DIR, f"{request['consult_id']}.md", ruled_on)
     title = " ".join(request["question"].split())[:_TITLE_CAP]
     clears = request.get("clears")
     front = (
@@ -246,7 +248,7 @@ def _write_ruling(root: Path, request: dict, model: str, value: dict) -> str:
         f"- Consult: `{request['consult_id']}`\n"
         f"- Family: {request['family']}\n"
         f"- Model: {model}\n"
-        f"- Ruled on: {datetime.now(timezone.utc).strftime('%Y-%m-%d')}\n\n"
+        f"- Ruled on: {ruled_on.isoformat()}\n\n"
         f"## Question\n\n{request['question']}\n\n"
         f"## Verdict\n\n{value['verdict']}\n\n"
         f"## Rationale\n\n{value['rationale']}\n"
@@ -254,7 +256,7 @@ def _write_ruling(root: Path, request: dict, model: str, value: dict) -> str:
     target = root / rel
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(body, encoding="utf-8")
-    return rel.as_posix()
+    return rel
 
 
 def run_worker(request_path: Path) -> int:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 from datetime import date, timedelta
@@ -1373,6 +1374,12 @@ def test_ac10_scan_parity_head_vs_working_tree(tmp_path):
         _ipc._REGISTRY.clear()
         _ipc._REGISTRY.update(registry_snapshot)
 
+    if not hasattr(head_module, "iter_dir_entries"):
+        # A HEAD that lists docs/plans flat only compares on the flat plans.
+        month = re.compile(r"[\\/]\d{4}-\d{2}[\\/]")
+        flat = [line for line in worktree_result[0] if not month.search(line)]
+        worktree_result = (flat, head_result[1] if flat == head_result[0] else worktree_result[1])
+
     assert worktree_result == head_result, (
         f"AC10 violated: scan() diverged between HEAD and working tree.\n"
         f"HEAD:       {head_result!r}\n"
@@ -1537,3 +1544,34 @@ def test_list_orphaned_sidecar_exclusion_is_per_directory(tmp_path):
     result = list_orphaned(tmp_path, threshold_days=14, today=today)
 
     assert result["population_count"] == 2
+
+
+def test_scan_raises_on_an_unreadable_month_folder(tmp_path, monkeypatch):
+    from coordinator_core.ops import draft_plan_aging
+
+    (tmp_path / "2026-12").mkdir()
+    real = os.scandir
+
+    def scandir(path):
+        if str(path).endswith("2026-12"):
+            raise PermissionError(path)
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    with pytest.raises(PermissionError):
+        draft_plan_aging.scan(str(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["scope:\n  - docs/plans/2026-12-01-x.md\n---\n", "---\nSee docs/plans/2026-12-01-x.md\n"],
+)
+def test_a_flat_cite_owns_the_plan_in_its_month_folder(tmp_path, monkeypatch, body):
+    from coordinator_core.ops import draft_plan_aging
+
+    baton = tmp_path / "state" / "handoffs" / "2026-12" / "2026-12-01-b.md"
+    baton.parent.mkdir(parents=True)
+    baton.write_text(f"---\nstatus: open\n{body}", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert draft_plan_aging._has_active_baton("docs/plans/2026-12/2026-12-01-x.md") == (True, None)
+    assert draft_plan_aging._has_active_baton("docs/plans/2026-12/2026-12-01-y.md") == (False, None)

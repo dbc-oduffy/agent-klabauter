@@ -243,7 +243,7 @@ from coordinator_core.resolve_coordinator_clone import (
     resolve_content_root,
 )
 from coordinator_core.session.claimed_plan import resolve_claimed_plan_path
-from coordinator_core.session.output_tree_layout import is_month_dir, locate, write_rel
+from coordinator_core.session.output_tree_layout import is_month_dir, iter_dir_entries, locate, write_rel
 from coordinator_core.session.touch_record import project_live_claims
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -1146,7 +1146,7 @@ def _resolve_session_sizing_slug(root: Path) -> Optional[str]:
     if not sizings_dir.is_dir():
         return None
 
-    on_disk = sorted(sizings_dir.glob("*.yaml"))
+    on_disk = iter_dir_entries(sizings_dir, ".yaml")
     if not on_disk:
         return None
     add_commits = _sizing_add_commits_by_relpath(root, sizings_dir)

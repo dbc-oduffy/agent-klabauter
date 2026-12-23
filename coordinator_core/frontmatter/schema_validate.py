@@ -5044,7 +5044,7 @@ _MEMO_CROSS_FIELD_RULES = [
 _CUTOVER_GATE_SOURCE_KINDS = {'value-vocabulary'}
 _CUTOVER_VERIFIED_BY_KINDS = {'test-node-id', 'probe-op-key', 'commit-sha', 'sibling-commitment-ref'}
 _CUTOVER_SIBLING_COMMITMENT_REF_RE = re.compile(
-    r'^(state/cross-repo-commitments/)?\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9-]*\.yaml$'
+    r'^(state/cross-repo-commitments/(\d{4}-\d{2}/)?)?\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9-]*\.yaml$'
 )
 
 
@@ -7303,10 +7303,13 @@ def _apply_default_match_mode(parsed: dict) -> None:
         parsed['match_mode'] = 'whole-document-yaml'
 
 
-# applies_to glob -> extra glob routed to the same schema. Alias entries carry
-# `alias: True` so type->glob enumeration keeps the primary glob.
+# applies_to glob -> extra glob (archive or month-shard form) routed to the same
+# schema. Alias entries carry `alias: True` so type->glob enumeration keeps the
+# primary glob.
 _ARCHIVE_GLOB_ALIASES: dict[str, str] = {
     'state/sizings/**/*.yaml': 'archive/sizings/*/*.yaml',
+    'state/cross-repo-commitments/*.yaml':
+        'state/cross-repo-commitments/[0-9][0-9][0-9][0-9]-[0-9][0-9]/*.yaml',
 }
 
 

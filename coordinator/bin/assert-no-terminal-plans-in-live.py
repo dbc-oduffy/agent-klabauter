@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -153,10 +154,14 @@ def main(argv: list[str]) -> int:
             # to close.
             from handoff_lifecycle import TERMINAL_STATUS  # noqa: E402  (sys.path-dependent)
 
-            for name in sorted(os.listdir(handoffs_dir)):
-                if not name.endswith(".md"):
+            # An unreadable folder raises: a missed handoff would let its plan be archived.
+            rels = sorted(os.listdir(handoffs_dir))
+            for month in [n for n in rels if re.fullmatch(r"\d{4}-\d{2}", n)]:
+                rels += [os.path.join(month, n) for n in sorted(os.listdir(os.path.join(handoffs_dir, month)))]
+            for rel in rels:
+                if not rel.endswith(".md"):
                     continue
-                hfile = os.path.join(handoffs_dir, name)
+                hfile = os.path.join(handoffs_dir, rel)
                 if not os.path.isfile(hfile):
                     continue
                 status = _read_frontmatter_status(hfile)

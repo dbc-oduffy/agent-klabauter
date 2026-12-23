@@ -25,6 +25,7 @@ from coordinator_core.ops.baton_close_report_contract import (
     EvidenceClass,
 )
 from coordinator_core.session import record_homes
+from coordinator_core.session.output_tree_layout import flat_rel, iter_dir_entries
 
 LIVE_STATUSES = frozenset({"open", "claimed"})
 
@@ -143,20 +144,9 @@ def read_baton_headers(worktree_root: str) -> tuple[dict[str, BatonHeader], list
     rel_home = os.path.relpath(home, worktree_root).replace(os.sep, "/")
     headers: dict[str, BatonHeader] = {}
     unreadable: list[str] = []
-    try:
-        entries = sorted(os.scandir(home), key=lambda e: e.name)
-    except OSError:
-        return headers, unreadable
-    for entry in entries:
-        if not entry.name.endswith(".md"):
-            continue
-        try:
-            if not entry.is_file():
-                continue
-        except OSError:
-            continue
-        rel = f"{rel_home}/{entry.name}"
-        lines = _read_frontmatter(entry.path)
+    for path in iter_dir_entries(home, ".md"):
+        rel = f"{rel_home}/{path.relative_to(home).as_posix()}"
+        lines = _read_frontmatter(str(path))
         header = _parse(rel, lines) if lines is not None else None
         if header is None:
             unreadable.append(rel)
@@ -212,8 +202,14 @@ def run_claims(
     for rel, h in headers.items():
         so = _norm(h.get("sizing_object"))
         if so:
-            by_sizing.setdefault(so, []).append(rel)
-    live = {rel.replace("\\", "/"): rel for rel in headers}
+            by_sizing.setdefault(flat_rel(so), []).append(rel)
+    live = {flat_rel(rel): rel for rel in headers}
+    live.update((rel.replace("\\", "/"), rel) for rel in headers)
+
+    def live_baton(cite: object) -> str | None:
+        rel = _norm(cite)
+        return (live.get(rel) or live.get(flat_rel(rel))) if rel else None
+
     warp = record_homes.home_dir(worktree_root, "warp")
     try:
         run_ids = sorted(os.listdir(warp))
@@ -230,11 +226,11 @@ def run_claims(
         direct = _read_json(os.path.join(rdir, "run-baton.json"))
         run = _read_json(os.path.join(rdir, "run.json"))
         joins: dict[str, str] = {}
-        named = _norm(direct.get("baton")) if direct else None
-        if named in live:
-            joins[live[named]] = RUN_FIELD_BATON
+        named = live_baton(direct.get("baton")) if direct else None
+        if named:
+            joins[named] = RUN_FIELD_BATON
         sizing = _norm(run.get("sizing_rel")) if run else None
-        carriers = by_sizing.get(sizing or "", [])
+        carriers = by_sizing.get(flat_rel(sizing), []) if sizing else []
         if len(carriers) == 1:
             joins.setdefault(carriers[0], RUN_FIELD_SIZING)
         if not joins:
@@ -242,8 +238,9 @@ def run_claims(
         job_name = next((n for n in (f"{run_id}.workflow.json", f"{run_id}.json") if n in jobs), None)
         job = _read_json(os.path.join(worktree_root, *_JOBS_REL.split("/"), job_name)) if job_name else None
         for c in (job.get("claimed_batons") if job else None) or ():
-            if _norm(c) in live:
-                joins.setdefault(live[_norm(c)], RUN_FIELD_CLAIMED)
+            claimed = live_baton(c)
+            if claimed:
+                joins.setdefault(claimed, RUN_FIELD_CLAIMED)
         if job_name is None:
             path, status = f"{warp_rel}/{run_id}", RUN_LIVE
         else:

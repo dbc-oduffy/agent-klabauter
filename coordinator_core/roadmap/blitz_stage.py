@@ -21,7 +21,8 @@ Roadmap format read (the shape ``roadmap-planning`` Phase 1 emits):
   - ``reconciliation.md``: the KEEP verdict table; absent -> every cluster is KEEP.
 
 Gate report contract: ``gate_v2.compute_gate_report`` is frozen to
-``state/plan-blitz/<roadmap_id>/wave-1.gate-report.json`` (``frozen-now``). A report already there
+``state/plan-blitz/<YYYY-MM>/<roadmap_id>/wave-1.gate-report.json`` (``frozen-now``); an existing
+trail for the id is reused wherever it sits. A report already there
 is returned (``already-frozen``) only when its staging inputs still match; a failed audit defers it (``deferred-audit-failed``) and
 an untracked staged stub defers it (``deferred-untracked``); ``waves`` is [] when deferred. A
 ``GateReadRefused`` raises ``BlitzStageRefused`` with the gate's own text.
@@ -57,6 +58,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from coordinator_core.roadmap.audit import parse_keep_cluster_ids, run_audit, validate_run_id
 from coordinator_core.roadmap.graph import RoadmapCycleError, topo_number
 from coordinator_core.session import record_homes
+from coordinator_core.session.output_tree_layout import locate, write_rel
 from coordinator_core.roadmap.number_stubs import (
     _stamp_author_sprints,
     _validate_sprint_axis_order,
@@ -269,8 +271,13 @@ def _stage_digest(clusters: str, reconciliation: str, edges: str) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
-def _gate_report_rel(roadmap_id: str) -> str:
-    return Path(record_homes.record_path("", "plan-blitz", f"{roadmap_id}/{GATE_REPORT_NAME}")).as_posix()
+def _gate_report_rel(repo_root: Path, roadmap_id: str) -> str:
+    """The report inside ``roadmap_id``'s existing trail; with none, inside a new month-sharded one."""
+    home = record_homes.home_rel("plan-blitz")
+    trail = locate(str(repo_root), f"{home}/{roadmap_id}")
+    if not (Path(repo_root) / trail).is_dir():
+        trail = write_rel(home, roadmap_id, datetime.now().date())
+    return f"{trail}/{GATE_REPORT_NAME}"
 
 
 def _checked_frozen(repo_root: Path, rel: str, binding: dict) -> Optional[dict]:
@@ -487,7 +494,8 @@ def _write_sizing(
 
     decision = route(estimate={"tshirt": unit["loe"]}, premise_provenance="read")
     evidence = f"{source} § {', '.join(unit['sources'])}"
-    rel = Path(record_homes.record_path("", "sizings", f"{doc_new._today()}-{stub_id}.yaml")).as_posix()
+    full = record_homes.record_path(str(repo_root), "sizings", f"{doc_new._today()}-{stub_id}.yaml")
+    rel = Path(full).relative_to(repo_root).as_posix()
     text = doc_new._scaffold_sizing(
         title=title,
         deliverable_id=deliverable_id,
@@ -568,7 +576,7 @@ def _freeze_gate_report(
     """The report is write-once (0444), so a failed audit defers it: freezing over stubs the
     audit could not find would pin a report no rerun can correct. A ``GateReadRefused`` from
     ``compute_gate_report`` surfaces as ``BlitzStageRefused`` with the gate's own text."""
-    rel = _gate_report_rel(roadmap_id)
+    rel = _gate_report_rel(repo_root, roadmap_id)
     target = repo_root / rel
     if not audit_passed:
         return {"gate_report_path": None, "gate_report_state": "deferred-audit-failed"}
@@ -729,7 +737,7 @@ def staged_from_disk(repo_root: Path, roadmap_id: str, trail_dir: str) -> Dict[s
     if "/" in roadmap_id or "\\" in roadmap_id:
         raise BlitzStageRefused(f"roadmap_id is not a plain repo-relative name: {roadmap_id}")
     repo_root = Path(repo_root)
-    rel = Path(record_homes.record_path("", "plan-blitz", f"{roadmap_id}/{GATE_REPORT_NAME}")).as_posix()
+    rel = _gate_report_rel(repo_root, roadmap_id)
     report_file = repo_root / rel
     approval_rel = f"{trail_dir.replace(chr(92), '/').rstrip('/')}/approval.json"
     approval_file = repo_root / approval_rel
@@ -915,7 +923,7 @@ def stage_roadmap(
             "commit_error": None,
             "waves": [],
         }
-    _checked_frozen(repo_root, _gate_report_rel(roadmap_id), {
+    _checked_frozen(repo_root, _gate_report_rel(repo_root, roadmap_id), {
         **binding, "stub_paths": sorted(path.relative_to(repo_root).as_posix() for path, _ in existing.values()),
     })
     if approved:
@@ -925,7 +933,6 @@ def stage_roadmap(
     from coordinator_core.ops.mint_deliverable_id import mint
 
     unfoldable_labels = {f["cluster"] for f in fold["flagged"] if f["reason"].startswith(UNFOLDABLE_SMALL)}
-    handoffs = Path(record_homes.home_dir(str(repo_root), "handoffs"))
     stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
     stubs: List[Dict[str, Any]] = []
     for label in sorted(unit_labels, key=lambda c: numbering[c]["number"]):
@@ -972,8 +979,9 @@ def stage_roadmap(
             blocked_by=row["blocked_by"],
             fold_flag=UNFOLDABLE_SMALL if label in unfoldable_labels else None,
         )
-        handoffs.mkdir(parents=True, exist_ok=True)
-        written = create_exclusive(handoffs / f"{stamp}_roadmap-{stub_id}.md", content + "\n")
+        dest = Path(record_homes.record_path(str(repo_root), "handoffs", f"{stamp}_roadmap-{stub_id}.md"))
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        written = create_exclusive(dest, content + "\n")
         row.update(
             path=written.relative_to(repo_root).as_posix(),
             created=True,

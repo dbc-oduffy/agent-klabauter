@@ -13,7 +13,7 @@ against `module="coordinator_core.plugin_health"`: `health-status` (keyed
 `ceremony="plugin-health"`). `health-status` carries no required flag of
 its own on `coordinator-doc-new`'s real parser beyond `--type` — its
 `--out` is the one computed value, mirroring the CLI's own default path
-(`state/health/YYYY-MM-DD-health-summary.md`, one-per-day). `brief()` is
+(`state/health/YYYY-MM/YYYY-MM-DD-health-summary.md`, one-per-day). `brief()` is
 additive and gated on an explicit `emit_health_status` boolean — the
 ceremony's own resolved "a daily health-status record is due" signal,
 never inferred here — so a caller not passing it is unaffected.
@@ -44,20 +44,19 @@ from coordinator_core.roadmap_planning_assemble.scaffold_directive import (
     Flag,
     build_scaffold_directive,
 )
+from coordinator_core.session.output_tree_layout import locate
 
 _HEALTH_STATUS_FLAG_SPEC: tuple[Flag, ...] = ()
 
 
 def _health_status_directive() -> dict[str, Any]:
     """Computes the `health-status` scaffold directive through the shared
-    constructor (C1). `--out` mirrors `coordinator-doc-new`'s own
-    `health-status` default path (`state/health/YYYY-MM-DD-health-
-    summary.md`, one-per-day) — computed here rather than left to the
-    CLI's own default, so `already_satisfied` (this constructor's replay
-    guard) can see an already-emitted today's record."""
+    constructor (C1). `--out` is today's record wherever it already lives,
+    else the month path `coordinator-doc-new` writes, so `already_satisfied`
+    (this constructor's replay guard) sees an already-emitted record."""
     root = Path.cwd()
     today = date.today().isoformat()
-    out_path = f"state/health/{today}-health-summary.md"
+    out_path = locate(str(root), f"state/health/{today}-health-summary.md")
     resolved: dict[str, Any] = {"out": out_path}
     return build_scaffold_directive(
         "d-scaffold-health-status",

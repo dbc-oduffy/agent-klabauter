@@ -74,6 +74,7 @@ Negative-spec:
 
 from __future__ import annotations
 
+import datetime
 import os
 import re
 from functools import lru_cache
@@ -164,22 +165,27 @@ def home_rel(kind: str) -> str:
     return f"state/{_declared(kind)}"
 
 
-_SHARDED_KINDS = frozenset({"sizings", "handoffs"})
-
-
 def record_path(repo_root: str, kind: str, basename: str) -> str:
-    """Path of a record of `kind`. For a sharded kind with a real `repo_root`:
-    the flat path when that file exists, else the REDIRECTS target, else the
-    `<YYYY-MM>/` shard. An empty `repo_root` (a repo-relative string for an
-    existing record) has nothing to stat and keeps the flat join.
+    """Path of a record of `kind`. For a month-sharded kind with a real
+    `repo_root`: the existing path (flat or sharded), else the REDIRECTS target,
+    else the `<YYYY-MM>/` shard (today's month for an undated name). An empty
+    `repo_root` (a repo-relative string for an existing record) has nothing to
+    stat and keeps the flat join.
     """
-    if repo_root and kind in _SHARDED_KINDS:
-        from coordinator_core.session import output_tree_layout
+    if repo_root:
+        from coordinator_core.session import output_tree_layout as layout
 
-        return os.path.join(
-            repo_root,
-            output_tree_layout.locate(repo_root, f"state/{_declared(kind)}/{basename}"),
-        )
+        tree = f"state/{_declared(kind)}"
+        if layout.tree_disposition(tree)[0] == layout.SHARD_MONTH:
+            entry = basename.replace("\\", "/")
+            rel = layout.locate(repo_root, f"{tree}/{entry}")
+            if (
+                rel == f"{tree}/{entry}"
+                and not layout.is_month_dir(entry.partition("/")[0])
+                and not os.path.exists(os.path.join(repo_root, rel))
+            ):
+                rel = layout.write_rel(tree, entry, datetime.date.today())
+            return os.path.join(repo_root, rel)
     return os.path.join(home_dir(repo_root, kind), basename)
 
 

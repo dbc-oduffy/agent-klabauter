@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from coordinator_core.ipc import CallerFacingValidationError, register_op
+from coordinator_core.session.output_tree_layout import iter_dir_entries
 
 GENERATES: list = []
 
@@ -93,26 +94,20 @@ def _pre_executing_plans(root: Path, linked: Dict[str, List[str]]) -> List[tuple
 
     pre = _pre_executing_statuses()
     plans_dir = root / _PLANS_DIR
-    try:
-        entries = sorted(os.scandir(plans_dir), key=lambda e: e.name)
-    except OSError:
-        return []
     found: List[tuple] = []
-    for entry in entries:
-        if not entry.name.endswith(".md"):
-            continue
+    for path in iter_dir_entries(plans_dir, ".md"):
         try:
-            with open(entry.path, "rb") as fh:
+            with open(path, "rb") as fh:
                 head = fh.read(_SCAN_BYTES).decode("utf-8", "replace")
             named = _HEAD_PLAN_ID_RE.search(head)
             if named is None or named.group(1) not in linked:
                 continue
-            fm = _head_fields(entry.path, _HEAD_BYTES, _HEAD_WANT)
+            fm = _head_fields(str(path), _HEAD_BYTES, _HEAD_WANT)
         except OSError:
             continue
         plan_id, status = fm.get("plan_id"), fm.get("status")
         if isinstance(plan_id, str) and plan_id in linked and (status in pre or status == _TARGET_STATUS):
-            found.append((f"{_PLANS_DIR}/{entry.name}", plan_id, status))
+            found.append((path.relative_to(root).as_posix(), plan_id, status))
     return found
 
 

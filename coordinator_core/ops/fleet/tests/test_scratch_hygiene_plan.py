@@ -571,3 +571,70 @@ def test_repo_manifest_seeds_the_gipsy_entries() -> None:
     assert rows is not None
     for name in ("gipsy-w4-shard-9714b4-run", "gipsy-w5-machine-a-tail-run", "gipsy-w4-ext0078-run"):
         assert rows[f"scratch/{name}"][0].isoformat() == "2026-12-05"
+
+
+_PLAN_REL = "docs/plans/2026-11/2026-11-20-hnd-x.md"
+
+
+def _warp_run(repo: Path, *, plan_status="executing", halt="halted", stage="halted", plan_edge=_PLAN_REL) -> list[Path]:
+    """One ended run with its record, sizing and plan, and its aged files under ``scratch/warp``."""
+    run = "warp-2026-11-20-x-20261120T010101-abc123"
+    record = repo / "state" / "warp" / run
+    record.mkdir(parents=True)
+    sizing = "state/sizings/2026-11/2026-11-20-x.yaml"
+    (record / "run.json").write_text(json.dumps({"sizing_rel": sizing}), encoding="utf-8")
+    (record / "halted.json").write_text(json.dumps({"status": halt}), encoding="utf-8")
+    (record / "run-stage.json").write_text(json.dumps({"stage": stage}), encoding="utf-8")
+    (repo / sizing).parent.mkdir(parents=True)
+    (repo / sizing).write_text(f'route: plan\nplan: "{plan_edge}"  # edge\n', encoding="utf-8")
+    (repo / _PLAN_REL).parent.mkdir(parents=True)
+    (repo / _PLAN_REL).write_text(f"---\nstatus: {plan_status}\n---\n", encoding="utf-8")
+    warp = repo / "scratch" / "warp"
+    (warp / run).mkdir(parents=True)
+    names = (
+        f"{run}/notes.md", f"{run}.workflow.mjs", f"{run}.workflow.mjs.emitted.json",
+        f"{run}.staged-0d7cc0e5.workflow.mjs", f"resume-{run}-bccd9d.launcher.workflow.mjs",
+    )
+    for name in names:
+        (warp / name).write_text("x", encoding="utf-8")
+    entries = sorted(warp.iterdir())
+    for entry in entries:
+        _backdate_to(entry, 10)
+    return entries
+
+
+def _actions(repo: Path, entries: list[Path]) -> set[str]:
+    return {_classify(repo, p)["action"] for p in entries}
+
+
+@pytest.mark.parametrize("edge", [_PLAN_REL, "docs/plans/2026-11-20-hnd-x.md"])
+def test_files_of_a_halted_run_with_an_open_plan_are_kept(repo, edge) -> None:
+    entries = _warp_run(repo, plan_edge=edge)
+    assert len(entries) == 5
+    assert {_classify(repo, p)["reason"] for p in entries} == {
+        "unlanded-run-open-plan:warp-2026-11-20-x-20261120T010101-abc123"
+    }
+
+
+@pytest.mark.parametrize("kw", [{"plan_status": "implemented"}, {"plan_status": "closed"}, {"halt": "landed"}, {"stage": "landed"}])
+def test_files_of_a_landed_run_or_a_closed_plan_are_deleted(repo, kw) -> None:
+    assert _actions(repo, _warp_run(repo, **kw)) == {"would-delete"}
+
+
+def test_a_run_whose_plan_is_gone_is_not_held(repo) -> None:
+    entries = _warp_run(repo)
+    (repo / _PLAN_REL).unlink()
+    assert _actions(repo, entries) == {"would-delete"}
+
+
+@pytest.mark.parametrize("name", ["halted.json", "run-stage.json", "run.json"])
+def test_an_unreadable_run_record_keeps_the_files(repo, name) -> None:
+    entries = _warp_run(repo)
+    next((repo / "state" / "warp").iterdir()).joinpath(name).write_text("{not json", encoding="utf-8")
+    assert _actions(repo, entries) == {"skipped-live"}
+
+
+def test_an_unreadable_plan_keeps_the_files(repo) -> None:
+    entries = _warp_run(repo)
+    (repo / _PLAN_REL).write_bytes(b"---\nstatus: implemented\n\xff\xfe")
+    assert _actions(repo, entries) == {"skipped-live"}

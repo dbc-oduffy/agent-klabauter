@@ -1,52 +1,131 @@
-"""Checker-level tests: a clean tree yields no violations, a stray fails, an unverifiable root raises."""
+"""output-tree-layout-check: exit codes and messages over real git repos."""
 from __future__ import annotations
 
+import importlib.util
+import io
+import json
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
-import output_tree_layout as otl  # noqa: E402
+_BIN = Path(__file__).resolve().parents[1]
+_NC = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
-def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
-        ["git", "-C", str(root), *args], capture_output=True, text=True, check=True,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    ).stdout.strip()
+def _load(stem: str):
+    name = stem.replace("-", "_") + "_under_check"
+    spec = importlib.util.spec_from_file_location(name, _BIN / f"{stem}.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
 
 
-@pytest.fixture()
-def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    r = tmp_path.resolve() / "w"
-    (r / "docs" / "plans" / "2026-01").mkdir(parents=True)
-    (r / "docs" / "plans" / "2026-01" / "2026-01-02-a.md").write_text("a", encoding="utf-8")
-    (r / "docs" / "plans" / "2025-12-31-legacy.md").write_text("l", encoding="utf-8")
-    _git(r, "init", "-q")
-    _git(r, "add", "-A")
-    _git(r, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
-    monkeypatch.setattr(otl, "PLAN_LEAF_BASE", _git(r, "rev-parse", "HEAD"))
-    return r
+check = _load("output-tree-layout-check")
 
 
-def test_sharded_and_pinned_tree_is_clean(root: Path) -> None:
-    assert otl.layout_violations(root) == []
+def _git(root: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(root), *args], capture_output=True, check=True, creationflags=_NC)
 
 
-def test_exempt_root_names_are_not_violations(root: Path) -> None:
-    (root / "docs" / "plans" / "REDIRECTS.md").write_text("r", encoding="utf-8")
-    (root / "docs" / "plans" / "README.md").write_text("r", encoding="utf-8")
-    assert otl.layout_violations(root) == []
+def _write(root: Path, rel: str, text: str = "x\n") -> None:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
 
 
-def test_undated_root_file_is_a_violation(root: Path) -> None:
-    (root / "docs" / "plans" / "notes.md").write_text("n", encoding="utf-8")
-    assert otl.layout_violations(root) == ["docs/plans/notes.md"]
+def _commit(root: Path) -> None:
+    _git(root, "add", "-A")
+    _git(root, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "c")
 
 
-def test_unverifiable_pin_fails_enforcement(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(otl, "PLAN_LEAF_BASE", "f" * 40)
-    with pytest.raises(otl.LayoutCheckError, match="do not advance the pin"):
-        otl.layout_violations(root)
+@pytest.fixture
+def repo(tmp_path):
+    root = tmp_path.resolve() / "w"
+    _write(root, "docs/plans/2026-01/2026-01-02-a.md")
+    _write(root, "docs/plans/REDIRECTS.md")
+    _git(root, "init", "-q")
+    _commit(root)
+    return root
+
+
+def _run(root: Path, capsys):
+    rc = check.main(["--repo-root", str(root)])
+    return rc, capsys.readouterr()
+
+
+def test_clean_repo_exits_zero(repo, capsys):
+    rc, out = _run(repo, capsys)
+    assert (rc, out.out) == (0, "")
+
+
+def test_flat_entries_are_each_named(repo, capsys):
+    _write(repo, "docs/plans/2025-12-31-legacy.md")
+    _write(repo, "state/sizings/run-a/notes.md")
+    rc, out = _run(repo, capsys)
+    assert rc == 1
+    assert out.out.splitlines() == ["docs/plans/2025-12-31-legacy.md", "state/sizings/run-a"]
+
+
+def test_undeclared_tree_names_the_repo_file(repo, capsys):
+    _write(repo, "state/mystery/a.md")
+    rc, out = _run(repo, capsys)
+    assert rc == 1
+    assert "state/mystery: undeclared tree" in out.out and "state/output-tree-layout.json" in out.out
+
+
+@pytest.mark.parametrize(("body", "reason"), [
+    ("{nope", "malformed"),
+    (json.dumps({"version": 1, "rows": [{"tree": "state/mine", "shard": "none"}]}), "needs a reason"),
+])
+def test_bad_repo_file_exits_two_with_the_reason(repo, capsys, body, reason):
+    _write(repo, "state/output-tree-layout.json", body)
+    rc, out = _run(repo, capsys)
+    assert rc == 2 and reason in out.err
+
+
+def test_repo_row_for_a_shared_tree_is_noted_not_an_error(repo, capsys):
+    rows = [{"tree": "state/sizings/", "shard": "none", "reason": "r"}]
+    _write(repo, "state/output-tree-layout.json", json.dumps({"version": 1, "rows": rows}))
+    rc, out = _run(repo, capsys)
+    assert (rc, out.out) == (0, "") and "note: state/sizings: the shared row applies" in out.err
+
+
+def test_non_git_root_exits_two(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.resolve().parent))
+    rc, out = _run(tmp_path, capsys)
+    assert rc == 2 and "not a git worktree" in out.err
+
+
+def test_default_root_is_the_git_toplevel(repo, capsys, monkeypatch):
+    _write(repo, "docs/plans/notes.md")
+    monkeypatch.chdir(repo / "docs")
+    assert check.main([]) == 1
+    assert "docs/plans/notes.md" in capsys.readouterr().out
+
+
+def test_stdout_is_written_as_utf8(repo, monkeypatch):
+    _write(repo, "docs/plans/ünï-→.md")
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="ascii"))
+    assert check.main(["--repo-root", str(repo)]) == 1
+    sys.stdout.flush()
+    assert ".md" in raw.getvalue().decode("utf-8")
+
+
+def test_owner_row_then_migrate_all_then_check_passes(repo, capsys):
+    _write(repo, "docs/plans/2025-12-31-legacy.md")
+    _write(repo, "state/mystery/2026-02-03-a.md")
+    _commit(repo)
+    assert _run(repo, capsys)[0] == 1
+    _write(repo, "state/output-tree-layout.json",
+           json.dumps({"version": 1, "rows": [{"tree": "state/mystery", "shard": "month"}]}))
+    _commit(repo)
+    # A second process reads the repo file; this one has already cached its absence.
+    for script, args in (("output-tree-migrate.py", ["--all"]), ("output-tree-layout-check.py", [])):
+        res = subprocess.run([sys.executable, str(_BIN / script), *args, "--repo-root", str(repo)],
+                             capture_output=True, text=True, creationflags=_NC)
+        assert res.returncode == 0, res.stdout + res.stderr
+    assert (repo / "state/mystery/2026-02/2026-02-03-a.md").is_file()

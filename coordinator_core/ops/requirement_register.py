@@ -26,7 +26,7 @@ from coordinator_core.contract.decision_object.judgment import (
     build_judgment_point,
 )
 from coordinator_core.session import record_homes
-from coordinator_core.session.output_tree_layout import iter_entries
+from coordinator_core.session.output_tree_layout import iter_dir_entries, iter_entries, locate
 
 REGISTER_KEY = "requirement_register"
 SOURCES_KEY = "sources"
@@ -1296,15 +1296,10 @@ def stall_report(repo_root: Path, today: date) -> StallReport:
     sizing, one parse per register-bearing sizing, plans read only when such a sizing exists."""
     root = Path(repo_root)
     sizings_dir = Path(record_homes.home_dir(str(root), "sizings"))
-    sizings_rel = Path(record_homes.home_dir(".", "sizings")).as_posix()
     bearing: dict[str, Register] = {}
     closed: set[str] = set()
-    try:
-        names = sorted(n for n in os.listdir(sizings_dir) if n.endswith(".yaml"))
-    except OSError:
-        return StallReport()
-    for name in names:
-        path = sizings_dir / name
+    for path in iter_dir_entries(sizings_dir, ".yaml"):
+        rel = path.relative_to(root).as_posix()
         try:
             data = path.read_bytes()
         except OSError:
@@ -1314,9 +1309,9 @@ def stall_report(repo_root: Path, today: date) -> StallReport:
         text = data.decode("utf-8", "replace")
         register = read_register(text)
         if register is not None:
-            bearing[f"{sizings_rel}/{name}"] = register
+            bearing[rel] = register
             if _fm_scalar(text, "status") in _CLOSED_SIZING_STATUSES:
-                closed.add(f"{sizings_rel}/{name}")
+                closed.add(rel)
     if not bearing:
         return StallReport()
 
@@ -1331,11 +1326,12 @@ def stall_report(repo_root: Path, today: date) -> StallReport:
         plan_created[plan_rel] = _fm_scalar(fm, "created")
         if "register_claims" in fm:
             claim_sizing, claim_ids = plan_claims(fm)
+            claim_sizing = locate(str(root), claim_sizing) if claim_sizing else claim_sizing
             if claim_sizing in bearing:
                 plan_claimed.setdefault(claim_sizing, set()).update(claim_ids)
         status = _fm_scalar(fm, "status")
-        sizing = (_fm_scalar(fm, "sizing_object") or "").replace("\\", "/")
-        if status in _STUCK_PLAN_STATUSES and sizing in bearing:
+        sizing = _fm_scalar(fm, "sizing_object") or ""
+        if status in _STUCK_PLAN_STATUSES and sizing and (sizing := locate(str(root), sizing)) in bearing:
             try:
                 age = (today - datetime.fromtimestamp(os.stat(path).st_mtime).date()).days
             except OSError:
@@ -1354,7 +1350,7 @@ def stall_report(repo_root: Path, today: date) -> StallReport:
                 unclaimed.append(f"{sizing_rel} row {row.get(ROW_ID)} ({row.get(ROW_SURFACE)})")
             elif claimed and status in _STALLED_STATUSES:
                 since = _parse_day(row.get(ROW_LAST_PROGRESS_AT)) or _parse_day(
-                    plan_created.get(claimed[0])
+                    plan_created.get(locate(str(root), claimed[0]))
                 )
                 if since is not None and (today - since).days >= STALL_DAYS:
                     stale.append(

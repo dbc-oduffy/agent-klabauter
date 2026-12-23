@@ -11,6 +11,7 @@ import pytest
 
 from coordinator_core.ops import warp_consumed_cleanup as wcc
 from coordinator_core.ops.dispatch_emit.ask_contract import RUN_OUTCOME_FILE
+from coordinator_core.testing.links import link_dir
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -306,3 +307,73 @@ def test_handler_refuses_without_repo_root_and_runs_dry(tmp_path: Path) -> None:
     assert out["removable"] == ["ask-consumed", "ask-untracked"]
     with pytest.raises(ValueError, match="list of run"):
         _run(wcc._handler({"dry_run": True, "runs": "ask-live"}, tmp_path / ".git"))
+
+
+@pytest.mark.parametrize("where", ["run", "home", "nested"])
+def test_a_link_or_junction_is_refused_and_named_and_nothing_outside_is_deleted(
+    tmp_path: Path, where: str
+) -> None:
+    repo, outside = tmp_path / "repo", tmp_path / "outside"
+    repo.mkdir()
+    harvest = _build(repo, _ROWS)
+    home = repo / "state/warp"
+    if where == "home":
+        home.rename(outside)
+        link_dir(home, outside)
+        victim, named = outside / "ask-untracked/spine.md", "state/warp"
+    elif where == "run":
+        (home / "ask-untracked").rename(outside)
+        (outside / "ask.md").write_text("ask\n", encoding="utf-8")
+        link_dir(home / "ask-untracked", outside)
+        victim, named = outside / "spine.md", "state/warp/ask-untracked"
+    else:
+        outside.mkdir()
+        (outside / "victim").write_text("v\n", encoding="utf-8")
+        link_dir(home / "ask-untracked/deeper", outside)
+        victim, named = outside / "victim", "state/warp/ask-untracked/deeper"
+
+    out = _run(wcc.cleanup_consumed_runs(repo, dry_run=False, harvest_committed_sha=harvest))
+
+    assert victim.exists()
+    if where == "home":
+        assert named in out["blocked"] and out["removable"] == []
+    else:
+        assert {"run": "ask-untracked", "reason": "link-or-outside-repo", "path": named} in out["kept"]
+
+
+def test_a_run_folder_linked_after_planning_is_not_deleted_through(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, outside = tmp_path / "repo", tmp_path / "outside"
+    repo.mkdir()
+    harvest = _build(repo, _ROWS)
+    run_dir = repo / "state/warp/ask-untracked"
+    real = wcc._tracked_files_by_run
+
+    def swap(*args):
+        found = real(*args)
+        run_dir.rename(outside)
+        link_dir(run_dir, outside)
+        return found
+
+    monkeypatch.setattr(wcc, "_tracked_files_by_run", swap)
+    out = _run(wcc.cleanup_consumed_runs(repo, dry_run=False, harvest_committed_sha=harvest))
+
+    assert (outside / "spine.md").exists()
+    assert {"path": "state/warp/ask-untracked", "reason": "link-or-outside-repo"} in out["failed"]
+    assert out["removed_tracked"] == ["ask-consumed"]
+
+
+@pytest.mark.parametrize("status, box, kept", [
+    ("halted", "box-elsewhere", "foreign-box"), ("halted", None, ""), ("landed", "box-elsewhere", "")])
+def test_only_an_unlanded_halt_of_another_box_is_held(tmp_path: Path, status: str, box: str | None, kept: str) -> None:
+    (tmp_path / "halted.json").write_text(json.dumps({"status": status, "writer_box": box}), encoding="utf-8")
+    assert (wcc._box_hold(tmp_path) or "") == kept
+
+
+def test_a_finished_run_of_another_box_is_removed(tmp_path: Path) -> None:
+    harvest = _build(tmp_path, _ROWS)
+    (tmp_path / "state/warp/ask-untracked/run.json").write_text('{"box_id": "box-elsewhere"}', encoding="utf-8")
+    out = _run(wcc.cleanup_consumed_runs(tmp_path, dry_run=False, harvest_committed_sha=harvest))
+    assert "ask-untracked" in out["removable"] and out["checks"] == ["containment", "box"]
+    assert not (tmp_path / "state/warp/ask-untracked/spine.md").exists()

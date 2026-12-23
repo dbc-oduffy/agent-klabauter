@@ -11,7 +11,7 @@ line of the seed, case-insensitively), optional ``title`` for the new seed
 (default "<original title> (gate-free part)"), optional ``today`` (ISO date).
 
 Effect: matching body lines move from the original to a new
-``state/handoffs/<today>-<slug>.md`` with ``kind`` kept, a fresh ``handoff_id``,
+``state/handoffs/<YYYY-MM>/<today>-<slug>.md`` with ``kind`` kept, a fresh ``handoff_id``,
 ``deployment_state: ready_to_fire``, every gate field and ``deliverable_id`` dropped,
 and ``split_from: <original id>``. The original keeps ``awaiting_gate``, loses the
 moved lines, gains ``split_into: [<new id>]`` and a ``## Split`` note.
@@ -51,7 +51,7 @@ from coordinator_core.ops.mint_deliverable_id import mint_artifact_id
 from coordinator_core.roadmap.plan_gate import scan_batons
 from coordinator_core.session import record_homes
 
-MUTATES = ["state/handoffs/*.md"]
+MUTATES = ["state/handoffs/**/*.md"]
 
 _GATE_FIELDS = (
     "gate_dependency", "gate_notes", "blocking_notes", "blocked_by",
@@ -133,9 +133,10 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         orig_id = str(fm.get("handoff_id") or source["id"])
         title = str(params.get("title") or f"{fm.get('title') or orig_id} (gate-free part)")
         new_id = mint_artifact_id("hnd", _slug(title))
-        dest = Path(record_homes.home_dir(str(worktree), "handoffs")) / f"{today.isoformat()}-{_slug(title)}.md"
+        dest = Path(record_homes.record_path(str(worktree), "handoffs", f"{today.isoformat()}-{_slug(title)}.md"))
         if dest.exists():
             raise MutateAbort(f"destination already exists: {dest.name}")
+        dest.parent.mkdir(parents=True, exist_ok=True)
 
         new_fm = split.fm_text
         for key in _GATE_FIELDS:

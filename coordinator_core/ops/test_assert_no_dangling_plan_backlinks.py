@@ -560,3 +560,17 @@ def test_run_gate_surfaces_governing_plan_axis(tmp_path):
     root = str(tmp_path)
     _baton(root, "state/handoffs/a.md", "docs/plans/2026-01-01-gone.md")
     assert run_gate(root) == 1
+
+
+def test_month_folder_plans_count_as_live_and_are_checked_for_ids(tmp_path):
+    from coordinator_core.ops import assert_no_dangling_plan_backlinks as m
+
+    name = "2026-12-01-x.md"
+    month = tmp_path / "docs" / "plans" / "2026-12"
+    archived = tmp_path / "archive" / "specs" / "2026-12"
+    month.mkdir(parents=True)
+    archived.mkdir(parents=True)
+    (month / name).write_text("---\nstatus: draft\n---\n", encoding="utf-8")
+    (archived / name).write_text("---\nplan_id: x\n---\n", encoding="utf-8")
+    assert m._build_moved_plan_map(str(tmp_path)) == {}
+    assert m.scan_missing_ids(str(tmp_path)) == [f"docs/plans/2026-12/{name}"]

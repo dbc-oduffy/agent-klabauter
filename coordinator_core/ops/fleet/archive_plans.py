@@ -162,6 +162,7 @@ from coordinator_core.git.git_state import read_tree_spine
 from coordinator_core.liveness import cs_claim_holder_live
 from coordinator_core.session.core import resolve_session_id
 from coordinator_core.session.liveness import claim_held_by_me
+from coordinator_core.session.output_tree_layout import is_month_dir
 from coordinator_core.ipc import register_op
 from coordinator_core.lifecycle_constants import PLAN_ARCHIVABLE_STATUS
 from coordinator_core.ops.fleet._common import (
@@ -296,9 +297,14 @@ def collect_live_plan_paths(worktree_root: Path) -> List[Path]:
     if not plans_dir.is_dir():
         return []
     entries = list(plans_dir.iterdir())
+    for sub in [e for e in entries if is_month_dir(e.name) and e.is_dir()]:
+        entries.extend(sub.iterdir())
     return sorted(
-        p.resolve() for p in entries
-        if (p.suffix == ".md" or p.name.endswith(_FIRE_SCRIPT_SUFFIXES)) and p.is_file()
+        (
+            p.resolve() for p in entries
+            if (p.suffix == ".md" or p.name.endswith(_FIRE_SCRIPT_SUFFIXES)) and p.is_file()
+        ),
+        key=lambda p: (p.name, str(p)),
     )
 
 

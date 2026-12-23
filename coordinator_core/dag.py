@@ -82,6 +82,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Set, Tuple, Union
 
 from coordinator_core.git.run import run_git
+from coordinator_core.session.output_tree_layout import iter_dir_entries, locate, write_rel
 
 
 EDGE_KIND_META: Dict[str, Dict[str, Any]] = {
@@ -1081,8 +1082,15 @@ def resolve_target_on_disk(
         if os.path.exists(candidate):
             return candidate
 
+    foreign_family = _ref_names_foreign_family(target)
+    if not foreign_family:
+        # Not in _ref_candidates: locate reads REDIRECTS.md, too costly for the history tier.
+        moved = os.path.normpath(os.path.join(repo_root, locate(repo_root, f'state/handoffs/{basename}')))
+        if os.path.exists(moved):
+            return moved
+
     archive_dir = os.path.normpath(os.path.join(repo_root, 'archive', 'handoffs'))
-    if os.path.isdir(archive_dir) and not _ref_names_foreign_family(target):
+    if os.path.isdir(archive_dir) and not foreign_family:
         try:
             for entry in os.listdir(archive_dir):
                 if re.match(r'^\d{4}-\d{2}$', entry):
@@ -1314,15 +1322,7 @@ def _raw_scan_handoff_id(file_path: str) -> Any:
 def _scan_handoff_corpus_paths(repo_root: str) -> List[str]:
     paths: List[str] = []
     state_dir = os.path.join(repo_root, 'state', 'handoffs')
-    if os.path.isdir(state_dir):
-        try:
-            for fn in os.listdir(state_dir):
-                if fn.endswith('.md'):
-                    full = os.path.join(state_dir, fn)
-                    if os.path.isfile(full):
-                        paths.append(full)
-        except OSError:
-            pass
+    paths.extend(str(p) for p in iter_dir_entries(state_dir, '.md'))
     archive_dir = os.path.join(repo_root, 'archive', 'handoffs')
     if os.path.isdir(archive_dir):
         for dirpath, _dirnames, filenames in os.walk(archive_dir, onerror=lambda _exc: None):
@@ -1951,10 +1951,15 @@ def _successor_edge_reversal(
     )
     edge_sha = (out or '').strip() or '<edge_sha>'
     basename = os.path.basename(predecessor)
-    pre_path = (
-        f'state/handoffs/{basename}'
-        if predecessor.startswith('archive/handoffs/') else predecessor
-    )
+    pre_path = predecessor
+    if predecessor.startswith('archive/handoffs/'):
+        pre_path = f'state/handoffs/{basename}'
+        if edge_sha != '<edge_sha>':
+            held = _git_out(repo_root, [
+                'ls-tree', '-r', '--name-only', f'{edge_sha}^', '--',
+                pre_path, write_rel('state/handoffs', basename),
+            ])
+            pre_path = next(iter((held or '').splitlines()), pre_path)
     q_pre, q_pred = shlex.quote(pre_path), shlex.quote(predecessor)
     paths = q_pre if pre_path == predecessor else f'{q_pre} {q_pred}'
     steps = [f'git restore --source={edge_sha}^ --staged --worktree -- {q_pre}']

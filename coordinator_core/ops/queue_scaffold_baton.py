@@ -170,6 +170,7 @@ from coordinator_core.ops.queue_family import (
 )
 from coordinator_core.ops.session_context import resolve_current_session_id
 from coordinator_core.person_resolver import resolve_operating_person
+from coordinator_core.session import record_homes
 from coordinator_core.session.producer_resolve import resolve_producer_for_creation
 from coordinator_core.session_ledger import (
     SESSION_LEDGER_BLOCK_LINES,
@@ -431,8 +432,8 @@ async def _handler(
     created_date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
     filename = _fork_handoff_filename(title)
 
-    handoffs_dir.mkdir(parents=True, exist_ok=True)
-    out_path = handoffs_dir / filename
+    out_path = Path(record_homes.record_path(str(worktree_root), "handoffs", filename))
+    out_path.parent.mkdir(parents=True, exist_ok=True)
 
     try:
         assert_no_archived_twin(out_path, worktree_root)

@@ -51,3 +51,14 @@ def test_abandoned_plan_is_excluded_from_live_plan_refs(monkeypatch: pytest.Monk
 
 def test_active_plan_still_holds_its_reference(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     assert _run(_load(), monkeypatch, tmp_path, "active") == 0
+
+
+@pytest.mark.parametrize("folder", ["", "2026-01"])
+def test_a_live_handoff_holds_the_plan_it_names(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, folder: str) -> None:
+    mod = _load()
+    assert _run(mod, monkeypatch, tmp_path, "closed") == 1
+    handoffs = tmp_path / "state" / "handoffs" / folder
+    handoffs.mkdir(parents=True)
+    _plan(handoffs, "2026-01-03-live.md", "open", "see 2026-01-01-target.md")
+    monkeypatch.setattr(mod, "_coordinator_state_root", lambda: str(tmp_path / "state"))
+    assert mod.main(["--root", str(tmp_path)]) == 0

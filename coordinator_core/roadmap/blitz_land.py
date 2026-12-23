@@ -67,7 +67,8 @@ from coordinator_core.locked_write import LockTimeout, MutateAbort, locked_rmw
 from coordinator_core.artifact_id_slug import id_slug
 from coordinator_core.frontmatter.schema_validate import HANDOFF_PHASE_KINDS
 from coordinator_core.session.claimed_write import create_exclusive
-from coordinator_core.session.output_tree_layout import locate
+from coordinator_core.session import record_homes
+from coordinator_core.session.output_tree_layout import is_month_dir, locate
 from coordinator_core.shipped_in_tokens import _NO_COMMIT_TOKEN_RE, _SHA_HEX_RE
 from coordinator_core.frontmatter.primitives import (
     insert_fm_field_raw,
@@ -1060,7 +1061,7 @@ def mint_replan_baton(
     stem = id_slug(re.sub(r"[^a-z0-9]+", "-", title.lower()), 60)
     if not stem.startswith("replan-"):
         stem = f"replan-{stem}"
-    out = worktree_root / "state" / "handoffs" / f"{_today()}-{stem}.md"
+    out = Path(record_homes.record_path(str(worktree_root), "handoffs", f"{_today()}-{stem}.md"))
     if out.exists():
         raise LandingRefused(f"replan baton already exists: {out.name}")
 
@@ -1442,9 +1443,27 @@ def _trail_run_dir(worktree_root: Path, wave_result: Dict[str, Any]) -> Optional
         parts = candidate.relative_to(worktree_root).parts
     except ValueError:
         return None
-    if len(parts) < 3 or parts[:2] != ("state", "plan-blitz"):
+    depth = 4 if len(parts) > 2 and is_month_dir(parts[2]) else 3
+    if len(parts) < depth or parts[:2] != ("state", "plan-blitz"):
         return None
-    return worktree_root.joinpath(*parts[:3])
+    return worktree_root.joinpath(*parts[:depth])
+
+
+def _located_trail(worktree_root: Path, wave_result: Dict[str, Any]) -> Dict[str, Any]:
+    """`wave_result` with its trail dir keys pointed at where a moved trail now sits."""
+    out = dict(wave_result)
+    for key in ("trailSlotDir", "trailDir"):
+        raw = out.get(key)
+        if not raw:
+            continue
+        path = Path(str(raw).replace("\\", "/"))
+        if path.is_absolute():
+            try:
+                path = path.relative_to(worktree_root)
+            except ValueError:
+                continue
+        out[key] = str(worktree_root / locate(str(worktree_root), path.as_posix()))
+    return out
 
 
 def _wave_trail_files(
@@ -1478,6 +1497,7 @@ def land_trail(worktree_root: Path, wave_result: Dict[str, Any]) -> Dict[str, An
     out: Dict[str, Any] = {
         "committed": False, "sha": None, "paths": [], "skipped_peer_held": [], "error": None,
     }
+    wave_result = _located_trail(worktree_root, wave_result)
     run_dir = _trail_run_dir(worktree_root, wave_result)
     if run_dir is None or not run_dir.is_dir():
         return out
@@ -1539,7 +1559,7 @@ def land_wave(
     and its bounds — the subtraction is on the report only, nothing is written to the
     source, and succession is deliberately left unsettled.
     """
-    wave_result = _unwrap_wave_result(wave_result)
+    wave_result = _located_trail(worktree_root, _unwrap_wave_result(wave_result))
     report = gate_v2.compute_gate_report(worktree_root)
     # Path resolution walks EVERY record, not just the candidates the report
     # carries: closing a baton makes it terminal and therefore a non-candidate, so

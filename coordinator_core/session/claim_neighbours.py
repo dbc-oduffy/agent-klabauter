@@ -79,6 +79,7 @@ from coordinator_core.frontmatter.primitives import split_frontmatter
 from coordinator_core.session import claim_index
 from coordinator_core.session import core
 from coordinator_core.session import liveness
+from coordinator_core.session.output_tree_layout import locate
 
 #: Two-valued status vocabulary for ``ClaimNeighboursResult.status`` — the
 #: structural distinction the plan's AC2/C1 require: "I could not resolve a
@@ -483,9 +484,13 @@ def find_neighbours_for_paths(
             base = ""
         if base:
             try:
-                artifact_map = _sid_to_artifact_map(
-                    base, frozenset(peer_paths.keys())
-                )
+                root = _resolve_repo_root(cwd)
+                artifact_map = {
+                    sid: locate(root, rel)
+                    for sid, rel in _sid_to_artifact_map(
+                        base, frozenset(peer_paths.keys())
+                    ).items()
+                }
             except Exception:
                 artifact_map = {}
 

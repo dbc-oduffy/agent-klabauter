@@ -144,6 +144,7 @@ MUTATES = [
     "docs/plans/*.md",
     "docs/decisions/*.md",
     "state/reviews/*.md",
+    "state/reviews/*/*.md",
 ]
 
 

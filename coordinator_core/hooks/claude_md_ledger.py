@@ -63,6 +63,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional
 
+from coordinator_core.session import output_tree_layout
+
 #: The closed disposition enum -- exhaustive, per the ledger's own table.
 DISPOSITION_ENUM = frozenset(
     {"FLOOR", "DISCHARGED", "DUPLICATE", "CROSS-FILE", "PATH-SCOPED", "ROTTEN"}
@@ -410,10 +412,9 @@ def resolve_ledger_path(repo_root: Path, surface: str) -> Path:
     `state/audits/<surface-slug>-classification.md` convention -- so a newly
     governed surface's ledger resolves the moment the file is authored at
     that path, with no further code change here."""
-    override = _LEDGER_PATH_OVERRIDES.get(surface)
-    if override:
-        return repo_root / Path(override)
-    return repo_root / "state" / "audits" / f"{surface_slug(surface)}-classification.md"
+    rel = _LEDGER_PATH_OVERRIDES.get(surface) or f"state/audits/{surface_slug(surface)}-classification.md"
+    found = repo_root / output_tree_layout.locate(str(repo_root), rel)
+    return found if found.exists() else repo_root / rel
 
 
 def resolve_governed_surface(

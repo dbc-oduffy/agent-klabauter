@@ -56,6 +56,7 @@ from coordinator_core.ops.deliverable_cascade import (
     _read_sizing_meta,
 )
 from coordinator_core.ops.fleet._common import main_worktree_root
+from coordinator_core.session.output_tree_layout import iter_entries
 
 SCHEMA_VERSION = 1
 
@@ -91,7 +92,10 @@ def _iter_plan_paths(worktree_root: Path) -> List[Path]:
     paths: List[Path] = []
     plans_dir = worktree_root / "docs" / "plans"
     if plans_dir.is_dir():
-        paths.extend(sorted(plans_dir.glob("*.md")))
+        paths.extend(sorted(
+            (worktree_root / rel for rel in iter_entries(str(worktree_root), "docs/plans", ".md")),
+            key=lambda p: p.name,
+        ))
     archive_specs = worktree_root / "archive" / "specs"
     if archive_specs.is_dir():
         paths.extend(sorted(archive_specs.rglob("*.md")))
@@ -156,7 +160,10 @@ def _collect_handoff_index(
     if not handoffs_dir.is_dir():
         return metas, by_path, 0
     count = 0
-    for path in sorted(handoffs_dir.glob("*.md")):
+    for path in sorted(
+        (worktree_root / rel for rel in iter_entries(str(worktree_root), "state/handoffs", ".md")),
+        key=lambda p: p.name,
+    ):
         try:
             fm = _read_meta(str(path))
         except Exception:  # noqa: BLE001 — quarantine an unreadable/malformed record

@@ -15,6 +15,7 @@ import yaml
 from coordinator_core.frontmatter.yaml_load import SAFE_LOADER as _LOADER
 from coordinator_core.lifecycle_constants import HANDOFF_TERMINAL_DEPLOYMENT
 from coordinator_core.ops.deliverable_cascade import _plan_fk_matches, _plan_origin, _strip_root_prefix
+from coordinator_core.session.output_tree_layout import is_month_dir, iter_entries
 from coordinator_core.session.record_homes import home_dir
 
 _HEAD_BYTES = 16384
@@ -69,21 +70,19 @@ def _plan_implemented(root: Path, plan_rel: str) -> bool:
 def _plan_id_index(root: Path) -> dict[str, dict]:
     """plan_id -> frontmatter, over docs/plans and archived specs (one pass)."""
     index: dict[str, dict] = {}
-    dirs = [root / "docs" / "plans"]
+    files = [root / rel for rel in iter_entries(str(root), "docs/plans", ".md")]
     arch = root / "archive" / "specs"
     if arch.is_dir():
-        dirs.extend(sorted(d for d in arch.iterdir() if d.is_dir()))
-    for d in dirs:
-        if not d.is_dir():
+        for d in sorted(d for d in arch.iterdir() if d.is_dir()):
+            files.extend(d.glob("*.md"))
+    for f in files:
+        head = _read_head(f)
+        if "plan_id" not in head:
             continue
-        for f in d.glob("*.md"):
-            head = _read_head(f)
-            if "plan_id" not in head:
-                continue
-            fm = _parse_head(head)
-            pid = fm.get("plan_id")
-            if isinstance(pid, str) and pid.strip():
-                index.setdefault(pid.strip(), fm)
+        fm = _parse_head(head)
+        pid = fm.get("plan_id")
+        if isinstance(pid, str) and pid.strip():
+            index.setdefault(pid.strip(), fm)
     return index
 
 
@@ -152,7 +151,8 @@ def linked_handoffs(root: Path, plan_rel: str) -> list[str]:
         needles.append(plan_id)
     index_box: list = []
     out: list[str] = []
-    for f in sorted(hdir.glob("*.md")):
+    months = [d for d in hdir.iterdir() if is_month_dir(d.name) and d.is_dir()]
+    for f in sorted((p for d in (hdir, *months) for p in d.glob("*.md")), key=lambda p: p.name):
         head = _read_head(f)
         if not any(n in head for n in needles):
             continue

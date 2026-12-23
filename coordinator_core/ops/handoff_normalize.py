@@ -115,6 +115,7 @@ from coordinator_core.ops.fleet._common import main_worktree_root
 from coordinator_core.ops.read_frontmatter_field import read_frontmatter_field
 from coordinator_core.session.claimed_plan import resolve_claimed_plan_path
 from coordinator_core.session.core import resolve_session_id
+from coordinator_core.session.output_tree_layout import iter_dir_entries
 from coordinator_core.wire_paths import rel_id
 
 _LOG = logging.getLogger(__name__)
@@ -894,8 +895,8 @@ async def _handler(
     # "always returns successfully" contract.
     session_id = resolve_session_id()
 
-    # Flat glob — no subdirectory recursion (mirrors walkHandoffsDir constraint in JS).
-    for file_path in sorted(handoffs_dir.glob("*.md")):
+    # Flat files and month shards only; no other subdirectory (`.archive/` stays out).
+    for file_path in iter_dir_entries(handoffs_dir, ".md"):
         rel = rel_id(file_path, worktree_root)
 
         if write:

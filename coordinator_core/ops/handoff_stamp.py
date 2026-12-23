@@ -131,6 +131,7 @@ from coordinator_core.ipc import register_op
 from coordinator_core.locked_write import LockTimeout, MutateAbort, locked_rmw
 from coordinator_core.ops._path_guard import contained_path
 from coordinator_core.ops.fleet._common import main_worktree_root
+from coordinator_core.session.output_tree_layout import locate
 
 _LOG = logging.getLogger(__name__)
 
@@ -1041,8 +1042,10 @@ def _resolve_continued_into(worktree: Path, value: str) -> bool:
 
     p = Path(v)
     candidates = [p if p.is_absolute() else worktree / p]
-    if not v.startswith(("state/handoffs/", "archive/handoffs/", "docs/")):
-        candidates.append(worktree / "state" / "handoffs" / v)
+    if not p.is_absolute():
+        anchored = v.startswith(("state/handoffs/", "archive/handoffs/", "docs/"))
+        cite = v if anchored else f"state/handoffs/{v}"
+        candidates.append(worktree / locate(str(worktree), cite))
     for c in candidates:
         if c.is_file():
             return True

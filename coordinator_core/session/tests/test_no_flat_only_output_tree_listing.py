@@ -1,16 +1,20 @@
-"""Ratchet: a flat-only lister of an output-tree (`docs/plans/*.md`-shaped literal) may not grow.
+"""Ratchet: a flat-only lister of an output-tree may not grow.
 
-The four sharded record trees (`output_tree_layout.trees()`) hold `<tree>/<YYYY-MM>/<file>` entries
-beside flat legacy ones. A string literal that ends `<tree>/*.<ext>` lists only the flat level, so a
-sharded entry is invisible to it. `_FLAT_ONLY_SITES` pins each production file that still carries
-such a literal, with its exact count. It only shrinks: a new literal, or a count above the pin, fails;
-a count below the pin also fails, so the pin is lowered when a site is widened.
+The month-sharded record trees (`output_tree_layout.trees()`) hold `<tree>/<YYYY-MM>/<file>` entries
+beside flat legacy ones, so a listing of the tree's own level misses them. Two scans:
 
-Not counted: test scaffolding (`assemble._is_test_scaffolding`), docstrings, a column-0 op
-declaration (`MUTATES = ["docs/plans/*.md"]` is a declaration, not a reader), and a file that imports
-`output_tree_layout` (it resolves shards itself).
+- literals: a string ending `<tree>/*.<ext>`. `_FLAT_ONLY_SITES` pins each file's exact count.
+- per function: a month tree's home built and listed (non-recursive glob, iterdir, scandir, listdir)
+  with no month handling in that function. `_LISTER_SITES` pins `file::function`.
 
-Negative-spec: static scan only (stdlib `ast`, no import of scanned modules, no git spawn); fast tier.
+Pins only shrink: a new site, or a count above the pin, fails; so does a count below it.
+
+Not counted: test scaffolding (`assemble._is_test_scaffolding`); for the literal scan only,
+docstrings, a column-0 op declaration (`MUTATES = ["docs/plans/*.md"]` is a declaration, not a
+reader) and a file that imports `output_tree_layout`. The per-function scan cannot see a listing made
+through a helper, such as `list_md(plans_dir)`, or of a home passed in as a parameter.
+
+Negative-spec: static scan only (stdlib `ast`, no import of scanned modules, no git spawn).
 """
 
 from __future__ import annotations
@@ -38,9 +42,9 @@ _FLAT_GLOB = re.compile(
 )
 
 _FLAT_ONLY_SITES = {
-    "coordinator_core/frontmatter/schema_validate.py": 1,
-    "coordinator_core/ops/changelog_ops.py": 2,
-    "coordinator_core/ops/records_query.py": 4,
+    # type-registry entries (a month alias sits beside one); neither lists a folder
+    "coordinator_core/frontmatter/schema_validate.py": 2,
+    # the last two are fnmatch patterns: `*` crosses a folder
     "coordinator_core/workstream_complete/directives_memo_lifecycle.py": 1,
     "coordinator_core/write_guards/nudge_baton_body_bar.py": 1,
 }
@@ -141,6 +145,168 @@ def test_detector_counts_listers_and_exempts_declarations_docstrings_and_shard_a
     shard_aware = "from coordinator_core.session import output_tree_layout\nx = 'docs/plans/*.md'\n"
     assert _flat_literal_count(shard_aware) == 0
     assert _flat_literal_count('def f():\n    MUTATES = ["docs/plans/*.md"]\n') == 1
+
+
+_FUNCTION_SCAN_TOPS = (*_SCAN_TOPS, "scripts")
+_TREE_PARTS = tuple(t.split("/") for t in output_tree_layout.trees())
+_LIST_METHODS = ("glob", "iterdir", "listdir", "scandir")
+_MONTH_NAME = re.compile(r"iter_tree_entries|iter_entries|iter_dir_entries|is_month_dir|month|shard", re.I)
+_MONTH_TEXT = re.compile(r"\\d\{4\}-\\d\{2\}|\[0-9\]\[0-9\]|\[0-9\]\{4\}|\*\*|^\*/|\?\?\?\?-\?\?")
+
+_LISTER_SITES = {
+    "coordinator_core/roadmap/plan_gate.py::_live_handoff_paths": (1, "lists the month folders itself"),
+    "coordinator_core/ops/plan_seam_check.py::_open_outside_plans": (1, "lists the month folders itself"),
+}
+
+
+def _split(value: str) -> list[str]:
+    return [p for p in re.split(r"[\\/]+", value) if p and p != "."]
+
+
+def _parts(node, bound: dict) -> list[str]:
+    """Path components an expression builds, as far as they are readable; `?` for an unknown one."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return _split(node.value)
+    if isinstance(node, ast.Name):
+        return list(bound.get(node.id, []))
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        return _parts(node.left, bound) + (_parts(node.right, bound) or ["?"])
+    if not isinstance(node, ast.Call):
+        return []
+    name = getattr(node.func, "attr", getattr(node.func, "id", ""))
+    if name in ("home_dir", "home_rel") and node.args:
+        kind = node.args[-1]
+        return ["state", kind.value] if isinstance(kind, ast.Constant) else []
+    if name in ("join", "joinpath"):
+        out = _parts(node.func.value, bound) if name == "joinpath" else []
+        for i, arg in enumerate(node.args):
+            out += _parts(arg, bound) or (["?"] if i else [])
+        return out
+    if name in ("Path", "PurePosixPath", "str", "fspath"):
+        return [p for arg in node.args for p in _parts(arg, bound)]
+    return []
+
+
+def _ends_at_tree(parts: list[str]) -> bool:
+    return any(parts[-len(t):] == t for t in _TREE_PARTS if len(parts) >= len(t))
+
+
+def _own_nodes(scope):
+    """Nodes of one module or function, nested functions left to their own pass."""
+    stack = list(ast.iter_child_nodes(scope))
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        yield node
+        stack.extend(ast.iter_child_nodes(node))
+
+
+def _tree_bindings(nodes, base: dict) -> dict:
+    """Names bound to a month tree's home."""
+    bound = dict(base)
+    assigns = (n for n in nodes if isinstance(n, (ast.Assign, ast.AnnAssign)))
+    for node in sorted(assigns, key=lambda n: n.lineno):
+        if node.value is None:
+            continue
+        parts = _parts(node.value, bound)
+        for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+            if isinstance(target, ast.Name):
+                if _ends_at_tree(parts):
+                    bound[target.id] = parts
+                else:
+                    bound.pop(target.id, None)
+    return bound
+
+
+def _scopes(source: str):
+    """`(function name or "<module>", function node, its own nodes, tree bindings)` per scope."""
+    tree = ast.parse(source)
+    module = _tree_bindings(_own_nodes(tree), {})
+    for scope in ast.walk(tree):
+        if isinstance(scope, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef)):
+            nodes = list(_own_nodes(scope))
+            bound = module if scope is tree else _tree_bindings(nodes, module)
+            yield getattr(scope, "name", "<module>"), scope, nodes, bound
+
+
+def _handles_month(nodes) -> bool:
+    for node in nodes:
+        if isinstance(node, ast.Name) and _MONTH_NAME.search(node.id):
+            return True
+        if isinstance(node, ast.Attribute) and (_MONTH_NAME.search(node.attr) or node.attr == "rglob"):
+            return True
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and _MONTH_TEXT.search(node.value):
+            return True
+    return False
+
+
+def _listed_path(call: ast.Call):
+    func = call.func
+    if not isinstance(func, ast.Attribute) or func.attr not in _LIST_METHODS:
+        return None
+    if isinstance(func.value, ast.Name) and func.value.id in ("os", "glob"):
+        return call.args[0] if call.args else None
+    return func.value
+
+
+def _flat_listings(source: str) -> list[tuple[str, int]]:
+    """`(function, line)` of each listing of a month tree's own level with no month handling."""
+    out = []
+    for name, _scope, nodes, bound in _scopes(source):
+        for node in nodes:
+            target = _listed_path(node) if isinstance(node, ast.Call) else None
+            if target is None:
+                continue
+            parts = _parts(target, bound)
+            while parts and re.search(r"[*?\[]", parts[-1]):
+                parts.pop()
+            if _ends_at_tree(parts) and not _handles_month(nodes):
+                out.append((name, node.lineno))
+    return out
+
+
+def _production_sources(tops=_FUNCTION_SCAN_TOPS):
+    for top in tops:
+        for dirpath, _dirs, files in os.walk(os.path.join(_REPO_ROOT, top)):
+            for fn in files:
+                path = os.path.join(dirpath, fn)
+                rel = os.path.relpath(path, _REPO_ROOT).replace(os.sep, "/")
+                if fn.endswith(".py") and not fn.startswith("test_") and not _is_test_scaffolding(rel):
+                    with open(path, "r", encoding="utf-8") as fh:
+                        yield rel, fh.read()
+
+
+@lru_cache(maxsize=1)
+def _lister_sites() -> dict[str, int]:
+    return dict(Counter(f"{rel}::{name}" for rel, text in _production_sources() for name, _ in _flat_listings(text)))
+
+
+def test_no_new_flat_only_listing_functions() -> None:
+    grown = {k: n for k, n in _lister_sites().items() if n > _LISTER_SITES.get(k, (0, ""))[0]}
+    assert not grown, f"lists only the flat level of a month tree (use iter_dir_entries or iter_entries): {grown}"
+
+
+def test_pinned_listing_functions_still_list() -> None:
+    found = _lister_sites()
+    stale = {k: n for k, (n, _why) in _LISTER_SITES.items() if found.get(k, 0) < n}
+    assert not stale, f"pinned lister(s) shrank or vanished -- lower or remove the pin: {stale}"
+
+
+def test_function_scan_catches_a_listed_home_and_passes_the_month_aware_form() -> None:
+    flat = (
+        "def f(root):\n"
+        "    handoffs_dir = root / 'state' / 'handoffs'\n"
+        "    return handoffs_dir.glob('*.md')\n"
+    )
+    assert _flat_listings(flat) == [("f", 3)]
+    assert _flat_listings("def f(r):\n    return os.listdir(os.path.join(r, 'docs', 'plans'))\n") == [("f", 2)]
+    aware = (
+        "def f(root):\n"
+        "    handoffs_dir = root / 'state' / 'handoffs'\n"
+        "    return iter_dir_entries(handoffs_dir, '.md')\n"
+    )
+    assert _flat_listings(aware) == []
 
 
 def _write(root, rel, text: str = "---\ntitle: t\n---\nbody\n"):

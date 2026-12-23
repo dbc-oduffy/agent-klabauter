@@ -256,6 +256,7 @@ from coordinator_core.ops.origin_stub_staleness import (
 from coordinator_core.ops.session_commits import (
     resolve_session_commits as _resolve_session_commits_primitive,
 )
+from coordinator_core.session.output_tree_layout import iter_dir_entries, locate
 from coordinator_core.wire_paths import rel_id
 
 _LOG = logging.getLogger(__name__)
@@ -419,7 +420,7 @@ def _deliverable_id_pair(
     if not handoffs_dir.is_dir():
         return None
     target = deliverable_id
-    for p in sorted(handoffs_dir.glob("*.md")):
+    for p in iter_dir_entries(handoffs_dir, ".md"):
         if not p.is_file():
             continue
         meta = _read_meta(str(p))
@@ -487,7 +488,7 @@ async def _predecessor_handoff_stub(
     raw = _read_predecessor_handoff(plan_meta)
     if raw is None:
         return None, None
-    resolved = _resolve_input_path(raw, worktree, [handoffs_dir])
+    resolved = _resolve_input_path(locate(str(worktree), raw), worktree, [handoffs_dir])
     if resolved is None or not resolved.is_file():
         return None, None
     meta = _read_meta(str(resolved))
@@ -598,7 +599,7 @@ async def _scan_matches(
     filtered: List[Tuple[Path, Optional[str], str]] = []
     if not handoffs_dir.is_dir():
         return matches, filtered
-    for p in sorted(handoffs_dir.glob("*.md")):
+    for p in iter_dir_entries(handoffs_dir, ".md"):
         if not p.is_file():
             continue
         meta = _read_meta(str(p))
@@ -739,7 +740,7 @@ async def _try_close(
         # candidate MUST be absolute: handoff_children._handoff_has_live_children
         # resolves "candidate" via contained_path(Path(candidate), ...), which
         # calls .resolve() against the PROCESS cwd for a relative string — not
-        # the worktree. stub_path (from handoffs_dir.glob()) is already absolute.
+        # the worktree. stub_path (from the handoffs listing) is already absolute.
         # This guard answers a conclusion-shaped question ("may this origin stub
         # be closed?") -- the close it gates is `deployment_state -> shipped` IN
         # PLACE, no `git mv`, so `CONCLUSION_EDGE_KINDS` (not the archival-shaped

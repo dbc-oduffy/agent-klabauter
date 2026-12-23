@@ -84,7 +84,7 @@ def check(repo_root: Path, run_id: str) -> dict:
     run_dir = f"{home_rel('warp').rstrip('/')}/{run_id}"
     if run_id in ("", ".", "..") or "/" in run_id or "\\" in run_id or not (root / run_dir).is_dir():
         raise CheckError(f"no run dir for {run_id!r} under {root}")
-    outcome = run_artifacts.outcome_rel(run_id)
+    outcome = run_artifacts.outcome_locate(root, run_id)
     candidates = run_artifacts.candidate_paths(root, run_id).paths()
     evidence_dir = outcome.rpartition("/")[0]
     return {

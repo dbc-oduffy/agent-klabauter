@@ -17,11 +17,27 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import lanes, op
 from coordinator_core.ops.dispatch_emit.lanes import PartNotReadyError
-from coordinator_core.session.record_homes import home_dir, record_path
+from coordinator_core.session.record_homes import record_path
 
 from .conftest import REVIEW_KW
 
 pytestmark = pytest.mark.complete
+
+
+@pytest.fixture(autouse=True)
+def _plans_are_sized(monkeypatch):
+    """The fixtures cite plans they never write; emit reads each one."""
+    from coordinator_core.ops.dispatch_emit import emit, inventory_sizing
+
+    real_read = emit.read_input_text
+    monkeypatch.setattr(emit, "read_input_text", lambda p: real_read(p) if Path(p).is_file() else "")
+    monkeypatch.setattr(emit, "resolve_plan_belts", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        inventory_sizing,
+        "inventory_plan_sizings",
+        lambda _root, plans: {inventory_sizing._posix(p): f"state/sizings/{i}.yaml" for i, p in enumerate(plans)},
+    )
+
 
 RUN = "20260930T000000-lanes"
 _HEADER = (
@@ -107,7 +123,7 @@ def _pin_two_part_hub(root: Path, master: str) -> None:
         source_inventory=Path(record_path(".", "mise-inventory", f"{RUN}.md")).as_posix(),
         start_sha="a" * 40,
     )
-    pins = root / lanes.lane_map_path(RUN)
+    pins = root / lanes.lane_map_path(RUN, lane_map["source_inventory"])
     pins.write_text(json.dumps(lane_map, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
 
 
@@ -204,7 +220,7 @@ def test_a_falsifier_plan_with_a_py_instrument_gets_its_can_report_red_json(tmp_
     inv = _write_master(tmp_path, _inventory([("R1", "pkg/one.py", "-", "pending")]))
     reply = op._dispatch_emit({"inventory_path": str(inv), "output_path": str(tmp_path / "out.workflow.mjs")}, tmp_path)
 
-    report = Path(home_dir(str(tmp_path), "mise-inventory")) / f"{RUN}.can-report-red" / "fixture.json"
+    report = inv.parent / f"{RUN}.can-report-red" / "fixture.json"
     assert report.is_file()
     assert isinstance(json.loads(report.read_text(encoding="utf-8")), dict)
     script = Path(reply["path"]).read_text(encoding="utf-8")
@@ -240,7 +256,7 @@ def test_a_part_the_estimate_cannot_shrink_is_refused_after_three_headroom_reduc
     with pytest.raises(lanes.RowOverBudgetError, match="3 headroom reductions"):
         _lanes(inv, root, hot_files=0)
 
-    leftovers = sorted(p.name for p in Path(home_dir(str(root), "mise-inventory")).iterdir())
+    leftovers = sorted(p.name for p in inv.parent.iterdir())
     assert not any(name.endswith(".workflow.mjs") for name in leftovers), leftovers
 
 
@@ -359,5 +375,5 @@ def test_a_part_that_composes_over_the_cap_is_resplit_in_place_with_later_parts_
     assert [p["after"] for p in lane["parts"]] == [[], ["a-p1"], ["a-p2"]]
     assert lane["parts"][0]["script"] and not any(p["script"] for p in lane["parts"][1:])
     assert Path(reply["parts"][0]["path"]).stat().st_size <= emit._WORKFLOW_SCRIPT_BYTE_CAP
-    names = {p.name for p in Path(home_dir(str(root), "mise-inventory")).iterdir()}
+    names = {p.name for p in inv.parent.iterdir()}
     assert f"{RUN}-a.md" not in names and f"{RUN}-a-p1.md" in names

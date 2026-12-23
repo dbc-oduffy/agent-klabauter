@@ -97,7 +97,7 @@ from coordinator_core.claim_state import resolve_claim_state
 from coordinator_core.dag import _parse_frontmatter, _read_meta
 from coordinator_core.ipc import register_op
 from coordinator_core.ops.fleet._common import main_worktree_root
-from coordinator_core.session.output_tree_layout import locate
+from coordinator_core.session.output_tree_layout import iter_dir_entries, locate
 
 logger = logging.getLogger(__name__)
 
@@ -495,11 +495,7 @@ def _resolve_anchor(worktree_root: Path, session_id: str) -> Optional[str]:
     if not handoff_dir.is_dir():
         return None
 
-    try:
-        candidates = list(handoff_dir.glob("*.md"))
-    except OSError:
-        print(f"skip: _resolve_anchor: candidates = list(handoff_dir.glob(\"*.md\")) failed: {sys.exc_info()[1]}", file=sys.stderr)
-        return None
+    candidates = iter_dir_entries(handoff_dir, ".md")
 
     matches: List[str] = []
     for path in candidates:

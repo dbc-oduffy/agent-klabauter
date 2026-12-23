@@ -228,12 +228,13 @@ def _build_active_plans_section(git_root: str) -> List[str]:
 
 def _build_handoffs_section(state_root: str) -> List[str]:
     lines = ["", "## Handoffs"]
-    handoffs_glob = f"{state_root}/handoffs/*.md"
     try:
-        matches = sorted(_glob.glob(handoffs_glob))
+        from coordinator_core.session.output_tree_layout import iter_dir_entries
+
+        matches = [p.as_posix() for p in iter_dir_entries(f"{state_root}/handoffs", ".md")]
     except Exception:
         matches = []
-    lines.extend(matches[:5] if matches else ["(none)"])
+    lines.extend(matches[:-6:-1] if matches else ["(none)"])
     return lines
 
 

@@ -55,6 +55,7 @@ from coordinator_core.reconcile.gate_eval import (
 )
 from coordinator_core.session.holder_evidence import holder_evidence as _holder_evidence
 from coordinator_core.session import liveness as _liveness
+from coordinator_core.session.output_tree_layout import iter_dir_entries
 from coordinator_core.wire_paths import rel_id
 
 _LOG = logging.getLogger(__name__)
@@ -174,7 +175,7 @@ def _scan_handoff_dir(handoffs_dir: Path) -> list[dict[str, Any]]:
     parseable frontmatter are silently skipped, matching both callers'
     pre-existing per-file skip behavior."""
     scanned: list[dict[str, Any]] = []
-    for candidate_path in sorted(handoffs_dir.glob("*.md")):
+    for candidate_path in iter_dir_entries(handoffs_dir, ".md"):
         try:
             text = candidate_path.read_text(encoding="utf-8", errors="replace")
         except OSError:

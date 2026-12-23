@@ -98,6 +98,7 @@ from coordinator_core.distill._common import (
     split_frontmatter,
 )
 from coordinator_core.frontmatter.primitives import read_fm_field_unquoted
+from coordinator_core.session.output_tree_layout import is_month_dir
 from coordinator_core.wire_paths import rel_id
 
 __all__ = [
@@ -344,8 +345,11 @@ def check_commitment_closure(needle: str, repo_root: Path) -> GuardResult:
             "commitment-closure: surface present but not a directory",
         )
     filename = needle.rsplit("/", 1)[-1]
+    dirs = [commitments_path] + [
+        p for p in commitments_path.iterdir() if is_month_dir(p.name) and p.is_dir()
+    ]
     entries = sorted(
-        (p for p in commitments_path.iterdir() if p.suffix in (".yaml", ".yml")),
+        (p for d in dirs for p in d.iterdir() if p.suffix in (".yaml", ".yml")),
         key=lambda p: p.name,
     )
     for entry in entries:

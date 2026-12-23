@@ -226,6 +226,18 @@ def test_stall_report_names_flat_and_sharded_stuck_plans_under_real_paths(tmp_pa
     assert sorted(line.split(" ")[0] for line in stuck) == ["docs/plans/2026-09/q.md", "docs/plans/p.md"]
 
 
+def test_stall_report_follows_a_sizing_that_moved_into_its_month_folder(tmp_path):
+    root = _tree(tmp_path, [_row("loose")])
+    home = root / "state" / "sizings"
+    (home / "2026-09").mkdir()
+    (home / "s.yaml").rename(home / "2026-09" / "s.yaml")
+
+    report = rr.stall_report(root, date(2026, 10, 9))
+
+    assert len(report.unclaimed_rows) == 1 and "state/sizings/2026-09/s.yaml row loose" in report.unclaimed_rows[0]
+    assert len(report.stuck_plans) == 1 and "sizing state/sizings/2026-09/s.yaml" in report.stuck_plans[0]
+
+
 def test_stall_report_names_stale_stuck_and_unclaimed(tmp_path, monkeypatch):
     def boom(*a, **k):
         raise AssertionError("spawned a process")

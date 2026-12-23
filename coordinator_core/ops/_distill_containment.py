@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from coordinator_core.ops._path_guard import contained_path, safe_id, strip_extended_length_prefix
@@ -23,6 +24,7 @@ DEFAULT_RUN_DIR_BASE = "state/scratch/artifact-distillation"
 
 _SEPARATORS = re.compile(r"[\\/]")
 _WILDCARDS = re.compile(r"[*?\[]")
+_MOUNT_POINT = 0xA0000003  # st_reparse_tag of a Windows junction
 
 
 class DistillPathError(ValueError):
@@ -152,3 +154,36 @@ def require_absolute_root(param: str, value: object) -> Path:
     if not root.is_absolute():
         raise DistillPathError(param, value, "not an absolute path")
     return root
+
+
+def is_link(path: str | Path) -> bool:
+    """True for a symlink or a Windows junction; False when nothing is there."""
+    try:
+        found = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return stat.S_ISLNK(found.st_mode) or getattr(found, "st_reparse_tag", 0) == _MOUNT_POINT
+
+
+def unsafe_path(worktree_root: Path, path: Path, *, deep: bool = False) -> str | None:
+    """The repo-relative path that makes ``path`` unsafe to delete, else None: a link or junction on
+    the way to it (``deep``: or anywhere below it), a resolution outside the repo, or a failed read."""
+    rel = Path(os.path.relpath(path, worktree_root)).as_posix()
+    try:
+        current = Path(worktree_root)
+        for part in rel.split("/"):
+            current = current / part
+            if is_link(current):
+                return current.relative_to(worktree_root).as_posix()
+        require_contained(worktree_root, "warp delete", rel)
+        pending = [str(path)] if deep and os.path.isdir(path) else []
+        while pending:
+            with os.scandir(pending.pop()) as it:
+                for entry in it:
+                    if is_link(entry.path):
+                        return Path(os.path.relpath(entry.path, worktree_root)).as_posix()
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(entry.path)
+    except (OSError, ValueError):
+        return rel
+    return None

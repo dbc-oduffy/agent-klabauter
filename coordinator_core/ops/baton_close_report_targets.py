@@ -30,6 +30,7 @@ from coordinator_core.ops.baton_close_report_contract import (
 from coordinator_core.ops.baton_close_plan_delivery import PLAN_DONE, PlanDeliveryCache
 from coordinator_core.ops.baton_close_report_decide import STATUS_MISSING, STATUS_UNREADABLE
 from coordinator_core.ops.baton_close_report_readers import run_claims
+from coordinator_core.session.output_tree_layout import flat_rel, is_month_dir, iter_dir_entries, locate
 from coordinator_core.session.record_homes import home_dir, record_path
 
 SIZING_DONE = frozenset({"shipped"})
@@ -214,6 +215,7 @@ class _Reader:
         self._by_predecessor: dict[str, list[str]] = {}
         self._by_sizing: dict[str, list[str]] = {}
         self._live_names: set[str] = set()
+        self._live_rel: dict[str, str] = {}
         self._arch_by_deliverable: dict[str, list[str]] = {}
         self._arch_by_predecessor: dict[str, list[str]] = {}
         self._arch_by_sizing: dict[str, list[str]] = {}
@@ -227,9 +229,15 @@ class _Reader:
         hit = self._status.get(rel)
         if hit is not None:
             return hit
-        if fenced and rel.startswith("docs/plans/") and rel.count("/") == 2:
+        parts = rel.split("/")
+        plan_cite = (
+            fenced
+            and rel.startswith("docs/plans/")
+            and (len(parts) == 3 or (len(parts) == 4 and is_month_dir(parts[2])))
+        )
+        if plan_cite:
             self._plan_index()
-            hit = self._status.get(rel)
+            hit = self._status.get(rel) or self._status.get(self._live_rel.get(parts[-1], ""))
             if hit is not None:
                 return hit
         full = _safe_join(self.root, rel)
@@ -238,8 +246,8 @@ class _Reader:
         except OSError:
             result: tuple[bool, str | None] = (True, STATUS_UNREADABLE)
         else:
-            if lines is None and fenced and rel.startswith("docs/plans/") and rel.count("/") == 2:
-                lines = self._archived_head(rel.rsplit("/", 1)[1])
+            if lines is None and plan_cite:
+                lines = self._archived_head(parts[-1])
             if lines is None:
                 result = (False, None)
             else:
@@ -311,10 +319,10 @@ class _Reader:
                     self._arch_by_deliverable.setdefault(did, []).append(rel)
                 szo = keys.get("sizing_object")
                 if szo:
-                    self._arch_by_sizing.setdefault(szo.replace("\\", "/"), []).append(rel)
+                    self._arch_by_sizing.setdefault(flat_rel(szo), []).append(rel)
                 pre = keys.get("predecessor_handoff")
                 if pre:
-                    self._arch_by_predecessor.setdefault(pre.replace("\\", "/"), []).append(rel)
+                    self._arch_by_predecessor.setdefault(flat_rel(pre), []).append(rel)
         return ids
 
     def _archived_plan_id(self, plan_id: str) -> str | None:
@@ -322,7 +330,7 @@ class _Reader:
         return self._archive_index().get(plan_id)
 
     def _plan_index(self) -> None:
-        """One pass over docs/plans/*.md: plan_id, status, deliverable_id, predecessor_handoff.
+        """One pass over docs/plans and its month folders: plan_id, status, deliverable_id, predecessor_handoff.
 
         Each file is opened once; `_status` is seeded so a forward cite of the same plan is
         not reread.
@@ -331,18 +339,14 @@ class _Reader:
             return
         self._plan_ids = {}
         plans = os.path.join(self.root, "docs", "plans")
-        try:
-            names = sorted(os.listdir(plans))
-        except OSError:
-            names = []
-        for name in names:
-            if not name.endswith(".md"):
-                continue
-            fm = _plan_frontmatter(os.path.join(plans, name))
+        for path in iter_dir_entries(plans, ".md"):
+            name = path.name
+            fm = _plan_frontmatter(str(path))
             if fm is None:
                 continue
-            rel = "docs/plans/" + name
+            rel = "docs/plans/" + path.relative_to(plans).as_posix()
             self._live_names.add(name)
+            self._live_rel.setdefault(name, rel)
             keys = _plan_keys(fm)
             self._status.setdefault(rel, (True, keys.get("status")))
             pid = keys.get("plan_id")
@@ -353,10 +357,10 @@ class _Reader:
                 self._by_deliverable.setdefault(did, []).append(rel)
             szo = keys.get("sizing_object")
             if szo:
-                self._by_sizing.setdefault(szo.replace("\\", "/"), []).append(rel)
+                self._by_sizing.setdefault(flat_rel(szo), []).append(rel)
             pre = keys.get("predecessor_handoff")
             if pre:
-                self._by_predecessor.setdefault(pre.replace("\\", "/"), []).append(rel)
+                self._by_predecessor.setdefault(flat_rel(pre), []).append(rel)
 
     def plan_path_for_id(self, plan_id: str) -> str | None:
         self._plan_index()
@@ -369,7 +373,8 @@ class _Reader:
 
     def plans_for_predecessor(self, baton_rel: str) -> list[str]:
         self._archive_index()
-        return self._by_predecessor.get(baton_rel, []) + self._arch_by_predecessor.get(baton_rel, [])
+        key = flat_rel(baton_rel)
+        return self._by_predecessor.get(key, []) + self._arch_by_predecessor.get(key, [])
 
     def sizing_hop(self, baton_rel: str) -> list[tuple[str, str]]:
         """(sizing rel, plan rel) pairs for sizings that name `baton_rel` and have a producing plan.
@@ -382,11 +387,11 @@ class _Reader:
         if self._sizing_batons is None:
             self._sizing_batons = {}
             for szo in dict.fromkeys([*self._by_sizing, *self._arch_by_sizing]):
-                full = _safe_join(self.root, szo)
+                full = _safe_join(self.root, locate(self.root, szo))
                 lines = _head_or_none(full, _HEAD_BYTES) if full else None
-                for b in _sizing_named_batons(lines or ()):
+                for b in {flat_rel(b) for b in _sizing_named_batons(lines or ())}:
                     self._sizing_batons.setdefault(b, []).append(szo)
-        sizings = self._sizing_batons.get(baton_rel, [])
+        sizings = self._sizing_batons.get(flat_rel(baton_rel), [])
         if len(sizings) != 1:
             return []
         szo = sizings[0]

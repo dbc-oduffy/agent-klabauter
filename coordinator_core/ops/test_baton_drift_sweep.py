@@ -849,3 +849,19 @@ def test_retained_bucket_is_additive_stranded_and_desynced_unaffected(
     assert result["desynced_paths"] == []
     assert result["retained"] == 1
     assert result["retained_paths"] == [str(retained_parent.resolve())]
+
+
+def test_an_unreadable_audits_dir_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    audits = tmp_path / "state" / "audits"
+    audits.mkdir(parents=True)
+    layout = _sweep_mod.output_tree_layout
+    real = layout.os.scandir
+
+    def refuse(path):
+        if Path(path) == audits:
+            raise PermissionError("unreadable")
+        return real(path)
+
+    with monkeypatch.context() as patched, pytest.raises(PermissionError):
+        patched.setattr(layout.os, "scandir", refuse)
+        _sweep_mod._reconciled_no_successor_basenames(tmp_path)

@@ -111,6 +111,7 @@ from coordinator_core.ops.extract_scope_paths import (
     _extract_scope_paths as _shared_extract_scope_paths,
 )
 from coordinator_core.claim_state import resolve_claim_state
+from coordinator_core.session.output_tree_layout import iter_dir_entries
 from coordinator_core.git.repo_root import show_toplevel
 from coordinator_core.lifecycle import git_common_dir
 from coordinator_core.data_root import content_root_for
@@ -340,10 +341,7 @@ def _build_known_scope(handoffs_dir: str, repo_root: Optional[str] = None) -> se
     if not os.path.isdir(handoffs_dir):
         return known_scope
 
-    try:
-        entries = sorted(os.listdir(handoffs_dir))
-    except OSError:
-        return known_scope
+    entries = iter_dir_entries(handoffs_dir, ".md")
 
     root = Path(repo_root) if repo_root else Path(handoffs_dir).parent.parent
     try:
@@ -351,12 +349,7 @@ def _build_known_scope(handoffs_dir: str, repo_root: Optional[str] = None) -> se
     except Exception:
         common_dir = None
 
-    for name in entries:
-        if not name.endswith(".md"):
-            continue
-        path = os.path.join(handoffs_dir, name)
-        if not os.path.isfile(path):
-            continue
+    for path in entries:
         # Renamed from `claim_state`,
         # which shadowed the sibling module `coordinator_core.claim_state`
         # this function imports `resolve_claim_state` from.

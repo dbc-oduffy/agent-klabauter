@@ -7,6 +7,7 @@ import time
 from coordinator_core.ops import cruft_sweep
 from coordinator_core.ops.dispatch_emit.ask_contract import RUN_OUTCOME_FILE
 from coordinator_core.testing.git_template import git_template_session, seed_commit  # noqa: F401
+from coordinator_core.testing.links import link_dir
 from pathlib import Path
 import pytest
 
@@ -91,3 +92,27 @@ def test_surviving_target_not_counted(tmp_path: Path, monkeypatch: pytest.Monkey
 
 def test_missing_warp_root_is_noop(tmp_path: Path) -> None:
     assert cruft_sweep.sweep_warp_prompts(tmp_path, now=time.time(), dry_run=False, quiet=True) == (0, 0)
+
+
+@pytest.mark.parametrize("where", ["home", "run"])
+@pytest.mark.parametrize("sweep", ["sweep_warp_prompts", "sweep_warp_runs"])
+def test_nothing_is_deleted_through_a_link_or_junction(tmp_path: Path, sweep: str, where: str) -> None:
+    root, outside = tmp_path / "repo", tmp_path / "outside"
+    run = _run(root, "ask-20260101T000000-aaaaaa", outcome_age_days=30)
+    linked = run if where == "run" else run.parent
+    kept = outside / (run / "prompts" / "p.md").relative_to(linked)
+    linked.rename(outside)
+    link_dir(linked, outside)
+    assert getattr(cruft_sweep, sweep)(root, now=time.time(), dry_run=False, quiet=True) == (0, 0)
+    assert kept.exists()
+
+
+def test_a_batch_delete_refuses_a_target_behind_a_linked_parent(tmp_path: Path) -> None:
+    root, outside = tmp_path / "repo", tmp_path / "outside"
+    for d in (root / "plain", outside / "sub"):
+        d.mkdir(parents=True)
+    link_dir(root / "linked", outside)
+    behind = root / "linked" / "sub"
+    assert cruft_sweep._delete_paths_batch([root / "plain", behind], root=root) == {
+        str(root / "plain"): True, str(behind): False}
+    assert (outside / "sub").exists()

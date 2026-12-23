@@ -72,8 +72,8 @@ class LayoutPlan:
 
 
 def _month_of(name: str) -> str | None:
-    """Leading-date month of `name` when it is a real month (01-12), else None."""
-    month = _layout._leading_date_month(name)
+    """Month of `name` by the shared layout rule when it is a real month (01-12), else None."""
+    month = _layout.month_for(LIVE_TREE, name)
     if month is None or not 1 <= int(month[5:7]) <= 12 or not 1900 <= int(month[:4]) <= 2100:
         return None
     return month

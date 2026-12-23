@@ -187,6 +187,7 @@ from coordinator_core.session import claims as _claims
 from coordinator_core.session import core as _session_core
 from coordinator_core import env_locality as _env_locality
 from coordinator_core.session import liveness as _liveness
+from coordinator_core.session.output_tree_layout import iter_dir_entries
 from coordinator_core.session_baton.store import merge_baton, read_baton
 from coordinator_core.session_hub_path import hub_for_common
 from coordinator_core.session.work_state import _parse_fm_dict
@@ -581,7 +582,7 @@ def _plans_with_frontmatter_id(repo_root: Path, bare_id: str) -> list[Path]:
         re.MULTILINE,
     )
     hits: list[Path] = []
-    for candidate in sorted(plans_dir.glob("*.md")):
+    for candidate in iter_dir_entries(plans_dir, ".md"):
         try:
             with open(candidate, "rb") as fh:
                 head = fh.read(_PLAN_ID_HEAD_BYTES).decode("utf-8", "replace")

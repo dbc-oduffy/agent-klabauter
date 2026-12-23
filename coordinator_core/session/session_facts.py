@@ -104,6 +104,7 @@ from coordinator_core.ops.ceremony.branch_resolution import (
     analyze_session_scoping,
     session_commit_count_attributed,
 )
+from coordinator_core.session.output_tree_layout import is_month_dir
 from coordinator_core.session_hub_path import session_dir_for
 from coordinator_core.telemetry.op_latency import record_fact_span
 
@@ -1134,7 +1135,7 @@ def session_terminal_sizings(
     0}` for THREE different situations, only one of which is genuinely "nothing
     terminal": (1) `state/sizings/` does not exist — a COMPUTED empty scan, no
     sizings have ever been written, `collision: False` (there is nothing to collide
-    over); (2) `sizings_dir.glob("*.yaml")` raises `OSError` mid-glob — DEGRADED, the
+    over); (2) listing `state/sizings/` or its month folders raises `OSError` — DEGRADED, the
     scan could not run, evidence names the glob call and what raised; (3)
     `_dirty_paths`'s own `git status` call fails — DEGRADED, propagated verbatim
     (same "propagate the sub-read's degraded state as a degraded FACT" discipline
@@ -1180,7 +1181,10 @@ def _session_terminal_sizings_impl(
         }
 
     try:
-        candidates = sorted(sizings_dir.glob("*.yaml"))
+        months = [d for d in sizings_dir.iterdir() if is_month_dir(d.name) and d.is_dir()]
+        candidates = sorted(
+            (p for d in (sizings_dir, *months) for p in d.glob("*.yaml")), key=lambda p: p.name,
+        )
     except OSError as exc:
         return {
             "degraded": True,

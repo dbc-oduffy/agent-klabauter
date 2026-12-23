@@ -156,6 +156,19 @@ def test_windows_shaped_grok_enrols_with_crlf_config_and_quoted_path(enroll_box,
     assert "Grok runtime ready" in out.getvalue()
 
 
+def test_failed_plugin_remedy_never_installs_from_the_live_root(enroll_box, monkeypatch):
+    import io
+    ui, root, _ = enroll_box
+    from coordinator_core.install import host_install_grok
+    failed = host_install_grok.PluginApply(host_install_grok.PLUGIN_FAILED, "coordinator", ())
+    monkeypatch.setattr(host_install_grok, "reconcile_plugin", lambda *a, **k: failed)
+    out = io.StringIO()
+    assert ui.enroll_grok_runtime(root, consent=True, out=out) == 7
+    text = out.getvalue()
+    assert "grok plugin uninstall coordinator --confirm" in text and _INSTALL_CMD in text
+    assert "grok plugin install" not in text
+
+
 def test_absent_cli_names_precondition_and_install_command(enroll_box, monkeypatch):
     import io
     ui, root, _ = enroll_box

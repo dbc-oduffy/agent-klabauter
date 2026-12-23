@@ -9,7 +9,7 @@ from typing import Callable, NamedTuple, Optional
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, record_dir
 from coordinator_core.ops.dispatch_emit import process_artifact_policy
 from coordinator_core.ops.dispatch_emit import run_artifacts
-from coordinator_core.ops.dispatch_emit.run_artifacts import is_run_state, outcome_rel
+from coordinator_core.ops.dispatch_emit.run_artifacts import is_run_state, outcome_locate
 from coordinator_core.ops.state_commit_policy import is_cross_box_record, state_blob_violations
 from coordinator_core.ops.dispatch_emit.run_write_set import (
     _json_object,
@@ -31,7 +31,7 @@ def run_artifact_paths(root: Path, run_id: str) -> list:
     """Repo-relative record files the run's own record graph names outside the run dir, its outcome included."""
     found = run_artifacts.candidate_paths(Path(root), run_id)
     named = [p for cls in _ARTIFACT_CLASSES for p in found.by_class.get(cls, ())]
-    outcome = outcome_rel(run_id)
+    outcome = outcome_locate(Path(root), run_id)
     return list(dict.fromkeys([*named, *([outcome] if (Path(root) / outcome).is_file() else [])]))
 
 
@@ -248,7 +248,7 @@ def commit_run_records(root: Path, run_ids: list, message: str) -> dict:
 
         for run_id in run_ids:
             owed = run_record_set(Path(root), run_id)
-            own = (f"{RECORD_DIR_ROOT}/{run_id}/", outcome_rel(run_id).rpartition("/")[0] + "/")
+            own = (f"{RECORD_DIR_ROOT}/{run_id}/", outcome_locate(Path(root), run_id).rpartition("/")[0] + "/")
             paths += [*owed.untracked, *(p for p in owed.dirty_tracked if p.startswith(own))]
         paths, oversize = split_oversize(Path(root), list(dict.fromkeys(paths)))
         if not paths:
@@ -278,7 +278,7 @@ def commit_run_record(root: Path, repo_root: Path, run_id: str, message: str = "
         if not (owed.untracked or owed.dirty_tracked):
             return {}
         subject = message or f"warp run {run_id}: record of the run dir and its record writes"
-        own_prefixes = (f"{RECORD_DIR_ROOT}/{run_id}/", outcome_rel(run_id).rpartition("/")[0] + "/")
+        own_prefixes = (f"{RECORD_DIR_ROOT}/{run_id}/", outcome_locate(Path(root), run_id).rpartition("/")[0] + "/")
         in_run_dir = [p for p in owed.dirty_tracked if p.startswith(own_prefixes)]
         blobs, held = checkpoint_own_blobs(
             Path(root), run_id, [p for p in owed.dirty_tracked if p not in set(in_run_dir)], subject

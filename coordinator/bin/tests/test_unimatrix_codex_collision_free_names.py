@@ -52,7 +52,7 @@ def test_two_sessions_one_folder_get_distinct_sequenced_names(tmp_path: Path, mo
     names = [by_target[SID_A]['name'], by_target[SID_B]['name']]
     assert len(set(names)) == 2
     for name in names:
-        assert re.fullmatch(rf'repo-codex-[a-z0-9-]+-[1-9][0-9]*', name), name
+        assert re.fullmatch(r'repo-codex-[a-z0-9-]+-[a-z0-9]{3}', name), name
         assert name != 'codex-repo'
     for peer in peers:
         assert f'codex-{peer["target"]}' in peer['aliases']

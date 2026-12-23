@@ -75,8 +75,10 @@ def _cross_repo_commitments(repo_root: Path) -> dict[str, Any]:
     if not commitments_dir.is_dir() or yaml is None:
         return {"present": False, "open_count": 0, "oldest_days": None}
 
+    from coordinator_core.session import output_tree_layout
+
     open_dates: list[date] = []
-    for entry in sorted(commitments_dir.glob("*.yaml")):
+    for entry in output_tree_layout.iter_tree_entries(repo_root, "state/cross-repo-commitments", "*.yaml"):
         try:
             data = yaml.safe_load(entry.read_text(encoding="utf-8"))
         except Exception:

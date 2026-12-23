@@ -424,5 +424,12 @@ def test_is_landing_message_false_for_checkpoint_carrying_lands_chunks():
     assert not checkpoint_stamp.is_landing_message(_message() + "\nLands-Chunks: C1\n")
 
 
+@pytest.mark.parametrize("folder", ["state/mise-inventory", "state/mise-inventory/2026-11"])
+def test_terminal_closure_names_a_flat_or_month_sharded_spine(folder):
+    spine = f"{folder}/20261101T000000-ab.spine.md"
+    out = checkpoint_stamp.terminal_plan_closures("land C1\n\nLands-Chunks: C1\n", [spine, f"{folder}/x.md"])
+    assert out == frozenset({spine})
+
+
 def test_is_landing_message_false_for_untyped_message():
     assert not checkpoint_stamp.is_landing_message("just a commit\n\nbody\n")

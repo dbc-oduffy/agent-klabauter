@@ -32,6 +32,7 @@ from coordinator_core.git.git_state import read_index as _read_index
 from coordinator_core.ops.ceremony import git_native
 from coordinator_core.session import core, record_homes, touch_record
 from coordinator_core.session.claims import list_claims_by_session_checked
+from coordinator_core.session.output_tree_layout import is_month_dir, locate
 from coordinator_core.session.scan_floor import session_start_floor
 from coordinator_core.session.scope import _TOUCH_RECORD_FILENAME, own_path_claims
 
@@ -225,7 +226,7 @@ _PLAN_BLITZ_HOME = record_homes.home_dir("", "plan-blitz").replace(os.sep, "/").
 
 
 def _in_flight_trail_paths(worktree_root: Union[Path, str], rels: Iterable[str]) -> set[str]:
-    """Subset of `rels` inside a `state/plan-blitz/<ts>/` trail whose newest
+    """Subset of `rels` inside a `state/plan-blitz/[<YYYY-MM>/]<ts>/` trail whose newest
     file mtime is within `IN_FLIGHT_TRAIL_WINDOW_S`: `land-wave.py` commits
     that trail on landing, so a close never owns it. An unreadable trail
     reads as not in flight (its paths stay residue)."""
@@ -234,9 +235,10 @@ def _in_flight_trail_paths(worktree_root: Union[Path, str], rels: Iterable[str])
     held: set[str] = set()
     for rel in rels:
         parts = rel.replace("\\", "/").split("/")
-        if len(parts) < 4 or "/".join(parts[:2]) != _PLAN_BLITZ_HOME:
+        depth = 4 if len(parts) > 2 and is_month_dir(parts[2]) else 3
+        if len(parts) <= depth or "/".join(parts[:2]) != _PLAN_BLITZ_HOME:
             continue
-        trail = "/".join(parts[:3])
+        trail = "/".join(parts[:depth])
         if trail not in live:
             newest = 0.0
             for dirpath, _dirs, files in os.walk(Path(worktree_root) / trail):
@@ -324,7 +326,7 @@ def unstamped_run_batons_payload(
         )
     items: list[str] = []
     for baton in snap.held_batons:
-        path = Path(record_homes.home_dir(str(worktree_root), "handoffs")) / baton
+        path = Path(worktree_root) / locate(str(worktree_root), f"{record_homes.home_rel('handoffs')}/{baton}")
         if not path.is_file():
             continue
         try:

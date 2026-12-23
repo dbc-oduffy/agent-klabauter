@@ -54,6 +54,15 @@ def _write_todo(repo_root: Path, rel_path: str) -> None:
     full.write_text("# todo\n\n- [ ] item\n", encoding="utf-8")
 
 
+@pytest.mark.parametrize("folder", ["", "2026-11"])
+def test_a_named_record_is_found_flat_or_in_its_month(tmp_path: Path, folder: str) -> None:
+    home = tmp_path / "state" / "mise-inventory"
+    (home / folder).mkdir(parents=True)
+    record = home / folder / "20261101T000000-ab.md"
+    record.write_text("x", encoding="utf-8")
+    assert readers_mise._record_file(home, "20261101T000000-ab") == record
+
+
 class TestUnifiesOncePerRun:
     def test_three_inheritable_batons_yield_one_directive_with_all_as_fan_in_legs(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

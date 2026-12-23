@@ -25,7 +25,7 @@ from coordinator_core.ops.dispatch_emit import halt_product_gates
 from coordinator_core.ops.dispatch_emit.ask_contract import delivery_note_locate
 from coordinator_core.ops.dispatch_emit.ask_staged_prompts import PROMPTS_DIR
 from coordinator_core.ops.state_commit_policy import is_cross_box_record
-from coordinator_core.session.output_tree_layout import _MONTH_DIR, locate
+from coordinator_core.session.output_tree_layout import _MONTH_DIR, iter_tree_entries, locate, write_rel
 from coordinator_core.session.record_homes import home_dir
 
 ARTIFACT_CLASSES = (
@@ -370,12 +370,17 @@ def mise_candidate_paths(
     if base:
         stem = glob_escape(base)
         for pattern in (f"{stem}.md", f"{stem}.spine.md", f"{stem}-*.md"):
-            for rel in _glob_files(root, _MISE_INVENTORY_REL, pattern):
-                name = rel.rpartition("/")[2][len(base):]
+            try:
+                family = iter_tree_entries(root, _MISE_INVENTORY_REL, pattern)
+            except OSError:
+                family = []
+            for path in family:
+                rel = path.relative_to(root).as_posix()
+                name = path.name[len(base):]
                 if re.fullmatch(r"(?:-t\d+)?(?:-p\d+)?(?:\.spine)?\.md", name):
                     add("mise-inventory", rel)
 
-        inv = _norm_rel(inventory_rel) or f"{_MISE_INVENTORY_REL}/{base}.md"
+        inv = locate(str(root), _norm_rel(inventory_rel) or f"{_MISE_INVENTORY_REL}/{base}.md")
         text = _read_text(root, inv)
         if text:
             from coordinator_core.ops.dispatch_emit.inventory_mint import _strip_backtick, parse_chunk_table
@@ -611,8 +616,15 @@ OUTCOME_FILE = "outcome.json"
 
 
 def outcome_rel(run_id: str) -> str:
-    """The tracked cross-box summary of a run: ``state/run-evidence/<run_id>/outcome.json``."""
-    return f"{EVIDENCE_ROOT}/{run_id}/{OUTCOME_FILE}"
+    """Where a new tracked cross-box summary of a run goes:
+    ``state/run-evidence/<YYYY-MM>/<run_id>/outcome.json``, flat for an undated run id."""
+    return write_rel(EVIDENCE_ROOT, f"{run_id}/{OUTCOME_FILE}")
+
+
+def outcome_locate(worktree_root: Path, run_id: str) -> str:
+    """Repo-relative path of ``outcome.json`` inside the run's evidence folder, wherever that folder
+    sits now (flat, month or moved); the ``outcome_rel`` form when there is no folder."""
+    return f"{locate(str(worktree_root), f'{EVIDENCE_ROOT}/{run_id}')}/{OUTCOME_FILE}"
 
 
 CLOSURE_FINISHED = "finished"
@@ -695,7 +707,7 @@ def write_tracked_outcome(
             root, sizing_rel if isinstance(sizing_rel, str) else None, ledger_verdict if ledger_verdict is not None else local.get("ledger_verdict"),
         )
     body.update({k: v for k, v in extra.items() if v is not None})
-    rel = outcome_rel(run_id)
+    rel = outcome_locate(root, run_id)
     target = root / rel
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -714,7 +726,7 @@ def read_tracked_outcome(worktree_root: Path, run_id: str) -> dict:
     """The run's tracked ``outcome.json``, ``{}`` when absent, unreadable or ``run_id`` unsafe."""
     if not _safe_run_id(run_id):
         return {}
-    return _read_json(Path(worktree_root), outcome_rel(run_id)) or {}
+    return _read_json(Path(worktree_root), outcome_locate(worktree_root, run_id)) or {}
 
 
 def exclude_run_state(land: Landable) -> Landable:

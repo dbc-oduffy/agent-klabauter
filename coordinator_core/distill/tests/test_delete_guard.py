@@ -141,6 +141,18 @@ def test_commitment_closure_empty_surface_passes(tmp_path: Path):
     assert result.passed is True
 
 
+@pytest.mark.parametrize(
+    "rel", ["2026-07-01-flat.yaml", "2026-07/2026-07-01-sharded.yaml", "2026-08/2026-07-01-moved.yaml"]
+)
+def test_commitment_closure_reads_every_layout(tmp_path: Path, rel: str):
+    ledger = tmp_path / "state" / "cross-repo-commitments"
+    (ledger / rel).parent.mkdir(parents=True, exist_ok=True)
+    (ledger / rel).write_text(f"status: open\nmemo: {_NEEDLE}\n", encoding="utf-8")
+    result = check_commitment_closure(_NEEDLE, tmp_path)
+    assert result.passed is False
+    assert "open commitment" in result.detail
+
+
 def test_commitment_closure_open_commitment_referencing_candidate_blocks(tmp_path: Path):
     _write_commitment(
         tmp_path,

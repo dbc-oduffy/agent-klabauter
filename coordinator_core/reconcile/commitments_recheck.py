@@ -54,6 +54,7 @@ from typing import Any, Optional
 
 import yaml
 
+from coordinator_core.session.output_tree_layout import iter_entries
 from coordinator_core.sibling_fact import resolve_leg
 
 __all__ = ["recheck_commitments"]
@@ -182,7 +183,8 @@ def _collect_records(directory: Path) -> list[dict[str, Any]]:
         return []
 
     records: list[dict[str, Any]] = []
-    for path in sorted(directory.glob("*.yaml")):
+    rels = iter_entries(str(directory.parent), directory.name, ".yaml")
+    for path in sorted((directory.parent / r for r in rels), key=lambda p: p.name):
         try:
             raw = path.read_text(encoding="utf-8")
             doc = yaml.safe_load(raw)

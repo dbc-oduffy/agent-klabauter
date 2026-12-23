@@ -62,7 +62,6 @@ Spec backlink: pln-sizing-citation-gate-make-abse-9495d8 § C2 / AC5-AC10
 """
 from __future__ import annotations
 
-import glob
 import os
 import re
 import sys
@@ -70,6 +69,7 @@ from typing import List, Optional, Tuple
 
 from coordinator_core.git.repo_root import show_toplevel
 from coordinator_core.ops._sizing_citation import resolve_sizing_citation
+from coordinator_core.session.output_tree_layout import iter_entries
 from coordinator_core.frontmatter.primitives import (
     read_fm_field_unquoted,
     split_frontmatter,
@@ -116,10 +116,11 @@ def _scan_plans(
     dangling: List[Tuple[str, str]] = []
     missing: List[str] = []
     unreadable: List[str] = []
-    plans_dir = os.path.join(root, "docs", "plans")
-    for full_path in sorted(glob.glob(os.path.join(plans_dir, "*.md"))):
-        rel_path = os.path.relpath(full_path, root).replace(os.sep, "/")
-        basename = os.path.basename(full_path)
+    for rel_path in sorted(iter_entries(root, "docs/plans", ".md"), key=os.path.basename):
+        full_path = os.path.join(root, rel_path)
+        basename = os.path.basename(rel_path)
+        if basename.startswith("."):
+            continue
         try:
             with open(full_path, "r", encoding="utf-8", errors="replace") as fh:
                 text = fh.read()

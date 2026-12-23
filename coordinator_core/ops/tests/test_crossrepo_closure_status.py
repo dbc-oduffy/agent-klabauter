@@ -79,6 +79,22 @@ def _init_git_repo(root: Path) -> None:
     subprocess.run(["git", "commit", "-q", "-m", "seed"], cwd=root, check=True, **no_console_passthrough_kwargs())
 
 
+def test_ledger_entries_listed_flat_sharded_and_moved(tmp_path: Path) -> None:
+    ledger = tmp_path / "state" / "cross-repo-commitments"
+    _entry(ledger, "2026-07-01-flat", memo_ref="a.md", status="open")
+    _entry(ledger / "2026-07", "2026-07-02-sharded", memo_ref="b.md", status="open")
+    _entry(ledger / "2026-08", "2026-07-03-moved", memo_ref="c.md", status="open")
+
+    records, degraded = collect_commitment_entries(ledger)
+
+    assert degraded is False
+    assert [r["entry"] for r in records] == [
+        "2026-07-01-flat.yaml",
+        "2026-07-02-sharded.yaml",
+        "2026-07-03-moved.yaml",
+    ]
+
+
 def test_join_input_count_equals_output_count_no_commitments(tmp_path: Path) -> None:
     _memo(tmp_path, "cross-repo/archive", "memo-a")
     _memo(tmp_path, "cross-repo/archive", "memo-b")

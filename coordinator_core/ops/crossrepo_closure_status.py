@@ -74,6 +74,7 @@ import yaml
 from coordinator_core.distill.delete_guard import resolve_realized_by
 from coordinator_core.ipc import register_op
 from coordinator_core.memo_corpus import memo_corpus_root
+from coordinator_core.session.output_tree_layout import is_month_dir
 
 __all__ = [
     "collect_memo_records",
@@ -156,8 +157,11 @@ def collect_commitment_entries(commitments_dir: Path) -> Tuple[List[dict], bool]
         return records, False
 
     try:
+        dirs = [commitments_dir] + [
+            Path(e.path) for e in os.scandir(commitments_dir) if is_month_dir(e.name) and e.is_dir()
+        ]
         entries = sorted(
-            (e for e in os.scandir(commitments_dir) if e.name.endswith((".yaml", ".yml"))),
+            (e for d in dirs for e in os.scandir(d) if e.name.endswith((".yaml", ".yml"))),
             key=lambda e: e.name,
         )
     except OSError as exc:

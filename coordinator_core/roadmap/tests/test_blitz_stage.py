@@ -4,9 +4,12 @@ frozen in plan-blitz's input shape, and a rerun that duplicates nothing."""
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
+import sys
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -97,6 +100,47 @@ def roadmap(tmp_path: Path) -> Path:
 
 def _fm(path: Path) -> str:
     return path.read_text(encoding="utf-8").split("---")[1]
+
+
+def _new_report_rel(roadmap_id: str = "rm-test") -> str:
+    return f"state/plan-blitz/{datetime.now():%Y-%m}/{roadmap_id}/wave-1.gate-report.json"
+
+
+def test_a_dated_roadmap_id_shards_a_new_trail_by_its_date(tmp_path):
+    rel = bs._gate_report_rel(tmp_path, "2026-01-05-rm")
+    assert rel == "state/plan-blitz/2026-01/2026-01-05-rm/wave-1.gate-report.json"
+
+
+@pytest.mark.parametrize("trail", ["state/plan-blitz/rm-test", "state/plan-blitz/2026-01/rm-test", "moved"])
+def test_an_existing_trail_is_read_where_it_sits(tmp_path, trail):
+    if trail == "moved":
+        trail = "state/plan-blitz/elsewhere/rm-test"
+        home = tmp_path / "state" / "plan-blitz"
+        home.mkdir(parents=True)
+        (home / "REDIRECTS.md").write_text(
+            f"| old | new |\n|---|---|\n| state/plan-blitz/rm-test | {trail} |\n", encoding="utf-8"
+        )
+    report = tmp_path / trail / bs.GATE_REPORT_NAME
+    report.parent.mkdir(parents=True)
+    report.write_text(json.dumps({"batons": [], "waves": []}), encoding="utf-8")
+    disk = bs.staged_from_disk(tmp_path, "rm-test", TRAIL)
+    assert disk["gate_report_path"] == f"{trail}/{bs.GATE_REPORT_NAME}"
+
+
+@pytest.mark.parametrize("parent", ["", "2026-01"])
+def test_recycle_check_reads_flat_and_month_trails(tmp_path, parent, monkeypatch):
+    bin_dir = Path(__file__).resolve().parents[3] / "coordinator" / "bin"
+    monkeypatch.syspath_prepend(str(bin_dir))  # a script launch puts its own dir on the path
+    monkeypatch.delitem(sys.modules, "lib", raising=False)  # coordinator/lib shares the name
+    spec = importlib.util.spec_from_file_location(
+        "recycle_check_month_under_test",
+        bin_dir / "recycle-check.py",
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    run = tmp_path / "state" / "plan-blitz" / parent / "20260105T000000Z"
+    run.mkdir(parents=True)
+    assert module._trail_dirs(tmp_path / "state" / "plan-blitz") == [run]
 
 
 def test_stubs_scaffolded_and_numbered_from_cluster_edges(tmp_path, roadmap):
@@ -292,11 +336,11 @@ def test_resume_does_not_refold_with_the_tie_break(tmp_path, roadmap):
     finally:
         bs.fold_units = bs_fold
     assert len(legacy["stubs"]) == 3
-    before = sorted((p.name, p.read_bytes()) for p in handoffs.glob("*.md"))
+    before = sorted((p.name, p.read_bytes()) for p in handoffs.rglob("*.md"))
     again = bs.stage_roadmap(tmp_path, str(roadmap))
     assert len(again["stubs"]) == 3 and all(s["created"] is False for s in again["stubs"])
     assert again["folds"]["tie_breaks"] == []
-    assert sorted((p.name, p.read_bytes()) for p in handoffs.glob("*.md")) == before
+    assert sorted((p.name, p.read_bytes()) for p in handoffs.rglob("*.md")) == before
 
 
 def test_merge_that_would_reach_xl_is_refused(tmp_path, roadmap):
@@ -396,7 +440,7 @@ def test_unfoldable_small_stub_is_exempt_from_audit7_and_named(tmp_path, roadmap
     c4 = {s["cluster"]: s["stub_id"] for s in reply["stubs"]}["C4"]
     assert reply["unfoldable_small"] == [c4]
     assert any("Audit 7" in line and "unfoldable_small" in line and c4 in line for line in reply["audit"]["stdout"])
-    (baton,) = (tmp_path / "state" / "handoffs").glob(f"*roadmap-{c4}.md")
+    (baton,) = (tmp_path / "state" / "handoffs").glob(f"????-??/*roadmap-{c4}.md")
     assert "fold_flag: unfoldable-small" in baton.read_text(encoding="utf-8")
 
 
@@ -413,7 +457,7 @@ def test_unflagged_small_stub_still_fails_audit7(tmp_path, roadmap):
 
 def test_staging_freezes_the_computed_gate_report(tmp_path, roadmap, gate_calls):
     reply = bs.stage_roadmap(tmp_path, str(roadmap))
-    rel = "state/plan-blitz/rm-test/wave-1.gate-report.json"
+    rel = _new_report_rel()
     assert reply["gate_report_state"] == "frozen-now"
     assert reply["gate_report_path"] == rel
     assert gate_calls == [{"root": tmp_path, "roadmap_id": "rm-test"}]
@@ -539,9 +583,9 @@ def test_staged_from_disk_refuses_names_that_climb_or_are_absolute(tmp_path, roa
 
 def test_rerun_duplicates_no_stub(tmp_path, roadmap):
     first = bs.stage_roadmap(tmp_path, str(roadmap))
-    files_before = sorted(p.name for p in (tmp_path / "state" / "handoffs").iterdir())
+    files_before = sorted(p.name for p in (tmp_path / "state" / "handoffs").rglob("*.md"))
     second = bs.stage_roadmap(tmp_path, str(roadmap))
-    assert sorted(p.name for p in (tmp_path / "state" / "handoffs").iterdir()) == files_before
+    assert sorted(p.name for p in (tmp_path / "state" / "handoffs").rglob("*.md")) == files_before
     assert all(s["created"] is False for s in second["stubs"])
     assert [s["stub_id"] for s in second["stubs"]] == [s["stub_id"] for s in first["stubs"]]
 
@@ -621,7 +665,7 @@ def _gate_listing_stubs(monkeypatch, tmp_path, held_ids, hold_text=None):
     def fake(root, **kwargs):
         paths = {
             p.name.split("_roadmap-")[1][:-3]: p.relative_to(tmp_path).as_posix()
-            for p in (tmp_path / "state" / "handoffs").glob("*_roadmap-rmt-*.md")
+            for p in (tmp_path / "state" / "handoffs").rglob("*_roadmap-rmt-*.md")
         }
         for sid in held_ids:
             p = tmp_path / paths[sid]
@@ -653,7 +697,7 @@ def test_held_stub_is_dropped_from_waves_even_if_a_report_lists_it(tmp_path, roa
     from coordinator_core.roadmap import gate_v2
 
     def fake(root, **kwargs):
-        (p,) = (tmp_path / "state" / "handoffs").glob("*_roadmap-rmt-01.md")
+        (p,) = (tmp_path / "state" / "handoffs").rglob("*_roadmap-rmt-01.md")
         rel = p.relative_to(tmp_path).as_posix()
         return {"batons": [{"id": "b1", "path": rel}], "waves": [["b1"]], "held": [rel]}
 
@@ -684,7 +728,7 @@ def test_stubs_commit_with_explicit_paths_then_the_gate_report_commits_alone(tmp
     assert len(commit_calls) == 2
     stub_and_sizing = [p for s in reply["stubs"] for p in (s["path"], s["sizing_object"]) if p]
     assert commit_calls[0]["paths"] == stub_and_sizing
-    assert commit_calls[1]["paths"] == ["state/plan-blitz/rm-test/wave-1.gate-report.json"]
+    assert commit_calls[1]["paths"] == [_new_report_rel()]
     assert [c["sha"] for c in reply["commits"]] == ["sha1", "sha2"]
     assert reply["commit_error"] is None
 
@@ -712,7 +756,7 @@ def test_a_failed_commit_is_reported_and_defers_the_report(tmp_path, roadmap, mo
         lambda root, **k: {
             "batons": [],
             "waves": [],
-            "untracked": [{"path": p.relative_to(tmp_path).as_posix()} for p in handoffs.glob("*roadmap-*.md")],
+            "untracked": [{"path": p.relative_to(tmp_path).as_posix()} for p in handoffs.rglob("*roadmap-*.md")],
         },
     )
     reply = bs.stage_roadmap(tmp_path, str(roadmap))
@@ -732,7 +776,7 @@ def test_untracked_path_strings_defer_the_report_without_crashing(tmp_path, road
         lambda root, **k: {
             "batons": [],
             "waves": [],
-            "untracked": [p.relative_to(tmp_path).as_posix() for p in handoffs.glob("*roadmap-*.md")],
+            "untracked": [p.relative_to(tmp_path).as_posix() for p in handoffs.rglob("*roadmap-*.md")],
         },
     )
     reply = bs.stage_roadmap(tmp_path, str(roadmap))
@@ -888,7 +932,7 @@ def test_bucket_roadmap_stages_one_distinct_stub_per_keep_cluster(tmp_path):
     assert covered == {f"B2-{i:02d}" for i in range(1, 19)} - {"B2-05", "B2-17", "B2-18"}
     ids = [s["stub_id"] for s in reply["stubs"]]
     assert len(ids) == len(set(ids)) and all(i.startswith("b2fit-") for i in ids)
-    assert len(list((tmp_path / "state" / "handoffs").glob("*roadmap-b2fit-*.md"))) == len(ids)
+    assert len(list((tmp_path / "state" / "handoffs").rglob("*roadmap-b2fit-*.md"))) == len(ids)
 
 
 def test_an_earlier_new_cluster_does_not_renumber_existing_stubs(tmp_path, roadmap, monkeypatch):
@@ -909,14 +953,14 @@ def test_changed_graph_refuses_before_stubs_or_approval_change(tmp_path, roadmap
     commit_calls.clear()
     approval = tmp_path / TRAIL / "approval.json"
     persisted = approval.read_bytes()
-    existing = set((tmp_path / "state/handoffs").glob("*.md"))
+    existing = set((tmp_path / "state/handoffs").rglob("*.md"))
     (roadmap / "clusters.md").write_text(CLUSTERS + "\n## C0 — New scope\n**loe:** M\n", encoding="utf-8")
     (roadmap / "reconciliation.md").write_text(RECON + "| C0 | **KEEP** |\n", encoding="utf-8")
     with pytest.raises(bs.BlitzStageRefused, match="stale frozen gate"):
         bs.stage_roadmap(tmp_path, str(roadmap), approval=APPROVED, trail_dir=TRAIL)
     assert approval.read_bytes() == persisted
     assert (tmp_path / first["gate_report_path"]).is_file()
-    assert set((tmp_path / "state/handoffs").glob("*.md")) == existing
+    assert set((tmp_path / "state/handoffs").rglob("*.md")) == existing
     assert not commit_calls
 
 
@@ -949,7 +993,7 @@ def test_new_prerequisite_refuses_before_rewriting_existing_stubs(tmp_path, road
     (roadmap / "reconciliation.md").write_text(RECON + "| C0 | **KEEP** |\n", encoding="utf-8")
     with pytest.raises(bs.BlitzStageRefused, match="changed dependency metadata"):
         bs.stage_roadmap(tmp_path, str(roadmap))
-    assert {p.relative_to(tmp_path).as_posix(): p.read_bytes() for p in (tmp_path / "state/handoffs").glob("*.md")} == old
+    assert {p.relative_to(tmp_path).as_posix(): p.read_bytes() for p in (tmp_path / "state/handoffs").rglob("*.md")} == old
     assert not commit_calls
 
 

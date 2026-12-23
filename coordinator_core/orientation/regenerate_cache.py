@@ -673,7 +673,7 @@ def emit_audits_index(state_root: Path) -> List[str]:
         d = state_root / sub
         if not d.is_dir():
             continue
-        if not any(d.glob("*.md")):
+        if not any(d.glob("*.md")) and not any(d.glob("[0-9][0-9][0-9][0-9]-[0-9][0-9]/*.md")):
             continue
         out.append(f"- `state/{sub}/` — existing investigation records")
     return out

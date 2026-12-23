@@ -332,7 +332,7 @@ def _run_oracle_append(
     )
 
     output_dir = out_root / _SCHEMA_OUTPUT_DIRS[schema]
-    files = list(output_dir.glob("*.yaml"))
+    files = list(output_dir.rglob("*.yaml"))
     assert len(files) == 1, (
         f"expected exactly 1 oracle output file in {output_dir}, got {len(files)}: {files}"
     )

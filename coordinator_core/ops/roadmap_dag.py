@@ -63,6 +63,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
 from coordinator_core.dag import _parse_frontmatter
+from coordinator_core.session.output_tree_layout import is_month_dir
 
 _LOG = logging.getLogger(__name__)
 
@@ -112,6 +113,8 @@ def _collect_stub_paths(worktree_root: Path) -> tuple[List[Path], List[str]]:
     if state_dir.is_dir():
         try:
             entries = list(state_dir.iterdir())
+            for sub in [e for e in entries if is_month_dir(e.name) and e.is_dir()]:
+                entries.extend(sub.iterdir())
         except OSError as exc:
             # --- Tier 2 (behaviour change -- PM sign-off required) ---
             _LOG.warning(

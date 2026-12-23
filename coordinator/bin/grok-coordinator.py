@@ -543,10 +543,33 @@ def _run_headless(extra: list[str], options: dict[str, str | None]) -> int:
     return code
 
 
+def refresh_plugin_copy() -> None:
+    """Bring the plugin copy Grok loads up to date with its enrolled source.
+
+    Never raises and never writes stdout; a fault is one stderr line and the launch goes on.
+    """
+    root = Path(__file__).resolve().parents[2]
+    if (root / "coordinator_core").is_dir() and str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    what = "plugin copy refresh did not run"
+    try:
+        from coordinator_core.install import host_install_grok
+
+        what = "plugin copy not refreshed"
+        result = host_install_grok.refresh_managed_plugin()
+        if result is None or result.ok:
+            return
+        fault = "; ".join(result.notes)
+    except Exception as exc:
+        fault = f"{type(exc).__name__}: {exc}"
+    print(f"grok-coordinator: {what}: {' '.join(fault.split())}", file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> int:
     extra, options = _launch_options(sys.argv[1:] if argv is None else argv)
     if options.keys() & {"-v", "--version", "-h", "--help"}:
         return subprocess.call([grok_binary(), *extra], **_inherit_redirected_stdio())
+    refresh_plugin_copy()
     if options.keys() & _SINGLE_OPTIONS:
         return _run_headless(extra, options)
     return run_interactive(extra)

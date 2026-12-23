@@ -90,6 +90,7 @@ from coordinator_core.frontmatter.primitives import split_frontmatter
 from coordinator_core.ipc import register_op
 from coordinator_core.ops.spine_dump import SpineWriteRefused, assert_spine_parses, dump_spine_rows
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.session.output_tree_layout import iter_dir_entries
 
 _PROG = "plan-capture-persist"
 
@@ -164,12 +165,19 @@ def derive_hook_slug(plan_content: str) -> str:
 
 
 def predict_hook_capture_path(repo_root: Path, plan_content: str) -> Path:
-    """Predict the exact ``docs/plans/<date>-<slug>.md`` path the hook's OWN
-    raw write would already have used for ``plan_content`` (or will use, if
-    this op fails and the caller falls back to it) — the collision surface
-    against the hook's own frontmatter-less raw dump."""
-    slug = derive_hook_slug(plan_content)
-    return repo_root / "docs" / "plans" / f"{local_day()}-{slug}.md"
+    """Predict the path the hook's OWN raw write uses for ``plan_content``
+    (``docs/plans/<YYYY-MM>/<date>-<slug>.md``; the flat twin when only that
+    one exists) — the collision surface against its frontmatter-less raw dump."""
+    from coordinator_core.session.output_tree_layout import write_rel
+
+    name = f"{local_day()}-{derive_hook_slug(plan_content)}.md"
+    sharded = repo_root / write_rel("docs/plans", name)
+    if sharded.is_file():
+        return sharded
+    flat = repo_root / "docs" / "plans" / name
+    if flat.is_file():
+        return flat
+    return sharded
 
 
 def predict_doc_new_plan_path(repo_root: Path, title: str) -> Path:
@@ -370,7 +378,7 @@ def find_frontmatterless_duplicate(plans_dir: Path, title: str, exclude: Optiona
     if not plans_dir.is_dir():
         return None
     candidates: List[Path] = []
-    for fpath in sorted(plans_dir.glob("*.md")):
+    for fpath in iter_dir_entries(plans_dir, ".md"):
         if exclude is not None and fpath.resolve() == exclude.resolve():
             continue
         try:

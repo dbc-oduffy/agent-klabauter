@@ -76,7 +76,6 @@ Negative-spec:
 from __future__ import annotations
 
 import asyncio
-import glob
 import json
 import re
 import subprocess
@@ -110,6 +109,7 @@ from coordinator_core.frontmatter.primitives import (
     read_fm_field_unquoted,
     split_frontmatter,
 )
+from coordinator_core.session.output_tree_layout import locate
 from coordinator_core.telemetry.composition_record import (
     flush_composition_record,
     make_fleet_budget,
@@ -278,11 +278,8 @@ def _dispatch_session_claim_cli(args: list[str], repo_root: Path) -> dict[str, A
 
 def _unfilled_live_handoff_reasons(repo_root: Path, basename: str) -> list[str]:
     """Why the live handoff `basename` is still a scaffold; empty when it is filled or not on disk."""
-    live = repo_root / "state" / "handoffs"
-    for path in [live / basename, *live.glob(f"[0-9][0-9][0-9][0-9]-[0-9][0-9]/{glob.escape(basename)}")]:
-        if path.is_file():
-            return _unfilled_scaffold_reasons(repo_root, path.relative_to(repo_root).as_posix())
-    return []
+    rel = locate(str(repo_root), f"state/handoffs/{basename}")
+    return _unfilled_scaffold_reasons(repo_root, rel) if (repo_root / rel).is_file() else []
 
 
 def _run_session_claim_cli(args: list[str], repo_root: Path) -> dict[str, Any]:

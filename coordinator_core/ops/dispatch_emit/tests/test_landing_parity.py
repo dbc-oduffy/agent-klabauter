@@ -694,7 +694,7 @@ def test_rl08_an_ask_runs_tracked_outcome_and_delivery_note_ride_the_landing_com
     out = _ask_fire(impl, ask_repo)
 
     assert out["committed"] is True, out
-    outcome = f"state/run-evidence/{RUN_B}/outcome.json"
+    outcome = f"state/run-evidence/{RUN_B[4:8]}-{RUN_B[8:10]}/{RUN_B}/outcome.json"
     assert note in _landed_names_at(ask_repo, out["sha"])
     assert json.loads(_git(["show", f"HEAD:{outcome}"], ask_repo))["state"] == "landed"
     if impl == "new":

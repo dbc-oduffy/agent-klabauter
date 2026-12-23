@@ -16,6 +16,7 @@ from coordinator_core._hook_envelope import no_advisory, payload_of
 from coordinator_core.hooks.support.git_common_dir import resolve_session_hub
 from coordinator_core.hooks.support.session_hub import ensure_session_dir
 from coordinator_core.ipc import register_op
+from coordinator_core.session.skill_engine_role import prompt_invokes_engine_free_skill
 
 #: Empty: every file written is untracked session state, which the generator census does not cover.
 GENERATES: list = []
@@ -72,13 +73,14 @@ def _is_novel_work(prompt: str) -> bool:
     return len(prompt) >= _LONG_PROMPT_CHARS
 
 
-def _open_turn(sdir: Path) -> None:
+def _open_turn(sdir: Path, engine_free: bool) -> None:
     """Start a new task turn and reap earlier turns' submitted markers."""
     turn_id = os.urandom(16).hex()
     sdir.mkdir(parents=True, exist_ok=True)
     tmp = sdir / f"{_STATE_NAME}.{os.urandom(16).hex()}.tmp"
     tmp.write_text(
-        json.dumps({"turn_id": turn_id, "task": True, "submitted": False}), encoding="utf-8"
+        json.dumps({"turn_id": turn_id, "task": True, "submitted": False, "engine_free": engine_free}),
+        encoding="utf-8",
     )
     os.replace(tmp, sdir / _STATE_NAME)
     for marker in sdir.glob(f"{_SUBMITTED_PREFIX}*"):
@@ -117,11 +119,12 @@ def _evaluate(payload: dict) -> dict:
         return no_advisory()
 
     sdir = hub / session_id
+    engine_free = prompt_invokes_engine_free_skill(prompt)
     try:
-        _open_turn(sdir)
+        _open_turn(sdir, engine_free)
     except OSError:
         pass
-    if (sdir / _BARK_MARKER_NAME).is_file() or not _is_novel_work(prompt):
+    if engine_free or (sdir / _BARK_MARKER_NAME).is_file() or not _is_novel_work(prompt):
         return no_advisory()
 
     try:

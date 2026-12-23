@@ -13,6 +13,7 @@ import os
 import re
 from typing import Any, Optional
 
+from coordinator_core.session.record_homes import home_rel
 from coordinator_core.usage.price_table import TOKEN_FIELDS, estimate_usd
 from coordinator_core.usage.session_cost import usage_line
 

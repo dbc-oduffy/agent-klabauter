@@ -19,6 +19,21 @@ from pathlib import Path
 pytestmark = pytest.mark.complete
 
 
+@pytest.fixture(autouse=True)
+def _plans_are_sized(monkeypatch):
+    """The fixtures cite plans they never write; emit reads each one."""
+    from coordinator_core.ops.dispatch_emit import emit, inventory_sizing
+
+    real_read = emit.read_input_text
+    monkeypatch.setattr(emit, "read_input_text", lambda p: real_read(p) if Path(p).is_file() else "")
+    monkeypatch.setattr(emit, "resolve_plan_belts", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        inventory_sizing,
+        "inventory_plan_sizings",
+        lambda _root, plans: {inventory_sizing._posix(p): f"state/sizings/{i}.yaml" for i, p in enumerate(plans)},
+    )
+
+
 def _write_inventory(tmp_path, body: str, name: str = "20260918T000000-fixture.md"):
     path = tmp_path / name
     path.write_text(body, encoding="utf-8")
@@ -525,6 +540,25 @@ def test_minted_spine_round_trips_through_read_spine(tmp_path: Path) -> None:
 
     emitter_rows = read_spine(str(spine_path))
     assert {row.id for row in emitter_rows} == {"C1", "C2", "C3"}
+
+
+@pytest.mark.parametrize("month", ["", "2026-09"])
+def test_emit_accepts_a_flat_and_a_month_sharded_record_under_the_repo(tmp_path: Path, month: str) -> None:
+    home = tmp_path / "state" / "mise-inventory" / month
+    home.mkdir(parents=True)
+    record = _write_inventory(home, _WRITE_OVERLAP_INVENTORY)
+
+    assert im.record_repo_root(record) == tmp_path.resolve()
+    assert im._resolve_spec_plan_path(record, "docs/plans/p.md") == tmp_path.resolve() / "docs/plans/p.md"
+    result = _dispatch_emit(
+        {
+            "inventory_path": str(record),
+            "output_path": str(tmp_path / "fixture.workflow.mjs"),
+            "target_root": str(tmp_path),
+        },
+        repo_root=tmp_path,
+    )
+    assert result["ok"] is True
 
 
 def test_dispatch_emit_inventory_path_emits_prompts_leading_with_precedence_clause(tmp_path: Path) -> None:

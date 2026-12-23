@@ -187,3 +187,77 @@ def test_over_cap_delta_keeps_the_flag_only_within_the_same_pm_turn(
 
 def test_unreadable_transcript_is_not_in_force(plugin, repo, tmp_path):
     assert not ser.engine_free_in_force(repo, _SID, str(tmp_path / "absent.jsonl"))
+
+
+def _grok(text, **extra):
+    return {"type": "user", "content": [{"type": "text", "text": text}], "prompt_index": 0, **extra}
+
+
+def _agy(text):
+    return {"source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE", "content": text}
+
+
+@pytest.fixture(params=["grok", "agy"])
+def host_session(request, tmp_path, monkeypatch):
+    """Writes the PM prompts of a Grok or Agy session where that host keeps them."""
+    monkeypatch.setenv("GROK_HOME", str(tmp_path / "grok"))
+    monkeypatch.setenv("AGY_BRAIN_DIR", str(tmp_path / "brain"))
+    if request.param == "grok":
+        path = tmp_path / "grok" / "sessions" / "%2Frepo" / _SID / "chat_history.jsonl"
+        shape = lambda words: _grok(f"<user_query>\n{words}\n</user_query>")  # noqa: E731
+    else:
+        path = tmp_path / "brain" / _SID / ".system_generated" / "logs" / "transcript_full.jsonl"
+        shape = lambda words: _agy(  # noqa: E731
+            f"<USER_REQUEST>\n{words}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nskills: /tidy\n</ADDITIONAL_METADATA>"
+        )
+    path.parent.mkdir(parents=True)
+
+    def say(*prompts):
+        with path.open("a", encoding="utf-8") as fh:
+            fh.writelines(json.dumps(shape(p)) + "\n" for p in prompts)
+
+    return say
+
+
+def test_a_grok_or_agy_prompt_that_names_the_skill_is_in_force_until_the_next_prompt(plugin, repo, host_session):
+    host_session("fix the parser")
+    assert not ser.engine_free_in_force(repo, _SID)
+    host_session("/coordinator:tidy the notes")
+    assert ser.engine_free_in_force(repo, _SID)
+    host_session("[from workflow.fire (unknown) via bridge]\nReminder 1", "<system-reminder>\nx\n</system-reminder>")
+    assert ser.engine_free_in_force(repo, _SID)
+    host_session("now fix the parser")
+    assert not ser.engine_free_in_force(repo, _SID)
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "[from workflow.fire (unknown) via bridge]\nReminder 1",
+        "[coordinator-content-repo-3b] [from coordinator-content-repo-3b on mac-mini \u00b7 482a1800] updated",
+        "[A long session title] [from A long session title on machine-a] hello",
+        "[unimatrix-transport-3a39-on-box] [peer-126 via Unimatrix transport] hello",
+        "[coordinator-content-repo-da] From coordinator-content-repo EM: agreed",
+        "[agy-example-retrieval-repo-f325-on-mac-mini] PM invoked /handoff",
+        "[2 messages arrived while you were mid-turn; oldest first; late]\nhello",
+        "[agent-klabauter] ping\n\nFrom agent agent-klabauter, not the PM. Never answer them in plain text",
+    ],
+)
+def test_a_relayed_message_leaves_the_turn_as_it_was(plugin, repo, host_session, words):
+    host_session("/coordinator:tidy the notes", words)
+    assert ser.engine_free_in_force(repo, _SID)
+
+
+@pytest.mark.parametrize("words", ["[Image #1] fix the parser", "[urgent] fix the parser", "[follow-up] fix the parser", "[feature-add] fix the parser"])
+def test_a_pm_prompt_may_open_with_a_bracket(plugin, repo, host_session, words):
+    host_session("/coordinator:tidy the notes", words)
+    assert not ser.engine_free_in_force(repo, _SID)
+
+
+def test_a_synthetic_grok_record_is_no_prompt(plugin, repo, tmp_path, monkeypatch):
+    monkeypatch.setenv("GROK_HOME", str(tmp_path / "grok"))
+    path = tmp_path / "grok" / "sessions" / "%2Frepo" / _SID / "chat_history.jsonl"
+    path.parent.mkdir(parents=True)
+    record = _grok("<user_query>\n/tidy\n</user_query>", synthetic_reason="system_reminder")
+    path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    assert not ser.engine_free_in_force(repo, _SID)

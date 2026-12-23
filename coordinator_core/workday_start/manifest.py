@@ -20,6 +20,7 @@ from typing import Any, Mapping, Sequence
 from coordinator_core.contract.decision_object.reader_result import build_directive
 from coordinator_core.git.run import run_git
 from coordinator_core.session import record_homes
+from coordinator_core.session.output_tree_layout import iter_dir_entries
 from coordinator_core.workday_start import contract
 
 STEP_COSTS_PATH = Path(__file__).resolve().parent / "step_costs.json"
@@ -546,10 +547,7 @@ def _doc_commit_delta(row: Mapping[str, Any] | None) -> int | None:
 
 
 def _plans_at_least(repo_root: Path, n: int) -> bool:
-    try:
-        return len(os.listdir(Path(repo_root) / "docs" / "plans")) >= n
-    except OSError:
-        return False
+    return len(iter_dir_entries(Path(repo_root) / "docs" / "plans", ".md")) >= n
 
 
 def _gate_reason(

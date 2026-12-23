@@ -317,6 +317,7 @@ from coordinator_core.frontmatter.primitives import (
 )
 from coordinator_core import plan_completion_ledger as _ledger
 from coordinator_core.ops._path_guard import contained_path
+from coordinator_core.session.output_tree_layout import iter_dir_entries, locate
 from coordinator_core.temp_layout import managed_tempdir
 from coordinator_core.ops.ceremony import git_native
 from coordinator_core.wire_paths import rel_id
@@ -1243,7 +1244,7 @@ def _find_governing_handoff_paths(root: Path, plan_path: Path, plan_deliverable_
         plan_resolved = plan_path  # unresolvable plan path degrades to the unresolved form; "Never raises" above
 
     matches: List[Path] = []
-    for handoff_path in sorted(handoffs_dir.glob("*.md")):
+    for handoff_path in iter_dir_entries(handoffs_dir, ".md"):
         try:
             handoff_text = handoff_path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
@@ -1256,7 +1257,7 @@ def _find_governing_handoff_paths(root: Path, plan_path: Path, plan_deliverable_
         if governing_plan_field:
             candidate = Path(governing_plan_field)
             if not candidate.is_absolute():
-                candidate = root / candidate
+                candidate = root / locate(str(root), governing_plan_field)
             try:
                 if candidate.resolve() == plan_resolved:
                     matches.append(handoff_path)

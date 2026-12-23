@@ -367,6 +367,7 @@ from coordinator_core.ops.dispatch_emit.inventory_mint import (
     _strip_backtick,
     mint_spine,
     parse_chunk_table,
+    record_repo_root,
 )
 from coordinator_core.ops.dispatch_emit.landed_reconcile import reconcile_done_noop, reconcile_landed_detail
 from coordinator_core.ops.dispatch_emit.tranche_chain import (
@@ -383,6 +384,7 @@ from coordinator_core.ops.review_mint.roster import (
     EMIT_ROUTE_PLAN,
     EMIT_ROUTE_QUEUE,
 )
+from coordinator_core.session.output_tree_layout import is_month_dir
 from coordinator_core.session.record_homes import home_dir
 from coordinator_core.ops._param_alias import aliased_param, spellings
 
@@ -3067,7 +3069,8 @@ def _refuse_inventory_outside_repo(inventory_path: str, repo_root) -> None:
             f"{inventory_path!r} is a warp run manifest, not an inventory record. "
             "Review that run's rows with --plan <plan.md> --review-only --rows <ids> --run-base <sha>."
         )
-    if inventory.parent != inventory_home:
+    record_dir = inventory.parent.parent if is_month_dir(inventory.parent.name) else inventory.parent
+    if record_dir != inventory_home:
         raise InventoryOutsideRepoError(
             f"inventory {inventory_path!r} is not under {inventory_home}; "
             "plan specs resolve against that directory's repo, so this emission "
@@ -5664,7 +5667,6 @@ def _dispatch_emit_body(
     return reply
 
 
-_LANE_RUN_DIR = Path(home_dir(".", "mise-inventory")).as_posix()
 _HEADROOM_STEP = 0.05
 _HEADROOM_FLOOR = 0.1
 
@@ -5685,14 +5687,14 @@ def _resplit_tightening(headroom: float, resplit: Callable[[float], Optional[str
 
 
 def _inventory_repo_root(inventory: Path) -> Path:
-    """The repo root an inventory record's relative paths resolve against: the
-    grandparent of its ``state/`` directory, as ``inventory_mint`` resolves spec paths."""
+    """The repo root an inventory record's relative paths resolve against, as
+    ``inventory_mint`` resolves spec paths."""
     parents = inventory.resolve().parents
-    if len(parents) < 3:
+    if len(parents) < (4 if is_month_dir(inventory.resolve().parent.name) else 3):
         raise ValueError(
             f"inventory {str(inventory)!r} is not under <repo>/state/mise-inventory/"
         )
-    return parents[2]
+    return record_repo_root(inventory)
 
 
 def _has_live_row(chunk_rows: list) -> bool:
@@ -5720,6 +5722,8 @@ def _inventory_review_specs(
 ) -> list:
     """Blinded falsifier-integrity review specs for the plans the live rows of
     ``inventory`` cite; writes each plan's can-report-red JSON beside the record."""
+    from coordinator_core.ops.dispatch_emit import lanes
+
     root = _inventory_repo_root(inventory)
     run_id = read_frontmatter_field(str(inventory), "run_id") or inventory.stem
     plans = sorted(
@@ -5730,7 +5734,8 @@ def _inventory_review_specs(
     if only is not None:
         plans = [p for p in plans if p in only]
     inputs = review_inputs(
-        plans, repo_root=root, report_dir=Path(f"{_LANE_RUN_DIR}/{run_id}.can-report-red")
+        plans, repo_root=root,
+        report_dir=Path(f"{lanes.sidecar_dir(inventory.resolve().as_posix())}/{run_id}.can-report-red"),
     )
     for item in inputs:
         if item.report_path is None:
@@ -5860,17 +5865,18 @@ def _cost_model(
     root: Path,
     run_id: str,
     preamble: Optional[str],
+    source_inventory: Optional[str] = None,
     plan_cache: Optional[dict] = None,
 ) -> tuple:
     """``(row_bytes, fixed_bytes, plan_bytes)`` for ``chunk_rows``: per-row estimates from
     ``emit.row_block_bytes``, the script shell measured off one composed probe row, and per
     distinct plan the bytes its material adds over that shell (one composed probe per plan,
     memoised in ``plan_cache``; a plan not on disk adds none)."""
-    from coordinator_core.ops.dispatch_emit import emit
+    from coordinator_core.ops.dispatch_emit import emit, lanes
 
     wave_rows = [_wave_row_of(r) for r in chunk_rows]
     context = {
-        "plan_path": f"{_LANE_RUN_DIR}/{run_id}.spine.md",
+        "plan_path": f"{lanes.sidecar_dir(source_inventory)}/{run_id}.spine.md",
         "repo_root": root,
         "preamble": preamble,
     }
@@ -5922,8 +5928,10 @@ def _build_lane_map(
 ) -> dict:
     from coordinator_core.ops.dispatch_emit import emit, lanes
 
+    source_inventory = inventory.resolve().relative_to(root).as_posix()
     row_bytes, fixed_bytes, plan_bytes = _cost_model(
-        chunk_rows, root=root, run_id=run_id, preamble=preamble, plan_cache=plan_cache
+        chunk_rows, root=root, run_id=run_id, preamble=preamble, source_inventory=source_inventory,
+        plan_cache=plan_cache,
     )
     params = lanes.LaneParams(
         lanes=lane_count,
@@ -5942,7 +5950,7 @@ def _build_lane_map(
         plan_bytes=plan_bytes,
         bound_plans=bound,
         run_id=run_id,
-        source_inventory=inventory.resolve().relative_to(root).as_posix(),
+        source_inventory=source_inventory,
         start_sha=start_sha,
     )
 
@@ -5972,7 +5980,7 @@ def _resplit_part(
     if any(p["script"] for p in lane["parts"][idx:]):
         raise lanes.RowOverBudgetError(
             f"part {part_id!r} or a later part of lane {lane['id']!r} is already emitted; "
-            f"delete {lanes.lane_map_path(lane_map['run_id'])} to re-partition"
+            f"delete {lanes.lane_map_path(lane_map['run_id'], lane_map.get('source_inventory'))} to re-partition"
         )
     part_rows = lane["parts"][idx]["rows"]
     row_bytes, fixed_bytes, plan_bytes = _cost_model(
@@ -5980,6 +5988,7 @@ def _resplit_part(
         root=root,
         run_id=lane_map["run_id"],
         preamble=preamble,
+        source_inventory=lane_map.get("source_inventory"),
         plan_cache=plan_cache,
     )
     plan_of = {r: _strip_backtick(chunk_by_id[r]["spec path"]) for r in part_rows}
@@ -6007,7 +6016,7 @@ def _resplit_part(
                 "id": pid,
                 "after": [rebuilt[-1]["id"]] if rebuilt else [],
                 "rows": rows,
-                "inventory": f"{_LANE_RUN_DIR}/{lane_map['run_id']}-{pid}.md",
+                "inventory": f"{lanes.sidecar_dir(lane_map['source_inventory'])}/{lane_map['run_id']}-{pid}.md",
                 "script": None,
                 "bytes": 0,
             }
@@ -6069,7 +6078,7 @@ def _emit_lanes(params: dict, repo_root: Optional[Path]) -> dict:
     start_sha = read_frontmatter_field(str(inventory), "start_sha") or None
     chunk_rows = parse_chunk_table(master_text)
     dispositions = {_strip_backtick(r["id"]): r["disposition"] for r in chunk_rows}
-    map_path = root / lanes.lane_map_path(run_id)
+    map_path = root / lanes.lane_map_path(run_id, inventory.resolve().as_posix())
     lane_map = _read_lane_map(map_path)
     pinned = lane_map is not None
     plan_cache: dict = {}

@@ -119,6 +119,7 @@ from typing import List, Optional
 
 from coordinator_core.lifecycle import git_common_dir
 from coordinator_core.ops.session.reap import _today_compact
+from coordinator_core.session import output_tree_layout
 from coordinator_core.session.liveness import session_live
 from coordinator_core.session.scope import (
     _TOUCH_RECORD_FILENAME,
@@ -466,7 +467,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.audit == _DEFAULT_AUDIT_PATH:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         mode_tag = "apply" if args.apply else "dry-run"
-        audit_path = audit_path.with_name(f"{audit_path.stem}.{mode_tag}-{stamp}{audit_path.suffix}")
+        stamped = f"{audit_path.stem}.{mode_tag}-{stamp}{audit_path.suffix}"
+        audit_path = repo_root / output_tree_layout.locate(str(repo_root), f"state/audits/{stamped}")
 
     verdicts = _classify_all(repo_root)
     candidates = [v for v in verdicts if v.candidate]

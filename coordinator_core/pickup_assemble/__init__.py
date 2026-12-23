@@ -169,6 +169,7 @@ from coordinator_core.session import claims as _claims
 from coordinator_core.session import core as _session_core
 from coordinator_core.session import harness_registry as _harness_registry
 from coordinator_core.session import liveness as _liveness
+from coordinator_core.session.output_tree_layout import iter_entries
 from coordinator_core.session.claim_self_held import (
     _claim_already_self_held,
     _explicitly_scoped_session_id,
@@ -5160,7 +5161,8 @@ def _confirmed_owned_pointer_resolves(pointer: str, repo_root: Path) -> bool:
     handoffs_dir = repo_root / "state" / "handoffs"
     if not handoffs_dir.is_dir():
         return False
-    for candidate in handoffs_dir.glob("*.md"):
+    for rel in iter_entries(str(repo_root), "state/handoffs", ".md"):
+        candidate = repo_root / rel
         try:
             text = candidate.read_text(encoding="utf-8", errors="replace")
         except OSError:

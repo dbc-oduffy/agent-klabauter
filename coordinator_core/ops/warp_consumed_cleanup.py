@@ -4,7 +4,9 @@ A run is removable only when it is terminal (``warp_consumed.classify_runs``, no
 canonical distillation log carries a DISTILLED, PROMOTE or EPHEMERAL row naming the run directory
 or a path under it. Every other run is kept with a reason: ``not-terminal``, ``not-consumed``,
 ``preserved`` (only PRESERVE/SKIP rows name it), or, from ``run_clearable.clearable_runs``,
-``holds-unlanded-work`` or ``not-ended``. Fail-closed to keep: an unreadable tracked index,
+``holds-unlanded-work`` or ``not-ended``; also ``link-or-outside-repo`` (with ``path``),
+``box-unreadable`` and ``foreign-box`` (an unlanded halt written on another box). A linked or junctioned warp
+home blocks the whole call. Fail-closed to keep: an unreadable tracked index,
 log or clearable check deletes nothing. A non-dry-run delete runs only after ``verify_drain_ordering`` accepts the
 harvest sha (DR-228 § D2b(vii)). Tracked files leave in scoped git-rm commits, untracked ones
 through ``cruft_sweep._delete_paths_batch``. ``PERMANENT_RUN_FILES`` are never removed; a consumed
@@ -13,6 +15,7 @@ run reduced to them reports ``already_deleted``.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from dataclasses import dataclass, field
@@ -27,12 +30,17 @@ from coordinator_core.distill.warp_consumed import (
     read_log_rows,
     removal_targets,
 )
+from coordinator_core.group_em import box_registry
 from coordinator_core.ipc import register_op
+from coordinator_core.ops._distill_containment import is_link, unsafe_path
 from coordinator_core.ops.state_commit_policy import is_permanent_run_file
 from coordinator_core.session.record_homes import home_dir
 
 _RUN_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _PATHSPEC_BYTES_PER_COMMIT = 200_000
+_UNSAFE = "link-or-outside-repo"
+#: Answered in every result; DoE's /distill text tests it to tell this op checks before it deletes.
+_CHECKS = ("containment", "box")
 
 
 @dataclass
@@ -43,6 +51,27 @@ class CleanupPlan:
     kept: list[dict[str, str]] = field(default_factory=list)
     already_deleted: list[str] = field(default_factory=list)
     blocked: str | None = None
+
+
+def _box_hold(run_dir: Path) -> str | None:
+    """``foreign-box`` for a halt another box wrote that has not landed, else None: that box may still hold
+    its edits, which no check here can see. A finished run of another box is removed like a local one."""
+    records = []
+    for name in ("halted.json", "run.json"):
+        try:
+            data = json.loads((run_dir / name).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            data = None
+        except (OSError, ValueError):
+            return "box-unreadable"
+        records.append(data if isinstance(data, dict) else {})
+    halt, run = records
+    if not halt or halt.get("status") == "landed":
+        return None
+    box = halt.get("writer_box") or run.get("box_id")
+    if not isinstance(box, str) or not box or box_registry.same_box(box, box_registry.LOCAL_BOX_ID):
+        return None
+    return None if box_registry.same_box(box, box_registry.local_box_id()) else "foreign-box"
 
 
 def _is_parked(run_dir: str) -> bool:
@@ -64,6 +93,9 @@ def plan_cleanup(
     if rows is None:
         plan.blocked = f"{CANONICAL_LOG_RELPATH} unreadable; nothing deleted"
         return plan
+    if bad := unsafe_path(worktree_root, Path(home_dir(str(worktree_root), "warp"))):
+        plan.blocked = f"{bad} is a link, a junction or outside the repo; nothing deleted"
+        return plan
     if check_index and _tracked_warp_run_names(worktree_root) is None:
         plan.blocked = "git index unreadable; nothing deleted"
         return plan
@@ -72,7 +104,12 @@ def plan_cleanup(
     classes = classify_runs(str(worktree_root), consuming)
     preserved_names = consumed_run_names(r for r in rows if r.disposition not in CONSUMING_DISPOSITIONS)
     warp_root = home_dir(str(worktree_root), "warp")
-    wanted = sorted(classes) if runs is None else sorted(set(runs))
+    if runs is None:
+        # classify_runs skips symlinked folders; they are still named in ``kept``.
+        names = os.listdir(warp_root) if os.path.isdir(warp_root) else []
+        wanted = sorted(set(classes) | {n for n in names if is_link(os.path.join(warp_root, n))})
+    else:
+        wanted = sorted(set(runs))
     consumed_names = consumed_run_names(consuming)
 
     for name in wanted:
@@ -80,6 +117,9 @@ def plan_cleanup(
             plan.kept.append({"run": name, "reason": "invalid-run-name"})
             continue
         run_dir = os.path.join(warp_root, name)
+        if os.path.lexists(run_dir) and (bad := unsafe_path(worktree_root, Path(run_dir))):
+            plan.kept.append({"run": name, "reason": _UNSAFE, "path": bad})
+            continue
         if name in consumed_names and os.path.isdir(run_dir) and not removal_targets(run_dir):
             plan.already_deleted.append(name)
             continue
@@ -90,6 +130,10 @@ def plan_cleanup(
             continue
         if cls == "consumed" and _is_parked(os.path.join(warp_root, name)):
             plan.kept.append({"run": name, "reason": "not-terminal"})
+        elif cls == "consumed" and (bad := unsafe_path(worktree_root, Path(run_dir), deep=True)):
+            plan.kept.append({"run": name, "reason": _UNSAFE, "path": bad})
+        elif cls == "consumed" and (hold := _box_hold(Path(run_dir))):
+            plan.kept.append({"run": name, "reason": hold})
         elif cls == "consumed":
             plan.removable.append(name)
         elif cls == "not-consumed" and name in preserved_names:
@@ -172,7 +216,26 @@ def _empty_result(dry_run: bool, plan: CleanupPlan, explicit: bool) -> dict[str,
         "removed_untracked": [],
         "removed_paths": [],
         "failed": [],
+        "checks": list(_CHECKS),
     }
+
+
+def _drop_unsafe(
+    worktree_root: Path, runs: list[str], by_run: dict[str, list[str]], result: dict[str, Any]
+) -> list[str]:
+    """``runs`` without those whose folder or tracked files are unsafe to delete; each goes to
+    ``failed`` with the offending path."""
+    warp_root = Path(home_dir(str(worktree_root), "warp"))
+    safe = []
+    for run in runs:
+        bad = unsafe_path(worktree_root, warp_root / run, deep=True) or next(
+            filter(None, (unsafe_path(worktree_root, worktree_root / p) for p in by_run.get(run, ()))), None
+        )
+        if bad is None:
+            safe.append(run)
+        else:
+            result["failed"].append({"path": bad, "reason": _UNSAFE})
+    return safe
 
 
 async def cleanup_consumed_runs(
@@ -186,7 +249,8 @@ async def cleanup_consumed_runs(
 
     Result keys: dry_run, removable, kept ([{run, reason}]), refused (kept entries the caller named
     explicitly), already_deleted, blocked, removed_tracked, removed_untracked, removed_paths
-    (repo-relative tracked files that landed in a commit), failed ([{path, reason}]).
+    (repo-relative tracked files that landed in a commit), failed ([{path, reason}]), checks (the
+    pre-delete checks this op runs: ``containment``, ``box``).
     Raises ValueError when a non-dry-run call lacks a verified ``harvest_committed_sha``."""
     explicit = runs is not None
     if not dry_run:
@@ -220,9 +284,9 @@ async def cleanup_consumed_runs(
         for run, tracked in by_run.items()
         if (files := [p for p in tracked if not is_permanent_run_file(p)])
     }
-    untracked_runs = [r for r in plan.removable if r not in by_run]
+    untracked_runs = _drop_unsafe(worktree_root, [r for r in plan.removable if r not in by_run], by_run, result)
     targets = {r: removal_targets(Path(warp_root) / r) for r in untracked_runs}
-    gone = _delete_paths_batch([t for r in untracked_runs for t in targets[r]])
+    gone = _delete_paths_batch([t for r in untracked_runs for t in targets[r]], root=worktree_root)
     for r in untracked_runs:
         if all(gone.get(str(t), False) for t in targets[r]):
             result["removed_untracked"].append(r)
@@ -233,6 +297,9 @@ async def cleanup_consumed_runs(
 
     log_path = worktree_root / CANONICAL_LOG_RELPATH
     for chunk in _chunk_runs(by_run):
+        chunk = _drop_unsafe(worktree_root, chunk, by_run, result)
+        if not chunk:
+            continue
         files = [p for r in chunk for p in by_run[r]]
         committed, _dw, _df, failed = await _delete_tracked_and_append_log(
             worktree_root,
@@ -248,10 +315,10 @@ async def cleanup_consumed_runs(
         for r in chunk:
             if all(p in committed_set for p in by_run[r]):
                 result["removed_tracked"].append(r)
-                if os.path.isdir(os.path.join(warp_root, r)):
+                if _drop_unsafe(worktree_root, [r], {}, result) and os.path.isdir(os.path.join(warp_root, r)):
                     leftovers.extend(removal_targets(Path(warp_root) / r))
         if leftovers:
-            _delete_paths_batch(leftovers)
+            _delete_paths_batch(leftovers, root=worktree_root)
     return result
 
 
@@ -269,7 +336,7 @@ async def _handler(params: dict, repo_root: Path | None = None) -> dict:
     repo_root (injected by ipc.dispatch_message): git_common_dir of the originating worktree.
 
     Returns: dry_run, removable, kept, refused, already_deleted, blocked, removed_tracked,
-    removed_untracked, removed_paths, failed.
+    removed_untracked, removed_paths, failed, checks.
     """
     if repo_root is None:
         raise ValueError(

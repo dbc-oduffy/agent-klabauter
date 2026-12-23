@@ -126,7 +126,12 @@ _AUTHORED_TYPES: Dict[str, dict] = {
         },
     },
     "audit": {
-        "path_globs": [f"{record_homes.home_rel('audits')}/*.md", f"{record_homes.home_rel('audits')}/*/README.md"],
+        "path_globs": [
+            f"{record_homes.home_rel('audits')}/*.md",
+            f"{record_homes.home_rel('audits')}/*/README.md",
+            f"{record_homes.home_rel('audits')}/[0-9][0-9][0-9][0-9]-[0-9][0-9]/*.md",
+            f"{record_homes.home_rel('audits')}/[0-9][0-9][0-9][0-9]-[0-9][0-9]/*/README.md",
+        ],
         "exclude_globs": [],
         "path_globs_source": "authored: no schema; searched by doc_type filter",
         "identity": {"from": "path"},

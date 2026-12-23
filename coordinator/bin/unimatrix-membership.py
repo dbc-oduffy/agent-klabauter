@@ -533,8 +533,31 @@ def onboard_box(home, member, signer, notifier=notify, run=subprocess.run) -> tu
     return snap, adopt(home, snap, sig, notifier=notifier, run=run)
 
 
+def update_boxes(home, records, signer, notifier=notify, run=subprocess.run) -> tuple:
+    """Replace the records of several existing members under one signature; return (snapshot, members).
+
+    Unchanged records are skipped; when none changed nothing is signed."""
+    held, _ = load_snapshot(home)
+    if held is None:
+        raise MembershipError("no membership snapshot held; nothing to update")
+    members = verified_members(home, run=run)
+    names = [r.get("box") if isinstance(r, dict) else None for r in records]
+    if len(set(names)) != len(names):
+        raise MembershipError("a box is listed twice")
+    snap = {**held, "members": [dict(m) for m in members]}
+    changed = [r for r in records if r not in members]
+    if not changed:
+        return held, members
+    for record in changed:
+        snap = next_snapshot(snap, {"op": "update", "member": record})
+    snap = {**snap, "epoch": held["epoch"] + 1, "prev_digest": digest(held)}
+    sig = signer.sign(canonical_bytes(snap))
+    return snap, adopt(home, snap, sig, notifier=notifier, run=run)
+
+
 def main(argv=None, home=None, signer=None, stdin=None, out=None, err=None, environ=None, run=subprocess.run) -> int:
-    """`onboard <member-json-file|->`: run `onboard_box` with the pinned agent signer; return the exit status."""
+    """`onboard <member-json-file|->`: run `onboard_box` with the pinned agent signer; a JSON list of existing
+    members' records updates them all under one signature (`update_boxes`). Return the exit status."""
     import argparse
 
     out, err, stdin = out or sys.stdout, err or sys.stderr, stdin or sys.stdin
@@ -542,7 +565,7 @@ def main(argv=None, home=None, signer=None, stdin=None, out=None, err=None, envi
     ap = argparse.ArgumentParser(prog="unimatrix-membership.py")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("onboard")
-    p.add_argument("member", help="member record JSON file, or - for stdin")
+    p.add_argument("member", help="member record JSON file, or - for stdin; a list updates several existing members at once")
     p.add_argument("--home")
     args = ap.parse_args(argv)
     home = Path(home or args.home or env.get("COORDINATOR_SETTINGS_HOME")
@@ -554,13 +577,18 @@ def main(argv=None, home=None, signer=None, stdin=None, out=None, err=None, envi
             member = json.loads(text)
         except ValueError as ex:
             raise MembershipError(f"member record is not JSON: {ex}") from None
-        _validate_member(member)
+        many = isinstance(member, list)
+        if many and not member:
+            raise MembershipError("member list is empty")
+        for record in member if many else [member]:
+            _validate_member(record)
         if load_pin(home) is None:
             raise MembershipError("no signer pin; run `unimatrix-pair.py pin <pubfile>` first")
         if signer is None:
             signer = AgentSigner(pin_path(home), sock=env.get("SSH_AUTH_SOCK"), environ=environ, run=run)
-        snap, _ = onboard_box(home, member, signer, run=run)
-        print(f"{member['box']} onboarded; epoch {snap['epoch']}", file=out)
+        snap, _ = (update_boxes if many else onboard_box)(home, member, signer, run=run)
+        names = ", ".join(m["box"] for m in member) if many else member["box"]
+        print(f"{names} {'updated' if many else 'onboarded'}; epoch {snap['epoch']}", file=out)
         return 0
     except (MembershipError, OSError) as ex:
         print(f"unimatrix-membership: {ex}", file=err)

@@ -368,6 +368,21 @@ def test_unparseable_ledger_record_is_included_not_dropped(ledger_dir: Path) -> 
 # ---------------------------------------------------------------------------
 
 
+def test_records_listed_flat_sharded_and_moved(ledger_dir: Path) -> None:
+    for sub, name in ((".", "2026-07-01-flat.yaml"), ("2026-07", "2026-07-02-sharded.yaml"),
+                      ("2026-08", "2026-07-03-moved.yaml")):
+        (ledger_dir / sub).mkdir(exist_ok=True)
+        _write_record(ledger_dir / sub, name, title="t", status="open")
+
+    result = recheck_commitments(commitments_dir=ledger_dir)
+
+    assert [r["entry"] for r in result["records"]] == [
+        "2026-07-01-flat.yaml",
+        "2026-07-02-sharded.yaml",
+        "2026-07-03-moved.yaml",
+    ]
+
+
 def test_absent_ledger_directory_yields_zero_checked(tmp_path: Path) -> None:
     result = recheck_commitments(commitments_dir=tmp_path / "does-not-exist")
     assert result == {

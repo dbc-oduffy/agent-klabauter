@@ -3,6 +3,7 @@
 import os
 import re
 import sys
+from pathlib import Path
 
 
 def _resolve_agent_klabauter_root_silent() -> "str | None":
@@ -116,13 +117,11 @@ def main(argv: "list[str] | None" = None) -> int:
     default_root, rc = _resolve_state_root()
     handoffs_dir = os.path.join(default_root, "handoffs") if rc == 0 and default_root else ""
     if handoffs_dir and os.path.isdir(handoffs_dir):
-        files = sorted(
-            fn for fn in os.listdir(handoffs_dir)
-            if fn.endswith(".md") and os.path.isfile(os.path.join(handoffs_dir, fn))
-        )
+        handoffs_root = Path(handoffs_dir)
+        found = [*handoffs_root.glob("*.md"), *handoffs_root.glob("[0-9][0-9][0-9][0-9]-[0-9][0-9]/*.md")]
+        files = sorted((p for p in found if p.is_file()), key=lambda p: p.name)
         hit = False
-        for fn in files:
-            fp = os.path.join(handoffs_dir, fn)
+        for fp in files:
             fm_status = ""
             try:
                 with open(fp, "r", encoding="utf-8", errors="replace") as fh:
@@ -134,7 +133,7 @@ def main(argv: "list[str] | None" = None) -> int:
                 fm_status = ""
             if fm_status in ("status:archived", "status:superseded"):
                 continue
-            print(f"  {fn:<50}  # {_heading(fp)}")
+            print(f"  {fp.name:<50}  # {_heading(str(fp))}")
             hit = True
         if not hit:
             print("  (no open handoffs)")

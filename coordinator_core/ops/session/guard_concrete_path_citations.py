@@ -1275,7 +1275,8 @@ def _is_evidence_artifact(filename: str) -> bool:
         return True
     if filename.lower().endswith(_COMMENT_SYNTAX_FREE_EXTENSIONS):
         return True
-    if filename.startswith(_CAPTURE_DATA_PATH_PREFIXES) and filename.lower().endswith(
+    unsharded = re.sub(r"^state/audits/\d{4}-\d{2}/", "state/audits/", filename)
+    if unsharded.startswith(_CAPTURE_DATA_PATH_PREFIXES) and filename.lower().endswith(
         _CAPTURE_DATA_EXTENSIONS
     ):
         return True

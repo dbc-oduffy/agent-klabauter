@@ -6,6 +6,7 @@ from typing import Any
 import yaml
 
 from coordinator_core.plan_assemble.predicates import PredicateContext, undetermined
+from coordinator_core.session.output_tree_layout import iter_dir_entries
 
 _PLANS_DIR = "docs/plans"
 
@@ -23,7 +24,7 @@ def _build_reverse_index(plans_dir: Path) -> dict[str, list[str]]:
     if not plans_dir.is_dir():
         return reverse_index
 
-    for fpath in sorted(plans_dir.glob("*.md")):
+    for fpath in iter_dir_entries(plans_dir, ".md"):
         try:
             raw = fpath.read_text(encoding="utf-8").replace("\r\n", "\n")
             if not raw.startswith("---\n"):

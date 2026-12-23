@@ -189,6 +189,15 @@ def test_running_plan_blitz_trail_is_in_flight_never_open(repo: Path) -> None:
     assert payload["in_flight"] == [rel]
 
 
+def test_running_month_sharded_trail_is_in_flight(repo: Path) -> None:
+    rel = "state/plan-blitz/2026-10/20261022T205707Z/wave-0.gate-report.json"
+    (repo / rel).parent.mkdir(parents=True)
+    (repo / rel).write_text("{}\n", encoding="utf-8")
+    _claim(repo, rel)
+    payload = cr.owned_uncommitted_payload(repo, cr.snapshot(repo, SID))
+    assert payload["items"] == [] and payload["in_flight"] == [rel]
+
+
 def test_finished_plan_blitz_trail_stays_open(repo: Path) -> None:
     rel = _trail_file(repo, cr.IN_FLIGHT_TRAIL_WINDOW_S + 600)
     _claim(repo, rel)

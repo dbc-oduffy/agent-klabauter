@@ -14,6 +14,7 @@ import yaml
 
 from coordinator_core.frontmatter.primitives import split_frontmatter
 from coordinator_core.ops.dispatch_emit.spine_read import load_frontmatter_doc
+from coordinator_core.session.output_tree_layout import is_month_dir, iter_dir_entries, locate
 from coordinator_core.session.record_homes import home_dir
 
 PREDECESSOR_HEADING = "## Predecessor handoff state"
@@ -68,13 +69,18 @@ def resolve_predecessor_state(plan_text: str, repo_root: Path) -> str:
     declared_not_live = False
     if declared:
         cand = Path(declared)
+        if not cand.is_absolute():
+            cand = Path(locate(str(root), declared))
         cand = (cand if cand.is_absolute() else root / cand).resolve()
-        if cand.is_file() and cand.parent == handoffs_dir:
+        home = cand.parent.parent if is_month_dir(cand.parent.name) else cand.parent
+        if cand.is_file() and home == handoffs_dir:
             found[cand] = None
         else:
             declared_not_live = True
     if deliverable_id and handoffs_dir.is_dir():
-        for path in sorted(handoffs_dir.glob("*.md")):
+        for path in iter_dir_entries(handoffs_dir, ".md"):
+            if any(path.name == known.name for known in found):
+                continue
             try:
                 text = path.read_text(encoding="utf-8")
             except OSError:

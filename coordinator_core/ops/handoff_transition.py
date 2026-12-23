@@ -316,6 +316,7 @@ from coordinator_core.reconcile.gate_eval import (
     is_dr173_parked,
     reduce_gate_evidence,
 )
+from coordinator_core.session.output_tree_layout import iter_dir_entries
 from coordinator_core.sibling_fact import resolve_leg
 
 # ---------------------------------------------------------------------------
@@ -1605,13 +1606,7 @@ def build_implemented_plan_index(worktree: Path) -> dict:
     plans_dir = worktree / "docs" / "plans"
     if not plans_dir.is_dir():
         return index
-    try:
-        entries = sorted(plans_dir.iterdir())
-    except OSError:
-        return index
-    for path in entries:
-        if path.suffix != ".md" or not path.is_file():
-            continue
+    for path in iter_dir_entries(plans_dir, ".md"):
         try:
             fm = _read_meta(str(path))
         except Exception:  # noqa: BLE001 — quarantine an unreadable/malformed plan
@@ -1663,14 +1658,8 @@ def _find_implemented_governing_plan(worktree: Path, deliverable_id: str) -> Opt
     plans_dir = worktree / "docs" / "plans"
     if not plans_dir.is_dir():
         return None
-    try:
-        entries = sorted(plans_dir.iterdir())
-    except OSError:
-        return None
     needle = deliverable_id.encode("utf-8")
-    for path in entries:
-        if path.suffix != ".md":
-            continue
+    for path in iter_dir_entries(plans_dir, ".md"):
         # A head read rules out every plan not naming this id, so only a
         # candidate pays the full YAML parse (`build_implemented_plan_index`
         # parses all of them).

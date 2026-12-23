@@ -92,6 +92,7 @@ from coordinator_core.ipc import register_op
 from coordinator_core.lifecycle_constants import PLAN_TERMINAL_STATUS
 from coordinator_core.locked_write import LockTimeout, MutateAbort, locked_rmw
 from coordinator_core.ops.fleet._common import main_worktree_root, parse_frontmatter_status
+from coordinator_core.session.output_tree_layout import is_month_dir
 
 _LOG = logging.getLogger(__name__)
 
@@ -109,6 +110,14 @@ def _is_sidecar(path: Path) -> bool:
     return "." in path.stem
 
 
+def _list_month_tree(tree_dir: Path) -> List[Path]:
+    """Entries at `tree_dir` and in its month folders, by name; raises OSError."""
+    entries = list(tree_dir.iterdir())
+    for sub in [e for e in entries if is_month_dir(e.name) and e.is_dir()]:
+        entries.extend(sub.iterdir())
+    return sorted(entries, key=lambda p: p.name)
+
+
 def _catalog_targets(worktree_root: Path) -> Dict[str, Tuple[Path, str]]:
     """Map every stamped id (plan_id / handoff_id) in the corpus to
     (its file path, its filename) — ANY status, both docs/plans/ and
@@ -120,7 +129,7 @@ def _catalog_targets(worktree_root: Path) -> Dict[str, Tuple[Path, str]]:
         if not d.is_dir():
             continue
         try:
-            entries = sorted(d.iterdir())
+            entries = _list_month_tree(d)
         except OSError as exc:
             _LOG.warning(
                 "backfill_reference_edges: cannot scan %s for targets — %s", d, exc,
@@ -148,7 +157,7 @@ def _live_referrers(worktree_root: Path) -> List[Path]:
     handoffs_dir = worktree_root / "state" / "handoffs"
     if handoffs_dir.is_dir():
         try:
-            handoff_entries = sorted(handoffs_dir.iterdir())
+            handoff_entries = _list_month_tree(handoffs_dir)
         except OSError as exc:
             _LOG.warning(
                 "backfill_reference_edges: cannot scan %s for referrers — %s",
@@ -165,7 +174,7 @@ def _live_referrers(worktree_root: Path) -> List[Path]:
     plans_dir = worktree_root / "docs" / "plans"
     if plans_dir.is_dir():
         try:
-            plan_entries = sorted(plans_dir.iterdir())
+            plan_entries = _list_month_tree(plans_dir)
         except OSError as exc:
             _LOG.warning(
                 "backfill_reference_edges: cannot scan %s for referrers — %s",

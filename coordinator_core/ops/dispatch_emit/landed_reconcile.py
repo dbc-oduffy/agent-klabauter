@@ -35,6 +35,7 @@ from coordinator_core.ops.dispatch_emit.inventory_mint import (
     _resolve_spec_plan_path,
     _strip_backtick,
     parse_chunk_table,
+    record_repo_root,
 )
 from coordinator_core.ops.dispatch_emit.plan_row_coding import flip_rows_coded
 from coordinator_core.ops.spine_dump import SpineWriteRefused
@@ -80,7 +81,7 @@ def reconcile_landed_detail(inventory_path: Path) -> tuple:
     from coordinator_core.ops.dispatch_emit.plan_row_coding import rows_landed_outside_executor
 
     inventory = Path(inventory_path).resolve()
-    root = inventory.parents[2]
+    root = record_repo_root(inventory)
     sha = head_sha(root)
     if not sha:
         return {}, {}
@@ -153,7 +154,7 @@ def reconcile_done_noop(
 ) -> Dict[str, List[str]]:
     """`{plan path (repo-relative): [row ids flipped]}` for each `noop` entry
     (`{plan rel: {chunk id: report rel}}`); `{}` when HEAD is unreadable."""
-    root = Path(inventory_path).resolve().parents[2]
+    root = record_repo_root(Path(inventory_path))
     sha = head_sha(root)
     if not sha:
         return {}

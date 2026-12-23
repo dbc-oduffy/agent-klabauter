@@ -348,3 +348,11 @@ def test_snapshot_pastes_no_open_directives(tmp_path, monkeypatch):
     snap = (managed_tempdir() / f"compaction-state-{SESSION}.md").read_text(encoding="utf-8")
     assert "## Git State" in snap
     assert "## Open PM directives" not in snap and "UNMAPPED PM directive" not in snap
+
+
+def test_handoffs_section_names_the_newest_handoffs_in_month_folders(tmp_path):
+    for rel in ("2026-10-01-old.md", *(f"2026-12/2026-12-0{d}-x.md" for d in range(1, 6))):
+        (tmp_path / "handoffs" / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "handoffs" / rel).write_text("x", encoding="utf-8")
+    lines = cpp._build_handoffs_section(str(tmp_path))
+    assert [Path(line).name for line in lines[2:]] == [f"2026-12-0{d}-x.md" for d in (5, 4, 3, 2, 1)]

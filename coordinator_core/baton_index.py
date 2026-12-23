@@ -1,7 +1,7 @@
 """Stat-keyed index of unfired reviewed batons.
 
 `load` is the read-only reader: it scandirs `state/handoffs`, `docs/plans` (flat dir and month
-folders) and `state/run-evidence`, keeps every stored row whose (mtime_ns, size) still match, and
+folders) and `state/run-evidence` (same), keeps every stored row whose (mtime_ns, size) still match, and
 reads only the changed files, in memory. `refresh` is the one writer of
 `.coordinator-local/baton-index.json`. `unfired` answers "which open, ready, unclaimed batons with a
 reviewed or approved plan have no landed work", oldest first.
@@ -19,8 +19,9 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import NamedTuple, Optional
+from typing import Iterator, NamedTuple, Optional
 from coordinator_core.session import record_homes
+from coordinator_core.session.output_tree_layout import is_month_dir
 
 INDEX_REL = Path(".coordinator-local") / "baton-index.json"
 PAGE_AFTER_S = 14400
@@ -272,6 +273,23 @@ def _markdown_dirs(root: Path, rel: str) -> list[tuple[str, str]]:
     return found
 
 
+def iter_run_evidence(root: Path) -> Iterator[tuple[str, str]]:
+    """``(run_id, dir path)`` for every run-evidence folder, flat or month-sharded, sorted by run id.
+
+    A month folder is never a run id; a run present in both forms yields its flat folder.
+    """
+    found: dict[str, str] = {}
+    for directory, _prefix in _markdown_dirs(Path(root), _RUNS_REL):
+        try:
+            with os.scandir(directory) as it:
+                for entry in it:
+                    if entry.is_dir() and not is_month_dir(entry.name):
+                        found.setdefault(entry.name, entry.path)
+        except OSError:
+            continue
+    yield from sorted(found.items())
+
+
 def _listing(directory: str) -> list[tuple[str, int, int]]:
     out: list[tuple[str, int, int]] = []
     try:
@@ -324,13 +342,8 @@ def _scan(root: Path, stored: Optional[Index]) -> Index:
             if row is not None:
                 index.plans[rel] = row
 
-    try:
-        with os.scandir(root / _RUNS_REL) as it:
-            run_dirs = sorted(e.name for e in it if e.is_dir())
-    except OSError:
-        run_dirs = []
-    for run_id in run_dirs:
-        path = os.path.join(root, _RUNS_REL, run_id, "outcome.json")
+    for run_id, run_dir in iter_run_evidence(root):
+        path = os.path.join(run_dir, "outcome.json")
         try:
             st = os.stat(path)
         except OSError:

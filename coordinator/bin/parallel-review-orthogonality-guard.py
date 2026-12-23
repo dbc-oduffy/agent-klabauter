@@ -23,7 +23,7 @@ dependence for locating the sibling verify/freeze CLIs they wrap):
         Weekly-slice diff-freeze with a derived head-sha path. Computes a
         UTC timestamp (`--ts` overrides, for deterministic tests), builds
         `<slice-prefix>-<TS>` as the slice id (default prefix: "weekly"),
-        creates `state/review-findings/<TS>/` under the resolved repo root,
+        creates `state/review-findings/<YYYY-MM>/<TS>/` under the resolved repo root,
         and invokes the sibling freeze-review-diff.py CLI with that slice id.
         freeze-review-diff.py writes `<slice-id>.diff` and
         `<slice-id>.head.sha` side by side under
@@ -139,6 +139,7 @@ def _cmd_snapshot(args: argparse.Namespace) -> int:
 
     require_engine_on_path(__file__)
     from coordinator_core.git.repo_root import show_toplevel
+    from coordinator_core.session.output_tree_layout import write_rel
 
     ts = args.ts or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     weekly_slice_id = f"{args.slice_prefix}-{ts}"
@@ -153,7 +154,7 @@ def _cmd_snapshot(args: argparse.Namespace) -> int:
             return 1
         repo_root = Path(toplevel)
 
-    findings_dir = repo_root / "state" / "review-findings" / ts
+    findings_dir = repo_root / write_rel("state/review-findings", ts, datetime.now(timezone.utc).date())
     findings_dir.mkdir(parents=True, exist_ok=True)
 
     freeze_argv = [

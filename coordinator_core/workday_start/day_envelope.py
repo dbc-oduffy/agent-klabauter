@@ -23,6 +23,7 @@ from typing import Any, Callable, Iterable, Optional
 
 from coordinator_core.contract.decision_object.judgment import build_disposition, build_judgment_point
 from coordinator_core.contract.decision_object.reader_result import build_directive, truncate_external_text
+from coordinator_core.session.output_tree_layout import is_month_dir
 from coordinator_core.session.record_homes import home_dir
 from coordinator_core.workday_start.local_ahead import _current_branch
 
@@ -404,10 +405,13 @@ _STUB_KEYS = ("kind", "deployment_state", "roadmap_id", "stub_id", "status")
 
 def _markdown_heads(directory: Path) -> Iterable[tuple[Path, dict[str, str]]]:
     try:
-        entries = sorted(os.scandir(directory), key=lambda e: e.name)
+        entries = list(os.scandir(directory))
     except OSError:
         return
-    for entry in entries:
+    for sub in [e for e in entries if is_month_dir(e.name) and e.is_dir()]:
+        with contextlib.suppress(OSError):
+            entries.extend(os.scandir(sub.path))
+    for entry in sorted(entries, key=lambda e: e.name):
         if entry.name.endswith(".md") and entry.is_file():
             fields = _head_fields(Path(entry.path), _STUB_KEYS)
             if fields is not None:

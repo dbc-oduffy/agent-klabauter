@@ -3,7 +3,8 @@
 A box is a settings-home root. Identity lives in ``<home>/state/group-em/box.json`` ({box_id});
 the primary's registry lives in ``<primary home>/state/group-em/boxes/<box_id>.json``. Leaf
 module like ``box_hold`` -- never import ``nomination``. ``local_box_id`` is one open+read and
-reads "local" when the identity file is absent, so every single-box record keeps its meaning.
+reads "local" when no identity file exists, so every single-box record keeps its meaning.
+The id is kept twice: box.json and ``<home>/machine-local/box-identity.json``. Losing one never changes the id.
 ``directory`` (as in ``box_hold``) is the ``state/group-em`` dir; ``home`` is a settings-home.
 """
 
@@ -11,6 +12,8 @@ from __future__ import annotations
 
 import json
 import os
+import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -22,6 +25,11 @@ from coordinator_core.atomic_replace import atomic_write_bytes
 SCHEMA_VERSION = 1
 KIND = "group-em-box"
 LOCAL_BOX_ID = "local"
+MINT_LOG_NAME = "box-identity.log"
+
+
+class BoxIdentityError(OSError):
+    """An identity file exists but gives no id, and no other copy does: minting would rename the box."""
 
 
 def admission_session_id(requested: str | None = None) -> str:
@@ -61,6 +69,11 @@ def _identity_path(home: Optional[Path] = None) -> Path:
     return _group_em_dir(home) / "box.json"
 
 
+def _identity_copy_path(home: Optional[Path] = None) -> Path:
+    base = Path(home) if home is not None else settings_home()
+    return base / "machine-local" / "box-identity.json"
+
+
 def _boxes_dir(directory: Optional[Path] = None) -> Path:
     base = Path(directory) if directory is not None else _group_em_dir()
     return base / "boxes"
@@ -89,15 +102,46 @@ def same_box(a: object, b: object) -> bool:
     return isinstance(a, str) and isinstance(b, str) and fold_box_id(a) == fold_box_id(b)
 
 
+_OPEN_PAUSES_S = (0.01, 0.03, 0.06, 0.1)
+
+
+def _read_identity(path: Path) -> tuple[Optional[str], Optional[dict]]:
+    """``(valid box id or None, the record)``; the record is None when the file is damaged, ``{}`` when it is
+    absent or holds JSON that is no record. A file that exists but cannot be opened is tried again, then raises
+    its OSError.
+
+    external-constraint: on Windows opening a file at the moment it is replaced fails with PermissionError."""
+    for pause in (*_OPEN_PAUSES_S, None):
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                data = json.loads(fh.read())
+            break
+        except FileNotFoundError:
+            return None, {}
+        except ValueError:
+            return None, None
+        except PermissionError:
+            if pause is None:
+                raise
+            time.sleep(pause)
+    if not isinstance(data, dict):
+        return None, {}
+    box_id = data.get("box_id")
+    if _valid_id(box_id):
+        return box_id, data
+    return None, (None if "box_id" in data else data)
+
+
 def local_box_id(home: Optional[Path] = None) -> str:
-    """The box id stamped in ``<home>/state/group-em/box.json``; "local" when absent or malformed."""
-    try:
-        with open(_identity_path(home), "r", encoding="utf-8") as fh:
-            data = json.loads(fh.read())
-    except (OSError, ValueError):
-        return LOCAL_BOX_ID
-    box_id = data.get("box_id") if isinstance(data, dict) else None
-    return box_id if _valid_id(box_id) else LOCAL_BOX_ID
+    """The box id in box.json, else in its second copy; "local" when neither gives one."""
+    for path in (_identity_path, _identity_copy_path):
+        try:
+            box_id = _read_identity(path(home))[0]
+        except OSError:
+            continue
+        if box_id is not None:
+            return box_id
+    return LOCAL_BOX_ID
 
 
 def _write(path: Path, record: dict) -> None:
@@ -105,17 +149,70 @@ def _write(path: Path, record: dict) -> None:
     atomic_write_bytes(path, (json.dumps(record, indent=2) + "\n").encode("utf-8"))
 
 
+def _log_identity(home: Optional[Path], event: str, box_id: str) -> None:
+    line = {"at": time.time(), "event": event, "box_id": box_id, "pid": os.getpid(), "ppid": os.getppid(),
+            "argv": [a[:200] for a in sys.argv[:4]], "cwd": os.getcwd()}
+    path = _identity_copy_path(home).with_name(MINT_LOG_NAME)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(line) + "\n")
+
+
+def _try_log_identity(home: Optional[Path], event: str, box_id: str) -> None:
+    try:
+        _log_identity(home, event, box_id)
+    except OSError:
+        pass
+
+
+def _claim_copy(path: Path, record: dict) -> str:
+    """Create the second copy holding ``record`` unless one exists; return the id it holds, so racing mints agree."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".box-identity-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, indent=2) + "\n")
+        try:
+            os.link(tmp, path)
+            return record["box_id"]
+        except FileExistsError:
+            held = _read_identity(path)[0]
+            if held is None:
+                raise BoxIdentityError(f"{path} exists but holds no box id") from None
+            return held
+    finally:
+        os.unlink(tmp)
+
+
 def ensure_identity(home: Optional[Path] = None) -> str:
-    """Return the box's id, minting ``box-<uuid8>`` into box.json once; never rewrites an extant id."""
-    existing = local_box_id(home)
-    if existing != LOCAL_BOX_ID:
-        return existing
-    box_id = "box-" + uuid.uuid4().hex[:8]
-    _write(
-        _identity_path(home),
-        {"schema_version": SCHEMA_VERSION, "box_id": box_id, "minted_at": time.time()},
-    )
-    return box_id
+    """Return the box's id; mint ``box-<uuid8>`` once, only when no identity file exists.
+
+    A lost or damaged box.json is restored from the second copy, and a lost copy from box.json. Raises
+    ``BoxIdentityError`` when a file exists but no copy gives an id, and OSError when one cannot be opened."""
+    path, copy = _identity_path(home), _identity_copy_path(home)
+    box_id, record = _read_identity(path)
+    if box_id is not None:
+        try:
+            if _read_identity(copy)[0] != box_id:
+                _write(copy, {"schema_version": SCHEMA_VERSION, "box_id": box_id, "minted_at": record.get("minted_at")})
+        except OSError:
+            pass
+        return box_id
+    kept, kept_record = _read_identity(copy)
+    if kept is None:
+        for where, rec in ((path, record), (copy, kept_record)):
+            if rec is None:
+                raise BoxIdentityError(f"{where} exists but holds no box id; restore it, or delete it to get a new id")
+        stamp = {"schema_version": SCHEMA_VERSION, "box_id": "box-" + uuid.uuid4().hex[:8], "minted_at": time.time()}
+        kept = _claim_copy(copy, stamp)
+        event = "minted" if kept == stamp["box_id"] else "adopted"
+        kept_record = stamp
+    else:
+        event = "restored"
+    _write(path, {**(record or {}), "schema_version": SCHEMA_VERSION, "box_id": kept,
+                  "minted_at": kept_record.get("minted_at")})
+    _try_log_identity(home, event, kept)
+    return kept
 
 
 REMOTE_SHELLS = ("posix", "cmd")

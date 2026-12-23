@@ -107,7 +107,7 @@ from coordinator_core.dag import _read_meta
 from coordinator_core.ipc import register_op
 from coordinator_core.liveness import cs_claim_holder_live
 from coordinator_core.memo_corpus import memo_corpus_root
-from coordinator_core.session import record_homes
+from coordinator_core.session import output_tree_layout, record_homes
 from coordinator_core.ops.fleet._common import (
     Move,
     _is_identical_duplicate,
@@ -221,15 +221,11 @@ def _open_commitment_memos(worktree_root: Path) -> Dict[str, str]:
     """Map normalised memo path -> ledger filename for every
     `state/cross-repo-commitments/*.yaml` row with top-level `status: open`.
     One pass over the ledger per call; a line scan, no YAML parse."""
-    ledger = Path(record_homes.home_dir(str(worktree_root), "cross-repo-commitments"))
     named: Dict[str, str] = {}
-    if not ledger.is_dir():
-        return named
-    try:
-        rows = sorted(ledger.glob("*.yaml"))
-    except OSError:
-        return named
-    for row in rows:
+    rels = output_tree_layout.iter_entries(
+        str(worktree_root), record_homes.home_rel("cross-repo-commitments"), ".yaml"
+    )
+    for row in sorted((worktree_root / r for r in rels), key=lambda p: p.name):
         status = memo = None
         try:
             with open(row, encoding="utf-8") as fh:

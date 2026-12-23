@@ -73,6 +73,7 @@ from coordinator_core.machine_resolver import compute_machine
 from coordinator_core.ops._path_guard import safe_id
 from coordinator_core.ops._week_summary import write_week_summary
 from coordinator_core.session.declared_writes import declare_write
+from coordinator_core.session.output_tree_layout import iter_entries
 from coordinator_core.ops.fleet._common import main_worktree_root, parse_frontmatter_status
 from coordinator_core.ops.records_query import (
     _RecordsCollectError,
@@ -1447,7 +1448,13 @@ def _handoffs_for_date(worktree: Path, date: str) -> Tuple[str, List[Path]]:
     handoff_dir = worktree / "state" / "handoffs"
     if not handoff_dir.is_dir():
         return "none", []
-    paths = sorted(handoff_dir.glob(f"{date}-*.md"))
+    paths = sorted(
+        (
+            worktree / rel for rel in iter_entries(str(worktree), "state/handoffs", ".md")
+            if rel.rsplit("/", 1)[-1].startswith(f"{date}-")
+        ),
+        key=lambda p: p.name,
+    )
     if not paths:
         return "none", []
     rel = []

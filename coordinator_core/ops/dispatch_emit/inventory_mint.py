@@ -144,6 +144,7 @@ import yaml
 from coordinator_core.frontmatter.body_blocks import LocateStatus
 from coordinator_core.ops.plan_tasks_render import load_rows
 from coordinator_core.ops.spine_dump import assert_spine_parses, dump_spine_rows
+from coordinator_core.session.output_tree_layout import is_month_dir
 from coordinator_core.ops.read_frontmatter_field import read_frontmatter_field
 from coordinator_core.ops.dispatch_emit.done_unlanded import DONE_LAND as _DONE_LAND
 from coordinator_core.ops.dispatch_emit.done_unlanded import DONE_NOOP as _DONE_NOOP
@@ -797,20 +798,24 @@ def _bare_plan_row_id(chunk_id: str) -> str:
     return chunk_id
 
 
+def record_repo_root(inventory_path: Path) -> Path:
+    """The repo root of a record at `<repo>/state/mise-inventory/[<YYYY-MM>/]<file>`.
+    A shallower path mis-roots."""
+    resolved = inventory_path.resolve()
+    return resolved.parents[3 if is_month_dir(resolved.parent.name) else 2]
+
+
 def _resolve_spec_plan_path(inventory_path: Path, spec_path: str) -> Path:
     """A Chunk-table `spec path` cell -> an absolute filesystem path.
 
     A relative `spec_path` resolves against the REPO ROOT the inventory
-    record lives in -- `<repo>/state/mise-inventory/<file>.md`, so the repo
-    root is the inventory path's own grandparent-of-grandparent
-    (`.../<file>.md` -> `mise-inventory/` -> `state/` -> `<repo>/`), never
-    the process cwd nor this module's own `_REPO_ROOT` (a different repo
-    when the inventory being minted belongs to a sibling checkout)."""
+    record lives in (`record_repo_root`), never the process cwd nor this
+    module's own `_REPO_ROOT` (a different repo when the inventory being
+    minted belongs to a sibling checkout)."""
     path = Path(spec_path)
     if path.is_absolute():
         return path
-    repo_root = inventory_path.resolve().parents[2]
-    return repo_root / path
+    return record_repo_root(inventory_path) / path
 
 
 def _plan_row_execution_mode(
@@ -1096,7 +1101,7 @@ def _family_landed_map(
     from coordinator_core.ops.dispatch_emit.checkpoint_stamp import inventory_family_landed
 
     resolved = inventory_path.resolve()
-    root = resolved.parents[2]  # Trap: assumes `<root>/state/<dir>/<inv>.md`; a shallower path mis-roots.
+    root = record_repo_root(inventory_path)
     item_rows: Dict[str, Tuple[str, str]] = {}
     for row in chunk_rows:
         spec_path = _strip_backtick(row["spec path"])
@@ -1195,7 +1200,7 @@ def _in_run_plan_chunks(
     through."""
     if inventory_path is None:
         return {}
-    root = inventory_path.resolve().parents[2]
+    root = record_repo_root(inventory_path)
     out: Dict[Tuple[str, str], str] = {}
     seen: set = set()
     for row_id, row, _writes in live:
@@ -1287,7 +1292,7 @@ def _plan_rel(inventory_path: Path, spec_path: str) -> str:
         return (
             _resolve_spec_plan_path(inventory_path, spec_path)
             .resolve()
-            .relative_to(inventory_path.resolve().parents[2])
+            .relative_to(record_repo_root(inventory_path))
             .as_posix()
         )
     except ValueError:
@@ -1337,7 +1342,7 @@ def _classify_done_unlanded(
             named = raw_rows.get(row_id) or raw_rows.get(bare)
             declared[row_id] = sorted(writes_by_id[row_id]) + list(writes_under_by_id[row_id])
             origin[row_id] = (rel, named["id"]) if named is not None and rel else ("", "")
-    root = inventory_path.resolve().parents[2]  # Trap: assumes `<root>/state/<dir>/<inv>.md`; a shallower path mis-roots.
+    root = record_repo_root(inventory_path)
     done = family_done_reports(root, inventory_family_base(inventory_path), declared)
     if not done:
         return {}, set()
@@ -1637,7 +1642,7 @@ def mint_rows(
                     plan_rel = (
                         _resolve_spec_plan_path(inventory_path, spec_path)
                         .resolve()
-                        .relative_to(inventory_path.resolve().parents[2])
+                        .relative_to(record_repo_root(inventory_path))
                         .as_posix()
                     )
                 except ValueError:

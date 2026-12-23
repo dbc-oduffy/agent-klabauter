@@ -276,6 +276,7 @@ from coordinator_core.frontmatter.primitives import read_fm_field, split_frontma
 from coordinator_core.lifecycle import git_common_dir
 from coordinator_core.ops.handoff_archive_transition import _handoff_live_holder_session
 from coordinator_core.ops.handoff_children import _collect_handoff_paths
+from coordinator_core.session import output_tree_layout
 
 # Vendored 3-member copy (missing
 # "abandoned") drifted from handoff_archive_transition's own vendored copy,
@@ -336,9 +337,7 @@ def _reconciled_no_successor_basenames(worktree_root: Path) -> "FrozenSet[str]":
         return frozenset()
 
     basenames: set[str] = set()
-    for path in sorted(audits_dir.iterdir()):
-        if not path.is_file() or not path.name.endswith(_RECONCILED_CLOSED_AUDIT_SUFFIX):
-            continue
+    for path in output_tree_layout.iter_dir_entries(audits_dir, _RECONCILED_CLOSED_AUDIT_SUFFIX, strict=True):
         try:
             text = path.read_text(encoding="utf-8")
         except OSError:
@@ -597,7 +596,7 @@ def baton_drift_sweep(worktree_root: Path) -> dict:
     """
     open_dir = worktree_root / "state" / "handoffs"
     open_paths: List[str] = (
-        sorted(str(p.resolve()) for p in open_dir.iterdir() if p.suffix == ".md" and p.is_file())
+        sorted(str(p.resolve()) for p in output_tree_layout.iter_dir_entries(open_dir, ".md", strict=True))
         if open_dir.is_dir()
         else []
     )

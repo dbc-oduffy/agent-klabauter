@@ -67,6 +67,7 @@ from pathlib import Path
 from typing import Any
 
 from coordinator_core.plan_assemble.predicates import PredicateContext, undetermined
+from coordinator_core.session.output_tree_layout import iter_entries
 
 _SOURCE_MEMO_RE = re.compile(r"^source_memo:\s*(.+?)\s*$", re.MULTILINE)
 
@@ -98,7 +99,10 @@ def _today_dated_plan_collision(repo_root: Path) -> dict[str, Any]:
 
     today = datetime.date.today().isoformat()
     today_dated_files = sorted(
-        p.name for p in plans_dir.glob(f"{today}*") if p.is_file()
+        name for name in (
+            rel.rsplit("/", 1)[-1] for rel in iter_entries(str(repo_root), "docs/plans", "")
+        )
+        if name.startswith(today)
     )
 
     commit_lines: list[str] = []
@@ -149,7 +153,10 @@ def _source_memo_collision(
     frontmatter_hits: list[str] = []
     body_mention_hits: list[str] = []
 
-    for plan_file in sorted(plans_dir.glob("*.md")):
+    for plan_file in sorted(
+        (repo_root / rel for rel in iter_entries(str(repo_root), "docs/plans", ".md")),
+        key=lambda p: p.name,
+    ):
         if own_plan_path is not None and plan_file.resolve() == own_plan_path.resolve():
             continue
         try:

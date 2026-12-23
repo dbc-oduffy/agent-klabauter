@@ -98,3 +98,12 @@ def test_resume_guard_without_a_base_keeps_the_spine_check():
 
     guard = _with_resume_guard(None, None)
     assert "row-closed-on-spine" in guard and "writes-moved-outside-run" not in guard
+
+
+def test_a_handoff_in_both_places_is_given_once(tmp_path):
+    _handoff(tmp_path, "2026-11-03-a.md", "D-1")
+    flat = Path(home_dir(str(tmp_path), "handoffs")) / "2026-11-03-a.md"
+    twin = flat.parent / "2026-11" / flat.name
+    twin.parent.mkdir()
+    twin.write_text(flat.read_text(encoding="utf-8"), encoding="utf-8")
+    assert resolve_predecessor_state(_plan("deliverable_id: D-1"), tmp_path).count(_STATE) == 1

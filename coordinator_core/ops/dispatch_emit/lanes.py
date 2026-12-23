@@ -30,6 +30,7 @@ from coordinator_core.ops.dispatch_emit.wave_map import (
     _normalize_path,
     _paths_overlap,
 )
+from coordinator_core.session.output_tree_layout import is_month_dir
 from coordinator_core.session.record_homes import home_dir
 
 _INVENTORY_DIR = PurePath(home_dir("", "mise-inventory")).as_posix()
@@ -56,8 +57,18 @@ class RowOverBudgetError(ValueError):
     """A single row exceeds the part byte budget."""
 
 
-def lane_map_path(run_id: str) -> str:
-    return f"{_INVENTORY_DIR}/{run_id}.lanes.json"
+def sidecar_dir(source_inventory: Optional[str] = None) -> str:
+    """The repo-relative folder a run's sidecars go in: the record's month folder
+    when it sits in one, else the flat inventory home."""
+    parent = PurePath(source_inventory).parent.as_posix() if source_inventory else ""
+    head, _, month = parent.rpartition("/")
+    if is_month_dir(month) and (head == _INVENTORY_DIR or head.endswith(f"/{_INVENTORY_DIR}")):
+        return f"{_INVENTORY_DIR}/{month}"
+    return _INVENTORY_DIR
+
+
+def lane_map_path(run_id: str, source_inventory: Optional[str] = None) -> str:
+    return f"{sidecar_dir(source_inventory)}/{run_id}.lanes.json"
 
 
 def _ancestors(path: str) -> List[str]:
@@ -345,7 +356,7 @@ def partition(
                     "id": pid,
                     "after": [parts[-1]["id"]] if parts else [],
                     "rows": chunk,
-                    "inventory": f"{_INVENTORY_DIR}/{run_id}-{pid}.md",
+                    "inventory": f"{sidecar_dir(source_inventory)}/{run_id}-{pid}.md",
                     "script": None,
                     "bytes": 0,
                 }
@@ -420,7 +431,7 @@ def _check_fresh(lane_map: Mapping, master_ids: Iterable[str]) -> None:
     raise LaneMapStaleError(
         f"master inventory row set differs from the pinned lane map: "
         f"added {sorted(current - pinned)}, removed {sorted(pinned - current)}; "
-        f"delete {lane_map_path(lane_map['run_id'])} to re-partition"
+        f"delete {lane_map_path(lane_map['run_id'], lane_map.get('source_inventory'))} to re-partition"
     )
 
 
@@ -509,7 +520,7 @@ def render_part_inventory(master_text: str, lane_map: dict, part_id: str) -> str
         "---\n"
         + "\n".join(front)
         + "\n---\n# Mise inventory\n\n"
-        + f"Derived from {lane_map_path(lane_map['run_id'])}; do not hand-edit.\n\n"
+        + f"Derived from {lane_map_path(lane_map['run_id'], lane_map.get('source_inventory'))}; do not hand-edit.\n\n"
         + "## Chunk table\n\n"
         + "\n".join(lines)
         + "\n"

@@ -68,6 +68,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from coordinator_core.git.repo_root import show_toplevel
+from coordinator_core.session import output_tree_layout
 from coordinator_core.session.machinery_paths import machinery_root, share_roots
 from coordinator_core.git.run import run_git
 
@@ -336,8 +337,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     root = _resolve_root(args.root)
     uuid_text, sha_text = run_extraction(root)
 
-    uuid_out = os.path.join(root, _UUID_AUDIT_PATH.replace("/", os.sep))
-    sha_out = os.path.join(root, _SHA_AUDIT_PATH.replace("/", os.sep))
+    uuid_rel = output_tree_layout.locate(root, _UUID_AUDIT_PATH)
+    sha_rel = output_tree_layout.locate(root, _SHA_AUDIT_PATH)
+    uuid_out = os.path.join(root, uuid_rel.replace("/", os.sep))
+    sha_out = os.path.join(root, sha_rel.replace("/", os.sep))
     os.makedirs(os.path.dirname(uuid_out), exist_ok=True)
     os.makedirs(os.path.dirname(sha_out), exist_ok=True)
     with open(uuid_out, "w", encoding="utf-8", newline="\n") as fh:
@@ -345,8 +348,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     with open(sha_out, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(sha_text)
 
-    print(f"{_LOG_PREFIX}: wrote {_UUID_AUDIT_PATH}")
-    print(f"{_LOG_PREFIX}: wrote {_SHA_AUDIT_PATH}")
+    print(f"{_LOG_PREFIX}: wrote {uuid_rel}")
+    print(f"{_LOG_PREFIX}: wrote {sha_rel}")
     return 0
 
 

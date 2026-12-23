@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import contextlib
 import importlib.machinery
 import importlib.util
 import os
+import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 
 import coordinator_core.plugin_health as plugin_health
@@ -57,6 +60,17 @@ class HealthStatusScaffoldParityTest(unittest.TestCase):
     def test_already_satisfied_key_is_boolean(self):
         directive = _directive(self._directives(), "d-scaffold-health-status")
         self.assertIsInstance(directive["already_satisfied"], bool)
+
+    def test_a_second_firing_today_sees_the_record_flat_or_in_its_month(self):
+        name = f"{date.today().isoformat()}-health-summary.md"
+        for rel in (f"state/health/{name[:7]}/{name}", f"state/health/{name}"):
+            with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+                fresh = _directive(self._directives(), "d-scaffold-health-status")
+                self.assertFalse(fresh["already_satisfied"])
+                self.assertIn(f"state/health/{name[:7]}/{name}", " ".join(fresh["args"]))
+                Path(rel).parent.mkdir(parents=True)
+                Path(rel).write_text("filled in")
+                self.assertTrue(_directive(self._directives(), "d-scaffold-health-status")["already_satisfied"])
 
 
 class NotEmittedWithoutTriggeringInputTest(unittest.TestCase):

@@ -120,6 +120,7 @@ from typing import Callable, List, Optional, Tuple
 import yaml
 
 from coordinator_core.ipc import register_op
+from coordinator_core.session.output_tree_layout import iter_dir_entries
 
 logger = logging.getLogger(__name__)
 
@@ -432,7 +433,7 @@ def _make_planned_check(
     from `_scan_manifest_candidates`'s `docs/decisions/`-only manifest scan by construction
     (see module docstring's Negative-spec on why that disjointness matters).
 
-    NOTE: uses `os.scandir()`, NOT `Path.glob("*.md")` — `Path.glob()`'s selector silently
+    NOTE: uses a strict listing, NOT `Path.glob("*.md")` — `Path.glob()`'s selector silently
     swallows `PermissionError` while walking (same defect class documented on
     `_scan_manifest_candidates` above), which would make an unreadable `docs/plans/`
     indistinguishable from "no planned evidence exists" — this INVERTS the detector's
@@ -459,7 +460,7 @@ def _make_planned_check(
             return None
         verb_re = re.compile(r"\b" + re.escape(verb) + r"\b")
         try:
-            entries = sorted(os.scandir(plans_dir), key=lambda e: e.name)
+            entries = iter_dir_entries(plans_dir, ".md", strict=True)
         except OSError as exc:
             logger.warning(
                 "deferral.detect_partial_strangle: cannot scan %s — %s; "
@@ -469,10 +470,7 @@ def _make_planned_check(
             )
             _report_scan_error(exc)
             return None
-        for entry in entries:
-            if not entry.name.endswith(".md"):
-                continue
-            path = Path(entry.path)
+        for path in entries:
             try:
                 text = path.read_text(encoding="utf-8")
             except OSError:

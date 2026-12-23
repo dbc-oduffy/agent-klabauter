@@ -22,6 +22,7 @@ from coordinator_core.rulings.contract import (
     Ruling,
 )
 from coordinator_core.session import record_homes
+from coordinator_core.session.output_tree_layout import is_month_dir
 
 _ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}")
 
@@ -101,14 +102,15 @@ def note_failure() -> None:
 
 
 def state_signature(worktree_root: Path | str) -> tuple:
-    """Name, mtime_ns and size of every file in the four sources `scan` reads: `state/pm-rulings`
+    """Name, mtime_ns and size of every file in the sources `scan` reads: `state/pm-rulings`
     (`*.yaml` and the verbatim feed), `docs/decisions`, `coordinator/docs/decisions` and
-    `state/apm-rulings` (`*.md`). One listing per directory; equal signatures mean `scan` reads the same bytes."""
+    `state/apm-rulings` with its month folders (`*.md`). One listing per directory; equal signatures mean `scan` reads the same bytes."""
     base = Path(worktree_root)
     out = []
+    apm_months = (f"{APM_DIR}/{m.name}" for m in _month_folders(base / APM_DIR))
     for rel, wanted in (
         (REGISTER_DIR, lambda n: n.endswith(".yaml") or n == "_verbatims.jsonl"),
-        *((r, lambda n: n.endswith(".md")) for r in (*DECISION_DIRS, APM_DIR)),
+        *((r, lambda n: n.endswith(".md")) for r in (*DECISION_DIRS, APM_DIR, *apm_months)),
     ):
         entries: list[tuple] = []
         try:
@@ -321,22 +323,32 @@ def _read_ruling(path: Path, rel_dir: str, marker: str, build, safe_load) -> Rul
     return build(path, f"{rel_dir}/{path.name}", fm, parts[1])
 
 
-def _md_entries(d: Path) -> list[tuple[Path, Any]]:
-    """Sorted (path, stat) for each `*.md` file in `d` from one directory listing.
+def _month_folders(d: Path) -> list[Path]:
+    """Sorted `<YYYY-MM>` subfolders of `d`; a missing `d` has none."""
+    try:
+        with os.scandir(d) as it:
+            return sorted(Path(e.path) for e in it if is_month_dir(e.name) and e.is_dir())
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+
+
+def _md_entries(d: Path, *, months: bool = False) -> list[tuple[Path, Any]]:
+    """Name-sorted (path, stat) for each `*.md` file in `d`, and in its month folders when `months`.
 
     A directory's mtime does not move on an in-place file edit (NTFS and POSIX alike), so it
     cannot gate the cache. On Windows `DirEntry.stat()` is served from the listing itself, so the
     per-file mtime/size signal costs no per-file syscall; on POSIX it is one stat per file.
     """
     out: list[tuple[Path, Any]] = []
-    with os.scandir(d) as it:
-        for e in it:
-            if e.name.endswith(".md"):
-                try:
-                    if e.is_file():
-                        out.append((Path(e.path), e.stat()))
-                except OSError:
-                    continue
+    for folder in (d, *(_month_folders(d) if months else ())):
+        with os.scandir(folder) as it:
+            for e in it:
+                if e.name.endswith(".md"):
+                    try:
+                        if e.is_file():
+                            out.append((Path(e.path), e.stat()))
+                    except OSError:
+                        continue
     out.sort(key=lambda t: t[0].name)
     return out
 
@@ -353,7 +365,7 @@ def _feed_scan(
     if not d.is_dir():
         return
     stalls = 0
-    for path, st in _md_entries(d):
+    for path, st in _md_entries(d, months=rel_dir == APM_DIR):
         try:
             key = (str(path), marker)
             sig = (st.st_mtime_ns, st.st_size)
@@ -425,7 +437,7 @@ def _scan_clearances(worktree_root: Path | str) -> tuple[set[tuple[str, str]], s
     if not d.is_dir():
         return out, plan_out
     stalls = 0
-    for path, st in _md_entries(d):
+    for path, st in _md_entries(d, months=True):
         key, sig = str(path), (st.st_mtime_ns, st.st_size)
         hit = _CLEARS_CACHE.get(key)
         if hit is not None and hit[0] == sig:

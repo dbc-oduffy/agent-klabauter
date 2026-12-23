@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass
 from typing import Iterator, Optional
 
-from coordinator_core.session.output_tree_layout import locate
+from coordinator_core.session.output_tree_layout import flat_rel, locate
 
 #: Plan statuses that count as an accepted plan. plan.schema.json has no ``accepted`` status.
 ACCEPTED_PLAN_STATUSES = frozenset({"approved", "executing", "landed", "implemented"})
@@ -207,7 +207,7 @@ def _candidates(
         return True
 
     # Plans: the slug- and stem-keyed files, then the sizing's own `plan:` edge.
-    edge_plan = _safe_rel(sizing_keys.get("plan", ""))
+    edge_plan = locate(repo_root, _safe_rel(sizing_keys.get("plan", "")))
     plan_rels = [
         locate(repo_root, f"docs/plans/{n}.md") for n in (stem, slug) if n and _SAFE_NAME_RE.match(n)
     ]
@@ -227,8 +227,8 @@ def _candidates(
     # Sizings: the slug-/stem-keyed records. The sizing being routed is never its own hit.
     own = _safe_rel(sizing_rel)
     for n in (stem, slug):
-        rel = f"state/sizings/{n}.yaml" if n and _SAFE_NAME_RE.match(n) else ""
-        if rel == own or not once(rel):
+        rel = locate(repo_root, f"state/sizings/{n}.yaml") if n and _SAFE_NAME_RE.match(n) else ""
+        if flat_rel(rel) == flat_rel(own) or not once(rel):
             continue
         keys = _head_keys(_read(full(rel), HEAD_BYTES), strip_fence=False)
         if not keys:
@@ -240,7 +240,7 @@ def _candidates(
             yield hit
 
     # Handoff: the sizing's `baton:` edge, only while open.
-    baton = _safe_rel(sizing_keys.get("baton", ""))
+    baton = locate(repo_root, _safe_rel(sizing_keys.get("baton", "")))
     if once(baton):
         keys = _head_keys(_read(full(baton), HEAD_BYTES), strip_fence=True)
         if keys.get("status") in OPEN_HANDOFF_STATUSES:

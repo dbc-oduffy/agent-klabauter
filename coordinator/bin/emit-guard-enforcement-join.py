@@ -61,8 +61,11 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(_BIN_DIR))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
+from coordinator_core.session import output_tree_layout  # noqa: E402
+
 SHARD_DIR = os.path.join(
-    _REPO_ROOT, "state", "audits", "2026-09-07-guard-enforcement-join"
+    _REPO_ROOT,
+    output_tree_layout.locate(_REPO_ROOT, "state/audits/2026-09-07-guard-enforcement-join"),
 )
 SHARD_NAMES = ("shard-a.yaml", "shard-b.yaml", "shard-c.yaml", "shard-d.yaml")
 DEFAULT_OUTPUT = os.path.join(SHARD_DIR, "guard-enforcement-join.yaml")

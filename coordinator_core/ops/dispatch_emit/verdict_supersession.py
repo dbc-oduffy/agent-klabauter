@@ -20,6 +20,7 @@ import yaml
 
 from coordinator_core.frontmatter.primitives import split_frontmatter
 from coordinator_core.session.declared_writes import declare_write
+from coordinator_core.session.output_tree_layout import locate, write_rel
 
 VERDICT_DIR = Path("state") / "delivery-verdicts"
 RECORD_KIND = "delivery-verdict"
@@ -221,8 +222,15 @@ def review_image(repo_root: Path, review_record: str) -> Optional[dict]:
 
 
 def _final_tree_path(repo_root: Path, review_record: str) -> Path:
+    """The record for `review_record`: the month-tree file, else the old `by-review/` one, else where a new one goes."""
     key = hashlib.sha256(review_record.encode("utf-8")).hexdigest()
-    return repo_root / VERDICT_DIR / "by-review" / f"{key}.json"
+    tree = VERDICT_DIR.as_posix()
+    name = f"by-review-{key}.json"
+    for rel in (f"{tree}/{name}", f"{tree}/by-review/{key}.json"):
+        found = repo_root / locate(str(repo_root), rel)
+        if found.is_file():
+            return found
+    return repo_root / write_rel(tree, name, today=datetime.now(timezone.utc).date())
 
 
 def record_final_tree_criterion(repo_root: Path, binding: object, verdict: dict) -> None:

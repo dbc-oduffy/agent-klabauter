@@ -335,14 +335,17 @@ def _partition(candidates: list) -> tuple[list, dict, list, dict]:
 
 
 def _unused_report_path(today: str, bucket_name: str) -> str:
-    base = f"state/audits/{today}-inbox-blitz-{bucket_name}"
-    candidate = f"{base}.md"
-    if not os.path.exists(candidate):
-        return candidate
+    name = f"{today}-inbox-blitz-{bucket_name}"
+    base = f"state/audits/{today[:7]}/{name}"
+
+    def taken(suffix: str) -> bool:
+        return os.path.exists(f"{base}{suffix}") or os.path.exists(f"state/audits/{name}{suffix}")
+
+    if not taken(".md"):
+        return f"{base}.md"
     for n in range(2, 100):
-        candidate = f"{base}-run{n}.md"
-        if not os.path.exists(candidate):
-            return candidate
+        if not taken(f"-run{n}.md"):
+            return f"{base}-run{n}.md"
     stamp = datetime.datetime.now().strftime("%H%M%S")
     return f"{base}-{stamp}.md"
 

@@ -28,6 +28,102 @@ def test_ensure_identity_mints_once(tmp_path: Path) -> None:
     assert box_registry.local_box_id(tmp_path) == first
 
 
+def _files(home: Path) -> tuple[Path, Path]:
+    return box_registry._identity_path(home), box_registry._identity_copy_path(home)
+
+
+def _events(home: Path) -> list[str]:
+    log = box_registry._identity_copy_path(home).with_name(box_registry.MINT_LOG_NAME)
+    return [json.loads(line)["event"] for line in log.read_text(encoding="utf-8").splitlines()]
+
+
+def test_a_lost_or_damaged_box_json_keeps_the_id(tmp_path: Path) -> None:
+    first = box_registry.ensure_identity(tmp_path)
+    main, _ = _files(tmp_path)
+    main.unlink()
+    assert box_registry.local_box_id(tmp_path) == first
+    assert box_registry.ensure_identity(tmp_path) == first
+    assert json.loads(main.read_text(encoding="utf-8"))["box_id"] == first
+    main.write_text("", encoding="utf-8")
+    assert box_registry.ensure_identity(tmp_path) == first
+    assert _events(tmp_path) == ["minted", "restored", "restored"]
+
+
+def test_an_id_from_before_the_copy_gets_one_and_a_lost_copy_returns(tmp_path: Path) -> None:
+    main, copy = _files(tmp_path)
+    box_registry._write(main, {"schema_version": 1, "box_id": "box-old", "minted_at": 5, "capability": {"os": "mac"}})
+    assert box_registry.ensure_identity(tmp_path) == "box-old"
+    assert json.loads(copy.read_text(encoding="utf-8"))["box_id"] == "box-old"
+    copy.unlink()
+    assert box_registry.ensure_identity(tmp_path) == "box-old" and copy.is_file()
+    assert json.loads(main.read_text(encoding="utf-8"))["capability"] == {"os": "mac"}
+
+
+def test_a_damaged_file_without_a_copy_is_an_error_not_a_new_id(tmp_path: Path) -> None:
+    import pytest
+
+    main, copy = _files(tmp_path)
+    main.parent.mkdir(parents=True)
+    main.write_text("{cut", encoding="utf-8")
+    with pytest.raises(box_registry.BoxIdentityError):
+        box_registry.ensure_identity(tmp_path)
+    assert main.read_text(encoding="utf-8") == "{cut" and not copy.exists()
+
+
+def test_an_unopenable_file_is_an_error_not_a_new_id(tmp_path: Path, monkeypatch) -> None:
+    import builtins
+
+    import pytest
+
+    first = box_registry.ensure_identity(tmp_path)
+    main, _ = _files(tmp_path)
+    real = builtins.open
+
+    def refuse(path, *a, **k):
+        if Path(path) == main if not isinstance(path, int) else False:
+            raise PermissionError(13, "busy", str(path))
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(builtins, "open", refuse)
+    assert box_registry.local_box_id(tmp_path) == first
+    with pytest.raises(PermissionError):
+        box_registry.ensure_identity(tmp_path)
+    monkeypatch.undo()
+    assert box_registry.ensure_identity(tmp_path) == first
+
+
+def test_a_declared_record_without_an_id_keeps_its_keys(tmp_path: Path) -> None:
+    main, _ = _files(tmp_path)
+    box_registry._write(main, {"core_classes": ["p", "e"]})
+    box_id = box_registry.ensure_identity(tmp_path)
+    data = json.loads(main.read_text(encoding="utf-8"))
+    assert data["box_id"] == box_id and data["core_classes"] == ["p", "e"]
+
+
+def test_a_file_refused_once_is_read_again(tmp_path: Path, monkeypatch) -> None:
+    import builtins
+
+    first = box_registry.ensure_identity(tmp_path)
+    real, refused = builtins.open, []
+
+    def refuse_once(file, *args, **kwargs):
+        if str(file).endswith("box.json") and not refused:
+            refused.append(file)
+            raise PermissionError(13, "in use", str(file))
+        return real(file, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", refuse_once)
+    assert box_registry.ensure_identity(tmp_path) == first and refused
+
+
+def test_racing_mints_agree_on_one_id(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(8) as pool:
+        ids = set(pool.map(lambda _: box_registry.ensure_identity(tmp_path), range(24)))
+    assert len(ids) == 1 and box_registry.local_box_id(tmp_path) in ids
+
+
 def test_register_round_trip_second_home(tmp_path: Path) -> None:
     primary = tmp_path / "primary" / "state" / "group-em"
     second = tmp_path / "second"

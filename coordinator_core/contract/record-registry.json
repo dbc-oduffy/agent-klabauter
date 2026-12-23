@@ -68,7 +68,7 @@
         "from": "path"
       },
       "joins": [],
-      "path_globs": ["state/audits/*.md", "state/audits/*/README.md"],
+      "path_globs": ["state/audits/*.md", "state/audits/*/README.md", "state/audits/[0-9][0-9][0-9][0-9]-[0-9][0-9]/*.md", "state/audits/[0-9][0-9][0-9][0-9]-[0-9][0-9]/*/README.md"],
       "path_globs_source": "authored: no schema; searched by doc_type filter",
       "schema": null,
       "schema_version": null

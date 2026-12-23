@@ -239,6 +239,18 @@ def test_open_commitment_row_blocks_archive_with_named_reason(tmp_path, memo_ref
     assert len(moves) == 1
 
 
+@pytest.mark.parametrize("name", ["row.yaml", "2026-01/row.yaml", "2026-02/row.yaml"])
+def test_open_commitment_row_blocks_archive_in_every_layout(tmp_path, name):
+    repo = tmp_path / "r"
+    _init_repo(repo)
+    memo_path = _seed_memo(repo, "2026-01-01-actioned.md", "status: actioned\n")
+    _seed_commitment(repo, name, "open", "cross-repo/inbox/2026-01-01-actioned.md")
+
+    moves, _skipped = plan_sweep(repo, _common_dir(repo), cap=150)
+
+    assert rel_id(memo_path, repo) not in {m.candidate_id for m in moves}
+
+
 def test_fulfilled_commitment_row_does_not_block_archive(tmp_path):
     repo = tmp_path / "r"
     _init_repo(repo)

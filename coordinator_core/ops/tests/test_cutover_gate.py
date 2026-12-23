@@ -123,6 +123,55 @@ def test_fully_covered_record_passes(tmp_path: Path) -> None:
     assert result["derivation_history_entry"]["derived_count"] == 1
 
 
+def test_sibling_commitment_ref_resolves_flat_sharded_and_moved(tmp_path: Path) -> None:
+    from coordinator_core.frontmatter import schema_validate
+    from coordinator_core.ops import cutover_gate
+
+    ledger = tmp_path / "state" / "cross-repo-commitments"
+    name = "2026-07-01-x.yaml"
+    prefix = "state/cross-repo-commitments/"
+
+    def put(rel: str) -> Path:
+        target = ledger / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("status: fulfilled\n", encoding="utf-8")
+        return target
+
+    def ok(ref: str) -> bool:
+        return cutover_gate._reverify_sibling_commitment_ref(ref, tmp_path)[0]
+
+    flat = put(name)
+    assert ok(name) and ok(prefix + name)
+    flat.unlink()
+
+    sharded = put(f"2026-07/{name}")
+    assert ok(name) and ok(prefix + name) and ok(f"{prefix}2026-07/{name}")
+    sharded.unlink()
+
+    put(f"2026-08/{name}")
+    (ledger / "REDIRECTS.md").write_text(f"| {prefix}{name} | {prefix}2026-08/{name} |\n", encoding="utf-8")
+    assert ok(name) and ok(prefix + name)
+
+    for regex in (cutover_gate._SIBLING_COMMITMENT_REF_RE, schema_validate._CUTOVER_SIBLING_COMMITMENT_REF_RE):
+        assert regex.match(f"{prefix}2026-07/{name}")
+        assert not regex.match(f"2026-07/{name}")
+        assert not regex.match(f"{prefix}elsewhere/{name}")
+
+
+def test_commitment_schema_routes_flat_and_month_paths_only() -> None:
+    from coordinator_core.frontmatter import schema_validate
+
+    schemas = schema_validate.load_schemas(Path(schema_validate.__file__).parent / "schemas")
+
+    def schema_of(rel: str) -> str | None:
+        hit = schema_validate.match_schema_for_path(f"state/cross-repo-commitments/{rel}", schemas)
+        return hit and hit["schemaName"]
+
+    assert schema_of("2026-07-01-x.yaml") == "cross-repo-commitment"
+    assert schema_of("2026-07/2026-07-01-x.yaml") == "cross-repo-commitment"
+    assert schema_of("elsewhere/2026-07-01-x.yaml") is None
+
+
 def _pin_root(root: Path, pin: str) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     (root / "coordinator.local.md").write_text(f'---\ntargeted_test_python: "{pin}"\n---\n', encoding="utf-8")

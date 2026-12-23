@@ -61,6 +61,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from types import ModuleType
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -210,21 +211,32 @@ def _resolve_sizing_dir(engine_root: "Path | None", repo_root: Path) -> "Path | 
         )
     except Exception:
         return None
-    return repo_root / Path(rel).parent
+    parent = Path(rel).parent
+    if _layout().is_month_dir(parent.name):
+        parent = parent.parent
+    return repo_root / parent
+
+
+def _layout() -> "ModuleType":
+    if str(_REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(_REPO_ROOT))
+    from coordinator_core.session import output_tree_layout
+
+    return output_tree_layout
 
 
 def _listing_snapshot(dir_path: "Path | None") -> dict:
-    """name -> mtime_ns for every file directly under `dir_path`. Empty when
-    the directory does not exist (or is unresolved)."""
-    if dir_path is None or not dir_path.is_dir():
+    """tree-relative POSIX path -> mtime_ns for every record under `dir_path`
+    and its `YYYY-MM` folders. Empty when the directory does not exist (or is
+    unresolved)."""
+    if dir_path is None:
         return {}
     snap = {}
-    for entry in dir_path.iterdir():
-        if entry.is_file():
-            try:
-                snap[entry.name] = entry.stat().st_mtime_ns
-            except OSError:
-                continue
+    for entry in _layout().iter_dir_entries(dir_path, ""):
+        try:
+            snap[entry.relative_to(dir_path).as_posix()] = entry.stat().st_mtime_ns
+        except OSError:
+            continue
     return snap
 
 

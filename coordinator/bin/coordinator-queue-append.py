@@ -772,6 +772,8 @@ def _output_path(
     date_str = _today_iso()
     slug = _slug_from_title(title)
     filename = f"{date_str}-{slug}.yaml"
+    if schema_name == "cross-repo-commitment":
+        base = os.path.join(base, date_str[:7])
     return os.path.join(base, filename)
 
 

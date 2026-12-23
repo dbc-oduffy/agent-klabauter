@@ -98,6 +98,18 @@ def test_destination_collision_leaves_original_untouched(tmp_path):
     assert p.read_text(encoding="utf-8") == SEED
 
 
+def test_new_seed_is_written_into_the_month_folder(tmp_path):
+    _seed(tmp_path)
+    r = op._handler({"seed": "hnd-women-first-aaaaaa", "gate_free": ["men"], "today": "2026-10-08"}, tmp_path)
+    assert r["new_seed"].startswith("state/handoffs/2026-10/2026-10-08-"), r
+    again = tmp_path / "other"
+    _seed(again)
+    (again / "state/handoffs/2026-10").mkdir()
+    (again / r["new_seed"]).write_text("x", encoding="utf-8")
+    r2 = op._handler({"seed": "hnd-women-first-aaaaaa", "gate_free": ["men"], "today": "2026-10-08"}, again)
+    assert r2["exit_code"] == 1 and "already exists" in r2["error"], r2
+
+
 def test_finds_a_seed_in_a_month_subdir_but_not_in_archive(tmp_path):
     _seed(tmp_path, subdir="2026-11")
     r = op._handler({"seed": "hnd-women-first-aaaaaa", "gate_free": ["men comparison"], "today": "2026-11-14"}, tmp_path)

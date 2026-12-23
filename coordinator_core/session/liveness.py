@@ -126,6 +126,7 @@ from typing import FrozenSet, Iterator, NamedTuple, Optional
 
 from coordinator_core.session import core
 from coordinator_core.session import harness_registry
+from coordinator_core.session.output_tree_layout import flat_rel
 
 logger = logging.getLogger(__name__)
 
@@ -1074,7 +1075,7 @@ def _derived_relinquishment_evidence(
         if authoring_session != holder_sid:
             continue
         governing_plan = read_frontmatter_field(handoff_path, "governing_plan")
-        if governing_plan.replace("\\", "/") != plan_path:
+        if flat_rel(governing_plan) != plan_path:
             continue
         if not _handoff_landed(handoff_path, worktree):
             continue

@@ -796,11 +796,41 @@ def test_main_returns_nonzero_and_surfaces_a_foreign_holder_loudly(
         raise front_door.ForeignHolderError(front_door.FIXED_PORT, detail="squatter")
 
     monkeypatch.setattr(front_door, "elect_front_door", _foreign)
+    monkeypatch.setattr(front_door, "ELECTION_RETRY_SECS", 0.0)
     written = []
     monkeypatch.setattr(front_door, "write_discovery", lambda **kw: written.append(kw))
 
     assert front_door.main() == 1
     assert written == []
+    assert "squatter" in (root / "state" / "housekeeping-failures.log").read_text(encoding="utf-8")
+
+
+def test_a_new_door_waits_for_a_port_the_old_door_just_gave_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _stamped(tmp_path)
+    old = socket.socket()
+    old.bind(("127.0.0.1", 0))
+    old.listen()
+    port = old.getsockname()[1]
+    real_elect = front_door.elect_front_door
+    asked = []
+
+    def _elect(*, engine_root):
+        asked.append(1)
+        if len(asked) == 2:
+            old.close()
+        return real_elect(engine_root=engine_root, port=port, probe_timeout=0.2)
+
+    monkeypatch.setattr(front_door, "elect_front_door", _elect)
+    monkeypatch.setattr(front_door, "ELECTION_RETRY_INTERVAL_SECS", 0.01)
+
+    sock = front_door._elect_with_retry(root)
+    try:
+        assert sock.getsockname()[1] == port
+        assert len(asked) == 2
+    finally:
+        sock.close()
 
 
 def test_main_wins_serves_health_and_tears_down_cleanly(

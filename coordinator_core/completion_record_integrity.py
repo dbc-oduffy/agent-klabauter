@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from coordinator_core.frontmatter.schema_validate import parse_frontmatter
+from coordinator_core.session.output_tree_layout import iter_entries, locate
 
 #: The exact placeholder title `coordinator_complete_entry._write_entry` seeds
 #: a fresh scaffold with -- shared with that module rather than duplicated
@@ -147,7 +148,7 @@ def _governing_plan_status(repo_root: Path, fm: dict) -> GoverningPlanInfo:
     if not chain_slug:
         return GoverningPlanInfo(chain_slug=None, plan_path=None, plan_status=None, resolved=False)
 
-    live_path = repo_root / "docs" / "plans" / f"{chain_slug}.md"
+    live_path = repo_root / locate(str(repo_root), f"docs/plans/{chain_slug}.md")
     text = _read_text(live_path)
     plan_path = live_path
 
@@ -169,8 +170,8 @@ def _governing_plan_status(repo_root: Path, fm: dict) -> GoverningPlanInfo:
 
 def build_plan_index(repo_root: Path) -> Dict[str, Path]:
     """ONE filesystem scan for a repo's whole plan-resolution surface --
-    `docs/plans/*.md` (direct children only, matching `_governing_plan_status`'s
-    exact-path check) plus one `rglob("*.md")` per `_ARCHIVED_PLAN_DIRS` root
+    `docs/plans/*.md` and its month folders (what `_governing_plan_status`'s
+    `locate` resolves) plus one `rglob("*.md")` per `_ARCHIVED_PLAN_DIRS` root
     (three dirs) -- built ONCE per repo and reused for every record's
     `chain:` lookup, instead of a fresh `rglob(f"{chain_slug}.md")` PER
     RECORD (`_find_archived_plan`'s per-call cost -- the amplification a
@@ -190,7 +191,8 @@ def build_plan_index(repo_root: Path) -> Dict[str, Path]:
 
     live_dir = repo_root / "docs" / "plans"
     if live_dir.is_dir():
-        for p in sorted(live_dir.glob("*.md")):
+        for rel in sorted(iter_entries(str(repo_root), "docs/plans", ".md")):
+            p = repo_root / rel
             index.setdefault(p.stem, p)
 
     for rel_dir in _ARCHIVED_PLAN_DIRS:

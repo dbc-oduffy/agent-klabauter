@@ -104,7 +104,7 @@ MUTATES = [
     "state/bug-backlog/*.yaml",
     "state/improvement-queue/*.yaml",
     "state/lessons/*.yaml",
-    "state/cross-repo-commitments/*.yaml",
+    "state/cross-repo-commitments/*/*.yaml",
 ]
 
 import datetime
@@ -140,6 +140,8 @@ from coordinator_core.frontmatter.yaml_load import SAFE_LOADER
 from coordinator_core.ipc import register_op
 from coordinator_core.ops.fleet._common import main_worktree_root
 from coordinator_core.ops.session_context import resolve_current_session_id
+from coordinator_core.session import output_tree_layout
+from coordinator_core.session.record_homes import home_rel
 
 logger = logging.getLogger(__name__)
 
@@ -820,6 +822,10 @@ def _output_path(
         date_str = _today_iso()
         slug = _slug_from_title(title)
         filename = f"{date_str}-{slug}-{digest12}.yaml"
+        if schema_name == "cross-repo-commitment":
+            base = os.path.join(
+                base, output_tree_layout.month_for(home_rel("cross-repo-commitments"), filename)
+            )
     return os.path.join(base, filename)
 
 

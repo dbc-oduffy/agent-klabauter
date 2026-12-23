@@ -8,11 +8,17 @@ place; no lock is ever removed by age.
 A file that is unreadable or not valid TOML is reported malformed and left byte-identical.
 Works with no grok CLI on the box: the home comes from host_registry.
 
-reconcile_plugin() registers a plugin source through the native `grok plugin` CLI and judges the result
-by the effective registry, installed bytes and `grok inspect`, not by the CLI's exit code.
+reconcile_plugin() copies a plugin source, without its raw-tree parts, to <settings home>/unimatrix/grok-plugin/<name>
+and registers that managed folder through the native `grok plugin` CLI: Grok copies again from the recorded
+source_path, so the live source is never registered. The result is judged by the effective registry, managed and
+installed bytes and `grok inspect`, not by the CLI's exit code.
+
+refresh_managed_plugin() rebuilds that folder at session launch when the recorded grok source has changed; it
+registers nothing. `<name>.refresh.json` beside the folder records the source state the copy was matched to.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -20,11 +26,12 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Iterable, Mapping, Optional, Sequence
+from typing import Callable, Iterable, Iterator, Mapping, Optional, Sequence
 
 from coordinator_core.install import host_registry
 from coordinator_core.install.host_install_agy import HostInstallRefused
@@ -251,6 +258,10 @@ PLUGIN_WOULD_CHANGE = "would-change"
 PLUGIN_FAILED = "failed"
 PLUGIN_UNAVAILABLE = "unavailable"
 PLUGIN_REFUSED = "refused"
+PLUGIN_REFRESHED = "refreshed"
+
+#: Written by unimatrix-install.py `_record_enrolled_source`; host name to enrolled source root.
+ENROLLED_SOURCE_FILE = "enrolled-source.json"
 
 REGISTRY_FILE = Path("installed-plugins") / "registry.json"
 BACKUP_DIR = "coordinator-plugin-backup"
@@ -263,7 +274,7 @@ Runner = Callable[[Sequence[str], Mapping[str, str]], tuple[int, str]]
 
 @dataclass(frozen=True)
 class PluginApply:
-    """Outcome of reconcile_plugin: the status, the plugin, notes, and any personal rule Grok does not list."""
+    """Outcome of reconcile_plugin or refresh_managed_plugin: the status, the plugin, notes, and any personal rule Grok does not list."""
 
     status: str
     plugin: str
@@ -272,8 +283,11 @@ class PluginApply:
 
     @property
     def ok(self) -> bool:
-        """True only when the effective registration matches the source and every personal rule is discovered."""
-        return self.status in (PLUGIN_CURRENT, PLUGIN_REGISTERED) and not self.rules_undiscovered
+        """True when the status is a success and no personal rule is undiscovered.
+
+        A refresh success covers the managed copy only, not Grok's installed copy.
+        """
+        return self.status in (PLUGIN_CURRENT, PLUGIN_REGISTERED, PLUGIN_REFRESHED) and not self.rules_undiscovered
 
 
 def _run_grok(argv: Sequence[str], env: Mapping[str, str]) -> tuple[int, str]:
@@ -400,8 +414,241 @@ def _real(path: object) -> str:
     return os.path.normcase(os.path.realpath(str(path)))
 
 
-def _fault(entry: dict, source: Path, want: str) -> Optional[str]:
-    """Why this registry entry is not the effective registration of `source`; None when it is."""
+def managed_plugin_dir(name: str) -> Path:
+    """The stripped copy Grok registers: <settings home>/unimatrix/grok-plugin/<manifest name>."""
+    from coordinator_core._settings_home import settings_home
+
+    return settings_home() / "unimatrix" / "grok-plugin" / name
+
+
+def _managed_fault(managed: Path, want: Optional[str]) -> Optional[str]:
+    """Why the managed copy is not the stripped copy of the source; None when it is."""
+    got = tree_digest(managed)
+    if got is None:
+        return "is missing"
+    if got != want:
+        return "differs from the source"
+    if leftovers := raw_leftovers(managed):
+        return f"carries raw tree content: {', '.join(leftovers[:3])}"
+    return None
+
+
+@contextlib.contextmanager
+def _managed_lock(managed: Path, wait: float) -> Iterator[None]:
+    """Hold the managed copy's rebuild lock; raises OSError when another process keeps it for `wait` seconds."""
+    managed.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(managed.with_name(f"{managed.name}.refresh.lock"), os.O_CREAT | os.O_RDWR)
+    try:
+        deadline = time.monotonic() + wait
+        while not _try_lock(fd):
+            if time.monotonic() >= deadline:
+                raise OSError("another refresh still holds the lock")
+            time.sleep(0.05)
+        try:
+            yield
+        finally:
+            _unlock(fd)
+    finally:
+        os.close(fd)
+
+
+def _sweep_work_dirs(managed: Path) -> None:
+    """Remove the work folders of rebuilds that were killed. Call it under `_managed_lock`."""
+    ours = re.compile(re.escape(f".{managed.name}.") + r"[a-z0-9_]{8}")  # the names tempfile.mkdtemp gives
+    for entry in managed.parent.iterdir():
+        if ours.fullmatch(entry.name) and entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry, ignore_errors=True)
+
+
+def _build_managed(source: Path, managed: Path, want: Optional[str]) -> None:
+    """Replace `managed` with a stripped copy of `source`; raises OSError and keeps the old copy on failure.
+
+    invariant: `managed` only ever holds a complete stripped tree; it is absent only between the two renames.
+    """
+    def ignore(dirpath: str, names: list[str]) -> list[str]:
+        base = Path(dirpath).relative_to(source)
+        return [n for n in names
+                if n == ".git" or (base / n).as_posix() in RAW_TREE_FILES | LOCAL_ONLY_FILES
+                or (n in RAW_TREE_DIRS and os.path.isdir(os.path.join(dirpath, n)))]
+
+    managed.parent.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix=f".{managed.name}.", dir=managed.parent))
+    new, old = work / "new", work / "old"
+    had = False
+    try:
+        shutil.copytree(source, new, symlinks=True, ignore=ignore)
+        if tree_digest(new) != want or raw_leftovers(new):
+            raise OSError(f"{source} changed while it was copied")
+        had = managed.exists() or managed.is_symlink()
+        if had:
+            os.rename(managed, old)
+        try:
+            os.rename(new, managed)
+        except OSError:
+            if had:
+                try:
+                    os.rename(old, managed)
+                except OSError as exc:
+                    raise OSError(f"{exc}; the previous copy is at {old}") from exc
+            raise
+    finally:
+        # trap: when the old copy could not be put back, `work` holds the only one.
+        if not (had and not managed.exists()):
+            shutil.rmtree(work, ignore_errors=True)
+        if managed.exists():
+            _sweep_work_dirs(managed)
+
+
+def _enrolled_grok_source() -> Optional[Path]:
+    """The grok entry of <settings home>/unimatrix/enrolled-source.json; None when absent or unreadable."""
+    from coordinator_core._settings_home import settings_home
+
+    try:
+        path = settings_home() / "unimatrix" / ENROLLED_SOURCE_FILE
+        value = json.loads(path.read_text(encoding="utf-8")).get("grok")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return Path(value) if isinstance(value, str) and value else None
+
+
+def _source_git(source: Path, *args: str) -> Optional[bytes]:
+    from coordinator_core.git.run import run_git
+
+    done = run_git(["--no-optional-locks", "-C", str(source), *args], binary=True)
+    return done.stdout_bytes if done.returncode == 0 and not done.timed_out else None
+
+
+def _source_fingerprint(source: Path) -> Optional[str]:
+    """Digest of the source folder's committed tree plus each uncommitted path and its bytes; None when git cannot say.
+
+    Reads only the uncommitted paths. Git-ignored files do not count.
+    """
+    if os.environ.keys() & {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}:
+        return None  # trap: these point git at another repo or index than the source's own
+    head = _source_git(source, "rev-parse", "--show-toplevel", "HEAD:./")
+    if head is None:
+        return None
+    status = _source_git(
+        source, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--", ".")
+    if status is None:
+        return None
+    top, tree = head.split(b"\n")[:2]
+    digest = hashlib.sha256(tree)
+    for record in status.split(b"\0"):
+        if not record:
+            continue
+        path = Path(os.fsdecode(top)) / os.fsdecode(record[3:])
+        try:
+            if path.is_symlink():
+                data = os.fsencode(os.readlink(path))
+            elif path.is_dir():
+                return None  # a submodule or nested repo: its contents are not listed
+            else:
+                data = path.read_bytes()
+        except FileNotFoundError:
+            data = b""
+        except OSError:
+            return None
+        digest.update(record + b"\0" + hashlib.sha256(data).digest())
+    return digest.hexdigest()
+
+
+def _refresh_state(source: Path, fingerprint: Optional[str], managed: Path) -> Optional[dict]:
+    """What ties `managed` to the source state it was matched to; None when either side cannot be identified."""
+    try:
+        stat = os.stat(managed)
+    except OSError:
+        return None
+    if fingerprint is None:
+        return None
+    # trap: the copy's identity is part of the record, so a rebuild by enrolment voids an older match.
+    return {"source": str(source), "fingerprint": fingerprint, "copy": [stat.st_ino, stat.st_ctime_ns]}
+
+
+def _matched(state_file: Path, state: Optional[dict]) -> bool:
+    if state is None:
+        return False
+    try:
+        return json.loads(state_file.read_bytes()) == state
+    except (OSError, ValueError):
+        return False
+
+
+def _managed_registrations(repos: Mapping[str, dict]) -> set[str]:
+    """Plugin names Grok holds as a Local registration from their managed folder."""
+    names: set[str] = set()
+    for entry in repos.values():
+        kind = entry.get("kind") if isinstance(entry.get("kind"), dict) else {}
+        origin = kind.get("source_path")
+        if kind.get("type") != "Local" or not isinstance(origin, str):
+            continue
+        name = Path(origin).name
+        if name in entry.get("plugins", {}) and _real(origin) == _real(managed_plugin_dir(name)):
+            names.add(name)
+    return names
+
+
+def refresh_managed_plugin(
+    *,
+    home: Optional[Path] = None,
+    env: Optional[Mapping[str, str]] = None,
+    platform: Optional[str] = None,
+    lock_wait: float = 30.0,
+) -> Optional[PluginApply]:
+    """Rebuild the managed copy Grok is registered from when the recorded grok source has moved on.
+
+    None when there is nothing to do here: no recorded grok source, or Grok is not registered from the
+    managed folder. Writes only under <settings home>/unimatrix/grok-plugin and runs no `grok` command.
+    An unchanged git source costs two git calls and no `tree_digest`. A failure keeps the old copy and
+    is returned with a status that is not `ok`.
+    """
+    source = _enrolled_grok_source()
+    if source is None:
+        return None
+    grok_dir = _grok_dir(home, os.environ if env is None else env, platform)
+    repos = _read_registry(grok_dir)
+    if repos is None:
+        return PluginApply(PLUGIN_REFUSED, source.name, (f"{grok_dir / REGISTRY_FILE}: unreadable or malformed",))
+    registered = _managed_registrations(repos)
+    if not registered:
+        return None
+    name = _manifest_name(source)
+    if name is None:
+        return PluginApply(
+            PLUGIN_FAILED, source.name, (f"recorded grok source {source} is missing or has no plugin manifest",))
+    if name not in registered:
+        return PluginApply(PLUGIN_FAILED, name, (
+            f"recorded grok source {source} is plugin {name}, but Grok is registered as {', '.join(sorted(registered))}",))
+    managed = managed_plugin_dir(name)
+    state_file = managed.with_name(f"{name}.refresh.json")
+    if _matched(state_file, _refresh_state(source, _source_fingerprint(source), managed)):
+        return PluginApply(PLUGIN_CURRENT, name)
+
+    from coordinator_core.install import substrate as _substrate_mod
+
+    blocked = _substrate_mod._refuse_machine_mutation(str(managed), what="grok plugin refresh", check_temp_path=False)
+    if blocked:
+        return PluginApply(PLUGIN_REFUSED, name, (blocked,))
+    try:
+        with _managed_lock(managed, lock_wait):
+            # invariant: the fingerprint is taken before the copy, so the record is never newer than it.
+            fingerprint = _source_fingerprint(source)
+            if _matched(state_file, _refresh_state(source, fingerprint, managed)):
+                return PluginApply(PLUGIN_CURRENT, name)
+            want = tree_digest(source)
+            fault = _managed_fault(managed, want)
+            if fault:
+                _build_managed(source, managed, want)
+            state = _refresh_state(source, fingerprint, managed)
+            if state is not None and _source_fingerprint(source) == fingerprint:
+                _atomic_write(state_file, json.dumps(state).encode("utf-8"))
+    except OSError as exc:
+        return PluginApply(PLUGIN_FAILED, name, (f"managed copy {managed}: {exc}",))
+    return PluginApply(PLUGIN_REFRESHED if fault else PLUGIN_CURRENT, name)
+
+
+def _fault(entry: dict, source: Path, want: Optional[str]) -> Optional[str]:
+    """Why this registry entry is not the effective registration of the managed copy `source`; None when it is."""
     kind = entry.get("kind") if isinstance(entry.get("kind"), dict) else {}
     origin = kind.get("source_path")
     if kind.get("type") != "Local" or not isinstance(origin, str):
@@ -410,8 +657,9 @@ def _fault(entry: dict, source: Path, want: str) -> Optional[str]:
         gone = "" if Path(origin).is_dir() else " (that source is missing)"
         return f"registered from {origin}{gone}, not {source}"
     installed = Path(str(entry.get("path")))
-    if tree_digest(installed) != want:
-        return "installed copy is missing or its bytes differ from the source"
+    got = tree_digest(installed)
+    if got is None or got != want:
+        return "installed copy is missing or its bytes differ from the managed copy"
     if leftovers := raw_leftovers(installed):
         return f"installed copy still carries raw tree content: {', '.join(leftovers[:3])}"
     return None
@@ -582,13 +830,15 @@ def reconcile_plugin(
     runner: Optional[Runner] = None,
     deep: bool = False,
     now: Optional[int] = None,
+    lock_wait: float = 30.0,
 ) -> PluginApply:
-    """Make one Grok registration of the plugin at `source` whose installed bytes and source match it.
+    """Make one Grok registration of the managed copy of `source`, with managed and installed bytes matching it.
 
-    Compares effective state (registry source, installed-tree digest), never a CLI exit code: `grok plugin
-    update` of a local plugin reports success while the installed copy is stale or its source is gone. A
-    stale, moved or duplicate registration is saved under <grok home>/coordinator-plugin-backup, removed,
-    and the source installed fresh; the new copy is checked against the registry, the bytes and `grok inspect`,
+    Compares effective state (source against managed copy, registry source, managed against installed digest),
+    never a CLI exit code: `grok plugin update` of a local plugin reports success while the installed copy is
+    stale or its source is gone. A drifted managed copy is rebuilt first. A stale, moved or duplicate
+    registration is saved under <grok home>/coordinator-plugin-backup, removed and installed fresh from the
+    managed copy; the new copy is checked against the registry, the bytes and `grok inspect`,
     and any failed step restores registry.json, config.toml and the saved repo dirs byte for byte. Personal
     skills and rules are never written and are checked unchanged; config.toml may differ only inside
     `[plugins]`. check=True spawns and writes nothing; deep=True also runs `grok inspect` when current.
@@ -597,21 +847,26 @@ def reconcile_plugin(
     source = Path(source)
     grok_dir = _grok_dir(home, env, platform)
     name = _manifest_name(source)
-    if name is None:
-        return PluginApply(PLUGIN_REFUSED, source.name, (f"{source}: no plugin manifest with a name; nothing registered",))
+    if name is None or name.startswith(".") or "\\" in name or Path(name).parts != (name,):
+        return PluginApply(PLUGIN_REFUSED, source.name, (f"{source}: no plugin manifest with a usable name; nothing registered",))
     repos = _read_registry(grok_dir)
     if repos is None:
         return PluginApply(PLUGIN_REFUSED, name, (f"{grok_dir / REGISTRY_FILE}: unreadable or malformed; left untouched",))
     want = tree_digest(source)
+    managed = managed_plugin_dir(name)
     notes: list[str] = []
     mine = {key: entry for key, entry in repos.items() if name in entry.get("plugins", {})}
-    faults = {key: _fault(entry, source, want) for key, entry in mine.items()}
+    managed_fault = _managed_fault(managed, want)
+    if managed_fault:
+        notes.append(f"managed copy {managed} {managed_fault}")
+    held = tree_digest(managed)
+    faults = {key: _fault(entry, managed, held) for key, entry in mine.items()}
     good = [key for key, fault in faults.items() if fault is None]
     stale = [key for key, fault in faults.items() if fault is not None]
     notes.extend(f"{key}: {faults[key]}" for key in stale)
     if len(good) > 1:
-        notes.append(f"{len(good)} registrations match {source}; collapsing to one")
-    current = len(good) == 1 and not stale
+        notes.append(f"{len(good)} registrations match {managed}; collapsing to one")
+    current = len(good) == 1 and not stale and managed_fault is None
     if check or (current and not deep):
         return PluginApply(PLUGIN_CURRENT if current else PLUGIN_WOULD_CHANGE, name, tuple(notes))
     run = runner or _run_grok
@@ -628,17 +883,25 @@ def reconcile_plugin(
 
     from coordinator_core.install import substrate as _substrate_mod
 
-    blocked = _substrate_mod._refuse_machine_mutation(str(grok_dir), what="grok plugin registration", check_temp_path=False)
-    if blocked:
-        raise HostInstallRefused(blocked)
+    for target_path in (grok_dir, managed):
+        blocked = _substrate_mod._refuse_machine_mutation(str(target_path), what="grok plugin registration", check_temp_path=False)
+        if blocked:
+            raise HostInstallRefused(blocked)
     stamp = int(time.time()) if now is None else now
     backup = grok_dir / BACKUP_DIR / f"{name}-{stamp}"
     keys_before = set(repos)
     before = _personal(grok_dir)
+    if managed_fault is not None:
+        try:
+            with _managed_lock(managed, lock_wait):
+                if _managed_fault(managed, want) is not None:
+                    _build_managed(source, managed, want)
+        except OSError as exc:
+            return PluginApply(PLUGIN_FAILED, name, (*notes, f"managed copy not built ({exc}); Grok unchanged"))
     try:
         _snapshot(grok_dir, mine, backup)
     except OSError as exc:
-        return PluginApply(PLUGIN_FAILED, name, (*notes, f"backup not written ({exc}); nothing changed"))
+        return PluginApply(PLUGIN_FAILED, name, (*notes, f"backup not written ({exc}); Grok unchanged"))
     failure: Optional[str] = None
     if any(_legacy_stale(key, mine[key]) for key in stale):
         code, out = run([*base, "marketplace", "remove", LEGACY_MARKETPLACE], env)
@@ -653,7 +916,7 @@ def reconcile_plugin(
     else:
         failure = f"{name} still registered after {len(mine) + 1} uninstalls"
     if failure is None:
-        code, out = run([*base, "install", str(source), "--trust"], env)
+        code, out = run([*base, "install", str(managed), "--trust"], env)
         if code != 0:
             failure = f"grok plugin install exited {code}: {out.strip()[:200]}"
     missing: tuple[str, ...] = ()
@@ -662,8 +925,8 @@ def reconcile_plugin(
             for key, installed in (_read_registry(grok_dir) or {}).items():
                 if name in installed.get("plugins", {}) and isinstance(installed.get("path"), str):
                     target = Path(installed["path"])
-                    if target.resolve() == source.resolve():
-                        failure = "installed copy points to the source checkout"
+                    if target.resolve() in (source.resolve(), managed.resolve()):
+                        failure = "installed copy points to the source checkout or the managed copy"
                         break
                     plugins = grok_dir / "installed-plugins"
                     if target.is_symlink() or target.resolve() != plugins.resolve() / key:
@@ -673,7 +936,7 @@ def reconcile_plugin(
         except OSError as exc:
             failure = f"installed copy could not be cleaned: {exc}"
         if failure is None:
-            failure, missing = _verify(grok_dir, run, env, binary, name, source, want, before)
+            failure, missing = _verify(grok_dir, run, env, binary, name, managed, want, before)
     if failure is not None:
         try:
             _restore(grok_dir, backup, keys_before)
@@ -683,7 +946,63 @@ def reconcile_plugin(
             failure += f"; restored from {backup}"
         return PluginApply(PLUGIN_FAILED, name, (*notes, failure))
     _prune(grok_dir / BACKUP_DIR, name)
-    return PluginApply(PLUGIN_REGISTERED, name, (*notes, f"registered {name} from {source}; previous state saved at {backup}"), missing)
+    published: tuple[str, ...] = ()
+    plugins_dir = _real(grok_dir / "installed-plugins")
+    earlier = [Path(e["path"]) for e in mine.values()
+               if isinstance(e.get("path"), str) and os.path.dirname(_real(e["path"])) == plugins_dir]
+    try:
+        for _key, installed in (_read_registry(grok_dir) or {}).items():
+            if name in installed.get("plugins", {}) and isinstance(installed.get("path"), str):
+                published = publish_workflow_stubs(grok_dir, Path(installed["path"]), earlier)
+                break
+    except OSError as exc:
+        published = (f"workflow stubs not published ({exc})",)
+    return PluginApply(
+        PLUGIN_REGISTERED, name,
+        (*notes, *published, f"registered {name} from {managed} (copy of {source}); previous state saved at {backup}"),
+        missing,
+    )
+
+
+def _links_into(link: Path, roots: Sequence[Path]) -> bool:
+    if not link.is_symlink():
+        return False
+    target = Path(_real(os.path.join(link.parent, os.readlink(link))))
+    return any(target.is_relative_to(_real(root)) for root in roots)
+
+
+def publish_workflow_stubs(grok_dir: Path, plugin_root: Path, replaced: Sequence[Path] = ()) -> tuple[str, ...]:
+    """Link each plugin ``workflows/*.js`` into ``<grok home>/workflows`` under its bare name.
+
+    Grok names a workflow only from that directory or a repo ``.grok/workflows``, and it rejects a
+    colon, so ``coordinator:bug-blitz`` never reaches PreToolUse. The hook already accepts the bare
+    stub name. ``.mjs`` run scripts stay out: Grok would execute them, and they are fired by path
+    after emit. A link into an earlier installed copy in ``replaced`` is moved to this one; any other
+    file that is not already our symlink is left alone.
+    """
+    source = plugin_root / "workflows"
+    dest = grok_dir / "workflows"
+    notes: list[str] = []
+    for link in sorted(dest.glob("*.js")):
+        if _links_into(link, replaced) and not (source / link.name).is_file():
+            link.unlink()
+            notes.append(f"removed workflow link {link.name}")
+    if not source.is_dir():
+        return (*notes, "no plugin workflows directory")
+    dest.mkdir(parents=True, exist_ok=True)
+    for src in sorted(source.glob("*.js")):
+        link = dest / src.name
+        if link.is_symlink() and link.resolve() == src.resolve():
+            notes.append(f"workflow {src.name} already linked")
+            continue
+        if _links_into(link, replaced):
+            link.unlink()
+        if link.exists() or link.is_symlink():
+            notes.append(f"left existing workflow {src.name}")
+            continue
+        link.symlink_to(src)
+        notes.append(f"linked workflow {src.name}")
+    return tuple(notes)
 
 
 def _verify(grok_dir: Path, run: Runner, env: Mapping[str, str], binary: str, name: str, source: Path,
@@ -745,6 +1064,9 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
     clauses=(
         StaticClause(
             entries=(
+                WriteSurfaceEntry(kind="file-path", path="<settings-home>/unimatrix/grok-plugin/<plugin>", reason="reconcile_plugin: stripped copy of the plugin source that Grok registers; replaced by rename from a sibling staging folder"),
+                WriteSurfaceEntry(kind="file-path", path="<settings-home>/unimatrix/grok-plugin/<plugin>.refresh.json", reason="refresh_managed_plugin: source state the managed copy was last matched to"),
+                WriteSurfaceEntry(kind="file-path", path="<settings-home>/unimatrix/grok-plugin/<plugin>.refresh.lock", reason="refresh_managed_plugin and reconcile_plugin: advisory lock held across a rebuild; left in place"),
                 WriteSurfaceEntry(kind="file-path", path="<home>/.grok/installed-plugins/registry.json", reason="reconcile_plugin: restored byte for byte when an install step fails"),
                 WriteSurfaceEntry(kind="file-path", path="<home>/.grok/config.toml", reason="reconcile_plugin: restored byte for byte when an install step fails; Grok itself edits only [plugins]"),
                 WriteSurfaceEntry(kind="file-path", path="<home>/.grok/coordinator-plugin-backup/<plugin>-<epoch>", reason="reconcile_plugin: saved registry, config and replaced repo dirs; repo dirs are dropped once verified, the newest three registry/config pairs are kept"),

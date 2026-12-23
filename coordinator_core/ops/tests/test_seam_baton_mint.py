@@ -48,7 +48,8 @@ def test_cap_of_five_then_one_rollup(tmp_path):
     assert len(r["minted"]) == 5 and r["rollup"] and r["deduped"] == []
     keys = _fm(tmp_path, r["rollup"])["seam_keys"]
     assert keys == [f["key"] for f in _flags(3, 5)]
-    assert len(list((tmp_path / "state" / "handoffs").glob("*.md"))) == 6
+    assert len(list((tmp_path / "state" / "handoffs").glob("????-??/*.md"))) == 6
+    assert not list((tmp_path / "state" / "handoffs").glob("*.md"))
 
 
 def test_no_rollup_at_or_under_the_cap(tmp_path):
@@ -61,7 +62,7 @@ def test_dedup_across_two_calls_including_rolled_up_keys(tmp_path):
     second = _mint(tmp_path, _flags(9))
     assert second["deduped"] == [f["key"] for f in _flags(7)]
     assert len(second["minted"]) == 2 and second["rollup"] is None
-    assert len(list((tmp_path / "state" / "handoffs").glob("*.md"))) == len(first["minted"]) + 1 + 2
+    assert len(list((tmp_path / "state" / "handoffs").rglob("*.md"))) == len(first["minted"]) + 1 + 2
 
 
 def test_a_terminal_or_archived_baton_lets_its_key_mint_again(tmp_path):

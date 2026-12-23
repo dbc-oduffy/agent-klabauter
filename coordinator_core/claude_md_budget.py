@@ -137,6 +137,8 @@ from pathlib import Path
 import re
 from typing import Callable, Iterable, List, Optional, Tuple, Union
 
+from coordinator_core.session import output_tree_layout
+
 #: Unified byte thresholds — see "Derivation" above. Both DoE's hook and
 #: agent-klabauter's Check 7 import these rather than carrying independent literals.
 SOFT_LIMIT_BYTES: int = 38000
@@ -493,10 +495,9 @@ def resolve_ledger_path(repo_root: Union[str, Path], surface: str) -> Path:
     `state/audits/<surface-slug>-classification.md` convention -- the exact
     convention DoE's `_claude_md_ledger.resolve_ledger_path` already uses, so
     a watermark armed there resolves here with no further coordination."""
-    override = _LEDGER_PATH_OVERRIDES.get(surface)
-    if override:
-        return Path(repo_root) / Path(override)
-    return Path(repo_root) / "state" / "audits" / f"{surface_slug(surface)}-classification.md"
+    rel = _LEDGER_PATH_OVERRIDES.get(surface) or f"state/audits/{surface_slug(surface)}-classification.md"
+    found = Path(repo_root) / output_tree_layout.locate(str(repo_root), rel)
+    return found if found.exists() else Path(repo_root) / rel
 
 
 def parse_watermark(ledger_path: Union[str, Path]) -> Optional[RatchetWatermark]:

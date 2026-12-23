@@ -122,7 +122,7 @@ from coordinator_core.ipc import register_op
 from coordinator_core.lifecycle_constants import PLAN_ORPHAN_TERMINAL_STATUS
 from coordinator_core.ops._fm_util import extract_frontmatter_scalar
 from coordinator_core.ops.fleet._common import main_worktree_root
-from coordinator_core.session.output_tree_layout import iter_entries
+from coordinator_core.session.output_tree_layout import flat_rel, iter_dir_entries, iter_entries
 from coordinator_core.win_portability import no_console_creationflags
 
 
@@ -426,23 +426,20 @@ def _has_active_baton(file: str) -> Tuple[Optional[bool], Optional[str]]:
         return False, None
 
     try:
-        entries = sorted(os.listdir(handoffs_dir))
+        entries = iter_dir_entries(handoffs_dir, ".md", strict=True)
     except OSError as exc:
-        print(f"skip: _has_active_baton: entries = sorted(os.listdir(handoffs_dir)) failed: {exc}", file=sys.stderr)
+        print(f"skip: _has_active_baton: cannot list {handoffs_dir}: {exc}", file=sys.stderr)
         return None, f"{_PROG}: {file}: failed to read {handoffs_dir}: {exc}"
 
     # Match target: the plan's own on-disk path, as given on the CLI — no
     # prefix-variant construction here (the plan's own path is never
     # prefix-ambiguous under this repo's convention; only scope-cited paths
     # inside the plan body are, and that's condition 3a's job, not 3c's).
-    plan_path = file
+    # A cite written before the plan moved into its month folder names the flat path.
+    plan_paths = {file, flat_rel(file)}
+    scope_targets = {_normalize_prefix(p) for p in plan_paths}
 
-    for name in entries:
-        if not name.endswith(".md"):
-            continue
-        hf = os.path.join(handoffs_dir, name)
-        if not os.path.isfile(hf):
-            continue
+    for hf in entries:
         try:
             hf_text = Path(hf).read_text(encoding="utf-8")
         except OSError:
@@ -453,11 +450,11 @@ def _has_active_baton(file: str) -> Tuple[Optional[bool], Optional[str]]:
         if status in ("claimed", "consumed"):
             continue
 
-        if plan_path in hf_text:
+        if any(p in hf_text for p in plan_paths):
             return True, None
 
         hf_scope_paths = {_normalize_prefix(p) for p in _read_scope_paths(hf_text) if p}
-        if _normalize_prefix(plan_path) in hf_scope_paths:
+        if scope_targets & hf_scope_paths:
             return True, None
 
     return False, None
@@ -553,11 +550,14 @@ def scan(target: str, today: Optional[date] = None) -> Tuple[List[str], int]:
     see module negative-spec).
     """
     if os.path.isdir(target):
-        files = sorted(
-            os.path.join(target, name)
-            for name in os.listdir(target)
-            if name.endswith(".md") and not _is_sidecar_file(os.path.join(target, name))
-        )
+        files = [
+            path
+            for path in (
+                os.path.join(target, os.path.relpath(entry, target))
+                for entry in iter_dir_entries(target, ".md", strict=True)
+            )
+            if not _is_sidecar_file(path)
+        ]
     else:
         if _is_sidecar_file(target):
             # Single-file mode on a checker sidecar: not a plan, never stale.
@@ -614,14 +614,7 @@ def build_handoff_owner_index(repo_root: Path) -> Dict[str, str]:
     """
     index: Dict[str, str] = {}
     handoffs_dir = Path(repo_root) / "state" / "handoffs"
-    try:
-        names = sorted(os.listdir(handoffs_dir))
-    except OSError:
-        return index
-    for name in names:
-        if not name.endswith(".md"):
-            continue
-        hf_path = handoffs_dir / name
+    for hf_path in iter_dir_entries(handoffs_dir, ".md"):
         try:
             hf_text = hf_path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
@@ -631,7 +624,7 @@ def build_handoff_owner_index(repo_root: Path) -> Dict[str, str]:
             continue
         hf_id = extract_frontmatter_scalar(hf_text, "deliverable_id")
         if hf_id and hf_id not in index:
-            index[hf_id] = "/".join(("state", "handoffs", name))
+            index[hf_id] = hf_path.relative_to(repo_root).as_posix()
     return index
 
 
@@ -986,24 +979,14 @@ def _list_dangling_baton_plan_references(
     if not handoffs_dir.is_dir():
         return findings
 
-    try:
-        names = sorted(os.listdir(handoffs_dir))
-    except OSError:
-        return findings
-
-    for name in names:
-        if not name.endswith(".md"):
-            continue
-        hf_path = handoffs_dir / name
-        if not hf_path.is_file():
-            continue
+    for hf_path in iter_dir_entries(handoffs_dir, ".md"):
         try:
             hf_text = hf_path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             # unreadable/non-UTF-8 handoff cannot be aged; skip it
             continue
 
-        rel_handoff = "/".join(("state", "handoffs", name))
+        rel_handoff = hf_path.relative_to(repo_root).as_posix()
 
         deliverable_id = extract_frontmatter_scalar(hf_text, "deliverable_id")
         if not deliverable_id:

@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Iterator, Optional
 
+from coordinator_core.baton_index import iter_run_evidence
 from coordinator_core.ops._path_guard import contained_path, safe_id
 from coordinator_core.ops.dispatch_emit import run_dir_stat_cache, run_token
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT, WALL_START_FIELD
@@ -212,15 +213,10 @@ def run_records(repo_root: Path) -> Iterator[RunRecord]:
 def _tracked_outcome_records(root: Path, seen: set) -> Iterator[RunRecord]:
     """`RunRecord`s of runs another box ran, read from the tracked `outcome.json` (the run dir is
     local-only); a `landed` outcome counts as reconciled, a halted one as still open."""
-    evidence_dir = Path(record_homes.home_dir(str(root), "run-evidence"))
-    try:
-        names = sorted(p.name for p in evidence_dir.iterdir() if p.is_dir())
-    except OSError:
-        return
-    for name in names:
+    for name, run_dir in iter_run_evidence(root):
         if name in seen:
             continue
-        outcome = _read_json(evidence_dir / name / "outcome.json")
+        outcome = _read_json(Path(run_dir) / "outcome.json")
         if not outcome:
             continue
         sizing_rel = outcome.get("sizing_rel")

@@ -173,17 +173,32 @@ def test_no_subprocess(tmp_path, monkeypatch):
 
 
 def test_answers_with_directory_listing_forbidden(tmp_path, monkeypatch):
+    """The one listing allowed is a month tree's root, to learn its month folder names."""
     def boom(*a, **k):
         raise AssertionError("tree walk")
 
+    roots = {tmp_path / "docs" / "plans", tmp_path / "state" / "sizings"}
+    real_scandir = os.scandir
+
+    def month_names_only(path):
+        if Path(path) not in roots:
+            boom()
+        return real_scandir(path)
+
     _w(tmp_path, SIZING_REL, f"name: my-slug\nintent: '{INTENT}'\nplan: \"docs/plans/p.md\"\n")
     _w(tmp_path, "docs/plans/p.md", _plan("approved"))
+    _w(tmp_path, "docs/plans/2026-10/my-slug.md", _plan("executing"))
     with monkeypatch.context() as m:
-        m.setattr(os, "scandir", boom)
+        m.setattr(os, "scandir", month_names_only)
         m.setattr(os, "listdir", boom)
+        with pytest.raises(AssertionError, match="tree walk"):
+            os.scandir(tmp_path / "docs" / "plans" / "2026-10")
         res = ew.lookup_extant(str(tmp_path), "my-slug", ew.compute_ask_hash(INTENT), INTENT,
                                sizing_rel=SIZING_REL)
-    assert [(h.kind, h.plan_status) for h in res.exact] == [("plan", "approved")]
+    assert [(h.kind, h.path, h.plan_status) for h in res.exact] == [
+        ("plan", "docs/plans/2026-10/my-slug.md", "executing"),
+        ("plan", "docs/plans/p.md", "approved"),
+    ]
 
 
 def test_lookup_cost_is_flat_in_corpus_size(tmp_path):

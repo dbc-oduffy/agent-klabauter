@@ -374,10 +374,74 @@ def test_write_tracked_outcome_round_trips_outside_run_state(tmp_path):
     rec.mkdir(parents=True)
     (rec / "run.json").write_text('{"sizing_rel": "state/sizings/x.yaml"}', encoding="utf-8")
     rel = ra.write_tracked_outcome(tmp_path, run_id, "halted", halt_kind="abandoned")
-    assert rel == f"state/run-evidence/{run_id}/outcome.json"
+    assert rel == f"state/run-evidence/2026-11/{run_id}/outcome.json"
     assert not ra.is_run_state(rel)
     got = ra.read_tracked_outcome(tmp_path, run_id)
     assert got["state"] == "halted" and got["sizing_rel"] == "state/sizings/x.yaml"
+
+
+def test_tracked_outcome_is_rewritten_where_it_sits(tmp_path):
+    run_id = "warp-x-20261102T000000-abcdef"
+    flat = tmp_path / "state" / "run-evidence" / run_id / "outcome.json"
+    flat.parent.mkdir(parents=True)
+    flat.write_text('{"state": "halted"}', encoding="utf-8")
+    assert ra.write_tracked_outcome(tmp_path, run_id, "closed") == f"state/run-evidence/{run_id}/outcome.json"
+    assert not (tmp_path / "state" / "run-evidence" / "2026-11").exists()
+
+
+def test_outcome_for_an_undated_run_id_stays_flat(tmp_path):
+    assert ra.write_tracked_outcome(tmp_path, "x-run", "halted") == "state/run-evidence/x-run/outcome.json"
+
+
+def test_outcome_joins_an_existing_flat_evidence_folder(tmp_path):
+    run_id = "warp-x-20261102T000000-abcdef"
+    folder = tmp_path / "state" / "run-evidence" / run_id
+    folder.mkdir(parents=True)
+    (folder / "evidence.md").write_text("x", encoding="utf-8")
+    assert ra.write_tracked_outcome(tmp_path, run_id, "halted") == f"state/run-evidence/{run_id}/outcome.json"
+
+
+def test_every_lister_returns_the_same_runs_flat_sharded_and_moved(tmp_path):
+    from coordinator_core import baton_index
+    from coordinator_core.ops import warp_run_deliverable
+    from coordinator_core.ops.dispatch_emit import abandoned_runs, backfill_run_records
+
+    flat_id = "warp-a-20261102T000000-aaaaaa"
+    sharded_id = "warp-b-20261102T000000-bbbbbb"
+    moved_id = "undated-moved"
+    homes = {
+        flat_id: f"state/run-evidence/{flat_id}",
+        sharded_id: f"state/run-evidence/2026-11/{sharded_id}",
+        moved_id: f"state/run-evidence/2026-09/{moved_id}",
+    }
+    for run_id, home in homes.items():
+        (tmp_path / home).mkdir(parents=True)
+        (tmp_path / home / "outcome.json").write_text('{"state": "shipped"}', encoding="utf-8")
+        halted = tmp_path / "state" / "warp" / run_id / "halted.json"
+        halted.parent.mkdir(parents=True)
+        halted.write_text('{"status": "closed"}', encoding="utf-8")
+    (tmp_path / "state" / "run-evidence" / "REDIRECTS.md").write_text(
+        f"| state/run-evidence/{moved_id} | {homes[moved_id]} |\n", encoding="utf-8"
+    )
+    expected = sorted(homes)
+
+    assert [r for r, _ in baton_index.iter_run_evidence(tmp_path)] == expected
+    assert sorted(baton_index.load(tmp_path).runs) == expected
+    assert sorted(abandoned_runs._mislabeled_closed(tmp_path)) == expected
+    assert backfill_run_records._run_names(tmp_path) == expected
+    records = warp_run_deliverable._tracked_outcome_records(tmp_path, set())
+    assert [r.run_id for r in records] == expected
+    for run_id, home in homes.items():
+        assert ra.outcome_locate(tmp_path, run_id) == f"{home}/outcome.json"
+        assert ra.read_tracked_outcome(tmp_path, run_id)["state"] == "shipped"
+
+
+def test_mise_family_is_found_flat_and_in_a_month_folder(tmp_path):
+    for rel in ("state/mise-inventory/2026-11-02-x.md", "state/mise-inventory/2026-11/2026-11-02-x-t1.md"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("inventory\n", encoding="utf-8")
+    found = ra.mise_candidate_paths(tmp_path, "2026-11-02-x").by_class["mise-inventory"]
+    assert set(found) == {"state/mise-inventory/2026-11-02-x.md", "state/mise-inventory/2026-11/2026-11-02-x-t1.md"}
     assert ra.write_tracked_outcome(tmp_path, "../evil", "landed") is None
     assert ra.read_tracked_outcome(tmp_path, "../evil") == {}
 

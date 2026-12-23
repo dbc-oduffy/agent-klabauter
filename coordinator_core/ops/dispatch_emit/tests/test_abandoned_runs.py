@@ -189,7 +189,7 @@ def test_reaper_lands_abandoned_runs_and_orphaned_sizing_in_one_commit(repo):
     assert out["sizings"] == [SIZING]
     assert _git(["rev-parse", "HEAD~1"], repo).strip() == head
     names = set(_git(["show", "--name-only", "--format=", "HEAD"], repo).split())
-    assert names == {f"state/run-evidence/{r}/outcome.json" for r in (STALE, STALE2)} | {SIZING} | _kept(
+    assert names == {f"state/run-evidence/2026-10/{r}/outcome.json" for r in (STALE, STALE2)} | {SIZING} | _kept(
         STALE, "ask.md", "run.json", "halted.json"
     ) | _kept(STALE2, "ask.md", "run.json", "halted.json")
     assert "Halted-By: abandoned" in _git(["log", "-1", "--format=%B"], repo)
@@ -290,7 +290,7 @@ def test_superseded_run_reaped_inside_ttl_with_baton_plan_and_evidence(bare):
     assert out["reaped"] == [FOO_OLD]
     assert set(out["artifacts"][FOO_OLD]) == {FOO_SIZING, FOO_BATON, FOO_PLAN, FOO_EVIDENCE}
     assert _committed_names(bare) == {
-        f"state/run-evidence/{FOO_OLD}/outcome.json", FOO_SIZING, FOO_BATON, FOO_PLAN, FOO_EVIDENCE,
+        f"state/run-evidence/2026-10/{FOO_OLD}/outcome.json", FOO_SIZING, FOO_BATON, FOO_PLAN, FOO_EVIDENCE,
     } | _kept(FOO_OLD, "ask.md", "run.json", "halted.json")
     assert f"state/warp/{FOO_NEW}/ask.md" in _porcelain(bare)
 
@@ -306,7 +306,7 @@ def test_halt_marked_run_reaped_inside_ttl(bare):
     out = _reap(bare)
 
     assert out["reaped"] == [FOO_OLD]
-    assert _committed_names(bare) == {f"state/run-evidence/{FOO_OLD}/outcome.json"} | _kept(
+    assert _committed_names(bare) == {f"state/run-evidence/2026-10/{FOO_OLD}/outcome.json"} | _kept(
         FOO_OLD, "ask.md", "run.json", "halted.json"
     )
 
@@ -335,7 +335,7 @@ def test_late_modified_tracked_requirements_reaped_inside_ttl(bare):
     out = _reap(bare)
 
     assert out["reaped"] == [FOO_OLD]
-    assert _committed_names(bare) == {f"state/run-evidence/{FOO_OLD}/outcome.json"} | _kept(
+    assert _committed_names(bare) == {f"state/run-evidence/2026-10/{FOO_OLD}/outcome.json"} | _kept(
         FOO_OLD, "requirements.md", "halted.json"
     )
 
@@ -466,7 +466,7 @@ def test_dirty_artifacts_of_a_clean_record_dir_are_reaped_in_one_commit(bare):
     assert out["reaped"] == [FOO_OLD]
     assert set(out["artifacts"][FOO_OLD]) == FOO_ARTIFACTS
     landed = set(_git(["diff", "--name-only", f"{head}..HEAD"], bare).split())
-    assert landed == FOO_ARTIFACTS | {f"state/run-evidence/{FOO_OLD}/outcome.json"}
+    assert landed == FOO_ARTIFACTS | {f"state/run-evidence/2026-10/{FOO_OLD}/outcome.json"}
     assert out["committed_sha"]
     assert _porcelain(bare) == set()
 
@@ -944,8 +944,8 @@ def test_minted_never_fired_run_with_clean_record_files_is_reaped(bare):
     assert out["ok"] is True
     assert out["reaped"] == [MINTED]
     assert out["committed_sha"] == _git(["rev-parse", "HEAD"], bare).strip()
-    assert _committed_names(bare) == {f"state/run-evidence/{MINTED}/outcome.json"} | _kept(MINTED, "halted.json")
-    assert json.loads((bare / f"state/run-evidence/{MINTED}/outcome.json").read_text())["state"] == "abandoned"
+    assert _committed_names(bare) == {f"state/run-evidence/2026-10/{MINTED}/outcome.json"} | _kept(MINTED, "halted.json")
+    assert json.loads((bare / f"state/run-evidence/2026-10/{MINTED}/outcome.json").read_text())["state"] == "abandoned"
 
 
 def test_minted_run_with_a_live_token_is_not_reaped(bare):
@@ -1045,7 +1045,7 @@ def test_landed_or_shipped_run_is_never_marked_abandoned(bare, state, source):
     out = _reap(bare)
 
     assert out["ok"] is True
-    outcome = json.loads((bare / "state" / "run-evidence" / LANDED / "outcome.json").read_text(encoding="utf-8"))
+    outcome = json.loads((bare / ar.run_artifacts.outcome_locate(bare, LANDED)).read_text(encoding="utf-8"))
     assert outcome["state"] == state
     assert "halt_kind" not in outcome
     body = _git(["log", "-1", "--format=%B"], bare)
@@ -1062,7 +1062,7 @@ def test_terminal_runs_do_not_taint_the_abandoned_ones_in_one_reap(bare):
     out = _reap(bare)
 
     assert set(out["reaped"]) == {LANDED, STALE}
-    read = lambda r: json.loads((bare / "state" / "run-evidence" / r / "outcome.json").read_text(encoding="utf-8"))
+    read = lambda r: json.loads((bare / ar.run_artifacts.outcome_locate(bare, r)).read_text(encoding="utf-8"))
     assert read(LANDED)["state"] == "landed" and read(STALE)["state"] == "abandoned"
     body = _git(["log", "-1", "--format=%B"], bare)
     assert STALE in body.splitlines()[0] and LANDED not in body.splitlines()[0]
@@ -1094,7 +1094,7 @@ def test_staged_run_whose_sizing_shipped_is_not_abandoned(bare, suffix):
     out = _reap(bare)
 
     assert out["ok"] is True
-    outcome = json.loads((bare / "state" / "run-evidence" / REAL / "outcome.json").read_text(encoding="utf-8"))
+    outcome = json.loads((bare / ar.run_artifacts.outcome_locate(bare, REAL)).read_text(encoding="utf-8"))
     assert outcome["state"] == "shipped" and "halt_kind" not in outcome
     assert "abandoned" not in _git(["log", "-1", "--format=%B"], bare)
 
@@ -1106,7 +1106,7 @@ def test_staged_run_whose_sizing_is_unshipped_stays_abandoned(bare):
 
     _reap(bare)
 
-    outcome = json.loads((bare / "state" / "run-evidence" / REAL / "outcome.json").read_text(encoding="utf-8"))
+    outcome = json.loads((bare / ar.run_artifacts.outcome_locate(bare, REAL)).read_text(encoding="utf-8"))
     assert outcome["state"] == "abandoned"
 
 
@@ -1118,7 +1118,7 @@ def test_closed_halt_marker_reads_closed_never_shipped_or_abandoned(bare):
     out = _reap(bare)
 
     assert out["ok"] is True and LANDED in out["reaped"]
-    outcome = json.loads((bare / "state" / "run-evidence" / LANDED / "outcome.json").read_text(encoding="utf-8"))
+    outcome = json.loads((bare / ar.run_artifacts.outcome_locate(bare, LANDED)).read_text(encoding="utf-8"))
     assert outcome["state"] == "closed" and "halt_kind" not in outcome
     assert "abandoned" not in _git(["log", "-1", "--format=%B"], bare)
     assert ar._already_reaped(bare, LANDED, None, set()) is True
@@ -1141,7 +1141,7 @@ def test_outcome_takes_sizing_rel_from_halted_or_manifest_when_run_json_is_absen
 
     _reap(bare)
 
-    outcome = json.loads((bare / "state" / "run-evidence" / LANDED / "outcome.json").read_text(encoding="utf-8"))
+    outcome = json.loads((bare / ar.run_artifacts.outcome_locate(bare, LANDED)).read_text(encoding="utf-8"))
     assert outcome["state"] == "closed" and outcome["sizing_rel"] == named
 
 

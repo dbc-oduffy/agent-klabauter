@@ -286,7 +286,7 @@ class TestSnapshot(unittest.TestCase):
 
             payload = json.loads(proc.stdout.strip())
             expected_findings_dir = os.path.join(
-                tmp, "state", "review-findings", "20260101T000000Z"
+                tmp, "state", "review-findings", "2026-01", "20260101T000000Z"
             )
             self.assertEqual(payload["findings_dir"], expected_findings_dir)
             self.assertTrue(os.path.isdir(expected_findings_dir))

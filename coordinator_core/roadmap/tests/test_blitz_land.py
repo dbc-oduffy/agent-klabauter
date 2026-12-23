@@ -932,7 +932,7 @@ def test_the_minted_baton_re_enters_the_gate_as_work(tmp_path):
     out = bl.land_wave(root, {"waveIndex": 0, "replan": [{"batonId": "b-1", "replanBrief": "why"}]})
 
     minted_path = root / "state" / "handoffs"
-    assert any(out["minted"][0]["handoff_id"] in p.name or "replan" in p.name for p in minted_path.iterdir())
+    assert any("replan" in p.name for p in minted_path.glob("????-??/*.md"))
 
 
 def test_a_refused_mint_is_reported_and_mints_nothing(tmp_path, monkeypatch):

@@ -61,3 +61,22 @@ def test_body_beyond_the_frontmatter_is_never_read(tmp_path, monkeypatch):
     monkeypatch.setattr(plan_match, "_open_binary", lambda *a, **k: _Spy(real_open(*a, **k)))
     assert plan_match._collect_plans(plans)[0]["title"] == "Big"
     assert sum(reads) <= plan_match._HEAD_CHUNK * 2
+
+
+def test_an_unreadable_month_folder_keeps_the_plans_of_the_others(tmp_path, monkeypatch):
+    plans = tmp_path / "docs" / "plans"
+    (plans / "2026-11").mkdir(parents=True)
+    (plans / "2026-12").mkdir()
+    _plan(plans, "a.md", "Alpha")
+    _plan(plans / "2026-11", "b.md", "Beta")
+    _plan(plans / "2026-12", "c.md", "Gamma")
+    plan_match._ENTRY_CACHE.clear()
+    real = plan_match.os.scandir
+
+    def scandir(path):
+        if str(path).endswith("2026-11"):
+            raise PermissionError(path)
+        return real(path)
+
+    monkeypatch.setattr(plan_match.os, "scandir", scandir)
+    assert sorted(i["title"] for i in plan_match._collect_plans(plans)) == ["Alpha", "Gamma"]

@@ -285,6 +285,7 @@ from coordinator_core.frontmatter import read_fm_field_unquoted, split_frontmatt
 from coordinator_core.ops.ceremony.wsc_disposition import SINGLE_SESSION
 from coordinator_core.ops.check_weekly_staleness import _resolve_state_root
 from coordinator_core.ops.queue_family import UnknownQueueFamilyError, load_family_records
+from coordinator_core.session.output_tree_layout import locate, write_rel
 from coordinator_core.ops.review_brightline_gate import (
     _is_noise_path,
     _is_prose_bearing_path,  # 2026-08-20: code_loc stops counting prose, same predicate as the brightline gate's own mandate arms
@@ -524,6 +525,15 @@ class _RecordLookup(NamedTuple):
     reason: Optional[str] = None
 
 
+def _record_file(inventory_dir: Path, run_id: str) -> Path:
+    """Where `<run_id>.md` sits under `inventory_dir`: flat, month-sharded or moved."""
+    state_root = inventory_dir.parent
+    if state_root.name != "state":
+        return inventory_dir / f"{run_id}.md"
+    root = state_root.parent
+    return root / locate(str(root), f"state/{_MISE_INVENTORY_DIRNAME}/{run_id}.md")
+
+
 def _named_run_record(inventory_dir: Path, run_id: str) -> _RecordLookup:
     """The inventory record the CALLER named, read from the caller's
     already-verified `state/mise-inventory/` (see
@@ -575,7 +585,7 @@ def _named_run_record(inventory_dir: Path, run_id: str) -> _RecordLookup:
             "filename stem (letters, digits, `.`, `_`, `-`; no path separator)",
         )
 
-    record_path = inventory_dir / f"{run_id}.md"
+    record_path = _record_file(inventory_dir, run_id)
     if not record_path.is_file():
         return _RecordLookup(
             None,
@@ -1524,10 +1534,10 @@ def mint_run_id(cadence: str, *, repo_root: Optional[Path] = None) -> Optional[M
                 "own _RUN_ID_ARG_RE — a minted id must always be a value "
                 "the very next `brief --run-id` accepts (AC2)"
             )
-        candidate_path = inventory_dir / f"{candidate}.md"
-        if not candidate_path.is_file():
-            relative_inventory_path = "/".join(
-                ("state", _MISE_INVENTORY_DIRNAME, f"{candidate}.md")
+        flat = inventory_dir / f"{candidate}.md"
+        if not flat.is_file() and not _record_file(inventory_dir, candidate).is_file():
+            relative_inventory_path = write_rel(
+                f"state/{_MISE_INVENTORY_DIRNAME}", f"{candidate}.md", datetime.now(timezone.utc).date()
             )
             return MintedRunId(run_id=candidate, inventory_path=relative_inventory_path)
 

@@ -269,6 +269,23 @@ def test_main_dry_run_does_not_write(tmp_path, capsys):
     assert p.read_text(encoding="utf-8") == original
 
 
+def test_main_finds_reviews_flat_in_a_month_folder_and_after_a_move(tmp_path, capsys):
+    _init_git_repo(tmp_path)
+    reviews = tmp_path / "state" / "reviews"
+    (reviews / "2026-06").mkdir(parents=True)
+    _write_fixture(reviews, "flat.md", "abc1234f")
+    _write_fixture(reviews / "2026-06", "sharded.md", "abc1234f")
+    _write_fixture(reviews, "moved.md", "abc1234f")
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    (reviews / "moved.md").rename(reviews / "2026-06" / "moved.md")
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+
+    assert main(["--root", str(tmp_path), "--type", "review", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    for rel in ("flat.md", "2026-06/sharded.md", "2026-06/moved.md"):
+        assert f"Would update state/reviews/{rel}" in out
+
+
 def test_main_skips_untracked_file(tmp_path, capsys):
     _init_git_repo(tmp_path)
     handoffs = tmp_path / "state" / "handoffs"

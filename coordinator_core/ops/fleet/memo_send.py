@@ -141,6 +141,7 @@ from typing import Any, NamedTuple, Optional
 
 from coordinator_core.bounded_io import run_bounded
 from coordinator_core.temp_layout import managed_tempdir
+from coordinator_core.session.output_tree_layout import iter_entries
 from coordinator_core.session.machinery_paths import (
     LEGACY_MEMO_OUTBOX_RELDIR,
     MEMO_OUTBOX_RELDIR,
@@ -1909,10 +1910,10 @@ def _parked_thread_gate(
     needle = needle[:-3] if needle.endswith(".md") else needle
     if not needle:
         return None
-    try:
-        plans = sorted((receiver_repo_path / "docs" / "plans").glob("*.md"))
-    except OSError:
-        return None
+    plans = sorted(
+        (receiver_repo_path / rel for rel in iter_entries(str(receiver_repo_path), "docs/plans", ".md")),
+        key=lambda p: p.name,
+    )
     for plan in plans:
         try:
             text = plan.read_text(encoding="utf-8", errors="replace")

@@ -228,6 +228,7 @@ from coordinator_core.cartography.edges import build_edges
 from coordinator_core.frontmatter.primitives import split_frontmatter
 from coordinator_core.frontmatter.schema_drift_watch import resolve_doe_repo_path
 from coordinator_core.ipc import register_op
+from coordinator_core.session import output_tree_layout
 from coordinator_core.warm.entry_seam import OpUnavailableError, reentrant_dispatch_async
 from coordinator_core.ops._path_guard import contained_path
 from coordinator_core.ops._pytest_child_env import pytest_child_env
@@ -1469,7 +1470,7 @@ def _reverify_commit_sha(ref: str, repo_roots: Mapping[str, Path]) -> tuple[bool
 #: the two is the exact "coupling declared in one and absent in the other"
 #: defect this plan's own C8 already names.
 _SIBLING_COMMITMENT_REF_RE = re.compile(
-    r"^(state/cross-repo-commitments/)?\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9-]*\.yaml$"
+    r"^(state/cross-repo-commitments/(\d{4}-\d{2}/)?)?\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9-]*\.yaml$"
 )
 
 #: `status` values on a `state/cross-repo-commitments/*.yaml` record that
@@ -1512,7 +1513,7 @@ def _reverify_sibling_commitment_ref(ref: str, doctrine_root: Optional[Path]) ->
     prefix = "state/cross-repo-commitments/"
     if relative.startswith(prefix):
         relative = relative[len(prefix):]
-    candidate = doctrine_root / "state" / "cross-repo-commitments" / relative
+    candidate = doctrine_root / output_tree_layout.locate(str(doctrine_root), prefix + relative)
     resolved = contained_path(candidate, [doctrine_root])
     if resolved is None or not resolved.is_file():
         return False, f"sibling-commitment-ref {ref!r}: commitment record not found at {candidate}"

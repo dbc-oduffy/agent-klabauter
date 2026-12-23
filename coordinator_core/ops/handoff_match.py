@@ -44,6 +44,7 @@ import yaml
 from coordinator_core.ipc import register_op
 from coordinator_core.ops.fleet._common import main_worktree_root
 from coordinator_core.ops.match_core import QuarantineLog, rank_candidates
+from coordinator_core.session.output_tree_layout import iter_dir_entries
 
 _LOG = logging.getLogger(__name__)
 
@@ -56,7 +57,7 @@ def _collect_handoffs(handoffs_dir: Path) -> List[dict]:
 
     quarantine = QuarantineLog("handoff.match_candidates", _LOG)
 
-    for fpath in sorted(handoffs_dir.glob("*.md")):
+    for fpath in iter_dir_entries(handoffs_dir, ".md"):
         fname = fpath.name
         quarantine.scanned()
         try:

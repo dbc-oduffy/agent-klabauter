@@ -129,6 +129,22 @@ def test_improvement_queue_commitments_open_count_and_oldest_days(tmp_path, monk
     assert result["commitments"]["oldest_days"] >= 0
 
 
+def test_commitments_counted_flat_sharded_and_moved(tmp_path):
+    ledger = tmp_path / "state" / "cross-repo-commitments"
+    (ledger / "2026-08").mkdir(parents=True)
+    body = "status: open\nobserved: \"2026-07-01\"\n"
+    (ledger / "2026-07-01-flat.yaml").write_text(body, encoding="utf-8")
+    (ledger / "2026-08" / "2026-08-01-sharded.yaml").write_text(body, encoding="utf-8")
+    (ledger / "2026-08" / "2026-07-02-moved.yaml").write_text(body, encoding="utf-8")
+    (ledger / "REDIRECTS.md").write_text(
+        "| state/cross-repo-commitments/2026-07-02-moved.yaml "
+        "| state/cross-repo-commitments/2026-08/2026-07-02-moved.yaml |\n",
+        encoding="utf-8",
+    )
+
+    assert _mod._cross_repo_commitments(tmp_path)["open_count"] == 3
+
+
 def test_push_failures_delegates_to_engine_op(tmp_path, monkeypatch):
     called_with = {}
 

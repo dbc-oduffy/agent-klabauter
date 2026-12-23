@@ -88,6 +88,17 @@ def _write_fixture_plan(tmp_path):
 # ---------------------------------------------------------------------------
 
 
+def test_inventory_location_allows_one_month_folder_and_no_other_nesting(tmp_path):
+    from coordinator_core.ops.dispatch_emit.op import InventoryOutsideRepoError, _refuse_inventory_outside_repo
+
+    home = tmp_path / "state" / "mise-inventory"
+    for ok in (home / "r.md", home / "2026-11" / "r.md"):
+        _refuse_inventory_outside_repo(str(ok), tmp_path)
+    for bad in (home / "other" / "r.md", home / "2026-11" / "deep" / "r.md"):
+        with pytest.raises(InventoryOutsideRepoError, match="is not under"):
+            _refuse_inventory_outside_repo(str(bad), tmp_path)
+
+
 def test_dispatch_emit_resolves_through_the_op_registry():
     assert "dispatch.emit" in _REGISTRY
     assert _REGISTRY["dispatch.emit"] is _dispatch_emit

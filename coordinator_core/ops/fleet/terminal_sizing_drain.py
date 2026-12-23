@@ -67,7 +67,7 @@ from coordinator_core.ops.ceremony.git_native import (
 from coordinator_core.ops.fleet import _index_resync_drain
 from coordinator_core.session import core as session_core
 from coordinator_core.session import record_homes
-from coordinator_core.session.output_tree_layout import iter_entries
+from coordinator_core.session.output_tree_layout import iter_entries, locate
 from coordinator_core.session import scope as session_scope
 from coordinator_core.temp_layout import managed_tempdir
 from coordinator_core.win_portability import no_console_creationflags
@@ -296,9 +296,9 @@ class PlanResolver:
         basename = os.path.basename(plan_fk.replace("\\", "/"))
         if not basename:
             return None
-        bare = self._root / "docs" / "plans" / basename
-        if bare.is_file():
-            return bare
+        live = self._root / locate(str(self._root), f"docs/plans/{basename}")
+        if live.is_file():
+            return live
         for by_name in self._archive_index().values():
             matches = sorted(by_name.get(basename, ()))
             if len(matches) == 1:

@@ -73,7 +73,7 @@ def test_reaped_run_gains_an_abandoned_marker_that_the_commit_excludes(repo: Pat
     assert marker["status"] == "halted" and marker["halted"] == "abandoned"
     assert marker["sizing_rel"] == SIZING
     names = set(_git(["show", "--name-only", "--format=", "HEAD"], repo).split())
-    assert f"state/run-evidence/{STALE}/outcome.json" in names
+    assert f"state/run-evidence/2026-10/{STALE}/outcome.json" in names
     assert not any(n.endswith("halted.json") for n in names)
 
 

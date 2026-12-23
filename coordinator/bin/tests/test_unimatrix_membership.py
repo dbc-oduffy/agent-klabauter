@@ -1,5 +1,6 @@
 """Behavior pins for the signed-membership library: real ssh-keygen sign/verify, tmp settings homes."""
 import importlib.util
+import io
 import json
 import shutil
 import subprocess
@@ -208,6 +209,38 @@ def test_onboard_box_is_idempotent_updates_a_changed_record_and_refuses_a_bad_si
     with pytest.raises(M.MembershipError):
         M.onboard_box(tmp_path, member(keys, "gamma", "gamma.local"), wrong, notifier=lambda h, e: None)
     assert M.load_snapshot(tmp_path)[0]["epoch"] == 2
+
+
+def test_cli_onboard_list_updates_several_members_under_one_signature(tmp_path, keys):
+    real = M.FakeSigner(keys["signer"][0], environ={})
+
+    class Counting:
+        calls = 0
+
+        def sign(self, payload):
+            Counting.calls += 1
+            return real.sign(payload)
+
+    M.write_pin(tmp_path, keys["signer"][1])
+    names = ("alpha", "beta", "gamma")
+    for name in names:
+        M.onboard_box(tmp_path, member(keys, name, f"{name}.local"), real, notifier=lambda h, e: None)
+    held, _ = M.load_snapshot(tmp_path)
+    rows = [{**member(keys, n, f"{n}.local"), "box_id": f"box-{i}"} for i, n in enumerate(names[:2])]
+    rec = tmp_path / "rows.json"
+    rec.write_text(json.dumps(rows), encoding="utf-8")
+    out = io.StringIO()
+    assert M.main(["onboard", str(rec)], home=tmp_path, signer=Counting(), out=out, environ={}) == 0
+    assert "alpha, beta updated; epoch 4" in out.getvalue() and Counting.calls == 1
+    snap, _ = M.load_snapshot(tmp_path)
+    assert snap["epoch"] == held["epoch"] + 1 and snap["prev_digest"] == M.digest(held)
+    assert [m.get("box_id") for m in M.verified_members(tmp_path)] == ["box-0", "box-1", None]
+    assert M.main(["onboard", str(rec)], home=tmp_path, signer=Counting(), out=out, environ={}) == 0
+    assert Counting.calls == 1
+    for bad in ([], [rows[0], rows[0]], [member(keys, "delta", "delta.local")]):
+        rec.write_text(json.dumps(bad), encoding="utf-8")
+        assert M.main(["onboard", str(rec)], home=tmp_path, signer=Counting(), err=io.StringIO(), environ={}) == 1
+    assert Counting.calls == 1 and M.load_snapshot(tmp_path)[0] == snap
 
 
 def test_adopt_refuses_forged_snapshot_without_changing_state(tmp_path, keys):

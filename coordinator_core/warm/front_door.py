@@ -1543,6 +1543,28 @@ def _make_handler(ctx: "_FrontDoorContext"):
     return _Handler
 
 
+#: How long a new door waits for a held port that no door answers on, and how often it asks.
+#: external-constraint: the stop ask goes over HTTP and the old door closes that connection, so on
+#: POSIX the port stays in TIME_WAIT (60 s on Linux) and a bind without `SO_REUSEADDR` is refused.
+ELECTION_RETRY_SECS = 75.0
+ELECTION_RETRY_INTERVAL_SECS = 1.0
+
+
+def _elect_with_retry(engine_root: Path) -> socket.socket:
+    """`elect_front_door`, tried again while the port is held and no door answers on it.
+
+    Runs in the detached door process only: `ensure_front_door` has long returned.
+    """
+    deadline = time.monotonic() + ELECTION_RETRY_SECS
+    while True:
+        try:
+            return elect_front_door(engine_root=engine_root)
+        except ForeignHolderError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(ELECTION_RETRY_INTERVAL_SECS)
+
+
 def main() -> int:
     """The front-door process entrypoint `ensure_front_door`'s spawn
     trigger targets. Boot sequence, mirroring `supervisor.main`'s numbered
@@ -1554,8 +1576,9 @@ def main() -> int:
     1. `elect_front_door()` -- bind the fixed port, or discriminate why not
        (module docstring's three typed outcomes). `ElectionLost` means
        another instance of this same door already won this generation;
-       exits 0, touches nothing. `ForeignHolderError` is surfaced loudly
-       (AC4: never silently swallowed) and exits nonzero. `UnstampedRootYield`
+       exits 0, touches nothing. `ForeignHolderError` is tried again for
+       `ELECTION_RETRY_SECS`, then surfaced loudly (AC4: never silently
+       swallowed), logged as a child failure, and exits nonzero. `UnstampedRootYield`
        means this tree is not a real engine; exits 0, touches nothing,
        mirroring `supervisor.ensure_listener`'s own `is_engine_root` gate.
     2. Adopt the already-bound, already-listening socket into a threading
@@ -1578,7 +1601,7 @@ def main() -> int:
         )
         return 0
     try:
-        sock = elect_front_door(engine_root=root)
+        sock = _elect_with_retry(root)
     except ElectionLost:
         print(
             f"[front-door] election lost for port {FIXED_PORT}; another "
@@ -1595,6 +1618,9 @@ def main() -> int:
         return 0
     except ForeignHolderError as exc:
         print(f"[front-door] {exc}", file=_sys.stderr)
+        from coordinator_core.ops.ceremony.detached_spawn import record_child_failure
+
+        record_child_failure(str(root), __file__, exc=exc)
         return 1
 
     from http.server import ThreadingHTTPServer

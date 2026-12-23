@@ -952,10 +952,11 @@ def _landing_integrity_gate(
     findings = li.unparseable_py(worktree_root, paths)
     fenced_check = list(all_paths)
     if source is not None and run_id:
-        from coordinator_core.ops.dispatch_emit.run_artifacts import outcome_rel
+        from coordinator_core.ops.dispatch_emit.run_artifacts import outcome_locate
 
         # The landing's own tracked summary of the run is written by this op, not by a row.
-        fenced_check = [p for p in fenced_check if p != outcome_rel(run_id)]
+        own_outcome = outcome_locate(worktree_root, run_id)
+        fenced_check = [p for p in fenced_check if p != own_outcome]
     findings += _selected_rows_fence_findings(worktree_root, run_id, fenced_check, plan)
     if landed_text is None:
         landed_text = li.committed_image_text(worktree_root, li.landing_py_bytes(worktree_root, paths, landing_blobs))

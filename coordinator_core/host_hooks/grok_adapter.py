@@ -1,7 +1,7 @@
 """grok PreToolUse adapter: Claude-shaped payload -> HostEvent -> engine event, verdict -> grok answer.
 
-Stdlib only. Payload and edit-tool contract: coordinator-content-repo `coordinator/hooks/scripts/grok-session-context.py`;
-shell tool name and answer shape are build defaults recorded in
+Stdlib only. grok sends `tool_name`, `tool_input`, `session_id` and `cwd` as Claude Code does; only tool names and
+argument keys differ, and the tables below hold them. The shell tool name and answer shape are build defaults recorded in
 `docs/research/grok-unimatrix/2026-11-13-grok-hook-surface/synthesis.md`.
 """
 from __future__ import annotations

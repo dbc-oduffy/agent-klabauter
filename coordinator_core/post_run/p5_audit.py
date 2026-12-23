@@ -14,9 +14,11 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
+from datetime import date
 from pathlib import Path
 from typing import Any, Optional
 
+from coordinator_core.session.output_tree_layout import write_rel
 from coordinator_core.session.record_homes import home_rel
 
 __all__ = ["EVIDENCE_DIR", "LOG_PATTERN", "run"]
@@ -66,7 +68,7 @@ def _coverage(mapping: dict) -> dict:
 
 def _evidence_rel(run_id: str, name: str) -> str:
     safe = re.sub(r"\.{2,}", ".", _SAFE.sub("-", run_id)).strip("-.")
-    return f"{EVIDENCE_DIR}/{safe or 'run'}/{name}"
+    return write_rel(EVIDENCE_DIR, f"{safe or 'run'}/{name}", date.today())
 
 
 def run(
@@ -79,7 +81,7 @@ def run(
 
     `result` is the run result JSON, bare or wrapped as `{"result": {...}, "logs": [...]}`.
     Returns a dict: `unexplained` (sorted porcelain paths nothing accounts for), `evidence`
-    (repo-relative paths written under `state/post-run/<run_id>/`; empty when `result` carries no
+    (repo-relative paths written under `state/post-run/<YYYY-MM>/<run_id>/`; empty when `result` carries no
     distillation_log_rows and no DELETE entries), `report` (counts and matched log lines).
     Evidence files are written under `repo_root` (default: the current directory); pass the
     originating worktree root.

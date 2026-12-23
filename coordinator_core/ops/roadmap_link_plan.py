@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import difflib
 import logging
-import os
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -35,6 +34,7 @@ from coordinator_core.locked_write import LockTimeout, MutateAbort, locked_rmw
 from coordinator_core.ops._path_guard import contained_path
 from coordinator_core.roadmap import plan_gate as pg
 from coordinator_core.roadmap.gate_v2 import _head_fields
+from coordinator_core.session.output_tree_layout import iter_dir_entries
 from coordinator_core.session.record_homes import home_dir
 
 _LOG = logging.getLogger(__name__)
@@ -56,17 +56,14 @@ def _err(msg: str) -> dict:
 def _find_baton(worktree: Path, stub_id: str):
     """``(path, fields)`` of the live baton whose stem or ``stub_id`` is ``stub_id``, else None."""
     live = Path(home_dir(str(worktree), "handoffs"))
-    direct = live / f"{stub_id}.md"
-    if direct.is_file():
+    listed = iter_dir_entries(live, ".md")
+    direct = next((p for p in listed if p.stem == stub_id), None)
+    if direct is not None:
         try:
             return direct, _head_fields(direct, _HEAD_BYTES, _BATON_WANT)
         except OSError:
             return None
-    try:
-        names = sorted(e.path for e in os.scandir(live) if e.name.endswith(".md"))
-    except OSError:
-        return None
-    for name in names:
+    for name in sorted(str(p) for p in listed):
         try:
             fm = _head_fields(name, _HEAD_BYTES, _BATON_WANT)
         except OSError:
@@ -80,14 +77,10 @@ def _closest_baton_name(worktree: Path, wanted: str) -> Optional[str]:
     """The roadmap baton ``stub_id`` or file stem nearest ``wanted`` (substring either way, else
     difflib ratio >= 0.5), preferring a ``stub_id`` over a stem; None when nothing is close."""
     live = Path(home_dir(str(worktree), "handoffs"))
-    try:
-        entries = sorted((e for e in os.scandir(live) if e.name.endswith(".md")), key=lambda e: e.path)
-    except OSError:
-        return None
     names: list = []
-    for entry in entries:
+    for entry in sorted(iter_dir_entries(live, ".md"), key=str):
         try:
-            fm = _head_fields(entry.path, _HEAD_BYTES, _BATON_WANT)
+            fm = _head_fields(str(entry), _HEAD_BYTES, _BATON_WANT)
         except OSError:
             continue
         if fm.get("kind") not in _ROADMAP_KINDS:
@@ -95,7 +88,7 @@ def _closest_baton_name(worktree: Path, wanted: str) -> Optional[str]:
         sid = fm.get("stub_id")
         if sid:
             names.append(str(sid))
-        names.append(entry.name[:-3])
+        names.append(entry.stem)
     low = wanted.lower()
     hits = [n for n in names if n.lower() in low or low in n.lower()]
     if hits:
