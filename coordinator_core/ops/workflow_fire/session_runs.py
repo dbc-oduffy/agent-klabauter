@@ -762,7 +762,8 @@ def open_runs_for_session(repo_root: Path, session_id: str) -> list[dict]:
     return open_runs
 
 
-# invariant: every line-read helper below is read-only; the status line calls them on each draw.
+# invariant: every line-read helper below is read-only and never imports `ask_contract` or `run_token` (tens of ms on
+# Windows); the status line calls them on each draw.
 # invariant: equals warp_live.UNLAUNCHED_GRACE_SECONDS, which is too costly to import per draw.
 _UNLAUNCHED_SECONDS = 15 * 60
 # invariant: with "halted", equals warp_live._ENDED_STATUSES.
@@ -778,6 +779,18 @@ def _json_dict(path: Path) -> dict:
     except (OSError, ValueError):
         return {}
     return value if isinstance(value, dict) else {}
+
+
+def _token_path(home: Path, run_id: str, *, claimed: bool) -> Path:
+    from coordinator_core.ops.dispatch_emit import engine_record_home as erh
+
+    return erh._under(home / erh._DIR, run_id, claimed, False, False, False, False)
+
+
+def _stage_of(directory: Path) -> dict:
+    from coordinator_core.ops.dispatch_emit.run_record_dir import RUN_STAGE_FILE
+
+    return _json_dict(directory / RUN_STAGE_FILE)
 
 
 def _session_tokens(repo_root: Path, session_id: str) -> list[tuple[str, float]]:
@@ -797,14 +810,13 @@ def _session_tokens(repo_root: Path, session_id: str) -> list[tuple[str, float]]
     ]
     if not pointed:
         return []
-    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops.dispatch_emit.engine_record_home import TTL_SECONDS
 
     found = []
     for state, run_id, minted in pointed:
-        if datetime.now().timestamp() - minted > run_token.TTL_SECONDS:
+        if datetime.now().timestamp() - minted > TTL_SECONDS:
             continue
-        token = run_token._record_path(repo_root, run_id, claimed=state == "claimed")
-        if token is not None and token.is_file():
+        if _token_path(path.parent, run_id, claimed=state == "claimed").is_file():
             found.append((run_id, minted))
     return found
 
@@ -832,10 +844,10 @@ def _launch_proof(repo_root: Path, run_id: str) -> tuple[float, dict, dict]:
     """(latest epoch a launch of this run was submitted, submission record, newest refire line).
 
     The refire line is the parked one when present, else the last logged one; a refused launch is no proof."""
-    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, record_dir
+    from coordinator_core.ops.dispatch_emit.run_record_dir import RUN_DIR_ROOT, _record_dir
 
     submission = _json_dict(repo_root / RUN_DIR_ROOT / run_id / "submission.json")
-    directory = record_dir(repo_root, run_id)
+    directory = _record_dir(repo_root, run_id)
     refire = _json_dict(directory / "refire-pending.json")
     if refire.get("refused") is True:
         refire = {}
@@ -855,9 +867,9 @@ def _delivered_by_later_run(repo_root: Path, run_id: str, since: float) -> bool:
     """True when the run's sizing is resolved by another run that started at or after `since` and landed.
 
     An ask run's own stage stays `staged` after its warp run delivers the work."""
-    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage, record_dir
+    from coordinator_core.ops.dispatch_emit.run_record_dir import _record_dir
 
-    rel = _json_dict(record_dir(repo_root, run_id) / "run.json").get("sizing_rel")
+    rel = _json_dict(_record_dir(repo_root, run_id) / "run.json").get("sizing_rel")
     if not isinstance(rel, str) or not rel.startswith("state/sizings/") or ".." in rel:
         return False
     try:
@@ -868,7 +880,7 @@ def _delivered_by_later_run(repo_root: Path, run_id: str, since: float) -> bool:
     successor = found[1].removesuffix(".workflow") if found else ""
     if successor == run_id or not safe_id(successor):
         return False
-    stage = read_run_stage(repo_root, successor) or {}
+    stage = _stage_of(_record_dir(repo_root, successor))
     started = _epoch(str(stage.get("started_at")).replace("Z", "+00:00"))
     # Stamps carry whole seconds.
     return stage.get("stage") == "landed" and started is not None and started >= int(since)
@@ -893,11 +905,11 @@ def _resumed_at(directory: Path, stage: dict) -> float:
 
 def _line_view(repo_root: Path, session_id: str, run_id: str, minted: float) -> tuple[float, SessionRun] | None:
     """(last start or resume, the run) while the records show it live, else None."""
-    from coordinator_core.ops.dispatch_emit.ask_contract import PHASE_FIELD, record_dir, read_run_stage
+    from coordinator_core.ops.dispatch_emit.run_record_dir import PHASE_FIELD, _record_dir
 
-    directory = record_dir(repo_root, run_id)
+    directory = _record_dir(repo_root, run_id)
     launched, submission, _ = _launch_proof(repo_root, run_id)
-    stage = read_run_stage(repo_root, run_id) or {}
+    stage = _stage_of(directory)
     marker_path = directory / "halted.json"
     marker = _json_dict(marker_path)
     halted_at = 0.0

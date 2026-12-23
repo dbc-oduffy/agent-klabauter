@@ -164,6 +164,26 @@ def test_wait_true_still_measures_a_non_manifest_plan_synchronously(loose, monke
     assert out["verdict"] == "APPROVED" and spawned == []
 
 
+@pytest.mark.parametrize("wait", [False, True], ids=["detached", "wait"])
+def test_a_non_manifest_plan_on_an_empty_scratch_root_marks_the_test_leg_folder_standing(loose, monkeypatch, wait):
+    from coordinator_core import owner_mark, run_scratch
+
+    root, plan, scratch, _spawned = loose
+    monkeypatch.setenv(run_scratch.SCRATCH_PIN_ENV, str(scratch))
+    monkeypatch.setenv(run_scratch.BUILD_PIN_ENV, str(scratch.parent / "build-root"))
+    monkeypatch.setenv(run_scratch.env_name("paths.durable_root"), str(scratch.parent / "durable-root"))
+    if wait:
+        monkeypatch.setattr(leg, "_RUN_LEG", lambda r, p, t: dict(GREEN))
+        # The synchronous path claims no receipt first, so its record write is what creates the folder.
+        monkeypatch.setattr(job, "claim_receipt", lambda *a, **k: True)
+        monkeypatch.setattr(job, "write_receipt", lambda *a, **k: [])
+
+    leg._test_leg({"plan_path": str(plan), "run_base_sha": SHA, "repo_root": str(root), "wait": wait})
+
+    mark = owner_mark.read_mark(scratch / "test-leg")
+    assert mark is not None and mark["owner_kind"] == "engine" and mark["process_bound"] is False
+
+
 def _ended_receipt(root, manifest, state="done"):
     ended = {**job.new_receipt(job.job_id(PLAN_ID, SHA), 99, manifest, SHA, [TARGET]), "state": state, "verdict": "pass", "ended_at": "t"}
     job.write_receipt(manifest, root, ended)

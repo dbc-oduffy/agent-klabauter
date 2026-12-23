@@ -5,6 +5,7 @@ from __future__ import annotations
 import yaml
 
 from coordinator_core.ops.dispatch_emit.owed_leg_queue import (
+    discharge_post_land_leg,
     open_owed_legs,
     render_owed_legs,
     write_owed_legs,
@@ -114,3 +115,27 @@ def test_kind_and_recheck_persist_and_plain_rows_omit_them(tmp_path: Path) -> No
     plain = yaml.safe_load(paths[1].read_text(encoding="utf-8"))
     assert (proof["kind"], proof["recheck"]) == ("post_land_proof", "cmd -q")
     assert "kind" not in plain and "recheck" not in plain
+
+
+def test_discharge_post_land_leg_closes_only_the_matching_proof_record(tmp_path: Path) -> None:
+    proof = {"reason": "post-land-proof", "detail": "d", "kind": "post_land_proof"}
+    write_owed_legs(tmp_path, "run-1", "", [
+        {**proof, "id": "R1-post-land-proof", "recheck": "cmd sizing=state/a.yaml"},
+        {**proof, "id": "R2-post-land-proof", "recheck": "cmd sizing=state/a.yaml"},
+    ])
+    write_owed_legs(tmp_path, "run-2", "", [{**proof, "id": "R1-post-land-proof", "recheck": "cmd sizing=state/b.yaml"}])
+    write_owed_legs(tmp_path, "run-3", PLAN, [{"id": "R1-post-land-proof", "reason": "operator", "detail": "d"}])
+    closed = discharge_post_land_leg(
+        tmp_path, "R1-post-land-proof", "state/a.yaml", discharged_by="post-serve discharged", sha="abc", at="t"
+    )
+    assert closed == ["run-1--R1-post-land-proof.yaml"]
+    record = yaml.safe_load((tmp_path / "state" / "owed-legs" / closed[0]).read_text(encoding="utf-8"))
+    assert (record["status"], record["discharged_by"], record["discharged_sha"]) == (
+        "discharged", "post-serve discharged", "abc",
+    )
+    assert [(r["run_id"], r["id"]) for r in open_owed_legs(tmp_path)] == [
+        ("run-1", "R2-post-land-proof"), ("run-2", "R1-post-land-proof"), ("run-3", "R1-post-land-proof"),
+    ]
+    assert discharge_post_land_leg(
+        tmp_path, "R1-post-land-proof", "state/a.yaml", discharged_by="x", sha="abc", at="t"
+    ) == []

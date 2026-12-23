@@ -211,3 +211,17 @@ def test_mac_ram_without_the_engine_leaves_out_memory_in_use(relay, monkeypatch)
     out = {"sysctl": "1024\n", "vm_stat": vm}
     monkeypatch.setattr(relay.subprocess, "run", lambda argv, **_k: types.SimpleNamespace(stdout=out[argv[0]], returncode=0))
     assert relay._ram_darwin() == (1024, 1110 * 16384)
+
+
+def test_the_engine_row_is_read_through_the_placed_engine(relay, monkeypatch):
+    from coordinator_core.group_em import fleet_live
+
+    placed = []
+    monkeypatch.setattr(relay, "_place_engine", lambda: placed.append(1))
+    monkeypatch.setattr(fleet_live, "sample_local", lambda: {"ram_total_mb": 1024, "ram_free_mb": 512})
+    assert relay._read_engine_sample() == {"ram_total_mb": 1024, "ram_free_mb": 512}
+    assert placed == [1]
+
+
+def test_placing_the_engine_never_raises(relay):
+    assert relay._place_engine() is None

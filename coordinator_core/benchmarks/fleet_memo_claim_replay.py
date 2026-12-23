@@ -308,7 +308,11 @@ def main(argv=None) -> int:
         print(f"fleet_memo_claim_replay: refused: {exc}", file=sys.stderr)
         return 2
     root = scratch / f"fleet-memo-claim-replay.{os.getpid()}"
-    root.mkdir(parents=True, exist_ok=False)
+    from coordinator_core.run_scratch import ensure_root_entry
+
+    if root.exists():
+        raise FileExistsError(str(root))
+    ensure_root_entry(root, "benchmarks.fleet_memo_claim_replay", process_bound=True)
     try:
         fixture = _build_fixture(root)
         if args.reject_claim_writes:

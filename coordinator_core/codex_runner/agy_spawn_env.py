@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from coordinator_core import temp_layout
+from coordinator_core import run_scratch, temp_layout
 from coordinator_core._settings_home import default_settings_home, settings_home
 from coordinator_core.owner_safe_rmtree import fast_rmtree
 
@@ -222,6 +222,7 @@ def shape_agy_child(
     try:
         if not reused and os.path.lexists(scratch_home):
             fast_rmtree(scratch_home)
+        run_scratch.ensure_root_entry(scratch_home.parent, "codex_runner.agy_spawn_env")
         scratch_home.mkdir(parents=True, exist_ok=reused)
         if not windows:
             os.chmod(scratch_home, 0o700)

@@ -1949,6 +1949,97 @@ def _recorded_xs_writes(root: Path, record: Path, prior: str) -> list[str]:
     return []
 
 
+MERGE_WRITES_UNRESOLVED = "MERGE-WRITES-UNRESOLVED"
+MERGE_WRITES_EMPTY = "MERGE-WRITES-EMPTY"
+_MERGE_SENTENCE = re.compile(r"\bmerg(?:e|es|ed|ing)\b", re.IGNORECASE)
+_MERGE_NEGATED = re.compile(
+    r"\b(?:do not|don't|dont|never|must not)\s+(?:[\w\-]+\s+){0,2}?merg(?:e|es|ed|ing)\b|\bwithout\s+merging\b",
+    re.IGNORECASE,
+)
+_BRANCH_WORD = re.compile(r"\bbranch(?:es)?\b", re.IGNORECASE)
+_BRANCH_REF = re.compile(r"`([\w][\w./@{}^~\-]*)`|\bbranch\s+['\"]?([\w][\w./\-]*)", re.IGNORECASE)
+_MERGE_TARGET = re.compile(r"\b(?:into|onto)\s+(?:(?:the|our|my)\s+)?(?:(?:local|current)\s+)?$", re.IGNORECASE)
+_NOT_A_REF = frozenset({"branch", "named", "called", "the", "into", "from", "with", "and", "to", "a", "of"})
+
+
+def _local_merge_refs(sizing: Mapping) -> Optional[list[str]]:
+    """trap: lexical. None means no merge ask; [] means a merge ask naming no branch."""
+    refs: list[str] = []
+    merge_ask = False
+    for sentence in re.split(r"(?<=[.!?])\s+|\n", str(sizing.get("intent") or "")):
+        if not (_MERGE_SENTENCE.search(sentence) and _BRANCH_WORD.search(sentence)):
+            continue
+        if _MERGE_NEGATED.search(sentence) or is_conditional(sentence):
+            continue
+        merge_ask = True
+        for m in _BRANCH_REF.finditer(sentence):
+            if _MERGE_TARGET.search(sentence[: m.start()]):
+                continue
+            ref = (m.group(1) or m.group(2) or "").rstrip(".,;:)")
+            if ref and ref.lower() not in _NOT_A_REF and ref not in refs:
+                refs.append(ref)
+    return refs if merge_ask else None
+
+
+def _merged_paths(root: Path, refs: Sequence[str]) -> list[str]:
+    """invariant: two git spawns whatever the ref count (amplification gate); renames list both paths."""
+    from coordinator_core.git.run import run_git
+
+    wanted = [r for r in refs if not r.startswith("-")]
+    if not wanted:
+        return []
+    batch = "".join(f"{r}^{{commit}}\n" for r in wanted).encode("utf-8")
+    resolved = run_git(["cat-file", "--batch-check"], cwd=str(root), input=batch)
+    if not resolved.ok:
+        return []
+    shas = [f[0] for f in (line.split() for line in resolved.stdout.splitlines()) if len(f) == 3 and f[1] == "commit"]
+    if not shas:
+        return []
+    log = run_git(
+        ["log", "-c", "--no-renames", "--format=", "--name-only", "-z", *shas, "--not", "HEAD", "--"],
+        cwd=str(root), binary=True,
+    )
+    if not log.ok:
+        return []
+    names = (p.lstrip("\n") for p in log.stdout_bytes.decode("utf-8", "replace").split("\0"))
+    return list(dict.fromkeys(p for p in names if p))
+
+
+def _merge_ask_writes(root: Path, sizing: Mapping, sizing_rel: str) -> Optional[list[str]]:
+    """invariant: None means no merge ask; a merge ask returns paths or raises, never []."""
+    refs = _local_merge_refs(sizing)
+    if refs is None:
+        return None
+    paths = _merged_paths(root, refs)
+    if not paths:
+        named = ", ".join(refs) or "no branch named"
+        raise AskStageError(
+            f"{MERGE_WRITES_UNRESOLVED}: {sizing_rel} asks for a local branch merge ({named}) "
+            "but no merged path resolves against HEAD; name an existing local branch or declare writes"
+        )
+    return paths
+
+
+def _refuse_empty_merge_rows(
+    root: Path, sizing: Optional[Mapping], sizing_rel: Optional[str], rows: Sequence[ManifestRow],
+) -> None:
+    """trap: only an all-empty executor scope is refused; any writing row, or only reviewer rows, passes. So does an
+    ask whose named refs resolve to no unmerged commit: "merge the duplicate branches of an if" is no git merge."""
+    if not sizing or not sizing_rel:
+        return
+    executors = [r for r in rows if r.agent_type != REVIEWER_AGENT_TYPE]
+    if not executors or any(r.writes for r in executors):
+        return
+    paths = _merged_paths(root, _local_merge_refs(sizing) or [])
+    if not paths:
+        return
+    shown = ", ".join(paths[:8]) + (" ..." if len(paths) > 8 else "")
+    raise AskStageError(
+        f"{MERGE_WRITES_EMPTY}: {sizing_rel} asks for a local branch merge but no staged row declares a write; "
+        f"declare the merged paths ({shown})"
+    )
+
+
 _EXCLUSION_CUE = re.compile(
     r"\b(?:do not|don't|dont|must not|never|should not|shall not)\s+(?:touch|modify|edit|change|write|stage|commit|revert)\b"
     r"|\bnot to be (?:touched|modified|edited|changed)\b|\bleave\b[^.\n]*\balone\b|\bout of scope\b",
@@ -2944,6 +3035,8 @@ def stage(
         _refuse_unapproved_design(sizing, sizing_rel)
         if not any(str(w).strip() for w in writes) and (prior or (record / "manifest.json").is_file()):
             writes = _recorded_xs_writes(root, record, prior)
+        if not any(str(w).strip() for w in writes):
+            writes = _merge_ask_writes(root, sizing, sizing_rel) or writes
         excluded = _excluded_by_ask(sizing, writes)
         if excluded and all(w in excluded for w in writes if str(w).strip()):
             write_conflicts = [{"path": p, "sentence": s, "status": "conflict"} for p, s in excluded.items()]
@@ -3540,6 +3633,9 @@ def stage(
                         report=_dispatch_report_path(plan_posix, row.id),
                     )
                 )
+
+    if not sizing_rel:
+        _refuse_empty_merge_rows(root, run_sizing, run_sizing_rel, manifest_rows)
 
     if deferred_briefs:
         _write(run_dir / BRIEFS_BATCH_FILE, "\n".join(deferred_briefs) + "\n")

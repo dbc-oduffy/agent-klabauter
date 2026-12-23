@@ -64,32 +64,40 @@ Negative-spec:
 
 Sibling op — `plan.list_stale_executing` (JSON-RPC, EXTEND wave 1 C1g):
 
-Purpose: a second, simpler predicate over the same docs/plans/ corpus —
-`status: executing` (not `status: draft`) plans whose most recent real git
-commit against the plan file itself is older than a caller-given threshold.
-Unlike the STALE-draft predicate above (which needs the 3-part liveness
-discriminator because an inert draft is the NORMAL long-lived state for a
-plan not yet picked up), an `executing` plan with no recent commit activity
-is a stronger, simpler signal — it was claimed and then apparently
-abandoned mid-flight — so this predicate is a direct frontmatter-status +
-git-log-mtime age check, no scope-path / handoff-baton cross-reference.
+Purpose: list the `status: executing` plans under docs/plans/ (flat and month
+folders, checker sidecars excluded), with each one's age and the run working on
+it or the last one that did. Advisory only, never blocks.
 
-Port source: commands/workday-start.md:353 (fence: "Loop docs/plans/*.md,
-awk frontmatter for status:executing, compute age via git log mtime, filter
->3 days").
+Age is the plan file's modification time (one stat per plan, no git), read as a
+local date; a future time ages 0. Known limit: a checkout or bulk rewrite
+resets the time, so an age can read too low.
+
+Run state comes from `ops.plan_run_state`, keyed on the plan's `sizing_object`.
+`live` means "not shown to have ended": a run whose owner cannot be judged
+counts as live.
 
 Wire params:
-    threshold_days (int, required) — age-in-days cutoff; a plan's age is
-                    computed from its own file's most recent commit
-                    timestamp (`git log -1 --format=%ct -- <path>`), NOT a
-                    `created:` frontmatter field. A plan is reported iff
-                    age_days >= threshold_days.
+    threshold_days (int, required) — a plan is stale iff age_days >= this.
+    limit (int, 1..500, default 100) and offset (int, >= 0, default 0) — page.
 
 Reply:
-    {"stale": [{"path": <repo-relative str>, "age_days": <int>}, ...]}
-    Empty list, never an error, when no plan is currently `status:
-    executing` or none exceeds the threshold — advisory-only, never blocks
-    (oracle rationale: "never blocks" — see distinct-ops-new.tsv).
+    total_executing       every executing plan, whatever the page; null when the
+                          plan scan failed or no plan file could be read
+    total_stale           null when age_lookup.status is "failed"
+    total_no_run_record   plans with no run bound in the index; null unless
+                          run_lookup.status is "ok"
+    offset, limit, next_offset (null on the last page)
+    plans                 the page: {path, age_days, stale, run}; age_days and
+                          stale are null when the age is unknown
+    stale                 the page's stale plans as {path, age_days}; null,
+                          never [], when age_lookup.status is "failed"
+    no_run_record         paths on the page with no run record
+    age_lookup            {status: ok/partial/failed, basis, limit_of_basis, failed_count,
+                          failures: first 20 {path, error}}; an unreadable plan
+                          file counts, since its status is unknown
+    run_lookup            {status: ok/partial/failed, unread_runs, error}
+Rows sort by unknown age first, then oldest, then path. A plan that changes
+between two calls can move across a page boundary.
 
 Scope: common_dir (per op-classification.tsv) — this op scans the
 CALLING repo's OWN docs/plans/, not agent-klabauter's. `repo_root` (injected by
@@ -101,10 +109,8 @@ coordinator_core.ops.fleet._common.main_worktree_root(repo_root) — same
 convention as goal.append / artifact.emit — and docs/plans is a plain join
 off it (DEC-1: no resolver exists for this join and none is warranted).
 
-Idempotency (AC7): trivially satisfied — a pure read-only scan (git log
-queries + frontmatter reads only, zero writes) is a safe no-op on any
-re-invocation; the oracle rates both idempotency- and platform-hazard
-"none" for this row, so no DEC-7 docstring note is required.
+Idempotency (AC7): a pure read-only scan (stats, frontmatter and run-record
+reads, zero writes, no subprocess of its own).
 """
 
 from __future__ import annotations
@@ -113,7 +119,7 @@ import os
 import re
 import subprocess
 import sys
-from datetime import date, datetime, timezone
+from datetime import date
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -691,213 +697,215 @@ def resolve_plan_owner(
 # "Sibling op" section for the full contract.
 # ---------------------------------------------------------------------------
 
-def _git_commit_epoch(repo_root: Path, rel_path: str) -> Optional[int]:
-    """Return the committer-timestamp (`%ct`, unix epoch seconds) of the most
-    recent commit touching *rel_path* under *repo_root*, or None on any
-    subprocess failure or empty result (no commit history for this path).
+_DEFAULT_LIMIT = 100
+_MAX_LIMIT = 500
+_FAILURE_SAMPLE = 20
+_HEAD_CHUNK = 16384
+_O_BINARY = getattr(os, "O_BINARY", 0)
 
-    Read-only git query only — mirrors orphan_branch_sweep._git's `git log -1
-    --format=%ct` idiom (portable, no `date +%s` bash dependency).
 
-    Single-path form, retained for direct callers/tests. `list_stale_executing`
-    below does NOT call this per plan — see `_batch_git_commit_epochs` for the
-    corpus-wide N+1 fix (C14).
-    """
+def _next_fence(data: bytes, pos: int) -> Optional[Tuple[int, int]]:
+    """`(start, end)` of the next `---` line at or after *pos*, else None."""
+    while True:
+        hit = data.find(b"---", pos)
+        if hit < 0:
+            return None
+        start = data.rfind(b"\n", 0, hit) + 1
+        end = data.find(b"\n", hit)
+        if end < 0:
+            end = len(data)
+        if data[start:end].strip() == b"---":
+            return start, end
+        pos = end
+
+
+def _read_plan_head(path: str) -> bytes:
+    """The bytes of *path* through the line closing its frontmatter; the whole
+    file when it never closes."""
+    fd = os.open(path, os.O_RDONLY | _O_BINARY)
     try:
-        result = subprocess.run(
-            ["git", "log", "-1", "--format=%ct", "--", rel_path],
-            capture_output=True,
-            text=True,
-            cwd=repo_root,
-            timeout=_GIT_LOG_TIMEOUT_SECS,
-            stdin=subprocess.DEVNULL,
-            **_CREATIONFLAGS,
-        )
-    except (OSError, subprocess.TimeoutExpired):
+        data = os.read(fd, _HEAD_CHUNK)
+        while True:
+            opening = _next_fence(data, 0)
+            closing = opening and _next_fence(data, opening[1])
+            # A line ending at the buffer's edge may be a split, longer one.
+            if closing and closing[1] < len(data):
+                return data[: closing[1]]
+            more = os.read(fd, _HEAD_CHUNK * 4)
+            if not more:
+                return data
+            data += more
+    finally:
+        os.close(fd)
+
+
+def _lf_only(head: bytes) -> bytes:
+    """A CR-only file has no line the fence search can see."""
+    return head if b"\n" in head else head.replace(b"\r", b"\n")
+
+
+def _head_value(head: bytes, field: str) -> Optional[str]:
+    """`extract_frontmatter_scalar` over only the line that decides it; splitting
+    every long head whole is too slow for the corpus."""
+    opening = _next_fence(head, 0)
+    if opening is None:
         return None
-    if result.returncode != 0:
+    at = head.find(f"\n{field}:".encode(), opening[1])
+    if at < 0:
         return None
-    raw = result.stdout.strip()
-    if not raw:
-        return None
+    end = head.find(b"\n", at + 1)
+    line = head[at + 1 : end if end >= 0 else len(head)]
+    return extract_frontmatter_scalar("---\n" + line.decode("utf-8", errors="replace"), field)
+
+
+def _failure(path: str, exc: BaseException) -> Dict[str, str]:
+    return {"path": path, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def _scan_executing_plans(
+    plans_dir: Path, today: date
+) -> Tuple[Optional[List[Tuple[Optional[int], str, Optional[str]]]], List[Dict[str, str]]]:
+    """`(rows, failures)`; a row is `(age_days or None, repo-relative path,
+    sizing_object or None)`. `rows` is None when the listing itself failed; a
+    missing docs/plans is an empty list."""
     try:
-        return int(raw)
-    except ValueError:
-        return None
-
-
-# Header-line marker for `_batch_git_commit_epochs`' `--format=` string —
-# printable ASCII (a NUL byte in argv raises ValueError on Windows'
-# subprocess/CreateProcess), chosen to be a string no real docs/plans/*.md
-# repo-relative path line could plausibly equal. Distinguishes a commit-
-# header line from the `--name-only` file-path lines that follow it in the
-# same stdout stream.
-_BATCH_EPOCH_HEADER_PREFIX = "\x01GIT-COMMIT-EPOCH\x01"
-
-
-def _batch_git_commit_epochs(repo_root: Path, rel_paths: List[str]) -> Dict[str, int]:
-    """One `git log --name-only` walk over *rel_paths* as pathspecs, returning
-    `{rel_path: most-recent-commit-epoch}` for every path this walk actually
-    finds a touching commit for.
-
-    Shape: multi-pathspec / object-membership, NOT range batching. `git log
-    --format=... -- pathA pathB ...` asks "every commit that touches ANY of
-    these paths" (union/OR semantics) and walks history newest-first; it is
-    not `git rev-list A..B C..D`, which merges N independent ranges into a
-    single `reachable(positives) \\ reachable(negatives)` set expression and
-    silently drops all-but-the-tip on a linear chain (the forbidden shape —
-    see `coverage.py`'s hard correctness constraints and the closed backlog
-    entry this module's own C14 chunk cites). No reachability/ancestry
-    arithmetic happens here at all: each commit header is read once, and the
-    first (= most recent, since the walk is newest-first) commit touching a
-    given path wins that path's slot — a plain membership scan, structurally
-    the same shape as `emit/sections/handoffs.py`'s `_resolve_shipped_in_dates`
-    (prefix-match + a `matched` set), adapted from SHA-prefix matching to
-    path membership.
-
-    A *rel_paths* entry ABSENT from the returned dict means the walk found NO
-    commit touching that path (untracked, brand-new, or unreadable-by-git) —
-    callers MUST treat absence as "no resolved timestamp", never silently
-    defaulting it to "now" or epoch zero (§ Anti-scope 25). On any subprocess
-    failure/timeout or non-zero exit, returns `{}` (every requested path
-    reads as absent) — same fail-open posture as the single-path
-    `_git_commit_epoch` above.
-    """
-    if not rel_paths:
-        return {}
+        os.stat(plans_dir)
+    except FileNotFoundError:
+        return [], []
+    except OSError as exc:
+        return None, [_failure("docs/plans", exc)]
     try:
-        result = subprocess.run(
-            [
-                "git", "log",
-                f"--format={_BATCH_EPOCH_HEADER_PREFIX}%ct",
-                "--name-only",
-                # Merge commits print NO file-list line under plain
-                # --name-only (git suppresses it by default for merges,
-                # even ones that survive history simplification under a
-                # pathspec because they are non-TREESAME to every parent).
-                # Without this, a path whose most recent touch was a
-                # conflict-resolution merge silently attributes to the
-                # next, older commit that does print a name line — a
-                # stale timestamp with no error signal. A kept merge under
-                # default simplification is always non-TREESAME to its
-                # first parent (implied by non-TREESAME-to-every-parent),
-                # so first-parent diffing always emits its file list.
-                "--diff-merges=first-parent",
-                "--",
-                *rel_paths,
-            ],
-            capture_output=True,
-            text=True,
-            cwd=repo_root,
-            timeout=_GIT_LOG_TIMEOUT_SECS,
-            stdin=subprocess.DEVNULL,
-            **_CREATIONFLAGS,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return {}
-    if result.returncode != 0:
-        return {}
+        entries = iter_dir_entries(plans_dir, ".md", strict=True)
+    except OSError as exc:
+        return None, [_failure("docs/plans", exc)]
 
-    wanted = {p.replace("\\", "/") for p in rel_paths}
-    resolved: Dict[str, int] = {}
-    current_epoch: Optional[int] = None
-    for line in result.stdout.splitlines():
-        if line.startswith(_BATCH_EPOCH_HEADER_PREFIX):
-            raw = line[len(_BATCH_EPOCH_HEADER_PREFIX):].strip()
-            try:
-                current_epoch = int(raw)
-            except ValueError:
-                current_epoch = None
+    base_len = len(os.fspath(plans_dir))
+    rows: List[Tuple[Optional[int], str, Optional[str]]] = []
+    failures: List[Dict[str, str]] = []
+    for entry in entries:
+        full = os.fspath(entry)
+        if _is_sidecar_file(full):
             continue
-        path = line.strip()
-        if not path or current_epoch is None:
+        rel = "docs/plans" + full[base_len:].replace(os.sep, "/")
+        try:
+            head = _lf_only(_read_plan_head(full))
+        except OSError as exc:
+            failures.append(_failure(rel, exc))
             continue
-        # git's --name-only paths are POSIX-forward-slash regardless of
-        # platform; rel_paths built via os.path.join above may carry
-        # os.sep on Windows, so normalize both sides for the membership test.
-        normalized = path.replace("\\", "/")
-        if normalized in wanted and normalized not in resolved:
-            resolved[normalized] = current_epoch
-
-    return resolved
+        if b"executing" not in head or _head_value(head, "status") != EXECUTING_STATUS:
+            continue
+        sizing = _head_value(head, "sizing_object")
+        if sizing in ("", "null", "~"):
+            sizing = None
+        try:
+            modified = date.fromtimestamp(os.stat(full).st_mtime)
+        except (OSError, OverflowError, ValueError) as exc:
+            failures.append(_failure(rel, exc))
+            rows.append((None, rel, sizing))
+            continue
+        rows.append((max(0, (today - modified).days), rel, sizing))
+    return rows, failures
 
 
 def list_stale_executing(
     repo_root: Path,
     threshold_days: int,
     today: Optional[date] = None,
-) -> List[Dict[str, Any]]:
-    """Scan `<repo_root>/docs/plans/*.md` (one level, checker-sidecars
-    excluded — same exclusion as `scan()`) for `status: executing` plans
-    whose most recent commit is >= *threshold_days* old.
+    *,
+    limit: int = _DEFAULT_LIMIT,
+    offset: int = 0,
+) -> Dict[str, Any]:
+    """The whole `plan.list_stale_executing` reply for *repo_root* — see the
+    module docstring "Sibling op" section. Params are not validated here."""
+    # Imported here: the draft-scan CLI imports this module and needs none of it.
+    from coordinator_core.ops.plan_run_state import build_run_index, run_state
 
-    age_days is computed from the plan file's own most recent commit
-    timestamp (`git log -1 --format=%ct`), NOT a `created:` frontmatter
-    field — this predicate is deliberately simpler than the STALE-draft one
-    above (see module docstring "Sibling op" section for why).
-
-    A file with no git history for its path (never committed, or
-    unreadable) is treated as NOT stale — reported skip is preferable to a
-    false-positive fail-loud on an advisory-only, never-blocking op.
-
-    Returns a list of {"path": <repo-relative str>, "age_days": <int>}
-    dicts, sorted by path for deterministic output. Empty list if the
-    docs/plans directory does not exist, holds no matching plans, or none
-    exceeds the threshold.
-    """
     if today is None:
         today = date.today()
 
-    plans_dir = repo_root / "docs" / "plans"
-    if not plans_dir.is_dir():
-        return []
+    repo_root = Path(repo_root)
+    rows, failures = _scan_executing_plans(repo_root / "docs" / "plans", today)
+    scanned = rows is not None
+    rows = rows or []
+    rows.sort(key=lambda r: (r[0] is not None, -(r[0] or 0), r[1]))
 
-    # First pass: collect every `status: executing` candidate's repo-relative
-    # path (forward-slash, matching `_batch_git_commit_epochs`'/`list_orphaned`'s
-    # convention) — no git call here at all.
-    candidate_paths: List[str] = []
-    for plan_rel in sorted(iter_entries(str(repo_root), "docs/plans", ".md")):
-        file_path = repo_root / plan_rel
-        if _is_sidecar_file(str(file_path)) or not file_path.is_file():
-            continue
+    if not scanned or (failures and all(age is None for age, _, _ in rows)):
+        age_status = "failed"
+    else:
+        age_status = "partial" if failures else "ok"
+    age_failed = age_status == "failed"
 
-        try:
-            text = file_path.read_text(encoding="utf-8")
-        except OSError:
-            # unreadable plan file cannot be aged; skip it
-            continue
+    # Nothing read and something unreadable: a count of 0 would read as "none".
+    counted = scanned and bool(rows or not failures)
 
-        status = extract_frontmatter_scalar(text, "status")
-        if status != EXECUTING_STATUS:
-            continue
+    index = build_run_index(repo_root)
+    plans: List[Dict[str, Any]] = [
+        {
+            "path": rel,
+            "age_days": age,
+            "stale": None if age is None else age >= threshold_days,
+            "run": run_state(repo_root, index, sizing),
+        }
+        for age, rel, sizing in rows[offset : offset + limit]
+    ]
 
-        candidate_paths.append(plan_rel)
+    return {
+        "total_executing": len(rows) if counted else None,
+        "total_stale": None
+        if age_failed
+        else sum(1 for age, _, _ in rows if age is not None and age >= threshold_days),
+        "total_no_run_record": sum(1 for _, _, sizing in rows if not index.has_run(sizing))
+        if counted and index.status == "ok"
+        else None,
+        "offset": offset,
+        "limit": limit,
+        "next_offset": offset + limit if offset + limit < len(rows) else None,
+        "plans": plans,
+        "stale": None
+        if age_failed
+        else [{"path": p["path"], "age_days": p["age_days"]} for p in plans if p["stale"]],
+        "no_run_record": [p["path"] for p in plans if p["run"]["state"] == "no_run_record"],
+        "age_lookup": {
+            "status": age_status,
+            "basis": "file_mtime",
+            "limit_of_basis": "a checkout or bulk rewrite resets file times: an age can read too low",
+            "failed_count": len(failures),
+            "failures": failures[:_FAILURE_SAMPLE],
+        },
+        "run_lookup": {
+            "status": index.status,
+            "unread_runs": index.unread_runs,
+            "error": index.error,
+        },
+    }
 
-    # Second pass: ONE git-log walk resolves every candidate's most-recent-
-    # commit epoch (C14 — was one `_git_commit_epoch` spawn per candidate).
-    # A candidate absent from the returned map has no commit touching it at
-    # all — reconciled explicitly below as "not stale" (same posture the
-    # per-path form used: no git history -> not stale, never a fail-loud).
-    epochs = _batch_git_commit_epochs(repo_root, candidate_paths)
 
-    entries: List[Dict[str, Any]] = []
-    for rel_path in candidate_paths:
-        epoch = epochs.get(rel_path)
-        if epoch is None:
-            # Absence reconciled explicitly: no touching commit found for
-            # this candidate (untracked / brand-new / unreadable-by-git) —
-            # never defaulted to "now" or epoch zero (§ Anti-scope 25).
-            continue
-
-        commit_date = datetime.fromtimestamp(epoch, tz=timezone.utc).date()
-        age_days = (today - commit_date).days
-        if age_days >= threshold_days:
-            entries.append({"path": rel_path, "age_days": age_days})
-
-    return entries
+def _int_param(params: dict, name: str, default: int, low: int, high: Optional[int] = None) -> int:
+    value = params.get(name, default)
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or value < low
+        or (high is not None and value > high)
+    ):
+        bounds = f"{low}..{high}" if high is not None else f">= {low}"
+        raise ValueError(f"plan.list_stale_executing requires {name} to be an integer {bounds}")
+    return value
 
 
-@register_op("plan.list_stale_executing")
+_LIST_STALE_EXECUTING_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "threshold_days": {"type": "integer", "description": "A plan is stale at this age in days or more."},
+        "limit": {"type": "integer", "minimum": 1, "maximum": _MAX_LIMIT, "default": _DEFAULT_LIMIT},
+        "offset": {"type": "integer", "minimum": 0, "default": 0},
+    },
+    "required": ["threshold_days"],
+    "additionalProperties": False,
+}
+
+
+@register_op("plan.list_stale_executing", params_schema=_LIST_STALE_EXECUTING_SCHEMA)
 def _plan_list_stale_executing(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC 'plan.list_stale_executing' handler.
 
@@ -926,9 +934,11 @@ def _plan_list_stale_executing(params: dict, repo_root: Optional[Path] = None) -
             f"plan.list_stale_executing requires an integer threshold_days param: {exc}"
         ) from exc
 
+    limit = _int_param(params, "limit", _DEFAULT_LIMIT, 1, _MAX_LIMIT)
+    offset = _int_param(params, "offset", 0, 0)
+
     derived_root = main_worktree_root(repo_root)
-    stale = list_stale_executing(derived_root, threshold_days)
-    return {"stale": stale}
+    return list_stale_executing(derived_root, threshold_days, limit=limit, offset=offset)
 
 
 # ---------------------------------------------------------------------------

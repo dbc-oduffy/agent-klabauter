@@ -61,10 +61,12 @@ def test_cancelled_constant_is_the_kind_resume_gate_refuses(repo) -> None:
     assert refused.value.reason == resume_gate.REFUSE_CANCELLED
 
 
-def test_run_end_cancelled_halt_is_dead_and_resumable_pauses_stay_live(repo) -> None:
-    _marker(repo, status="halted", sizing_rel=SIZING, halted="cancelled")
-    assert _eval(repo, "run_end").state == "dead"
-    for resumable in ("commit", "usage_limit", "ledger_check"):
+def test_run_end_a_halt_nothing_resumes_is_dead_and_resumable_pauses_stay_live(repo) -> None:
+    for ended in ("cancelled", "ledger-check"):
+        blocker_check._VERDICTS.clear()
+        _marker(repo, status="halted", sizing_rel=SIZING, halted=ended)
+        assert _eval(repo, "run_end").state == "dead"
+    for resumable in ("commit", "usage_limit"):
         blocker_check._VERDICTS.clear()
         _marker(repo, status="halted", sizing_rel=SIZING, halted=resumable)
         assert _eval(repo, "run_end").state == "live"

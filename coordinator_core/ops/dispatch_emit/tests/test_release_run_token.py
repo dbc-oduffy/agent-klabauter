@@ -189,3 +189,52 @@ def test_release_of_executing_run_writes_no_marker(tmp_path: Path, monkeypatch, 
     reply = release_run_token._handler({"run_id": "ask-1"}, repo_root=repo)
     assert reply["released"] is True and reply["abandoned_marked"] is False
     assert not (rec / "halted.json").exists()
+
+
+def _orphan_staged(tmp_path: Path, monkeypatch, *, owner_live: bool = False, fire: bool = False):
+    """A staged run whose recorded owner session is dead (or live), parked behind a blocker, with a waiter blocked on it."""
+    from coordinator_core.ops.dispatch_emit import stage_wait
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    repo = _repo(tmp_path)
+    rec = _run_dir(repo)
+    _patch_idle(monkeypatch, fire=fire)
+    monkeypatch.setattr("coordinator_core.session.liveness.session_live", lambda sid, cwd=None: owner_live)
+    assert stage_wait.park(repo, "ask-1", ["blocker-run"], [], session_id="s1") is not None
+    assert stage_wait.park(repo, "waiter-run", ["ask-1"], [], session_id="s2", sizing_rel=SIZING) is not None
+    return repo, rec
+
+
+def test_orphan_staged_dead_driver_releases_its_stage_wait(tmp_path: Path, monkeypatch) -> None:
+    from coordinator_core.ask_spool import record as spool
+    from coordinator_core.ops.dispatch_emit import stage_wait
+
+    repo, _ = _orphan_staged(tmp_path, monkeypatch)
+    (repo / SIZING).parent.mkdir(parents=True, exist_ok=True)
+    (repo / SIZING).write_text("deliverable_id: dlv-w\n", encoding="utf-8")
+    reply = release_run_token._handler({"run_id": "ask-1"}, repo_root=repo)
+    assert reply["ok"] is True and reply["released"] is True and reply["stage_wait_removed"] is True
+    assert reply["abandoned_marked"] is True
+    assert stage_wait.read(repo, "ask-1") is None
+    assert stage_wait.read(repo, "waiter-run")["started"] is True
+    assert len(spool.list_pending(str(repo))) == 1
+    again = release_run_token._handler({"run_id": "ask-1"}, repo_root=repo)
+    assert again["released"] is False and again["stage_wait_removed"] is False
+
+
+@pytest.mark.parametrize("variant", ["live_owner", "live_fire", "held", "no_owner_record"])
+def test_orphan_staged_keeps_the_stage_wait_unless_the_driver_is_positively_dead(tmp_path: Path, monkeypatch, variant) -> None:
+    import json
+
+    from coordinator_core.ops.dispatch_emit import stage_wait
+    from coordinator_core.ops.dispatch_emit.run_hold import HELD_FILE
+
+    repo, rec = _orphan_staged(tmp_path, monkeypatch, owner_live=variant == "live_owner", fire=variant == "live_fire")
+    if variant == "held":
+        (rec / HELD_FILE).write_text(json.dumps({
+            "holder_session": "pm", "pm_turn_ref": "t", "release_condition": "x", "held_at": "2026-12-11T00:00:00Z"}), encoding="utf-8")
+    if variant == "no_owner_record":
+        (rec / "run-stage.json").write_text(json.dumps({"stage": "staged"}), encoding="utf-8")
+    reply = release_run_token._handler({"run_id": "ask-1"}, repo_root=repo)
+    assert reply["stage_wait_removed"] is False and reply["released"] is False
+    assert stage_wait.read(repo, "ask-1") is not None, variant

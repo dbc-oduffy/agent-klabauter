@@ -182,6 +182,7 @@ def main(argv: Optional[list] = None) -> int:
     except kill.DrillRefusal as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 2
+    kill.ensure_root_entry(base, "safe-commit-stall-drill")
     root = None
     try:
         root = make_repo(base, kill, args.dirty)

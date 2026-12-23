@@ -220,6 +220,7 @@ from coordinator_core.warm import (
     caller_context,
     dispatch_fence,
     election,
+    forkserver_health,
     hang_restart,
     hook_http,
     idle,
@@ -441,7 +442,14 @@ def _reap_after_neighbours(
         with lock:
             remaining[0] -= 1
             drained = remaining[0] <= 0
-        if drained:
+        if not drained:
+            return
+        # trap: a broken pool's manager thread resolves futures while holding the lock `shutdown` takes.
+        # trap: by type, since `shutdown` clears the pool's `_executor_manager_thread` attribute.
+        manager_type = getattr(concurrent.futures.process, "_ExecutorManagerThread", ())
+        if isinstance(threading.current_thread(), manager_type):
+            threading.Thread(target=_reap, name="warm-overdue-reap", daemon=True).start()
+        else:
             _reap()
 
     if not neighbours:
@@ -5259,6 +5267,33 @@ def _seed_worker_environment() -> None:
     seed_machine_local("repos.agent_klabauter")
     for name, value in _NON_INTERACTIVE_CREDENTIALS.items():
         os.environ.setdefault(name, value)
+    _seed_posix_home_and_tmpdir()
+
+
+def _dir_is_writable(path: object) -> bool:
+    return isinstance(path, str) and bool(path) and os.path.isdir(path) and os.access(path, os.W_OK | os.X_OK)
+
+
+def _seed_posix_home_and_tmpdir() -> None:
+    # invariant: never raises; a usable value is kept; no-op off POSIX, where the temp roots are TEMP/TMP.
+    if os.name != "posix":
+        return
+    try:
+        if not _dir_is_writable(os.environ.get("HOME")):
+            import pwd
+
+            home = pwd.getpwuid(os.getuid()).pw_dir
+            if _dir_is_writable(home):
+                os.environ["HOME"] = home
+        if not _dir_is_writable(os.environ.get("TMPDIR")):
+            for candidate in ("/tmp", "/var/tmp", "/usr/tmp"):
+                if _dir_is_writable(candidate):
+                    os.environ["TMPDIR"] = candidate
+                    break
+            else:
+                os.environ.pop("TMPDIR", None)
+    except Exception as exc:  # noqa: BLE001 -- seeding is best effort; the server boots without it
+        print(f"[warm-server] could not seed HOME/TMPDIR: {exc!r}", file=sys.stderr)
 
 
 def _wait_for_parent_exit(parent_pid: int) -> None:
@@ -7460,10 +7495,41 @@ class _ServerContext:
         """The pool `_LONG_OP_OPS` run in, built on the first long op: a pytest-running op holds its
         worker for minutes, so it never takes a dispatch-pool slot, and its overdue kill or rebuild
         swaps out this pool only."""
-        if self._long_op_pool is None:
-            with self._long_op_pool_lock:
-                if self._long_op_pool is None:
-                    self._long_op_pool = self._build_long_op_pool()
+        pool = self._long_op_pool
+        if pool is not None and not (
+            isinstance(pool, concurrent.futures.ProcessPoolExecutor) and forkserver_health.forkserver_dead()
+        ):
+            return pool
+        with self._long_op_pool_lock:
+            pool = self._long_op_pool
+            if pool is None:
+                if forkserver_health.forkserver_dead():
+                    forkserver_health.reset_forkserver()
+                self._long_op_pool = self._build_long_op_pool()
+            elif isinstance(pool, concurrent.futures.ProcessPoolExecutor) and forkserver_health.forkserver_dead():
+                return self._rebuild_long_op_pool_locked(pool)
+        return self._long_op_pool
+
+    def _rebuild_long_op_pool(self, old: Any) -> "concurrent.futures.ProcessPoolExecutor":
+        with self._long_op_pool_lock:
+            return self._rebuild_long_op_pool_locked(old)
+
+    def _rebuild_long_op_pool_locked(self, old: Any) -> "concurrent.futures.ProcessPoolExecutor":
+        # invariant: caller holds `_long_op_pool_lock`.
+        # trap: cancel_futures stops a double run, and also cancels other callers' queued items on `old`.
+        current = self._long_op_pool
+        if current is not None and current is not old:
+            return current
+        path = forkserver_health.forkserver_socket_path()
+        forkserver_health.reset_forkserver()
+        if old is not None:
+            try:
+                old.shutdown(wait=False, cancel_futures=True)
+            except Exception:  # noqa: BLE001 -- a pool already torn down has nothing left to cancel
+                pass
+        self._long_op_pool = None
+        self._long_op_pool = self._build_long_op_pool()
+        print(f"[warm-server] forkserver socket {path} missing; long-op pool rebuilt", file=sys.stderr)
         return self._long_op_pool
 
     def _build_long_op_pool(self) -> "concurrent.futures.ProcessPoolExecutor":
@@ -8732,28 +8798,43 @@ class _ServerContext:
             )
             try:
                 try:
-                    future = pool.submit(_pool_dispatch_worker, *_submit_args)
-                except RuntimeError as exc:
-                    # A concurrent recycle shut `pool` down, or a worker of it died, before this request
-                    # reached it: nothing ran, so submit once to the live replacement, for any op.
-                    if isinstance(exc, BrokenProcessPool):
-                        if _is_reaskable_guard(msg, _eff, False):
-                            raise  # answered below in this process, not behind a cold worker start
-                        if self._drop_pool(pool):
-                            self._heal_lost_pool(pool, _lane)
-                            _start_postmortem(self, pool)
                     try:
-                        pool = (
-                            self._ensure_long_op_pool()
-                            if _long_class
-                            else self._ensure_guard_pool() if _guard_class else self._ensure_dispatch_pool()
-                        )
                         future = pool.submit(_pool_dispatch_worker, *_submit_args)
-                    except BrokenProcessPool:
+                    except RuntimeError as exc:
+                        # A concurrent recycle shut `pool` down, or a worker of it died, before this request
+                        # reached it: nothing ran, so submit once to the live replacement, for any op.
+                        if isinstance(exc, BrokenProcessPool):
+                            if _is_reaskable_guard(msg, _eff, False):
+                                raise  # answered below in this process, not behind a cold worker start
+                            if self._drop_pool(pool):
+                                self._heal_lost_pool(pool, _lane)
+                                _start_postmortem(self, pool)
+                        try:
+                            pool = (
+                                self._ensure_long_op_pool()
+                                if _long_class
+                                else self._ensure_guard_pool() if _guard_class else self._ensure_dispatch_pool()
+                            )
+                            future = pool.submit(_pool_dispatch_worker, *_submit_args)
+                        except BrokenProcessPool:
+                            raise
+                        except Exception as _replacement_exc:
+                            if _long_class and isinstance(_replacement_exc, (FileNotFoundError, ConnectionRefusedError)):
+                                raise  # the forkserver socket is gone: rebuilt below
+                            raise exc  # no replacement could take it: answered as what the first submit met
+                        _wait_left = max(0.0, _wait_left - (time.monotonic() - _stamp))
+                except (FileNotFoundError, ConnectionRefusedError) as _spawn_exc:
+                    if not _long_class:
                         raise
-                    except Exception:
-                        raise exc  # no replacement could take it: answered as what the first submit met
-                    _wait_left = max(0.0, _wait_left - (time.monotonic() - _stamp))
+                    # trap: submit queues its item before the worker spawn that failed; the rebuild cancels it.
+                    _dead_path = forkserver_health.forkserver_socket_path() or _spawn_exc.filename
+                    pool = self._rebuild_long_op_pool(pool)
+                    try:
+                        future = pool.submit(_pool_dispatch_worker, *_submit_args)
+                    except (FileNotFoundError, ConnectionRefusedError) as _again:
+                        raise forkserver_health.ForkserverSocketMissing(
+                            _dead_path or getattr(_again, "filename", None) or "<unknown forkserver socket>"
+                        ) from _again
             except BaseException:
                 self._drop_guard_reservation(_reservation)
                 _release_slot()

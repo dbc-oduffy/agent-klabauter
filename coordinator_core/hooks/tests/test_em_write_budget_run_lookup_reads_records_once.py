@@ -25,8 +25,9 @@ def _cold(monkeypatch):
 @pytest.fixture
 def reads(monkeypatch):
     seen = []
-    real = leaf._record_names
-    monkeypatch.setattr(leaf, "_record_names", lambda path: seen.append(os.path.basename(os.path.dirname(path))) or real(path))
+    for reader in ("_record_names", "_research_sizing"):
+        real = getattr(leaf, reader)
+        monkeypatch.setattr(leaf, reader, lambda path, real=real: seen.append(os.path.basename(os.path.dirname(path))) or real(path))
     return seen
 
 

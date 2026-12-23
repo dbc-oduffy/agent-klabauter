@@ -134,6 +134,46 @@ def test_a_failed_history_call_removes_nothing(history_repo, monkeypatch):
     assert publish._source_deleted_paths([root_a], round_memo=memo) == frozenset()
 
 
+def _pin_roots(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Point the three configured roots into `tmp_path`, all empty; returns the build root."""
+    from coordinator_core import run_scratch
+
+    build = tmp_path / "build-root"
+    monkeypatch.setenv(run_scratch.SCRATCH_PIN_ENV, str(tmp_path / "scratch-root"))
+    monkeypatch.setenv(run_scratch.BUILD_PIN_ENV, str(build))
+    monkeypatch.setenv(run_scratch.env_name("paths.durable_root"), str(tmp_path / "durable-root"))
+    return build
+
+
+def test_the_history_read_marks_the_memo_folder_it_creates_as_standing(history_repo, tmp_path, monkeypatch):
+    from coordinator_core import owner_mark
+    from coordinator_core.percolate import engine
+
+    repo, _calls = history_repo
+    memo_dir = _pin_roots(monkeypatch, tmp_path) / "memo"
+    monkeypatch.setattr(engine, "_transform_memo_dir", lambda: memo_dir)
+    root_a = _row(repo / "a")
+
+    publish._source_deleted_paths([root_a], round_memo=publish._RoundDeletedHistory([root_a]))
+
+    mark = owner_mark.read_mark(memo_dir)
+    assert mark is not None and mark["owner_kind"] == "engine" and mark["process_bound"] is False
+
+
+def test_an_uncreatable_memo_folder_does_not_fail_the_history_read(history_repo, tmp_path, monkeypatch):
+    from coordinator_core.percolate import engine
+
+    repo, _calls = history_repo
+    blocker = _pin_roots(monkeypatch, tmp_path)
+    blocker.write_text("a file where the build root should be", encoding="utf-8")
+    monkeypatch.setattr(engine, "_transform_memo_dir", lambda: blocker / "memo")
+    root_a = _row(repo / "a")
+
+    got = publish._source_deleted_paths([root_a], round_memo=publish._RoundDeletedHistory([root_a]))
+
+    assert got == frozenset({"a/gone.py"})
+
+
 # --- door and second judgement -------------------------------------------------------------------
 
 _DOOR_SOURCES = {rel: f"source:{rel}".encode() for rel in publish._DOOR_INPUT_RELS}

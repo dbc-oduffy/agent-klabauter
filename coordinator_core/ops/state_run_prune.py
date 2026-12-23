@@ -20,6 +20,8 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Optional
 
+from coordinator_core.ops.records_off_switch import prune_held
+
 GENERATES = []
 
 STATE_RUN_PRUNE_MAX_DIRS = 2000
@@ -235,6 +237,8 @@ def prune(
         )
 
         root = Path(repo_root)
+        if prune_held(root):
+            return result
         now = time.time() if now is None else now
         thin_cutoff = now - TERMINAL_THIN_SECONDS
         keep = CROSS_BOX_RECORD_FILES | PERMANENT_RUN_FILES

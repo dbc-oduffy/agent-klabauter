@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -117,9 +117,13 @@ def reproduce_artifact(
         return ReproduceResult(artifact, Verdict.refused(reasons))
 
     parent = base if base is not None else scratch_base(resolver)
-    parent.mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix="rebuild-", dir=str(parent)))
+    run_scratch.ensure_root_entry(parent, "provenance.reproduce")
+    holder = run_scratch.ensure_root_entry(
+        parent / f"rebuild-{os.getpid()}-{secrets.token_hex(6)}", "provenance.reproduce", process_bound=True
+    )
+    work = holder / "w"  # the rebuild starts in an empty folder; the holder carries the owner mark
     try:
+        work.mkdir()
         for inp in manifest.inputs:
             if inp.kind is not InputKind.REPO:
                 continue
@@ -148,7 +152,7 @@ def reproduce_artifact(
             return ReproduceResult(artifact, Verdict.refused([Reason(NOT_REPRODUCED, artifact, "rebuild produced no output at the artifact path")]))
         rebuilt = sha256_digest(out.read_bytes())
     finally:
-        _remove_tree(work)
+        _remove_tree(holder)
 
     if rebuilt != normalize_digest(manifest.output_digest):
         return ReproduceResult(artifact, Verdict.refused([Reason(NOT_REPRODUCED, artifact, f"rebuilt digest {rebuilt} differs from the manifest")]))

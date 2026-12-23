@@ -460,7 +460,7 @@ def test_no_live_session_stamps_the_notice_pending_and_retries_next_sweep(repo, 
 
 
 def test_a_legacy_count_alone_does_not_notice_the_waiter_em(repo, em) -> None:
-    _marker(repo, OWNER, status="halted", sizing_rel=OWNER_SIZING)
+    _marker(repo, OWNER, status="halted", halted="commit", sizing_rel=OWNER_SIZING)
     _park(repo)
     run_token._stamp_resume(repo, WAITER, {"owner_refires": {OWNER: 4}})
 
@@ -499,7 +499,7 @@ def test_the_held_blocker_clearing_ends_the_hold_as_cleared_not_proceeded(repo, 
 
 
 def _undriven_halt(repo, em, undriven_s: float, monkeypatch) -> None:
-    _marker(repo, OWNER, status="halted", sizing_rel=OWNER_SIZING)
+    _marker(repo, OWNER, status="halted", halted="commit", sizing_rel=OWNER_SIZING)
     _park(repo)
     real = blocker_check._run_end
 
@@ -703,7 +703,7 @@ def test_the_idle_tick_reports_true_when_a_tick_acted(repo, ticks, monkeypatch) 
 def _landed_owner(repo: Path, monkeypatch: pytest.MonkeyPatch, landed: bool) -> None:
     from coordinator_core.ops.dispatch_emit import unlanded_ask
 
-    _marker(repo, OWNER, status="halted", sizing_rel=OWNER_SIZING)
+    _marker(repo, OWNER, status="halted", halted="commit", sizing_rel=OWNER_SIZING)
     monkeypatch.setattr(unlanded_ask, "landed_work", lambda root, run_id, plan_rel: landed)
 
 

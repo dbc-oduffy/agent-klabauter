@@ -49,11 +49,13 @@ _AUTHORING = {"tool_name": "Workflow", "session_id": "sess-1234",
               "tool_input": {"script": "export default async () => {}"}}
 
 
-def test_workflow_deny_text_is_pinned():
-    assert pwd.workflow_deny("x")["hookSpecificOutput"]["permissionDecisionReason"] == (
-        "The engine did not take this submission (x). Retry once, then do the work by hand "
-        "(dispatch the agents yourself, scoped commits) and file this failure to the engine EM."
-    )
+@pytest.mark.parametrize("op", sorted(pwd._SUBMISSION_MODULES))
+def test_unanswered_message_stays_within_the_cap(op):
+    out = pwd.unanswered(op, "w" * 1000)
+    hso = out["hookSpecificOutput"]
+    said = hso.get("permissionDecisionReason") or hso["additionalContext"]
+    assert len(said) <= 280
+    assert said.endswith((" before re-submitting.", " is reused, never minted twice."))
 
 
 def test_every_leg_module_resolves_to_a_handler():
@@ -97,8 +99,8 @@ def test_unanswered_engine_ask_submission_is_the_named_deny(monkeypatch):
     out = pwd._handler(payload)
 
     assert out == pwd.workflow_deny("no envelope")
-    assert out["hookSpecificOutput"]["permissionDecisionReason"].startswith(
-        "The engine did not take this submission (")
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert "state/warp" in out["hookSpecificOutput"]["permissionDecisionReason"]
 
 
 @pytest.mark.parametrize("reason", [
@@ -115,14 +117,44 @@ def test_door_receipt_deny_for_a_submission_returns_verbatim(monkeypatch, reason
     assert "updatedInput" not in out["hookSpecificOutput"]
 
 
-def test_raising_bug_blitz_submission_is_the_named_deny(monkeypatch):
-    payload = {"tool_name": "Workflow", "tool_input": {"name": "bug-blitz"}}
-    _install(monkeypatch, {pwd._SUBMISSION_MODULES["hooks.submit_bug_blitz"]: RuntimeError("boom")})
+@pytest.mark.parametrize("answer", [RuntimeError("boom"), {}])
+def test_unanswered_bug_blitz_submission_is_told_not_denied(monkeypatch, answer):
+    calls = []
+    _install(monkeypatch, {pwd._SUBMISSION_MODULES["hooks.submit_bug_blitz"]: answer}, calls)
 
-    out = pwd._handler(payload)
+    out = pwd._handler({"tool_name": "Workflow", "tool_input": {"name": "bug-blitz"}})
 
-    reason = out["hookSpecificOutput"]["permissionDecisionReason"]
-    assert reason.startswith("The engine did not take this submission (hook failed: RuntimeError: boom)")
+    assert "permissionDecision" not in out["hookSpecificOutput"]
+    assert "updatedInput" not in out["hookSpecificOutput"]
+    assert "re-submit the identical call" in out["hookSpecificOutput"]["additionalContext"]
+    assert out["systemMessage"] == out["hookSpecificOutput"]["additionalContext"]
+    assert len(calls) == 1
+
+
+def test_unanswered_bug_blitz_carrying_its_own_script_is_still_judged(monkeypatch):
+    refusing = pwd.LEGS[0][1]
+    _install(monkeypatch, {pwd._SUBMISSION_MODULES["hooks.submit_bug_blitz"]: {}, refusing: _deny("foreign script")})
+
+    out = pwd._handler({"tool_name": "Workflow", "tool_input": {"name": "bug-blitz", "scriptPath": "mine.js"}})
+
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert "foreign script" in out["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+@pytest.mark.parametrize("name, said", [
+    ("bug-blitz", "re-submit the identical call"),
+    ("engine-ask", "The run may exist"),
+])
+def test_a_submission_stopped_at_the_deadline_is_told(monkeypatch, name, said):
+    def stop(phase):
+        raise pwd._preuse_phases.DeadlineStop(phase)
+
+    _install(monkeypatch, {})
+    monkeypatch.setattr(pwd, "check_deadline", stop)
+
+    out = pwd._handler({"tool_name": "Workflow", "tool_input": {"name": name}})
+
+    assert "hook timed out" in str(out) and said in str(out)
 
 
 def test_submission_rewrite_is_the_payload_later_legs_judge(monkeypatch):

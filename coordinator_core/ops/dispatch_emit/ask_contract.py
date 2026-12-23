@@ -51,8 +51,20 @@ from coordinator_core.ops.dispatch_emit.design_route import DESIGN_ROUTE_KEY, RO
 from coordinator_core.ops._path_guard import contained_path, safe_id
 from coordinator_core.ops.dispatch_emit import review_floor
 from coordinator_core.ops.dispatch_emit.rag_use import HALT_RAG_CORPUS_DOWN  # noqa: F401  re-export: one kind string
-from coordinator_core.ops.dispatch_emit.route_preference import ROUTE_PREFERENCE_FILE, ROUTE_VERDICT_KEY
-from coordinator_core.session.record_homes import home_dir
+from coordinator_core.ops.dispatch_emit.route_preference import ROUTE_PREFERENCE_FILE, ROUTE_VERDICT_KEY  # noqa: F401  re-export
+from coordinator_core.ops.dispatch_emit.run_record_dir import (  # noqa: F401  re-export
+    ASK_TEXT_FILE,
+    MEASURED_REV_RECORD,
+    PHASE_FIELD,
+    PM_INTENT_FILE,
+    RECORD_DIR_ROOT,
+    RELAYED_ASK_FILE,
+    RUN_DIR_ROOT,
+    RUN_RECORD_FILES,
+    RUN_STAGE_FILE,
+    SPINE_SUFFIX,
+    _record_dir,
+)
 
 ASK_PHASES = ("size", "gate", "accept", "plan", "stage", "execute", "review")
 #: Serial groups, in run order. "stage" is the title ask_compose no longer composes (no standalone stage agent); the constant remains for `ASK_FALSIFIER_PHASE`.
@@ -1214,31 +1226,10 @@ DESIGN_ROUTE_CLAUSE = (
 )
 
 PM_EXIT_QUESTION_KEY = "pm_exit_question"
-RUN_DIR_ROOT = "scratch/warp"
-#: Engine-written beside the run's briefs: the ask as submitted (raw asks), and the PM's verbatim
-#: intent every executor brief carries and every reviewer, judge and docs prompt reads first.
-ASK_TEXT_FILE = "ask.md"
-PM_INTENT_FILE = "pm-intent.md"
-#: A relayed ask (an EM's relay, not the PM's words) lives here and never in `ask.md`, so `ask.md`
-#: holds PM words or does not exist.
-RELAYED_ASK_FILE = "relayed-ask.md"
 ASK_SOURCE_PM, ASK_SOURCE_RELAYED = "pm", "relayed"
 ASK_SOURCES = (ASK_SOURCE_PM, ASK_SOURCE_RELAYED)
 RELAYED_ASK_HEADING = "## Relayed ask (not the PM's words)"
 ASK_MANIFEST_MARKER = "// coordinator:ask-run-manifest v1 "
-RECORD_DIR_ROOT = Path(home_dir(".", "warp")).as_posix()
-SPINE_SUFFIX = ".spine.md"
-#: Fixed record names a run's record directory holds, plus any `*SPINE_SUFFIX` file.
-RUN_RECORD_FILES = (
-    "revisions.jsonl",
-    "run.json",
-    "requirements.md",
-    "manifest.json",
-    ASK_TEXT_FILE,
-    PM_INTENT_FILE,
-    RELAYED_ASK_FILE,
-    ROUTE_PREFERENCE_FILE,
-)
 #: `dispatch.land_run` params key whose dict value (a non-empty str `halted`) selects the
 #: halted-run record-only mode.
 HALTED_RECORD_PARAM = "halted_by"
@@ -1392,7 +1383,6 @@ def halted_record_message(
 #: for a HEAD-measured test; the record file it leaves; that record's keys.
 MEASURED_REV_OP = "dispatch.measured_rev"
 MEASURED_REV_ENV = "COORDINATOR_MEASURED_REV"
-MEASURED_REV_RECORD = "measured-rev.json"
 MEASURED_REV_KEYS = ("sha", "base_sha", "paths", "removed", "blobs", "tree")
 
 
@@ -1417,50 +1407,6 @@ def record_dir(repo_root: Path, run_id: str) -> Path:
     if not isinstance(run_id, str):
         return _record_dir(repo_root, run_id)
     return call_io_scope.memo("record-dir", f"{repo_root}\0{run_id}", lambda: _record_dir(repo_root, run_id))
-
-
-@functools.lru_cache(maxsize=256)
-def _resolved_base(base: str) -> Optional[Path]:
-    try:
-        return Path(base).resolve()
-    except OSError:
-        return None
-
-
-def _contained_child(base: Path, segment: str) -> Optional[Path]:
-    """`contained_path(base / segment, [base])` for a `safe_id` segment, with `base` resolved once per process: a plain
-    child of a resolved base is contained by construction, so only a link at the child takes the full resolve.
-    invariant: Windows realpath costs ~1.3ms a call; two per record dir held the idle tick over its budget."""
-    resolved = _resolved_base(os.fspath(base)) if base.is_absolute() else None
-    if resolved is None:
-        return contained_path(base / segment, [base])
-    child = resolved / segment
-    try:
-        if child.is_symlink() or child.is_junction():
-            return contained_path(base / segment, [base])
-    except OSError:
-        return None
-    return child
-
-
-def _record_dir(repo_root: Path, run_id: str) -> Path:
-    if not isinstance(run_id, str) or not safe_id(run_id):
-        raise ValueError(f"run_id {run_id!r} is not a single safe path segment")
-    root = Path(repo_root)
-    state = _contained_child(root / RECORD_DIR_ROOT, run_id)
-    if state is None:
-        raise ValueError(f"record dir for {run_id!r} escapes {RECORD_DIR_ROOT}")
-    # A measurement can create the state directory while the active run still lives in scratch.
-    if state.is_dir() and (not (state / MEASURED_REV_RECORD).is_file()
-                           or any((state / name).is_file() for name in RUN_RECORD_FILES)):
-        return state
-    scratch = _contained_child(root / RUN_DIR_ROOT, run_id)
-    if scratch is not None and scratch.is_dir():
-        if any((scratch / name).is_file() for name in RUN_RECORD_FILES) or any(
-            child.name.endswith(SPINE_SUFFIX) for child in scratch.iterdir()
-        ):
-            return scratch
-    return state
 
 
 #: halted.json key a ledger-check halt records its blocking register row ids under.
@@ -2112,9 +2058,6 @@ def read_run_baton(repo_root: Path, run_id: str) -> str | None:
     return None if data is None else _safe_baton_rel(data.get("baton"))
 
 
-#: The run's progress record, beside `run-baton.json`: `session_id`, `started_at`, `stage`,
-#: `last_activity_at` and (once staged) `steps_planned`.
-RUN_STAGE_FILE = "run-stage.json"
 RUN_STAGES = ("minted", "staged", "halted", "landed")
 
 _RUN_STAGE_LOCKS: dict[str, "threading.RLock"] = {}
@@ -2278,8 +2221,6 @@ def write_run_stage_at(
 HEARTBEAT_MIN_S = 60.0
 _HEARTBEAT_TERMINAL = frozenset({"halted", "complete", "landed"})
 
-#: Additive progress label on the run-stage record; `stage` stays the frozen `RUN_STAGES` enum.
-PHASE_FIELD = "phase"
 RUN_PHASES = ("executing", "plan-author", "review")
 
 

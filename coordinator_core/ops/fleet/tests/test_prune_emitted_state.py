@@ -432,9 +432,46 @@ def test_resume_script_ages_out_when_its_runs_plan_is_closed(env) -> None:
     assert not any(f.exists() for f in files)
 
 
+def test_a_linked_warp_folder_is_not_followed(env) -> None:
+    root, _ = env
+    files = _run(root, "ask-done", "implemented")
+    (root / "state" / "warp").rename(root / "elsewhere")
+    try:
+        (root / "state" / "warp").symlink_to(root / "elsewhere", target_is_directory=True)
+    except OSError:
+        pytest.skip("this box makes no links")
+    assert run(root)["candidates"] == [] and all(f.exists() for f in files)
+
+
 def test_an_unreadable_run_record_keeps_the_resume_script(env) -> None:
     root, _ = env
     files = _run(root, "ask-broken", run="{")
     res = run(root)
     assert all(f.exists() for f in files)
     assert set(reasons(res, "retained").values()) == {"run-unreadable"}
+
+
+def test_the_sweep_lists_no_run_folder_and_nothing_below_a_month_run(env, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, _ = env
+    plan(root, "p.md", "implemented")
+    fire(root, "state/warp/ask-1", "resume-script.workflow", "p.md")
+    fire(root, "state/mise-inventory/2026-10/run-1", "fire-0-1", "p.md")
+    fire(root, "state/mise-inventory/2026-10/run-1/deep", "fire-0-2", "p.md")
+    (root / "state/run-evidence/2026-10/ask-1").mkdir(parents=True)
+    listed = []
+    real = os.scandir
+
+    def scandir(path):
+        listed.append(os.path.relpath(path, root).replace(os.sep, "/"))
+        return real(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pe.os, "scandir", scandir)
+        found = {rel: sorted(names) for rel, names in pe._scan_state(root / "state").items()}
+    assert found == {
+        "state/warp/ask-1": ["resume-script.workflow.mjs", "resume-script.workflow.mjs.emitted.json"],
+        "state/mise-inventory/2026-10/run-1": ["fire-0-1.mjs", "fire-0-1.mjs.emitted.json"],
+    }
+    assert sorted(listed) == [
+        "state", "state/mise-inventory", "state/mise-inventory/2026-10", "state/mise-inventory/2026-10/run-1",
+        "state/warp"]

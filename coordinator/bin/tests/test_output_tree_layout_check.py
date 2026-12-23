@@ -69,6 +69,18 @@ def test_flat_entries_are_each_named(repo, capsys):
     assert out.out.splitlines() == ["docs/plans/2025-12-31-legacy.md", "state/sizings/run-a"]
 
 
+def test_an_entry_a_live_run_names_is_listed_and_not_counted(repo, capsys):
+    _write(repo, "docs/plans/2025-12-31-parked.md")
+    _write(repo, "state/warp/warp-2026-01-02-r/halted.json", '{"plan": "docs/plans/2025-12-31-parked.md"}')
+    rc, out = _run(repo, capsys)
+    assert rc == 0
+    assert out.out.splitlines() == ["held: docs/plans/2025-12-31-parked.md -- named by live run warp-2026-01-02-r"]
+    _write(repo, "docs/plans/2025-12-31-stray.md")
+    rc, out = _run(repo, capsys)
+    assert rc == 1 and out.out.splitlines()[-1] == "docs/plans/2025-12-31-stray.md"
+    assert "1 layout violation(s): 1 flat" in out.err
+
+
 def test_undeclared_tree_names_the_repo_file(repo, capsys):
     _write(repo, "state/mystery/a.md")
     rc, out = _run(repo, capsys)

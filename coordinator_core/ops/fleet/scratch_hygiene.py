@@ -28,6 +28,7 @@ from coordinator_core.ops.fleet.scratch_hygiene_plan import (
     ordered_candidate_scan,
 )
 from coordinator_core.ops.fleet.scratch_hygiene_records import contract_exit, summary_record
+from coordinator_core.ops.records_off_switch import prune_held
 
 CADENCES = ("workday_start", "workday_complete", "workweek_start", "workweek_complete", "distill")
 _NAG_CADENCES = ("workweek_start", "workweek_complete")
@@ -138,6 +139,9 @@ def run_hygiene(params: dict) -> dict[str, Any]:
     nag_only = params.get("nag_only", False)
     if not isinstance(apply, bool) or not isinstance(nag_only, bool):
         return _bad("apply and nag_only must be bools")
+    if apply and prune_held(repo_root):
+        held = summary_record([], applied=False)
+        return {"records": [held], "contract_exit": contract_exit([held]), "exit_code": 0, "held": "records-off"}
     quiescence = _number(params.get("quiescence_hours", 24))
     if quiescence is None:
         return _bad("quiescence_hours must be a non-negative number")

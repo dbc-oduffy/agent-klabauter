@@ -209,7 +209,7 @@ def _is_ip_literal(host: str) -> bool:
 
 def _system_ssh_config() -> Path:
     if os.name == "nt":
-        return Path(os.environ.get("ProgramData", "C:/ProgramData")) / "ssh" / "ssh_config"
+        return Path(os.environ.get("ProgramData") or os.environ.get("SystemDrive", "C:") + os.sep + "ProgramData") / "ssh" / "ssh_config"
     return Path("/etc/ssh/ssh_config")
 
 

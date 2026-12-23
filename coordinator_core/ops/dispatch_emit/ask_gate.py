@@ -3027,6 +3027,7 @@ def _gate_body_core(params: dict, repo_root: Optional[Path] = None) -> dict:
                 from coordinator_core.ops.dispatch_emit.ledger_remaining_paths import serving_rows
                 from coordinator_core.ops.dispatch_emit.refire_noop import (
                     identical_rehalt_reason,
+                    order_revised_since_halt,
                     same_reason_rehalt,
                     unserved_blocking_reason,
                 )
@@ -3058,6 +3059,7 @@ def _gate_body_core(params: dict, repo_root: Optional[Path] = None) -> dict:
                         else unserved_blocking_reason(
                             resume_out,
                             serving_rows(root / plan_rel, resume_out.get("blocking") or []),
+                            order_revised_since_halt(root, str(resume_out.get("run_id") or ""), sizing_rel),
                         )
                     )
                 if rehalt is not None:

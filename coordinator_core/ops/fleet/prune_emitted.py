@@ -3,7 +3,8 @@ coordinator_core.ops.fleet.prune_emitted — fleet.prune_emitted_output op.
 
 Purpose: delete untracked `<plan>[.<variant>].workflow.mjs` scripts and their
 `.emitted.json` receipts from docs/plans/ and its month folders when their plan is missing or not
-`executing`. Also sweeps `state/**/fire-*.mjs` and `state/**/*.mjs.emitted.json`
+`executing`. Also sweeps `fire-*.mjs` and `*.mjs.emitted.json` at most three folders below `state/`, and the
+`resume-script.workflow.mjs` of each run in `state/warp/`,
 older than 24h whose owning plan (the receipt's `plan` field, resolved in
 docs/plans/, or every plan in its `plans` list) is implemented or abandoned. An unresolvable
 owner is kept until 7 days old, then deleted as `aged-out`, unless it belongs to a warp run
@@ -31,8 +32,10 @@ from typing import Dict, List, Optional
 from coordinator_core.frontmatter.primitives import read_fm_field_unquoted, split_frontmatter
 from coordinator_core.git.git_state import read_tree_spine
 from coordinator_core.ipc import register_op
+from coordinator_core.ops.dispatch_emit.run_script import RESUME_SCRIPT_FILE
 from coordinator_core.ops.fleet._common import main_worktree_root
 from coordinator_core.ops.fleet.archive_plans import _is_claim_live, _primary_for_sidecar
+from coordinator_core.ops.records_off_switch import prune_held
 from coordinator_core.run_plan_state import LANDED, OPEN, UNREADABLE, UNRESOLVABLE, run_plan_state
 from coordinator_core.session.output_tree_layout import is_month_dir, locate
 
@@ -53,6 +56,10 @@ _STATE_CLOSED_STATUSES = frozenset({"implemented", "abandoned", "closed"})
 _STATE_RECEIPT_SUFFIX = ".mjs.emitted.json"
 _BLITZ_DIR_PREFIX = f"{_STATE_REL}/plan-blitz/"
 _WARP_DIR_PREFIX = f"{_STATE_REL}/warp/"
+#: `state/<tree>/<YYYY-MM>/<run>` is the deepest folder an emit writes a script to.
+_STATE_DEPTH = 3
+#: Trees of state/ the walk leaves out: `warp` is asked by name, `run-evidence` holds committed verdicts only.
+_STATE_SKIPPED = frozenset({"warp", "run-evidence"})
 _FIRE_RE = re.compile(r"^fire-(\d+)-\d+\.mjs$")
 _REPAIR_RE = re.compile(r"^repair-fire-\d+\.mjs$")
 _LANDING_RE = re.compile(r"^wave-(\d+)\.landing\.json$")
@@ -66,18 +73,41 @@ def _unit_key_state(name: str) -> str:
     return name[: -len(".emitted.json")] if name.endswith(_STATE_RECEIPT_SUFFIX) else name
 
 
-def _scan_state(root: Path) -> Dict[str, Dict[str, os.DirEntry]]:
-    """{repo-relative dir: {name: entry}} for every state/** file matching a swept glob."""
-    found: Dict[str, Dict[str, os.DirEntry]] = {}
-    stack = [(root, _STATE_REL)]
+def _scan_state(root: Path) -> Dict[str, Dict[str, os.PathLike]]:
+    """{repo-relative dir: {name: DirEntry or Path}} for the swept files under state/.
+
+    invariant: cost follows the runs, never the files they keep. A run folder is asked for its one resume script by
+    name, not listed, and nothing below `_STATE_DEPTH` folders is read. Left out on purpose, so never swept: any
+    other script in a `state/warp` run folder, anything deeper, and the `_STATE_SKIPPED` folders. A linked
+    `state/warp` is not followed."""
+    found: Dict[str, Dict[str, os.PathLike]] = {}
+    warp = root / "warp"
+    runs = []
+    try:
+        if not warp.is_symlink():
+            with os.scandir(warp) as it:
+                runs = [e.name for e in it if e.is_dir(follow_symlinks=False)]
+    except OSError:
+        pass
+    base = os.fspath(warp)
+    for run in runs:
+        receipt = f"{base}{os.sep}{run}{os.sep}{RESUME_SCRIPT_FILE}.emitted.json"
+        if os.path.isfile(receipt) and not os.path.islink(receipt):
+            held = found.setdefault(f"{_WARP_DIR_PREFIX}{run}", {})
+            held[f"{RESUME_SCRIPT_FILE}.emitted.json"] = Path(receipt)
+            script = warp / run / RESUME_SCRIPT_FILE
+            if script.is_file() and not script.is_symlink():
+                held[RESUME_SCRIPT_FILE] = script
+    stack = [(os.fspath(root), _STATE_REL, 0)]
     while stack:
-        path, rel_dir = stack.pop()
+        path, rel_dir, depth = stack.pop()
         try:
             with os.scandir(path) as it:
                 for entry in it:
                     try:
                         if entry.is_dir(follow_symlinks=False):
-                            stack.append((Path(entry.path), f"{rel_dir}/{entry.name}"))
+                            if depth < _STATE_DEPTH and not (depth == 0 and entry.name in _STATE_SKIPPED):
+                                stack.append((entry.path, f"{rel_dir}/{entry.name}", depth + 1))
                         elif _is_state_member(entry.name) and entry.is_file(follow_symlinks=False):
                             found.setdefault(rel_dir, {})[entry.name] = entry
                     except OSError:
@@ -222,6 +252,9 @@ def prune_emitted_output(worktree_root: Path, common_dir: Path, *, dry_run: bool
         "tracked_state_unknown": False,
     }
 
+    if prune_held(worktree_root):
+        return result
+
     members = _plan_members(plans_dir)
     state_dirs = _scan_state(Path(worktree_root) / _STATE_REL)
     if not members and not state_dirs:
@@ -356,7 +389,7 @@ def _run_holds(worktree_root: Path, rel_dir: str) -> Optional[str]:
 
 def _classify_state_dir(
     rel_dir: str,
-    entries: Dict[str, os.DirEntry],
+    entries: Dict[str, os.PathLike],
     tracked: Dict[str, object],
     worktree_root: Path,
     common_dir: Path,
@@ -398,13 +431,13 @@ def _classify_state_dir(
         plan_name: Optional[str] = None
         for n in names:
             if n.endswith(_STATE_RECEIPT_SUFFIX):
-                plan_name = _receipt_plan(Path(entries[n].path))
+                plan_name = _receipt_plan(Path(entries[n]))
                 break
         multi: Optional[List[str]] = None
         if plan_name is None:
             for n in names:
                 if n.endswith(_STATE_RECEIPT_SUFFIX):
-                    multi = _receipt_plans(Path(entries[n].path))
+                    multi = _receipt_plans(Path(entries[n]))
                     break
         owners = [plan_name] if plan_name is not None else (multi or [])
         owner_facts: List[Optional[_PlanFacts]] = []

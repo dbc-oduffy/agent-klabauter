@@ -739,3 +739,54 @@ def test_stamp_green_leg_leaves_a_non_green_record_unstamped(tmp_path, extra):
     (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
     out = stamp_green_leg({**_GREEN, **extra}, tmp_path, ["a.py"])
     assert TESTS_RAN_AT_KEY not in out and "tested_blobs" not in out
+
+
+_CATALOG = "coordinator_core/contract/op-catalog.json"
+_PAST = _item((EDIT - timedelta(hours=1)).isoformat())
+
+
+def test_generated_artifact_paths_are_the_emitter_outputs_posix_relative() -> None:
+    from coordinator_core.ops.dispatch_emit.ledger_test_freshness import generated_artifact_paths
+
+    assert generated_artifact_paths() == frozenset(
+        {_CATALOG, "coordinator_core/contract/mcp-tools.json", "docs/reference/op-catalog.md"}
+    )
+
+
+@pytest.mark.parametrize(
+    "write",
+    (_CATALOG, "coordinator_core\\contract\\op-catalog.json", "./" + _CATALOG, "docs/reference/op-catalog.md"),
+)
+def test_a_generated_artifact_edited_after_the_stamp_is_not_an_edit(tmp_path, write) -> None:
+    _touch(tmp_path / write.replace("\\", "/").removeprefix("./"))
+    assert stale_tests_refusal(tmp_path, [write], _PAST) is None
+
+
+def test_a_generated_artifact_beside_a_newer_py_refuses_naming_the_py(tmp_path) -> None:
+    _touch(tmp_path / _CATALOG, EDIT + timedelta(hours=1))
+    _touch(tmp_path / "a.py")
+    reason = stale_tests_refusal(tmp_path, [_CATALOG, "a.py"], _PAST)
+    assert reason is not None and "a.py" in reason and "op-catalog" not in reason
+
+
+def test_a_non_emitter_json_under_the_contract_dir_still_refuses(tmp_path) -> None:
+    _touch(tmp_path / "coordinator_core/contract/other.json")
+    assert stale_tests_refusal(tmp_path, ["coordinator_core/contract/other.json"], _PAST) is not None
+
+
+def test_an_unimportable_emitter_excludes_nothing(tmp_path, monkeypatch) -> None:
+    import sys
+
+    import coordinator_core.contract as contract
+    from coordinator_core.ops.dispatch_emit import ledger_test_freshness as ltf
+
+    monkeypatch.setitem(sys.modules, "coordinator_core.contract.emit_op_catalog", None)
+    monkeypatch.delattr(contract, "emit_op_catalog", raising=False)
+    ltf.generated_artifact_paths.cache_clear()
+    try:
+        assert ltf.generated_artifact_paths() == frozenset()
+        _touch(tmp_path / _CATALOG)
+        assert stale_tests_refusal(tmp_path, [_CATALOG], _PAST) is not None
+    finally:
+        monkeypatch.undo()
+        ltf.generated_artifact_paths.cache_clear()

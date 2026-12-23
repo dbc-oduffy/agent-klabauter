@@ -6,7 +6,7 @@ text and fail-open contract; this module adds no judgement of its own.
 
 Aggregation contract:
   - Submission stage (a call naming the `engine-ask` or `bug-blitz` stub): the submit op's deny is
-    final and verbatim; an unanswered submission is the named deny `workflow_deny` words; an answer
+    final and verbatim; an unanswered submission is what `unanswered` words; an answer
     without `updatedInput.scriptPath` is final unless it is a spool receipt. The submit op's
     rewrite replaces the payload every later leg judges.
   - Args-inline stage: its rewrite replaces `tool_input` for every leg below; never denies.
@@ -76,13 +76,37 @@ _REFUSAL_WORDS_CAP = 280 - len(_REFUSAL_LEAD) - len(_REFUSAL_REMEDY) - max(
 )
 
 
+_UNANSWERED_ENGINE_ASK = (
+    "The engine gave no answer (%s). The run may exist: check the spool and the recent runs "
+    "under state/warp before re-submitting."
+)
+_UNANSWERED_BUG_BLITZ = (
+    "The engine gave no answer (%s). Rows may already be minted; re-submit the identical call "
+    "from the same session: a row that is still open is reused, never minted twice."
+)
+
+
+def _said(template: str, why: str) -> str:
+    """`template` around `why`, with `why` clipped so the message stays within 280 characters."""
+    cap = 280 - len(template % "")
+    return template % (why if len(why) <= cap else why[: cap - 3] + "...")
+
+
 def workflow_deny(why: str) -> dict:
-    """The named PreToolUse deny a Workflow submission gets when its handler cannot answer."""
+    """The PreToolUse deny an engine-ask submission gets when the engine gave no answer."""
     return {"hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": "deny",
-        "permissionDecisionReason": (
-            "The engine did not take this submission (%s). Retry once, then do the work by hand "
-            "(dispatch the agents yourself, scoped commits) and file this failure to the engine EM." % why)}}
+        "permissionDecisionReason": _said(_UNANSWERED_ENGINE_ASK, why)}}
+
+
+def unanswered(op: str, why: str) -> dict:
+    """The envelope for a submission the engine did not answer: engine-ask is denied, bug-blitz is
+    told and not denied."""
+    if op != SUBMISSIONS["bug-blitz"]:
+        return workflow_deny(why)
+    said = _said(_UNANSWERED_BUG_BLITZ, why)
+    return {"systemMessage": said,
+            "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": said}}
 
 
 def _hso(env: Any) -> dict:
@@ -207,18 +231,24 @@ def _breadcrumb(skipped: List[str]) -> None:
         pass
 
 
-def _submit(op: str, payload: dict) -> dict:
-    """The submit op's envelope, or the named deny when it raises or answers nothing."""
+def _submit(op: str, payload: dict) -> tuple[bool, dict]:
+    """(answered, envelope): the submit op's own, or `unanswered` when it raises or returns nothing."""
     try:
         with leg(op):
             out = _load_handler(_SUBMISSION_MODULES[op])(payload)
     except _preuse_phases.DeadlineStop:
         raise
     except BaseException as exc:
-        return workflow_deny("hook failed: %s: %s" % (type(exc).__name__, exc))
+        return False, unanswered(op, "hook failed: %s: %s" % (type(exc).__name__, exc))
     if not isinstance(out, dict) or not out:
-        return workflow_deny("no envelope")
-    return out
+        return False, unanswered(op, "no envelope")
+    return True, out
+
+
+def _carries_script(payload: dict) -> bool:
+    """True when the call brings its own script beside the stub name: that script runs, so the legs judge it."""
+    tool_input = payload.get("tool_input")
+    return isinstance(tool_input, dict) and bool(tool_input.get("script") or tool_input.get("scriptPath"))
 
 
 def _held_slot() -> Optional[dict]:
@@ -267,17 +297,19 @@ def _chain(params: dict) -> dict:
 
     op = _submission_op(payload)
     if op is not None:
-        check_deadline("submission")
         slot = _held_slot()
         if slot is not None and "verdict" not in slot:
-            # A timeout during submission must deny, never pass the stub through.
-            slot["verdict"] = workflow_deny("hook timed out")
-        submitted = _submit(op, payload)
+            # A timeout during submission must answer with words, never pass the stub silently.
+            slot["verdict"] = unanswered(op, "hook timed out")
+        check_deadline("submission")
+        answered, submitted = _submit(op, payload)
+        if not answered and (_is_deny(submitted) or not _carries_script(payload)):
+            return submitted
         if _is_deny(submitted):
             _preuse_phases.hold_verdict(submitted)
             return submitted
-        fired = _hso(submitted).get("updatedInput")
-        if not (isinstance(fired, dict) and fired.get("scriptPath")):
+        fired = _hso(submitted).get("updatedInput") if answered else payload["tool_input"]
+        if answered and not (isinstance(fired, dict) and fired.get("scriptPath")):
             hso = _hso(submitted)
             reason = hso.get("permissionDecisionReason")
             if reason is None:

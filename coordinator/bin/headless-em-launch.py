@@ -6,6 +6,7 @@ Usage: headless-em-launch.py <codex|agy|grok|claude|mistral|muse> [--session-id 
        headless-em-launch.py codex --cwd DIR --issued-submit HOST_PARAMS -- exec --json ...
        headless-em-launch.py --exit-check --session-id ID [--cwd DIR]
        headless-em-launch.py --resume-mint SUBMIT_REPLY --expected SHA256 [--receipt-sha256 SHA256] [--expected-session ID] --cwd DIR
+       headless-em-launch.py claude --name NAME [--cwd DIR] -- "first prompt"
        (--help prints this text)
 
 Without --native-executable the CLI is resolved from PATH (on Windows a .exe as-is, or codex's npm shim
@@ -341,7 +342,7 @@ GROK_ENGINE_OPS = ("engine_ask.submit", "workflow.fire", "workflow.fire_status",
 GROK_WORKER_EXES = ("sizing-assemble", "coordinator-doc-new")
 
 
-def _settings_bin_dir(environ) -> str:
+def _installed_settings_home(environ) -> str:
     new, legacy = Path.home() / ".agent-coordinator-settings", Path.home() / ".coordinator-claude-settings"
     home = environ.get("COORDINATOR_SETTINGS_HOME")
     if not home or (
@@ -349,7 +350,76 @@ def _settings_bin_dir(environ) -> str:
         and os.path.normcase(os.path.normpath(home)) == os.path.normcase(os.path.normpath(str(legacy)))
     ):
         home = str(legacy if legacy.exists() and not new.exists() else new)
-    return str(Path(home) / "bin")
+    return home
+
+
+def _settings_bin_dir(environ) -> str:
+    return str(Path(_installed_settings_home(environ)) / "bin")
+
+
+_DAEMON_PID = re.compile(r"^\s*pid:\s*(\d+)", re.M)
+_HOME_KEY = "COORDINATOR_SETTINGS_HOME"
+
+
+def _proc_environ(pid: str, platform: str, runner) -> Optional[dict]:
+    try:
+        if platform.startswith("linux"):
+            raw = Path(f"/proc/{pid}/environ").read_bytes()
+            pairs = (e.decode("utf-8", "replace").partition("=") for e in raw.split(b"\0") if e)
+            return {k: v for k, sep, v in pairs if sep}
+        if platform == "darwin":
+            done = runner(["ps", "eww", "-p", pid, "-o", "command="], capture_output=True, text=True, timeout=10,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if done.returncode != 0:
+                return None
+            match = re.search(rf"(?:^|\s){_HOME_KEY}=(.*?)(?=\s[A-Za-z_][A-Za-z0-9_]*=|$)", done.stdout or "")
+            if match:
+                return {_HOME_KEY: match.group(1)}
+            # ps omits the environment it may not read; only a visible one proves the key unset
+            return {} if re.search(r"(?:^|\s)(?:HOME|PATH)=", done.stdout or "") else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None
+
+
+def _daemon_settings_home(runner, platform: str, cli: str = "claude",
+                          read_environ=None) -> tuple[str, Optional[str], str]:
+    try:
+        done = runner([cli, "daemon", "status"], capture_output=True, text=True, timeout=15,
+                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError) as exc:
+        return "unreadable", None, f"claude daemon status failed: {exc}"
+    match = _DAEMON_PID.search(done.stdout or "")
+    if not match:
+        return "none", None, ""
+    pid = match.group(1)
+    if platform.startswith("win"):
+        return "unreadable", None, f"daemon pid {pid} environment is not readable on {platform}"
+    env = (read_environ or (lambda p: _proc_environ(p, platform, runner)))(pid)
+    if env is None:
+        return "unreadable", None, f"daemon pid {pid} environment could not be read"
+    theirs = env.get(_HOME_KEY) or None
+    bin_dir = _settings_bin_dir({_HOME_KEY: theirs} if theirs else {})
+    if "PATH" in env and bin_dir not in env["PATH"].split(os.pathsep):
+        return "read", theirs, f"daemon pid {pid} has no {bin_dir} on PATH, so its sessions need coordinator-invoke by full path"
+    return "read", theirs, ""
+
+
+def _daemon_home_refusal(state: str, theirs, ours: str) -> Optional[str]:
+    """The refusal when the daemon's sessions would resolve another settings home than `ours`; an unset one is the default."""
+    if state != "read":
+        return None
+    used = _installed_settings_home({_HOME_KEY: theirs} if theirs else {})
+
+    def norm(p: str) -> str:
+        return os.path.normcase(os.path.realpath(p))
+
+    if norm(used) == norm(ours):
+        return None
+    shown = theirs or f"unset (default {used})"
+    return (f"headless-em-launch: claude daemon is running with COORDINATOR_SETTINGS_HOME={shown}, not {ours}; "
+            f"relaunch with COORDINATOR_SETTINGS_HOME={used}, or once every background session of this user is done "
+            "(claude daemon status lists them; the stop ends them all): claude daemon stop --any")
 
 
 def _grok_launch_args(extra, environ, platform) -> list[str]:
@@ -1105,6 +1175,8 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
             flags.extend(["-c", f"shell_environment_policy.set.{key}={json.dumps(value)}"])
         extra = [extra[0], *flags, *extra[1:]]
     child = {SESSION_ENV: sid, HEADLESS_EM_TOKEN_ENV: token, PROVIDER_ENV: family}
+    if family == "claude":
+        child[_HOME_KEY] = _installed_settings_home(environ)
     if family == "codex":
         spec = importlib.util.spec_from_file_location(
             "unimatrix_codex_launch", HERE / "unimatrix-codex-launch.py")
@@ -1145,7 +1217,7 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
             shaped = place_installed_pwsh({"PATH": inherited}, environ, windows=True)["PATH"]
             if shaped != inherited:
                 child["PATH"] = shaped
-    if family in ("agy", "muse"):
+    if family in ("agy", "muse", "claude"):
         base = {k: v for k, v in environ.items() if k.upper() != "PATH"}
         if "PATH" in child:
             base["PATH"] = child["PATH"]
@@ -1158,8 +1230,15 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
                           **({"seed_argv": seed} if seed else {})}))
         return 0
     if family == "claude":
-        base = {k: v for k, v in environ.items() if k.upper() not in _CLAUDE_INHERITED}
-        return _run_bg(cmd, cwd=cwd, env={**base, **child}, runner=runner, name=name, seed=seed)
+        state, theirs, note = _daemon_settings_home(runner, platform, cli)
+        if note:
+            print(f"headless-em-launch: {note}; proceeding", file=sys.stderr)
+        refusal = _daemon_home_refusal(state, theirs, child[_HOME_KEY])
+        if refusal:
+            print(refusal, file=sys.stderr)
+            return REFUSED
+        bg_env = {k: v for k, v in environ.items() if k.upper() not in (*_CLAUDE_INHERITED, "PATH")}
+        return _run_bg(cmd, cwd=cwd, env={**bg_env, **child}, runner=runner, name=name, seed=seed)
     if family == "agy" and any(a == "-p" or a.startswith("--print") for a in cmd):
         from coordinator_core.codex_runner.agy_spawn_env import cleanup_agy_child, shape_agy_child
 

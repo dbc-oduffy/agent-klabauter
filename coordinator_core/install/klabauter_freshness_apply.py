@@ -11,6 +11,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import sys
 import socket
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -312,6 +313,14 @@ def refresh_unimatrix_if_stale(checkout: Path, settings_home: Path) -> Optional[
     if not (unimatrix_stale(checkout, settings_home) or _router_stale(checkout, settings_home)):
         return None
     return _run_unimatrix(checkout, settings_home, None)
+
+
+def ensure_link_job(checkout: Path, settings_home: Path) -> Optional[str]:
+    """Load the macOS link job when it is installed but not loaded (`ensure_login_agent_loaded` of the installer)."""
+    if sys.platform != "darwin" or not Path(checkout).joinpath(*UNIMATRIX_INSTALLER_RELPATH).is_file():
+        return None
+    dest = Path(settings_home) / UNIMATRIX_DEST_DIRNAME
+    return _load_unimatrix_installer(checkout).ensure_login_agent_loaded(dest)
 
 
 def refresh_installer_copies(checkout: Path, settings_home: Path) -> list:

@@ -82,7 +82,7 @@ def test_scan_past_the_time_budget_stops_and_fails_open(monkeypatch: pytest.Monk
 
 def test_guard_name_is_not_a_floor_guard() -> None:
     assert pf.GUARD_NAME == "block-em-post-fire-product-write"
-    assert pf.GUARD_NAME in mp.FLOOR_GUARDS
+    assert pf.GUARD_NAME not in mp.FLOOR_GUARDS
 
 
 def test_fired_true_with_a_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -130,12 +130,13 @@ def test_post_fire_deny_gates_the_engine_route_on_a_live_run(monkeypatch: pytest
     root = str(tmp_path)
     path = (str(tmp_path / "x.py"),)
 
+    _record_dirs(tmp_path, "run-1")
     _runs(monkeypatch, [])
     assert mod._post_fire_deny("s1", path, root) is None
     _runs(monkeypatch, ["run-1"])
     assert mod._post_fire_deny("s1", path, "") is None
     env = mod._post_fire_deny("s1", path, root)
-    assert pf._POST_FIRE_DENY in _text(env)
+    assert "workflow.revise" in _text(env)
     monkeypatch.setattr(wrd, "_halted", lambda r, rid: True)
     pf._VERDICTS.clear()
     assert mod._post_fire_deny("s1", path, root) is None
@@ -225,12 +226,12 @@ def test_deny_envelope_never_denies_at_any_level(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(mp, "guard_level", lambda name: level)
     result = pf.deny_envelope()
     assert result is not None
-    assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
-    assert result["guardLevel"] == "floor"
+    assert result["hookSpecificOutput"]["permissionDecision"] == "allow"
+    assert "workflow.revise" in _text(result)
 
 
 def _text(env):
-    return env["hookSpecificOutput"]["permissionDecisionReason"]
+    return env["hookSpecificOutput"]["additionalContext"]
 
 
 def _prefire_setup(monkeypatch: pytest.MonkeyPatch, identity) -> None:
@@ -331,7 +332,7 @@ def test_markdown_is_never_a_product_path_pre_or_post_fire(owned, rel) -> None:
 
 
 def _advisory(env):
-    assert env["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert env["hookSpecificOutput"]["permissionDecision"] == "allow"
     assert env["guardLevel"] == "floor"
     return _text(env)
 
@@ -340,7 +341,7 @@ def _advisory(env):
 def test_claude_md_class_path_gets_the_grant_route_variant(rel) -> None:
     from coordinator_core.session.claude_md_grant import GRANT_CLI_COMMAND
 
-    text = _advisory(pf.deny_envelope(paths=(ROOT + "/" + rel,)))
+    text = pf._deny_text((ROOT + "/" + rel,))
     for needle in (GRANT_CLI_COMMAND, "from the repo that holds the CLAUDE.md", "workflow.revise"):
         assert needle in text
 
@@ -349,13 +350,13 @@ def test_claude_md_class_path_gets_the_grant_route_variant(rel) -> None:
 def test_agents_md_class_path_gets_the_grant_route_variant_naming_agents_md(rel) -> None:
     from coordinator_core.session.claude_md_grant import GRANT_CLI_COMMAND
 
-    text = _advisory(pf.deny_envelope(paths=(ROOT + "/" + rel,)))
+    text = pf._deny_text((ROOT + "/" + rel,))
     for needle in (GRANT_CLI_COMMAND, "from the repo that holds the AGENTS.md", "AGENTS.md edit in a fired run"):
         assert needle in text
 
 
 def test_name_merely_ending_in_agents_md_keeps_the_generic_advisory() -> None:
-    text = _advisory(pf.deny_envelope(paths=(ROOT + "/myagents.md",)))
+    text = pf._deny_text((ROOT + "/myagents.md",))
     assert "edit in a fired run: with the PM's approval" not in text
 
 
@@ -363,8 +364,8 @@ def test_name_merely_ending_in_agents_md_keeps_the_generic_advisory() -> None:
 def test_every_advisory_variant_names_the_commit_route(rel) -> None:
     from coordinator_core.bash_guards._commit_route import COMMIT_ROUTE
 
-    assert COMMIT_ROUTE in _advisory(pf.deny_envelope(paths=(ROOT + "/" + rel,)))
-    assert COMMIT_ROUTE in _advisory(pf.deny_envelope())
+    assert COMMIT_ROUTE in pf._deny_text((ROOT + "/" + rel,))
+    assert COMMIT_ROUTE in pf._deny_text(())
 
 
 def test_other_path_keeps_the_generic_advisory() -> None:
@@ -578,7 +579,7 @@ def _post_fire_advised(result) -> bool:
     if not result:
         return False
     out = result["hookSpecificOutput"]
-    return out.get("permissionDecision") != "deny" and "workflow.revise" in out.get("additionalContext", "")
+    return out.get("permissionDecision") != "deny" and "A live engine run owns this path" in out.get("additionalContext", "")
 
 
 @pytest.mark.parametrize("rel", ["scripts/retire_scratch_junctions.py", "scripts/test_retire_scratch_junctions.py"])

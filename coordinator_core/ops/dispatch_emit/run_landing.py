@@ -888,6 +888,9 @@ def _after_landing(root: Path, params: dict, request, book: SimpleNamespace, by_
         owed = requirements_ledger.post_commit_owed(verdict, sha)
         if owed:
             out["post_commit_owed"] = owed
+        landing_owed = requirements_ledger.post_landing_owed(book.ledger, sha, verdict)
+        if landing_owed:
+            out["post_landing_owed"] = landing_owed
         from coordinator_core.ops.dispatch_emit.land_run import record_published_checks
 
         record_published_checks(root, run_id, request.plan_path, verdict)

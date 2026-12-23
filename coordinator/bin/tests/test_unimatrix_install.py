@@ -5260,13 +5260,22 @@ def test_install_scripts_copies_the_pair_contract(tmp_path):
     assert (tmp_path / "lib" / "unimatrix_pair_contract.py").is_file()
 
 
-def _launchctl_recorder(loaded=True):
-    calls = []
+def _launchctl_recorder(loaded=True, refuse=0, disabled=""):
+    """A launchd that holds the agent when `loaded`; the first `refuse` bootstraps fail as during a bootout."""
+    calls, held, left = [], [loaded], [refuse]
 
     def run(*args):
         calls.append(args)
-        rc = 0 if (args[0] != "print" or loaded) else 113
-        return subprocess.CompletedProcess(["launchctl", *args], rc, "", "")
+        rc = 0
+        if args[0] == "print":
+            rc = 0 if held[0] else 113
+        elif args[0] == "bootout":
+            held[0] = False
+        elif args[0] == "bootstrap":
+            rc = 5 if left[0] else 0
+            left[0] = max(0, left[0] - 1)
+            held[0] = held[0] or rc == 0
+        return subprocess.CompletedProcess(["launchctl", *args], rc, disabled if args[0] == "print-disabled" else "", "")
     return calls, run
 
 
@@ -5280,6 +5289,40 @@ def test_updated_plist_reloads_the_loaded_agent(tmp_path):
     assert state == "updated and reloaded"
     assert [c[0] for c in calls] == ["print", "bootout", "bootstrap"]
     assert calls[2] == ("bootstrap", "gui/501", where)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="launchd only")
+@pytest.mark.parametrize("refuse, state", [(3, "updated and reloaded"), (99, "updated, reload FAILED")])
+def test_a_bootstrap_refused_during_the_bootout_is_tried_again(tmp_path, monkeypatch, refuse, state):
+    monkeypatch.setattr(ui.time, "sleep", lambda s: None)
+    (tmp_path / f"{ui.LOGIN_AGENT_LABEL}.plist").write_bytes(b"stale")
+    calls, run = _launchctl_recorder(refuse=refuse)
+    assert ui.register_login_agent(tmp_path, tmp_path, launchctl=run, uid=501)[0] == state
+    assert sum(c[0] == "bootstrap" for c in calls) == min(refuse + 1, ui.BOOTSTRAP_TRIES)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="launchd only")
+def test_an_installed_agent_that_is_not_loaded_is_loaded(tmp_path, monkeypatch):
+    monkeypatch.setattr(ui, "_unimatrix_off", lambda: False)
+    monkeypatch.setattr(ui, "_machine_mutation_refusal", lambda *a: None)
+
+    def ensure(dest=tmp_path, sleep=lambda s: None, **kw):
+        calls, run = _launchctl_recorder(**kw)
+        return ui.ensure_login_agent_loaded(dest, launchctl=run, uid=501, agent_dir=tmp_path, sleep=sleep), [c[0] for c in calls]
+
+    assert ensure(loaded=False) == (None, [])
+    _, run = _launchctl_recorder()
+    ui.register_login_agent(tmp_path, tmp_path, launchctl=run, uid=501)
+    assert ensure(loaded=True) == ("present", ["print"])
+    assert ensure(loaded=False) == ("loaded", ["print", "print-disabled", "bootstrap"])
+    assert ensure(loaded=False, refuse=2)[0] == "loaded"
+    assert ensure(loaded=False, refuse=99)[0] == "load FAILED"
+    assert ensure(loaded=False, disabled=f'"{ui.LOGIN_AGENT_LABEL}" => disabled') == (None, ["print", "print-disabled"])
+    assert ensure(dest=tmp_path / "other", loaded=False) == (None, [])
+    monkeypatch.setattr(ui, "_machine_mutation_refusal", lambda *a: "refused")
+    assert ensure(loaded=False) == (None, ["print", "print-disabled"])
+    monkeypatch.setattr(ui, "_unimatrix_off", lambda: True)
+    assert ensure(loaded=False) == (None, [])
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="launchd only")
@@ -6528,7 +6571,8 @@ def test_agy_enrollment_and_registration_load_the_engine_module_from_the_engine_
     real = ui._engine_install_module
     monkeypatch.setattr(ui, "_engine_install_module", lambda r, name: loaded.append((r, name)) or real(r, name))
     assert ui.enroll_agy_runtime(root, consent=True) == 0
-    assert loaded and all(entry == (root, "host_install_agy") for entry in loaded)
+    agy = [entry for entry in loaded if entry[1] == "host_install_agy"]
+    assert agy and all(entry == (root, "host_install_agy") for entry in agy)
     loaded.clear()
     ui.register_agy_plugin(seen["tree"], tmp_path / "plugins.json", io.StringIO(), check=True, engine_root=tmp_path / "eng")
     assert loaded == [(tmp_path / "eng", "host_install_agy")]
@@ -7774,6 +7818,7 @@ def test_codex_enrollment_leaves_live_foreign_example_retrieval_repo_entry_and_r
 
 
 def test_seed_host_status_line_refuses_ephemeral_settings_home_into_non_ephemeral_config(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     monkeypatch.setattr(ui, "_footer_write", lambda *a, **k: pytest.fail("must not write"))
     cfg = (

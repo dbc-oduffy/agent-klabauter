@@ -201,7 +201,7 @@ def holders():
 
 def _peers(pids):
     return [{"name": f"codex-p{i:03d}", "vendor": "codex", "target": str(uuid.UUID(int=i + 1)),
-             "codexPid": pid} for i, pid in enumerate(pids)]
+             "codexPid": pid, "role": "em"} for i, pid in enumerate(pids)]
 
 
 def _seed_mirrors(router):
@@ -267,7 +267,7 @@ def test_three_hundred_peers_and_far_mirrors_at_256_fds_shed_one_bind_and_never_
 
 
 def test_an_emfile_on_one_bind_logs_exactly_one_alarm_and_the_router_keeps_serving(holders):
-    peers = [{"name": n, "vendor": "codex", "target": str(uuid.UUID(int=i + 1)), "codexPid": pid}
+    peers = [{"name": n, "vendor": "codex", "target": str(uuid.UUID(int=i + 1)), "codexPid": pid, "role": "em"}
              for i, (n, pid) in enumerate(zip(("codex-boom-1", "codex-boom-2", "codex-fine"), holders(3)))]
     router = Router(peers, hard=4096, soft=1024, boom=("codex-boom-1", "codex-boom-2"))
     try:

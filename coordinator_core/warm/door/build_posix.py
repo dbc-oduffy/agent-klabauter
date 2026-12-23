@@ -203,7 +203,7 @@ def build(
     posix_source_flags = [] if sys.platform == "darwin" else ["-D_POSIX_C_SOURCE=200809L"]
     cmd = [
         compiler_path,
-        "-O2", "-Wall", "-Wextra", "-std=c11",
+        "-O2", "-Wall", "-Wextra", "-std=c11", "-pthread",
         *posix_source_flags,
         f'-DPYTHON_BIN="{_shell_safe_define(resolved_python)}"',
         "-o", str(output),

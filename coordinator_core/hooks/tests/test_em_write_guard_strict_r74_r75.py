@@ -1,8 +1,9 @@
 """Strict-level regression of the EM write guards on the r74 shape (unmeasurable heredoc write, then
-Edits) and the r75 shape (`python3 -I -` heredoc with `open(path).write`). Drives the real entry points:
+Edits) and the r75 shape (`python3 -I -` heredoc with `open(path).write`). Every guard here advises and never
+denies (`deny_registry.ADVISORY_BY_RULING`). Drives the real entry points:
 `guard_xs_lane_shell_write.check` for Bash and `nudge_em_code_dispatch.op` for Edit, at the strict level
-`hooks/conftest.py` pins. (a) the unmeasurable write charges the budget; (b) a fired engine-ask advisory
-closes product writes until engine-ask fires; (c) decision records carry the resolved level."""
+`hooks/conftest.py` pins. (a) the unmeasurable write charges the budget; (b) after a fired engine-ask advisory
+every product write is advised until engine-ask fires; (c) decision records carry the resolved level."""
 
 from __future__ import annotations
 
@@ -87,12 +88,12 @@ def _edit(root: Path, rel: str, old: str = "l1\n", new: str = "v = 1\n"):
     })
 
 
-def _is_deny(result) -> bool:
-    return bool(result) and result["hookSpecificOutput"].get("permissionDecision") == "deny"
+def _is_advised(result) -> bool:
+    return bool(result) and result["hookSpecificOutput"].get("permissionDecision") == "allow" and bool(_reason(result))
 
 
 def _reason(result) -> str:
-    return result["hookSpecificOutput"]["permissionDecisionReason"]
+    return result["hookSpecificOutput"]["additionalContext"]
 
 
 def _emit_turn_budget_advisory(root: Path, tmp_path: Path, monkeypatch) -> str:
@@ -114,13 +115,13 @@ def _emit_turn_budget_advisory(root: Path, tmp_path: Path, monkeypatch) -> str:
 
 
 @SHAPES
-def test_a_unmeasurable_write_charges_budget_so_every_later_edit_denies(env, cmd):
+def test_a_unmeasurable_write_charges_budget_so_every_later_edit_is_advised(env, cmd):
     root = env
     assert _shell(root, cmd) is None
     assert xb.is_advised(xb.read_lane(root, SID))
     for rel in ("a.py", "b.py", "c.py"):
         edit = _edit(root, rel)
-        assert _is_deny(edit), rel
+        assert _is_advised(edit), rel
 
 
 @pytest.mark.parametrize(
@@ -144,15 +145,16 @@ def test_a_control_edit_without_a_prior_unmeasurable_write_is_admitted(env):
 
 
 @SHAPES
-def test_b_advisory_closes_product_writes_naming_engine_ask_until_it_fires(env, tmp_path, monkeypatch, cmd):
+def test_b_advisory_advises_product_writes_naming_engine_ask_until_it_fires(env, tmp_path, monkeypatch, cmd):
     root = env
     _emit_turn_budget_advisory(root, tmp_path, monkeypatch)
     assert xb.is_advised(xb.read_lane(root, SID))
 
     edit = _edit(root, "a.py")
-    assert _is_deny(edit) and "engine-ask" in _reason(edit)
+    assert _is_advised(edit) and "engine-ask" in _reason(edit)
     assert _shell(root, cmd) is None
 
+    (root / "state" / "warp" / "run-1").mkdir(parents=True)
     monkeypatch.setattr(flag_em_poll_in_flight, "session_workflow_run_ids", lambda sid: ["run-1"])
     assert leaf.advised_deny_envelope(str(root), SID) is None
 
@@ -166,14 +168,14 @@ def test_b_latch_holds_without_an_xs_lane(env, tmp_path, monkeypatch, cmd):
     assert xb.is_advised(xb.read_lane(root, SID))
 
 
-def test_c_denied_edits_and_latch_envelope_carry_the_resolved_level(env):
+def test_c_advised_edits_and_latch_envelope_never_deny(env):
     root = env
     assert _shell(root, R75) is None
     edit = _edit(root, "a.py")
-    assert _is_deny(edit) and edit["guardLevel"] == "floor"
+    assert _is_advised(edit) and edit.get("guardLevel") != "floor"
     xb.latch_advised(root, SID)
     latched = leaf.advised_deny_envelope(str(root), SID)
-    assert latched is None or latched["guardLevel"] == "floor"
+    assert latched is None or _is_advised(latched)
 
 
 def test_c_fire_record_carries_the_resolved_level(tmp_path):
@@ -181,4 +183,4 @@ def test_c_fire_record_carries_the_resolved_level(tmp_path):
     assert block_discharge.record_fire(str(root), SID, "nudge-em-code-dispatch", "r74")
     records, _ = block_discharge._read_one(block_discharge._ledger_path(str(root), SID))
     fires = [r for r in records if r.get("kind") == "fire"]
-    assert fires and all(r["level"] == "floor" for r in fires)
+    assert fires and all(r["level"] == "log" for r in fires)

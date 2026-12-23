@@ -299,6 +299,6 @@ def _native_row_names() -> list[str]:
 def test_native_row_names_are_exactly_the_mapped_guards_and_exclude_block_held_push():
     names = _native_row_names()
     assert len(names) == len(set(names))
-    # `destructive-rm` has its own table: test_protected_delete_native_verdict.py.
-    assert set(names) == _GUARD_NAMES | {"destructive-rm"}
+    # These two have their own table: test_protected_delete_native_verdict.py.
+    assert set(names) == _GUARD_NAMES | {"destructive-rm", "runaway-find"}
     assert "block-held-push" not in names

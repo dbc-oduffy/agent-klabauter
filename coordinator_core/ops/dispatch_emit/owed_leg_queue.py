@@ -2,11 +2,12 @@
 
 A leg the run withheld for the EM or an operator (`OwedRow`, reason in `EM_OWNED_REASONS`) lives
 only in the run reply; `write_owed_legs` keeps it as `state/owed-legs/<run_id>--<id>.yaml` until
-discharged. `open_owed_legs` derives discharge, it never records one.
+discharged. `open_owed_legs` derives discharge, it never records one; `discharge_post_land_leg` records one.
 
 INVARIANT: a leg is discharged when its plan spine row's `disposition` is not `open` (`resolve`,
 the operator discharge) OR `plan_tasks_mutate.read_em_discharges` holds its id (`em-discharge`). A `post_land_proof` leg is the
-exception: only a verified receipt (`status: discharged`, `post_commit_observation.discharge`) closes it.
+exception: only `status: discharged` closes it, written by `post_commit_observation.discharge` (verified
+receipt) or `discharge_post_land_leg` (post-serve verdict).
 
 TRAP: `em-discharge` writes only `em_discharged` in `<plan-stem>.evidence.yaml` and leaves the row
 `open`; checking disposition alone keeps every em-discharged leg owed forever.
@@ -17,6 +18,7 @@ Stdlib + yaml only; no git, no subprocess.
 
 from __future__ import annotations
 
+import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,6 +28,8 @@ import yaml
 
 OWED_LEGS_DIR = Path("state") / "owed-legs"
 POST_LAND_PROOF_KIND = "post_land_proof"
+#: `discharged_by` of a leg whose post-serve verdict was `reopened`.
+REOPENED_BY = "post-serve reopened"
 _UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
@@ -51,7 +55,9 @@ def write_owed_legs(root: Path, run_id: str, plan_path: str, owed: list[dict]) -
         path = directory / f"{slug(run_id)}--{slug(row_id)}.yaml"
         prior = _load_record(path)
         if prior and prior.get("kind") == POST_LAND_PROOF_KIND and prior.get("status") == "discharged":
-            continue
+            # A failed proof ends its leg; the next landing of that row owes a new one.
+            if prior.get("discharged_by") != REOPENED_BY or prior.get("landed_sha") == row.get("landed_sha"):
+                continue
         created = _existing_created(path) or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         record = {
             "id": row_id,
@@ -72,6 +78,39 @@ def write_owed_legs(root: Path, run_id: str, plan_path: str, owed: list[dict]) -
             yaml.safe_dump(record, handle, sort_keys=False, allow_unicode=True)
         written.append(path)
     return written
+
+
+def discharge_post_land_leg(
+    root: Path, item_id: str, sizing_rel: str, *, discharged_by: str, sha: str, at: str
+) -> list[str]:
+    """Stamp each open `post_land_proof` record with id `item_id` whose `recheck` names `sizing_rel`
+    (or that has no `recheck`) discharged; returns the closed file names. A record that cannot be
+    rewritten stays open."""
+    directory = Path(root) / OWED_LEGS_DIR
+    closed: list[str] = []
+    try:
+        files = sorted(directory.glob("*.yaml"))
+    except OSError:
+        return closed
+    for path in files:
+        record = _load_record(path)
+        if record is None or record.get("kind") != POST_LAND_PROOF_KIND:
+            continue
+        if record.get("id") != item_id or record.get("status") == "discharged":
+            continue
+        recheck = record.get("recheck")
+        if isinstance(recheck, str) and recheck and sizing_rel not in recheck.replace("\\", "/"):
+            continue
+        record.update({"status": "discharged", "discharged_by": discharged_by, "discharged_sha": sha, "discharged_at": at})
+        tmp = path.with_name(path.name + ".tmp")
+        try:
+            with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
+                yaml.safe_dump(record, handle, sort_keys=False, allow_unicode=True)
+            os.replace(tmp, path)
+        except OSError:
+            continue
+        closed.append(path.name)
+    return closed
 
 
 def _load_record(path: Path) -> Optional[dict]:

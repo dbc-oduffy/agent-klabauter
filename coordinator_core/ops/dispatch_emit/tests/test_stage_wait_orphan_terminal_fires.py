@@ -12,6 +12,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import blocker_check, co_tenant_owner, run_token
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.warm import owner_liveness
 
 pytestmark = pytest.mark.complete
 
@@ -30,10 +31,10 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return root
 
 
-def _fire(root: Path, fire_id: str, state: str, pid: int = 2**30) -> None:
+def _fire(root: Path, fire_id: str, state: str, pid: int = 2**30, **extra: object) -> None:
     registry = hub_for_common(root / ".git") / "workflow-fires"
     registry.mkdir(parents=True, exist_ok=True)
-    record = {"fire_id": fire_id, "run_id": OWNER, "state": state, "pid": pid, "reserved_at": time.time()}
+    record = {"fire_id": fire_id, "run_id": OWNER, "state": state, "pid": pid, "reserved_at": time.time(), **extra}
     (registry / f"{fire_id}.json").write_text(json.dumps(record), encoding="utf-8")
 
 
@@ -56,7 +57,7 @@ def test_no_fire_record_is_not_an_orphan_verdict(repo) -> None:
 
 def test_a_running_fire_with_a_live_driver_stays_live(repo) -> None:
     _fire(repo, "a7a973fb", "exited")
-    _fire(repo, "e32fb527", "running", pid=os.getpid())
+    _fire(repo, "e32fb527", "running", pid=os.getpid(), pid_birth=owner_liveness._pid_birth(os.getpid()))
     assert blocker_check.orphan_fires_terminal(repo, OWNER) is False
     assert _eval(repo).state == "live"
 

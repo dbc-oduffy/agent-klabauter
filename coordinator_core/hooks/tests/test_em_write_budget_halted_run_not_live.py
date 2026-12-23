@@ -1,10 +1,12 @@
 """`hand_write_deny` reads a minted run's real liveness: a halted or landed run is not live, so its own
-record edit is admitted, while a run with no halt marker still denies and names the live run."""
+record edit is admitted, while a write a live run declares is advised against, naming the run (never denied:
+the guard's `deny_registry` row)."""
 
 from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import tempfile
 from pathlib import Path
 
@@ -117,14 +119,14 @@ def _declare(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (run / "manifest.json").write_text(json.dumps({"rows": [{"writes": [RECORD, "src/mod.py"]}]}))
 
 
-def test_a_run_with_no_halt_marker_still_denies_and_names_the_live_run(
+def test_a_run_with_no_halt_marker_is_named_live_and_the_write_is_never_denied(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _declare(root, monkeypatch)
     for path in (RECORD, "src/mod.py"):
         inner = _deny(root, path)["hookSpecificOutput"]
-        assert inner["permissionDecision"] == "deny"
-        assert "Its engine run is live" in inner["permissionDecisionReason"]
+        assert inner.get("permissionDecision") != "deny"
+        assert "Its engine run is live" in inner["additionalContext"]
 
 
 def test_a_resumed_run_is_live_again(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -187,3 +189,77 @@ def test_a_resumed_run_still_executing_is_live(root: Path, monkeypatch: pytest.M
     _stage(root)
     monkeypatch.setattr(live_runs, "run_is_live", lambda repo_root, run_id, **kw: True)
     assert "Its engine run is live" in str(_deny(root, RECORD))
+
+
+RESEARCH = "pipeline-research-20261208T001000-e70330"
+
+
+def _research(root: Path, *, home: str = "scratch/warp", age: float = 60, halted: bool = False) -> None:
+    run = root / home / RESEARCH
+    run.mkdir(parents=True)
+    (run / "submission.json").write_text(json.dumps({"run_id": RESEARCH, "sizing_rel": OWN}))
+    if halted:
+        record = root / "state" / "warp" / RESEARCH
+        record.mkdir(parents=True, exist_ok=True)
+        (record / HALTED_FILE).write_text(json.dumps({"status": "halted", "sizing_rel": OWN}))
+    when = dt.datetime.now().timestamp() - age
+    for entry in (run / "submission.json", run):
+        os.utime(entry, (when, when))
+
+
+@pytest.mark.parametrize("home", ["scratch/warp", "state/warp"])
+def test_an_ask_halted_for_its_live_research_run_is_not_called_halted(root: Path, home: str) -> None:
+    _halt(root)
+    _research(root, home=home)
+    assert hook.sizing_runs_all_terminal(str(root), [OWN]) is False
+    text = _deny(root, "src/mod.py")["hookSpecificOutput"]["additionalContext"]
+    assert RESEARCH in text and "refire it" not in text and "the hand write is allowed" in text
+
+
+@pytest.mark.parametrize("ended", ["halted", "silent", "finished"])
+def test_an_ended_research_run_leaves_the_ask_halted(root: Path, monkeypatch: pytest.MonkeyPatch, ended: str) -> None:
+    from coordinator_core.ops.dispatch_emit import pipeline_run
+
+    _halt(root)
+    _research(root, halted=ended == "halted", age=7200 if ended == "silent" else 60)
+    if ended == "finished":
+        monkeypatch.setattr(pipeline_run, "research_finished", lambda root, run_id: run_id == RESEARCH)
+    assert hook.sizing_runs_all_terminal(str(root), [OWN]) is True
+    assert "halted; refire it" in _deny(root, "src/mod.py")["hookSpecificOutput"]["additionalContext"]
+
+
+@pytest.mark.parametrize("broken", ["submission", "halt marker"])
+def test_a_research_record_that_does_not_read_counts_as_live_while_its_trace_is_fresh(root: Path, broken: str) -> None:
+    _halt(root)
+    _research(root, home="state/warp")
+    run = root / "state" / "warp" / RESEARCH
+    (run / ("submission.json" if broken == "submission" else HALTED_FILE)).write_text("{")
+    assert hook.sizing_runs_all_terminal(str(root), [OWN]) is False
+    assert "refire it" not in _deny(root, "src/mod.py")["hookSpecificOutput"]["additionalContext"]
+    old = dt.datetime.now().timestamp() - 7200
+    for entry in (*run.iterdir(), run):
+        os.utime(entry, (old, old))
+    assert hook.sizing_runs_all_terminal(str(root), [OWN]) is True
+
+
+def test_a_record_root_that_cannot_be_listed_counts_as_live(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _halt(root)
+    real = os.listdir
+
+    def listdir(path="."):
+        if str(path) == str(root / "scratch" / "warp"):
+            raise PermissionError(path)
+        return real(path)
+
+    monkeypatch.setattr(os, "listdir", listdir)
+    assert hook.sizing_runs_all_terminal(str(root), [OWN]) is False
+
+
+def test_one_hand_write_lists_the_research_roots_once(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _halt(root)
+    _research(root)
+    seen = []
+    real = os.listdir
+    monkeypatch.setattr(os, "listdir", lambda path=".": seen.append(str(path)) or real(path))
+    _deny(root, "src/mod.py")
+    assert seen.count(str(root / "scratch" / "warp")) == 1

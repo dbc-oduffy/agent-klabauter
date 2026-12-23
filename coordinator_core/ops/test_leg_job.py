@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+from coordinator_core import run_scratch
 from coordinator_core.atomic_replace import atomic_write_bytes
 
 RECEIPT_FILE = "test-leg.receipt.json"
@@ -91,6 +92,7 @@ def write_receipt(plan_file: Path, root: Path, receipt: dict) -> "list[Path]":
     body = json.dumps(receipt, indent=2).encode("utf-8")
     paths = receipt_paths(plan_file, root)
     for dest in paths:
+        run_scratch.ensure_root_entry(dest.parent, "ops.test_leg_job")
         atomic_write_bytes(dest, body)
     return paths
 
@@ -109,7 +111,7 @@ def claim_receipt(plan_file: Path, root: Path, receipt: dict) -> bool:
     if not paths:
         return False
     body = json.dumps(receipt, indent=2).encode("utf-8")
-    paths[0].parent.mkdir(parents=True, exist_ok=True)
+    run_scratch.ensure_root_entry(paths[0].parent, "ops.test_leg_job")
     try:
         fd = os.open(str(paths[0]), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
     except FileExistsError:

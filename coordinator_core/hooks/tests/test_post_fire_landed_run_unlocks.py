@@ -57,7 +57,7 @@ def _shell_hits(monkeypatch, root: Path, cmd: str) -> int:
 
 
 def _post_fire_recorded(result) -> bool:
-    return bool(result) and pf._POST_FIRE_DENY in result["hookSpecificOutput"].get("permissionDecisionReason", "")
+    return bool(result) and "A live engine run owns this path" in result["hookSpecificOutput"].get("additionalContext", "")
 
 
 def _is_deny(result) -> bool:
@@ -66,7 +66,7 @@ def _is_deny(result) -> bool:
 
 def test_live_run_owned_path_is_recorded_not_denied(repo) -> None:
     result = mod.op(_edit(repo, OWNED))
-    assert _is_deny(result)
+    assert not _is_deny(result)
     assert _post_fire_recorded(result)
 
 

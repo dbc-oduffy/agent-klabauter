@@ -1,6 +1,8 @@
 """open_runs_for_session: a session's fires whose run is neither landed nor halted."""
 import json
 import os
+import subprocess
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -790,6 +792,22 @@ def _refire(root, name, **extra):
 
 def _files(root):
     return {str(p): p.stat().st_mtime_ns for p in root.parent.rglob("*") if p.is_file()}
+
+
+@pytest.mark.spawns_process
+def test_line_run_loads_no_heavy_module(line_repo):
+    """The status line pays every import on each draw."""
+    code = (
+        "import sys; from pathlib import Path; from coordinator_core.ops.workflow_fire.session_runs import line_run; "
+        f"run = line_run(Path({str(line_repo)!r}), {SESSION!r}); assert run is not None; "
+        "heavy = [m for m in ('ask_contract', 'run_token', 'halted_run') "
+        "if f'coordinator_core.ops.dispatch_emit.{m}' in sys.modules]; assert not heavy, heavy"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=60, env=dict(os.environ),
+        cwd=Path(__file__).resolve().parents[4], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert done.returncode == 0, done.stderr
 
 
 def test_line_run_names_a_first_launch_and_writes_nothing(line_repo):

@@ -257,3 +257,40 @@ def test_a_same_stamp_deny_keeps_the_earlier_submits_key(repo) -> None:
     again = _updated(_submit(repo, mints, SECOND))
     assert mints.calls == [FIRST]
     assert again["args"]["run_stamp"] == FIRST
+
+
+def test_a_resubmit_after_a_cut_off_before_the_token_reuses_the_rows(repo) -> None:
+    """No run token exists yet, so the run itself is not reused; the row writer finds the open rows."""
+    from coordinator_core.bug_blitz.mint import mint_tf_rows
+
+    class CutOff(BaseException):
+        pass
+
+    minted: list[list[str]] = []
+
+    def mint(root, run_id, tests, *, target_ref):
+        minted.append(mint_tf_rows(root, run_id, tests, target_ref=target_ref))
+        return minted[-1]
+
+    def emit(params, root):
+        raise CutOff
+
+    payload = {
+        "tool_name": "Workflow",
+        "tool_input": {"name": "coordinator:bug-blitz", "args": {"targets": "red-set"}},
+        "session_id": "sess-a",
+        "cwd": str(repo),
+    }
+    for run_id in (FIRST, SECOND):
+        with pytest.raises(CutOff):
+            mod.evaluate(
+                payload,
+                resolve=lambda raw, r: TargetSpec(kind="dir", path=raw),
+                parse=lambda spec: ParseResult(tests=TESTS),
+                mint=mint,
+                emit=emit,
+                run_id=run_id,
+            )
+
+    assert len(minted) == 2 and minted[0] == minted[1]
+    assert [p.stem for p in (repo / "state" / "bug-backlog").glob("*.yaml")] == minted[0]

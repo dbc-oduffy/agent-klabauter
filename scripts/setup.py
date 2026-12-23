@@ -3420,6 +3420,13 @@ def register_fleet_with_example_retrieval_repo(repo_root: Path) -> None:
         plan = reg.registration_plan(rag)
         work_dir = settings_home() / "rag-fleet-registration"
         work_dir.mkdir(parents=True, exist_ok=True)
+        live_pid = reg.live_runner(work_dir)
+        if live_pid is not None:
+            print(
+                f"example-retrieval-repo: fleet registration already running (pid {live_pid}); joined; "
+                f"status: {work_dir / 'status.json'}"
+            )
+            return
         plan["status_path"] = str(work_dir / "status.json")
         plan["log_path"] = str(work_dir / "worker.log")
         plan_path = work_dir / "plan.json"

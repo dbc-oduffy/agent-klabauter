@@ -30,7 +30,7 @@ def _notices(root, session):
 
 def test_halted_holder_requires_all_typed_blockers_to_clear(repo, monkeypatch):
     from coordinator_core.ask_spool import record as spool
-    from coordinator_core.ops.dispatch_emit import halt_pauses, pending_oracle, stranded_wait
+    from coordinator_core.ops.dispatch_emit import blocker_check, halt_pauses, pending_oracle, stranded_wait
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
     holder, predecessor = "holder", "predecessor"
@@ -43,6 +43,10 @@ def test_halted_holder_requires_all_typed_blockers_to_clear(repo, monkeypatch):
     marker.write_text(json.dumps({"status": "halted", "halted": "parked", "sizing_rel": sizing}), encoding="utf-8")
     pause = halt_pauses.Pause(holder, "parked", sizing, "", "2026-12-03T00:00:00Z")
     monkeypatch.setattr(halt_pauses, "open_pauses", lambda root: [pause])
+    real_end = blocker_check._run_end
+    monkeypatch.setattr(blocker_check, "_run_end", lambda root, owner, *args: (
+        blocker_check.Verdict(blocker_check.LIVE, {"sizing_rel": sizing}) if owner == holder
+        else real_end(root, owner, *args)))
     stage_wait.park(repo, "waiter", [holder], [])
     run_token._stamp_resume(repo, "waiter", {"holder_refires": {holder: 4}})
     stage_wait.park(repo, holder, [
@@ -507,8 +511,13 @@ def test_a_lost_start_claim_after_admission_returns_nothing_and_leaves_the_recor
     path = stage_wait._path(repo, "waiter")
     record = stage_wait.read(repo, "waiter")
     admitted: list = []
-    monkeypatch.setattr(stage_wait, "_admit_halted_waiter", lambda root, rec: admitted.append(rec["run_id"]) or True)
-    _started_marker(repo).write_text("", encoding="utf-8")
+
+    def admit(root, rec):
+        admitted.append(rec["run_id"])
+        _started_marker(repo).write_text("", encoding="utf-8")  # another process wins in between
+        return True
+
+    monkeypatch.setattr(stage_wait, "_admit_halted_waiter", admit)
     assert stage_wait._start_cleared(repo, path, record) is None
     assert admitted == ["waiter"]
     assert stage_wait.read(repo, "waiter").get("started") is not True
@@ -818,3 +827,101 @@ def test_a_settled_wait_that_is_rewritten_unstarted_is_read_again(repo, monkeypa
     record["padding"] = "x" * 11
     path.write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
     assert stage_wait._settled(path) is False
+
+
+def _wake(repo, blocker="first"):
+    return stage_wait.wake_on_end(repo, blocker)
+
+
+def _pending(repo):
+    from coordinator_core.ask_spool import record as spool
+
+    return spool.list_pending(str(repo))
+
+
+def _drain(repo):
+    """Stand in for the drainer: every pending entry is minted."""
+    from coordinator_core.ask_spool import record as spool
+
+    for sid in _pending(repo):
+        assert spool.claim(str(repo), sid)
+        spool.mark_minted(str(repo), sid)
+
+
+def _again(repo, blocker="first", session="s1"):
+    return stage_wait.park(repo, "waiter", [blocker], ["a.py"], session_id=session, sizing_rel="state/sizings/w.yaml")
+
+
+def test_a_run_woken_once_and_parked_again_wakes_again(repo):
+    for blocker in ("first", "second", "third"):
+        _again(repo, blocker)
+        (woken,) = _wake(repo, blocker)
+        assert run_token._resume_stage_waiter(repo, woken) is True
+        assert len(_pending(repo)) == 1 and _wake(repo, blocker) == []
+        _drain(repo)
+        time.sleep(1.01 - time.time() % 1)  # the refire's identity is per second
+
+
+def test_a_park_between_a_start_and_its_refire_starts_nothing_until_that_refire_is_gone(repo, monkeypatch):
+    _again(repo)
+    (woken,) = _wake(repo)
+    _again(repo)
+    assert _wake(repo) == [] and _pending(repo) == []
+    assert run_token._resume_stage_waiter(repo, woken) is True
+    assert len(_pending(repo)) == 1
+    assert _wake(repo) == [] and len(_pending(repo)) == 1
+    _drain(repo)
+    assert [r["run_id"] for r in _wake(repo)] == ["waiter"]
+
+
+def test_a_refire_queued_by_another_session_holds_the_next_start(repo):
+    _again(repo)
+    assert run_token._resume_stage_waiter(repo, _wake(repo)[0]) is True
+    _again(repo, session="s2")
+    assert _wake(repo) == [] and len(_pending(repo)) == 1
+    _drain(repo)
+    assert len(_wake(repo)) == 1
+
+
+@pytest.mark.parametrize("record", ["none", "unstarted"])
+def test_a_start_marker_from_an_older_engine_does_not_block_a_new_park(repo, record):
+    import os
+
+    if record == "unstarted":
+        _again(repo)
+    marker = stage_wait._path(repo, "waiter").with_suffix(".started")
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.touch()
+    os.utime(marker, (1000.0, 1000.0))
+    assert _again(repo)["start_gen"] == 1
+    assert [r["run_id"] for r in _wake(repo)] == ["waiter"]
+
+
+def test_a_start_whose_process_died_before_its_refire_holds_the_next_one_only_for_a_while(repo, monkeypatch):
+    _again(repo)
+    assert _wake(repo)
+    _again(repo)
+    assert _wake(repo) == []
+    monkeypatch.setattr(stage_wait, "START_SETTLE_S", 0.0)
+    assert [r["run_id"] for r in _wake(repo)] == ["waiter"]
+
+
+def test_a_claimed_halted_waiter_queues_no_recovery(repo, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    _again(repo)
+    halted_run.write_halt_marker(record_dir(repo, "waiter"), halted="parked", sizing_rel="state/sizings/w.yaml")
+    path = stage_wait._path(repo, "waiter")
+    assert stage_wait._claim_start(path, stage_wait.read(repo, "waiter"))
+    monkeypatch.setattr(stage_wait, "_spool_holder_recovery", lambda *a, **k: pytest.fail("queued a recovery"))
+    assert _wake(repo) == []
+
+
+def test_clear_removes_every_start_marker(repo):
+    for blocker in ("first", "second"):
+        _again(repo, blocker)
+        run_token._resume_stage_waiter(repo, _wake(repo, blocker)[0])
+        _drain(repo)
+    stage_wait.clear(repo, "waiter")
+    assert list(stage_wait._wait_dir(repo).iterdir()) == []

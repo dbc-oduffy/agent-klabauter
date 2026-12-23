@@ -135,18 +135,49 @@ def identical_rehalt_reason(
     )
 
 
+def _order_recorded_after_halt(root: Path, halted_run_id: str, sizing_rel: str) -> bool:
+    """True when the newest `order_rows` entry is later than the halt record's write time, or not earlier than its
+    `revised_at` (`workflow.revise` rewrites the record after recording the order). Raises OSError/ValueError/TypeError."""
+    from datetime import datetime, timezone
+
+    from .ask_contract import _read_json_object, record_dir
+    from .run_order import read_entry_for_sizing
+
+    order, at = read_entry_for_sizing(root, halted_run_id, sizing_rel)
+    if not order or not at:
+        return False
+    stamped = datetime.fromisoformat(at.replace("Z", "+00:00"))
+    record = record_dir(root, halted_run_id) / "halted.json"
+    if stamped > datetime.fromtimestamp(record.stat().st_mtime, timezone.utc):
+        return True
+    revised = (_read_json_object(record) or {}).get("revised_at")
+    return bool(revised) and stamped >= datetime.fromisoformat(revised.replace("Z", "+00:00"))
+
+
+def order_revised_since_halt(root, halted_run_id: str, sizing_rel: str | None) -> bool:
+    """True when a `workflow.revise` row order for `sizing_rel` postdates `halted_run_id`'s halt: the refire schedules
+    rows differently, so it is no identical re-run. Never raises."""
+    if not sizing_rel or not halted_run_id:
+        return False
+    try:
+        return _order_recorded_after_halt(Path(root), halted_run_id, sizing_rel)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
 def unserved_blocking_reason(
     resume_ledger: Mapping | None,
     serving: Sequence[Mapping],
+    order_revised: bool = False,
 ) -> str | None:
     """One-line reason when a ledger-check refire has no open spine row serving a blocking id, else None.
 
     `serving` is the spine rows serving a blocking id (`ledger_remaining_paths.serving_rows`). A row is
-    open when its disposition is dispatchable and the plan has not em-discharged it. A revise note or a
-    blocking id the register has since ruled releases it. A dispatch leg built from the ledger's remaining
-    paths does not: it carries no spine row, so it cannot discharge the id.
+    open when its disposition is dispatchable and the plan has not em-discharged it. A revise note, a revised
+    row order (`order_revised`) or a blocking id the register has since ruled releases it. A dispatch leg built
+    from the ledger's remaining paths does not: it carries no spine row, so it cannot discharge the id.
     """
-    if not resume_ledger:
+    if not resume_ledger or order_revised:
         return None
     if resume_ledger.get(RESUME_LEDGER_KIND_FIELD, LEDGER_HALT_KIND) != LEDGER_HALT_KIND:
         return None
@@ -220,12 +251,9 @@ def _owed_act(row: Mapping) -> str | None:
 def _ruled_since_halt(root: Path, halted_run_id: str, halted: Mapping, holders: Sequence[str]) -> bool:
     """True when a run of the halted run's sizing, started after it, carries a ruling the halt never saw: an
     `accept_partial` naming a holder, or a `workflow.revise` `order_rows` entry recorded after the halt record was written."""
-    from datetime import datetime, timezone
-
     from .ask_contract import record_dir
     from .halted_run import _run_stamp, bound_runs
     from .run_accept_partial import read as read_accept_partial
-    from .run_order import read_entry_for_sizing
 
     sizing = halted.get("sizing_rel")
     if not isinstance(sizing, str) or not sizing:
@@ -234,13 +262,8 @@ def _ruled_since_halt(root: Path, halted_run_id: str, halted: Mapping, holders: 
         for name in bound_runs(root, sizing):
             if name != halted_run_id and _run_stamp(name) > _run_stamp(halted_run_id) and set(read_accept_partial([record_dir(root, name)])) & set(holders):
                 return True
-        order, at = read_entry_for_sizing(root, halted_run_id, sizing)
-        if not order or not at:
-            return False
-        stamped = datetime.fromisoformat(at.replace("Z", "+00:00"))
-        wrote = datetime.fromtimestamp((record_dir(root, halted_run_id) / "halted.json").stat().st_mtime, timezone.utc)
-        return stamped > wrote
-    except (OSError, ValueError, TypeError):
+        return _order_recorded_after_halt(root, halted_run_id, sizing)
+    except (OSError, ValueError, TypeError, AttributeError):
         return False
 
 

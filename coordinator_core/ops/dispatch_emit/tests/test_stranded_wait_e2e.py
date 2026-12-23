@@ -222,7 +222,8 @@ def _park_waiter(root: Path) -> None:
 
 
 def _undriven_halted_owner(root: Path, undriven_s: float) -> None:
-    _marker(root, OWNER, status="halted", sizing_rel=OWNER_SIZING, halted="halted at commit: verify-overlay red")
+    _marker(root, OWNER, status="halted", sizing_rel=OWNER_SIZING, halted="halted at commit: verify-overlay red",
+            run_artifacts={"withheld": {PEER: "kept"}})
     aged = time.time() - undriven_s
     os.utime(root / "state" / "warp" / OWNER / "halted.json", (aged, aged))
 
@@ -252,7 +253,9 @@ def test_host_dead_owner_token_with_no_marker_wakes_the_waiter_through_the_idle_
     woke = stage_wait_status.stage_wait_status({"run_id": WAITER}, repo)
     assert (woke["status"], woke["resumed_by"], woke["session"]) == ("resumed", "engine", None)
     assert len(_refires_of(repo, WAITER)) == 1 and _refires_of(repo, OWNER) == []
-    assert hosts["sent"] == [] and hosts["gem"] == [] and _pm_flags(repo) == []
+    ((target, text),) = hosts["sent"]
+    assert target == WAITER_SESSION and "resumed by the engine" in text
+    assert hosts["gem"] == [] and _pm_flags(repo) == []
 
     assert stranded_wait.on_idle_tick([repo]) is False and len(_refires_of(repo, WAITER)) == 1
 

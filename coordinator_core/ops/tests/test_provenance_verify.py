@@ -62,7 +62,7 @@ def test_rebuild_that_differs_is_not_reproduced_and_exit_1(repo):
 def test_scratch_temp_dir_is_deleted_by_the_op(repo, tmp_path):
     _make_repo(repo)
     _verify(repo)
-    assert list((tmp_path / "scratch" / "provenance-verify").iterdir()) == []
+    assert [p for p in (tmp_path / "scratch" / "provenance-verify").iterdir() if p.is_dir()] == []
 
 
 def test_repo_without_config_is_inert_and_exit_0(tmp_path):

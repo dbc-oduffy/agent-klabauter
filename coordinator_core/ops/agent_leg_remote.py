@@ -28,6 +28,7 @@ import uuid
 from pathlib import Path
 from typing import Callable, NoReturn, Optional, Sequence
 
+from coordinator_core import run_scratch
 from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.git.run import run_git
 from coordinator_core.group_em import box_transport, leg_placement, run_delta
@@ -333,7 +334,7 @@ def remote_run(params: dict, repo_root: Optional[Path] = None) -> dict:
             return {"ok": False, "reason": "bundle_unusable"}
     job = f"{digest[:16]}-{uuid.uuid4().hex[:8]}"
     jdir = tlr._job_dir(scratch, job)
-    jdir.mkdir(parents=True, exist_ok=True)
+    run_scratch.ensure_root_entry(jdir, "ops.agent_leg_remote")
     atomic_write_bytes(jdir / "job.json", json.dumps({
         "repo": str(repo), "head_sha": head, "digest": digest, "patch_b64": params["patch_b64"],
         "files_b64": params["files_b64"], "leg": leg, "prompt": prompt, "schema": params.get("schema"),
@@ -404,11 +405,14 @@ def _wrap(jdir: Path) -> int:
         if applied.returncode != 0:
             raise RuntimeError((applied.stderr or applied.stdout)[-300:])
         export = Path(json.loads(applied.stdout.strip().splitlines()[-1])["export_dir"])
+        run_scratch.bind_root_mark(export, os.getpid())  # the apply process has exited; this one owns the export
         stage = "checkout"
         ident = ["-c", "user.name=agent-leg", "-c", "user.email=agent-leg@localhost", "-c", "commit.gpgsign=false"]
         for step in (["init", "-q"], ["add", "-A"], [*ident, "commit", "-q", "--no-verify", "-m", "agent-leg"]):
             if tlr._git(export, step).returncode != 0:
                 raise RuntimeError(f"git {step[-1]} failed")
+            if step[0] == "init":
+                tlr._exclude_owner_mark(export)
         stage = "run"
         leg, schema = spec["leg"], spec.get("schema")
         mode, tools = _TOOLS[leg]

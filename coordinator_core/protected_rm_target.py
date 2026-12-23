@@ -2,7 +2,8 @@
 
 Two judges share the walker `protected_target`: the engine's guard (`bash_guards/destructive_rm_support.py`)
 and `native_refusal`, the verdict for a call no guard answered (chain import failure, held or overdue guard
-workers). `native_refusal` has a C twin, `door_core.c :: door_native_guard_rows` row `destructive-rm`.
+workers). `native_refusal` has a C twin, `door_core.c :: door_native_guard_rows` rows `destructive-rm` and
+`runaway-find`.
 
 Claims DR-402's exclusion: deleting a drive root, home, the settings home or a repository is an
 unrecoverable loss, so these targets are refused without the engine. The refusal is a verdict on the named
@@ -800,9 +801,69 @@ def refusal(cmd: str, session_cwd: str) -> Optional[str]:
 _REPO_ROOT = "is the ROOT of a git repository"
 
 
+_FIND_WRAPPERS = frozenset({"sudo", "command", "time", "env", "nice", "nohup", "exec", "timeout", "stdbuf"})
+#: The starts the engine's `block-whole-filesystem-scan` refuses, wherever they stand.
+_FIND_ROOT_RE = re.compile(r"//?|/[A-Za-z]/?|[A-Za-z]:[/\\]*|(?:~|\$HOME|\$\{HOME\})/?")
+
+
+def _find_start(args: List[str]) -> Optional[str]:
+    """The drive root or home directory a deleting `find` starts at. Every other start is left to the engine,
+    whose guards let `.`, `..`, a repository and a home directory written out pass."""
+    i = 0
+    while i < len(args) and args[i] in ("-H", "-L", "-P"):
+        i += 1
+    tests = i
+    while tests < len(args) and not args[tests].startswith("-") and args[tests] != "!":
+        tests += 1
+    deletes = in_exec = False
+    for word in args[tests:]:
+        deletes = deletes or (in_exec and word.rsplit("/", 1)[-1] in ("rm", "rmdir", "unlink"))
+        if word in ("-exec", "-execdir", "-ok", "-okdir"):
+            in_exec = True
+        elif word in (";", "+"):
+            in_exec = False
+        else:
+            deletes = deletes or (word == "-delete" and not in_exec)
+    return next((word for word in args[i:tests] if _FIND_ROOT_RE.fullmatch(word)), None) if deletes else None
+
+
+def find_refusal(cmd: str, depth: int = 0) -> Optional[str]:
+    """The refusal text for a `find` in `cmd` that deletes from a drive root or the home directory down."""
+    if len(cmd) > _MAX_COMMAND:
+        return None
+    for words in _quoted_segments(_as_judged(cmd)):
+        wrapped, i = "", 1 if words[:1] == ["("] else 0
+        while i < len(words):
+            w = words[i]
+            if w in _FIND_WRAPPERS:
+                wrapped = w
+            elif wrapped not in ("", "env") and w in _PREFIX_VALUE_FLAGS.get(wrapped, ()):
+                i += 1
+            elif w != "{" and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=\S*", w) and not (
+                (wrapped not in ("", "time", "command") and w.startswith("-"))
+                or (wrapped == "timeout" and re.fullmatch(r"[0-9]+(\.[0-9]+)?[smhd]?", w))
+            ):
+                break
+            i += 1
+        if i >= len(words):
+            continue
+        head = words[i].rsplit("/", 1)[-1]
+        if head != words[i] and words[i][:1] != "/":
+            continue
+        start = _find_start(words[i + 1 :]) if head == "find" else None
+        if start:
+            return ("BLOCKED by runaway-find: this `find` deletes, and it starts at '%s', a whole drive or the home "
+                    "directory. Start it at a named folder inside instead." % start[:300])
+        nested = _nested_command(head, words[i + 1 :]) if head in _POSIX_SHELLS and depth < 4 else None
+        found = find_refusal(nested, depth + 1) if nested else None
+        if found:
+            return found
+    return None
+
+
 def native_refusal(payload: object) -> Optional[str]:
-    """`refusal` for a PreToolUse Bash/PowerShell payload; None for anything else, under the
-    `COORDINATOR_ALLOW_RM` override, and on any error."""
+    """`refusal`, then `find_refusal`, for a PreToolUse Bash/PowerShell payload, each under its own override
+    (`COORDINATOR_ALLOW_RM`, `COORDINATOR_ALLOW_FIND_ROOT`); None for anything else and on any error."""
     try:
         if not isinstance(payload, dict) or payload.get("tool_name", "Bash") not in ("Bash", "PowerShell"):
             return None
@@ -811,9 +872,10 @@ def native_refusal(payload: object) -> Optional[str]:
         tool_input, env = payload.get("tool_input"), payload.get("env")
         env = env if isinstance(env, dict) else os.environ
         command = tool_input.get("command") if isinstance(tool_input, dict) else None
-        if not isinstance(command, str) or env.get("COORDINATOR_ALLOW_RM") == "1":
+        if not isinstance(command, str):
             return None
         cwd = payload.get("cwd")
-        return refusal(command, cwd if isinstance(cwd, str) else "")
+        found = None if env.get("COORDINATOR_ALLOW_RM") == "1" else refusal(command, cwd if isinstance(cwd, str) else "")
+        return found or (None if env.get("COORDINATOR_ALLOW_FIND_ROOT") == "1" else find_refusal(command))
     except Exception:  # noqa: BLE001 -- no verdict: the caller keeps its not-evaluated note
         return None

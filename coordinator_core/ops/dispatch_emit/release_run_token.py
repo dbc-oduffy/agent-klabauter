@@ -8,6 +8,9 @@ token record, the live-run index entry or a footprint claim marker existed and i
 ``abandoned`` (``abandoned_marked``) even when nothing was left to release, so its paths stop being claimed. The token's sha256 is never echoed. Removes the unclaimed record only
 (``run_token.discard``), so a terminal commit holding the claim is unaffected. A run marked abandoned
 has its record committed (``record_commit``); otherwise no spawn, no git call.
+``stage_wait_removed`` is true when the run held a stage-wait record, no fire was live, no hold was set and
+``orphan_adopt.orphan_verdict`` read its recorded owner session dead: the record is cleared and the waiters blocked
+behind it are woken; that counts in ``released``.
 """
 
 from __future__ import annotations
@@ -38,10 +41,14 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     record = run_token.discard(root, run_id)
     from coordinator_core.ops.dispatch_emit import abandoned_runs, release_halted_path
 
+    # trap: a marked run reads "already-halted", so the orphan verdict is taken before the run is marked.
+    orphan_wait = _orphan_stage_wait(root, run_id)
     sizing = record.get("sizing_rel") if record else None
     marked = abandoned_runs.mark_abandoned_if_stopped(root, run_id, sizing if isinstance(sizing, str) else None)
     if not marked:
         marked = release_halted_path.settle_stopped(root, run_id)
+    if orphan_wait:
+        _clear_stage_wait(root, run_id)
     committed: dict = {}
     if marked:
         from coordinator_core.ops.dispatch_emit.run_record_set import commit_run_record
@@ -52,12 +59,40 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         "ok": True,
         "run_id": run_id,
         "abandoned_marked": marked,
-        "released": record is not None or indexed or markers > 0,
+        "released": record is not None or indexed or markers > 0 or orphan_wait,
+        "stage_wait_removed": orphan_wait,
         "token_removed": record is not None,
         "index_entry_removed": indexed and not _indexed(root, run_id),
         "claim_markers_removed": markers,
         "record": None if record is None else {k: record.get(k) for k in _ECHOED},
     }
+
+
+def _orphan_stage_wait(root: Path, run_id: str) -> bool:
+    """True when the run holds a stage-wait record and its driver is positively dead.
+    Trap: an unreadable or absent owner session is not death evidence; a live fire, a hold or a halt marker keeps the record."""
+    from coordinator_core.ops.dispatch_emit import halted_run, orphan_adopt, run_hold, stage_wait
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    try:
+        if stage_wait.read(root, run_id) is None:
+            return False
+        if halted_run.fire_live(root, run_id):
+            return False
+        if run_hold.read_hold_state(record_dir(root, run_id)).kind != run_hold.ABSENT:
+            return False
+        verdict = orphan_adopt.orphan_verdict(root, run_id, "")
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(verdict.get("orphaned") and verdict.get("recorded_session"))
+
+
+def _clear_stage_wait(root: Path, run_id: str) -> None:
+    """Clear the run's stage-wait record and wake the waiters blocked behind it."""
+    from coordinator_core.ops.dispatch_emit import stage_wait
+
+    stage_wait.clear(root, run_id)
+    run_token._wake_stage_waiters(root, run_id)
 
 
 def _indexed(root: Path, run_id: str) -> bool:

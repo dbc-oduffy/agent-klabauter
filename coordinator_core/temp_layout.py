@@ -372,7 +372,8 @@ def _rmtree_strict(path: Path) -> None:
 
 
 def _reap_dead_owner_dirs(
-    run_temp: Path, cap: int = _REAP_CAP, pattern: re.Pattern[str] = _MANAGED_DIR_RE
+    run_temp: Path, cap: int = _REAP_CAP, pattern: re.Pattern[str] = _MANAGED_DIR_RE,
+    keep: Callable[[Path], bool] | None = None,
 ) -> None:
     """Remove ``<pid>-<6hex>-<prefix>`` entries whose pid is dead: one listdir, no walk.
 
@@ -402,6 +403,8 @@ def _reap_dead_owner_dirs(
             pid = int(m.group(1))
             if pid == os.getpid() or session_registry.pid_alive(pid):
                 continue
+        if keep is not None and keep(run_temp / name):
+            continue
         reaped += 1
         try:
             _rmtree_strict(run_temp / name)
@@ -604,7 +607,8 @@ def mkdtemp_in(prefix: str, parent: Path | str | None) -> Path:
     rather than the managed layout. The name carries the owner pid, and each creation reaps up
     to ``_REAP_CAP`` same-prefix siblings whose pid is dead (one listdir, no walk). ``None``
     creates a pid-stamped dir under the managed run-temp root, removed at interpreter exit
-    (never bare system Temp).
+    (never bare system Temp). A folder made directly under a configured root carries a
+    process-bound engine mark (``.owner.json``), so it is not empty.
     """
     if parent is None:
         return make_managed_temp_dir(prefix)
@@ -617,6 +621,7 @@ def mkdtemp_in(prefix: str, parent: Path | str | None) -> Path:
             path.mkdir(mode=0o700)
         except FileExistsError:
             continue
+        _run_scratch_module().mark_root_child(path, "temp_layout.mkdtemp_in", process_bound=True)
         return path
 
 

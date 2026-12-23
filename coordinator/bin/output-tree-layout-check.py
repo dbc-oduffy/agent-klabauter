@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Check a repo's output-tree layout: no flat entry in a month tree, no undeclared state tree.
 
-Print each finding and exit 1; exit 0 when there is none, or 2 when the layout cannot be verified (bad
+Print each finding and exit 1. A flat entry a live or parked run names is listed as held and not counted:
+`output-tree-migrate.py` leaves it until that run ends. Exit 0 when there is none, or 2 when the layout cannot be verified (bad
 repo layout file, or a root that is not a git worktree).
 """
 from __future__ import annotations
@@ -48,6 +49,24 @@ def _overridden(otl: ModuleType, root: str) -> list[str]:
     return sorted({otl.tree_of(otl._norm(row["tree"])) for row in data["rows"]} & shared)
 
 
+def _held(root: str, flat: list[str]) -> dict[str, str]:
+    """`{flat entry: live run naming it}`, by the rule the move itself uses; empty when that cannot be read."""
+    if not flat:
+        return {}
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "output_tree_migrate", Path(__file__).resolve().with_name("output-tree-migrate.py"))
+    mig = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mig  # its dataclasses look their module up
+    spec.loader.exec_module(mig)
+    try:
+        named, run_ids = mig.live_names(Path(root), sorted({rel.rpartition("/")[0] for rel in flat}))
+    except mig.MigrateError as exc:
+        print(f"# held entries cannot be told apart: {exc}", file=sys.stderr)
+        return {}
+    return {rel: run for rel in flat if (run := mig._run_for(rel, named, run_ids))}
+
+
 def main(argv=None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -64,11 +83,15 @@ def main(argv=None) -> int:
         found = otl.layout_violations(Path(root))
         undeclared = set(otl.undeclared_trees(root))
         overridden = _overridden(otl, root)
+        held = _held(root, [item for item in found if item not in undeclared])
     except (otl.LayoutCheckError, OSError) as exc:
         print(f"# {exc}", file=sys.stderr)
         return 2
     for tree in overridden:
         print(f"# note: {tree}: the shared row applies; the row in {otl.REPO_LAYOUT_REL} can go", file=sys.stderr)
+    for item, run in held.items():
+        print(f"held: {item} -- named by live run {run}")
+    found = [item for item in found if item not in held]
     for item in found:
         if item in undeclared:
             print(f"{item}: undeclared tree -- its owner adds a row to {otl.REPO_LAYOUT_REL}")

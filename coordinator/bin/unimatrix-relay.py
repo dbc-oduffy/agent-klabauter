@@ -3224,6 +3224,16 @@ def _read_top_cpu() -> list:
     return capacity_probe._top_cpu()
 
 
+def _place_engine() -> None:
+    """Put the engine on sys.path when lib/ sits beside this script; callers fall back when it does not."""
+    try:
+        import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+        from cc_invoke import ensure_engine_on_path
+    except ImportError:
+        return
+    ensure_engine_on_path(__file__)
+
+
 def _read_engine_sample() -> dict | None:
     """The engine's whole local row; None on a box without the engine."""
     _place_engine()

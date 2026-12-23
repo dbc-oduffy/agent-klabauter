@@ -119,8 +119,19 @@ if os.name == "nt":
         (P, "del -r C:\\"), (P, "rd /s /q C:\\"), (P, "cmd /c rd /s /q C:\\"), (P, 'cmd /c "rd /s /q %USERPROFILE%"'),
         (P, "del /s /q C:\\*"), (P, "pwsh -Command Remove-Item -Recurse C:\\"),
     ]
+_REFUSE += [(B, c) for c in (
+    "find / -delete", "find ~ -delete", "find ~/ -type f -delete", "find // -delete", "find /c -delete",
+    "find C:/ -delete", "find 'C:\\' -delete", "find / -name '*.log' -delete", "sudo find / -delete", "/usr/bin/find / -delete",
+    "find -L / -delete", "A=1 nice find / -delete", "ls; find / -delete", "cd x && find ~ -delete",
+    "bash -c 'find / -delete'", "find / -exec rm -rf {{}} +", "find ~ -execdir /bin/rm {{}} \\;", "find / -ok rm {{}} \\;", "find / -exec rmdir {{}} +", "find / -exec unlink {{}} \\;",
+    "find $HOME -delete", 'find "$HOME" -name x -delete', "find ${{HOME}}/ -delete", "find build / -delete", "find / -maxdepth 1 -delete",
+    "sudo -n find / -delete", "timeout 5 find / -delete", "(find / -delete)", "( find / -delete )", "sudo bash -c 'find / -delete'", "{{ find / -delete; }}")]
+_ALLOW += [(B, c) for c in (
+    "find build -name '*.pyc' -delete", "find . -delete", "find /tmp/x -delete", "find ~/some-folder -delete", "find ./build -name '*.pyc' -delete",
+    "find . -name x -print", "find -name x -print",
+    "echo 'find / -delete'", "git commit -m 'find / -delete'", "echo hi # find / -delete", "cat <<EOF\nfind / -delete\nEOF")]
 #: Refused by the engine's guards, allowed with the not-checked note when no engine answers.
-_KNOWN_GAPS = [(B, "rm -rf $(echo /)"), (B, "rm -rf {repo}/.git")]
+_KNOWN_GAPS = [(B, "find / -name x"), (B, "find / -exec sh -c 'rm x' +"), (B, "find /mnt/c -delete"), (B, "find -O3 / -delete"), (B, "rm -rf $(echo /)"), (B, "rm -rf {repo}/.git")]
 
 
 @pytest.fixture
@@ -409,6 +420,49 @@ def test_the_override_and_a_hung_cold_guard(door, places, tmp_path, monkeypatch)
         assert _reason(allowed) is None and "did not" in allowed
     finally:
         harness.close()
+
+
+def test_a_deleting_find_has_its_own_override_and_is_refused_with_a_hung_cold_guard(door, places, tmp_path, monkeypatch):
+    harness = _Harness(door, tmp_path, _HANG, monkeypatch)
+    try:
+        payload = _payload(B, "find / -delete", places)
+        assert "a whole drive or the home directory" in _reason(_run_door(harness._exe, harness.root, payload))
+        for name, refused in (("COORDINATOR_ALLOW_RM", True), ("COORDINATOR_ALLOW_FIND_ROOT", False)):
+            payload["env"] = {name: "1"}
+            assert bool(protected_rm_target.native_refusal(payload)) is refused, name
+            assert bool(_reason(_run_door(harness._exe, harness.root, payload))) is refused, name
+    finally:
+        harness.close()
+
+
+def test_the_fallback_refuses_no_find_the_guard_allows(places):
+    from coordinator_core.bash_guards import block_whole_filesystem_scan
+    from coordinator_core.bash_guards._dc_rewrites import check_runaway_find
+
+    def denies(command):
+        found = check_runaway_find(command, "x", payload={})
+        return (found is not None and getattr(found, "verdict_kind", "") != "advisory") or bool(
+            block_whole_filesystem_scan.check({"tool_name": B, "tool_input": {"command": command}}))
+
+    starts = ["/", "//", "///", "~", "~/", "~//", "~/x", "/c", "/c/", "/c//", "/mnt/c", "/cygdrive/c/", "/mnt", "C:", "C:/", "C:\\", "'/'", '"~"',
+              ".", "", "..", "/x/..", "$HOME", '"$HOME"', "${HOME}/", "$HOMER", "$HOME/x", "/*", "/tmp", "x /", "x /mnt/c", "/ x", "-L /", "-D tree /",
+              "-D tree x /", "-O2 /", "-O2 x /", "-x /"]
+    acts = ["-delete", "-type f -delete", "-exec rm {} +", "-execdir /bin/rm {} \\;", "-ok rmdir {} \\;", "-maxdepth 3 -delete", "-maxdepth 30 -delete"]
+    frames = ["%s", "sudo %s", "sudo -n %s", "sudo -u me %s", "nice -n 5 %s", "nice -5 %s", "timeout 5 %s", "timeout -k 1 5s %s", "stdbuf -oL %s",
+              "A=1 %s", "A='b c' %s", "env A=1 %s", "env -i %s", "env -u X %s", "env -C /x %s", "time -p %s", "command -v %s", "command %s", "exec %s",
+              "xargs %s", "doas %s", "if x; then %s; fi", "ls\n%s", "ls && %s", "(%s)", "( %s )", "{ %s; }", "case x in x) %s;; esac",
+              "bash -c '%s'", "sudo bash -c '%s'", "bash -lc '%s'", "bash -o pipefail -c '%s'", "xargs bash -c '%s'", "bash x -c '%s'", "/bin/%s", "./%s",
+              "eval %s", "echo %s", "echo x | %s", "ls # %s", "cat <<E\n%s\nE", "! %s", "time sudo %s", "sudo 5 %s", "nohup %s &"]
+    stricter, refused = [], 0
+    for frame in frames:
+        for start in starts:
+            for act in acts:
+                command = frame % f"find {start} {act}"
+                if protected_rm_target.find_refusal(command):
+                    refused += 1
+                    if not denies(command):
+                        stricter.append(command)
+    assert refused > 2000 and not stricter, (refused, len(stricter), stricter[:20])
 
 
 class _EngineStub:

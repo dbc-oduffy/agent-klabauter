@@ -16,6 +16,7 @@ from typing import Callable, NamedTuple, Optional
 
 import yaml
 
+from coordinator_core import run_scratch
 from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.locked_write import LockTimeout, held_lock
 from coordinator_core.ops.dispatch_emit import artifact_outputs as ao
@@ -99,7 +100,7 @@ def _resolve(entry: ao.ArtifactOutput, get: Optional[Callable[[str], Optional[st
 @contextmanager
 def _stage_copy(item: _Delivery, row_id: str):
     _, src, dest, digest = item
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    run_scratch.ensure_root_entry(dest.parent, "dispatch_emit.artifact_delivery")
     fd, name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
     tmp = Path(name)
     try:

@@ -101,6 +101,7 @@ def measure(scratch: Optional[Path] = None, dispatch: Optional[Callable[[Path, d
     engine entry in a pin test."""
     from coordinator_core.benchmarks import declare_benchmark_origin
     from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
+    from coordinator_core import run_scratch
     from coordinator_core.git.run import run_git
 
     parent = scratch if scratch is not None else scratch_root()
@@ -109,7 +110,7 @@ def measure(scratch: Optional[Path] = None, dispatch: Optional[Callable[[Path, d
     sha = run_git(["rev-parse", "HEAD"], cwd=str(root)).stdout.strip()
     tag = uuid.uuid4().hex[:8]
     run_dir = parent / f"test-leg-warm-reply-{tag}"
-    run_dir.mkdir(parents=True, exist_ok=False)
+    run_scratch.ensure_root_entry(run_dir, "benchmarks.test_leg_warm_reply_budget", process_bound=True)
     reply: dict = {}
     try:
         manifest = run_dir / "manifest.json"

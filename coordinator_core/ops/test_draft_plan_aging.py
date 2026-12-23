@@ -8,11 +8,12 @@ coordinator_core/tests/test_draft_plan_aging.py (untouched by this file).
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import re
 import subprocess
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 import pytest
@@ -21,9 +22,9 @@ import coordinator_core.ipc as _ipc
 import coordinator_core.ops.draft_plan_aging as _draft_plan_aging
 from coordinator_core.ipc import get_op_handler
 from coordinator_core.lifecycle_constants import PLAN_ORPHAN_TERMINAL_STATUS
+from coordinator_core.ops.dispatch_emit import live_run_writes
 from coordinator_core.ops.draft_plan_aging import (
     _CARRY_OBSERVABILITY_FIX_LANDED_ON,
-    _git_commit_epoch,
     _is_census_local_sidecar,
     _list_dangling_baton_plan_references,
     _plan_list_orphaned,
@@ -34,12 +35,8 @@ from coordinator_core.ops.draft_plan_aging import (
 )
 from coordinator_core.win_portability import no_console_creationflags
 
-# Declared, not excused: this file spawns a real git process because
-# `_git_commit_epoch` under test reads a plan file's real last-commit
-# timestamp via `git log`, driving the staleness-age predicate -- no mock
-# stands in for real commit history/timestamps. Tests build distinct commit
-# histories per scenario (dangling baton refs, orphan detection, carry-
-# observability-fix landed-on dates), so `_init_repo` is not hoisted to
+# Declared, not excused: this file spawns a real git process to build the repos
+# the handler and census tests run against. `_init_repo` is not hoisted to
 # module scope -- per-test isolation. The spawn ratchet's `_BASELINE` is
 # shrink-only pre-existing residue and is explicitly not the route for this
 # file -- coordinator_core/tests/test_no_new_spawning_tests.py Rule 2.
@@ -64,306 +61,267 @@ def _init_repo(repo: Path) -> None:
     _run_git(repo, "config", "user.name", "Test")
 
 
-def _write_and_commit_plan(
-    repo: Path,
-    name: str,
-    status: str,
-    commit_days_ago: int,
-    today: date,
+_TODAY = date(2026, 7, 22)
+
+
+def _set_age(path: Path, days_ago: int, today: date = _TODAY) -> None:
+    stamp = datetime.combine(today - timedelta(days=days_ago), time(12)).timestamp()
+    os.utime(path, (stamp, stamp))
+
+
+def _write_exec_plan(
+    repo: Path, name: str, days_ago: int, *, status: str = "executing", sizing: str | None = None
 ) -> Path:
-    plans_dir = repo / "docs" / "plans"
-    plans_dir.mkdir(parents=True, exist_ok=True)
-    path = plans_dir / name
-    path.write_text(
-        "---\n"
-        'title: "fixture"\n'
-        f"status: {status}\n"
-        "---\n\nbody\n",
-        encoding="utf-8",
-    )
-    _run_git(repo, "add", str(path.relative_to(repo)))
-    commit_date = today - timedelta(days=commit_days_ago)
-    env_date = f"{commit_date.isoformat()}T12:00:00"
-    subprocess.run(
-        ["git", "commit", "-q", "-m", f"add {name}"],
-        cwd=repo,
-        check=True,
-        capture_output=True,
-        text=True,
-        env={
-            **_base_env(),
-            "GIT_AUTHOR_DATE": env_date,
-            "GIT_COMMITTER_DATE": env_date,
-        },
-        **no_console_creationflags(),
-    )
+    path = repo / "docs" / "plans" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fm = f'---\ntitle: "fixture"\nstatus: {status}\n'
+    if sizing:
+        fm += f'sizing_object: "state/sizings/2026-07/{sizing}.yaml"\n'
+    path.write_text(fm + "---\n\nbody\n", encoding="utf-8")
+    _set_age(path, days_ago)
     return path
 
 
-def _base_env() -> dict:
-    import os
+def _listing(repo: Path, **kwargs) -> dict:
+    return list_stale_executing(repo, threshold_days=3, today=_TODAY, **kwargs)
 
-    return dict(os.environ)
+
+def _tree(root: Path) -> dict:
+    return {
+        p.relative_to(root).as_posix(): (p.read_bytes(), p.stat().st_mtime_ns)
+        for p in root.rglob("*")
+        if p.is_file()
+    }
 
 
 def test_list_stale_executing_reports_old_executing_plan(tmp_path):
-    today = date(2026, 7, 22)
-    _init_repo(tmp_path)
-    _write_and_commit_plan(tmp_path, "old.md", "executing", commit_days_ago=10, today=today)
-
-    result = list_stale_executing(tmp_path, threshold_days=3, today=today)
-
-    assert result == [{"path": "docs/plans/old.md", "age_days": 10}]
-
-
-def test_list_stale_executing_excludes_below_threshold(tmp_path):
-    today = date(2026, 7, 22)
-    _init_repo(tmp_path)
-    _write_and_commit_plan(tmp_path, "fresh.md", "executing", commit_days_ago=1, today=today)
-
-    result = list_stale_executing(tmp_path, threshold_days=3, today=today)
-
-    assert result == []
-
-
-def test_list_stale_executing_ignores_non_executing_status(tmp_path):
-    today = date(2026, 7, 22)
-    _init_repo(tmp_path)
-    _write_and_commit_plan(tmp_path, "draft.md", "draft", commit_days_ago=30, today=today)
-
-    result = list_stale_executing(tmp_path, threshold_days=3, today=today)
-
-    assert result == []
-
-
-def test_list_stale_executing_excludes_checker_sidecar(tmp_path):
-    today = date(2026, 7, 22)
-    _init_repo(tmp_path)
-    _write_and_commit_plan(
-        tmp_path, "old.review.md", "executing", commit_days_ago=30, today=today
-    )
-
-    result = list_stale_executing(tmp_path, threshold_days=3, today=today)
-
-    assert result == []
-
-
-def test_list_stale_executing_excludes_plan_review_check_sidecar(tmp_path):
-    today = date(2026, 7, 22)
-    _init_repo(tmp_path)
-    _write_and_commit_plan(
-        tmp_path, "old.plan-review-check.md", "executing", commit_days_ago=30, today=today
-    )
-
-    result = list_stale_executing(tmp_path, threshold_days=3, today=today)
-
-    assert result == []
-
-
-def test_list_stale_executing_no_docs_plans_dir(tmp_path):
-    _init_repo(tmp_path)
-
-    result = list_stale_executing(tmp_path, threshold_days=3)
-
-    assert result == []
-
-
-def test_list_stale_executing_no_git_history_is_not_stale(tmp_path):
-    today = date(2026, 7, 22)
-    _init_repo(tmp_path)
-    plans_dir = tmp_path / "docs" / "plans"
-    plans_dir.mkdir(parents=True)
-    (plans_dir / "uncommitted.md").write_text(
-        "---\nstatus: executing\n---\n\nbody\n", encoding="utf-8"
-    )
-
-    result = list_stale_executing(tmp_path, threshold_days=3, today=today)
-
-    assert result == []
-
-
-def test_git_commit_epoch_returns_none_for_unknown_path(tmp_path):
-    _init_repo(tmp_path)
-    assert _git_commit_epoch(tmp_path, "docs/plans/nope.md") is None
-
-
-# ---------------------------------------------------------------------------
-# C14 — `list_stale_executing` batches its per-candidate `git log -1
-# --format=%ct` spawn into one `_batch_git_commit_epochs` walk. These tests
-# pin the batched multi-plan shape and the absence-reconciliation contract
-# (§ Anti-scope 25: a path absent from the walk's output must read as "no
-# resolved timestamp", never silently defaulted).
-# ---------------------------------------------------------------------------
-
-
-def test_batch_git_commit_epochs_resolves_each_distinct_path_independently(tmp_path):
-    from coordinator_core.ops.draft_plan_aging import _batch_git_commit_epochs
-
-    today = date(2026, 7, 22)
-    _init_repo(tmp_path)
-    _write_and_commit_plan(tmp_path, "old.md", "executing", commit_days_ago=10, today=today)
-    _write_and_commit_plan(tmp_path, "fresh.md", "executing", commit_days_ago=1, today=today)
-
-    result = _batch_git_commit_epochs(
-        tmp_path, ["docs/plans/old.md", "docs/plans/fresh.md"]
-    )
-
-    assert set(result.keys()) == {"docs/plans/old.md", "docs/plans/fresh.md"}
-    assert result["docs/plans/old.md"] < result["docs/plans/fresh.md"]
-
-
-def test_batch_git_commit_epochs_omits_paths_with_no_touching_commit(tmp_path):
-    """§ Anti-scope 25: a path with no commit reaching it is simply absent
-    from the returned map — never coerced to a resolved epoch."""
-    from coordinator_core.ops.draft_plan_aging import _batch_git_commit_epochs
-
-    today = date(2026, 7, 22)
-    _init_repo(tmp_path)
-    _write_and_commit_plan(tmp_path, "tracked.md", "executing", commit_days_ago=5, today=today)
-
-    result = _batch_git_commit_epochs(
-        tmp_path, ["docs/plans/tracked.md", "docs/plans/never-committed.md"]
-    )
-
-    assert "docs/plans/tracked.md" in result
-    assert "docs/plans/never-committed.md" not in result
-
-
-def test_batch_git_commit_epochs_empty_input_no_spawn():
-    from coordinator_core.ops.draft_plan_aging import _batch_git_commit_epochs
-
-    assert _batch_git_commit_epochs(Path("."), []) == {}
-
-
-def _commit_at(repo: Path, message: str, commit_days_ago: int, today: date, *, allow_empty: bool = False) -> None:
-    """Commit currently-staged changes with an explicit author/committer date,
-    matching `_write_and_commit_plan`'s date-pinning idiom above."""
-    commit_date = today - timedelta(days=commit_days_ago)
-    env_date = f"{commit_date.isoformat()}T12:00:00"
-    args = ["git", "commit", "-q", "-m", message]
-    if allow_empty:
-        args.append("--allow-empty")
-    subprocess.run(
-        args,
-        cwd=repo,
-        check=True,
-        capture_output=True,
-        text=True,
-        env={
-            **_base_env(),
-            "GIT_AUTHOR_DATE": env_date,
-            "GIT_COMMITTER_DATE": env_date,
-        },
-        **no_console_creationflags(),
-    )
-
-
-def test_batch_git_commit_epochs_resolves_conflict_resolution_merge_commit(tmp_path):
-    """Regression for the merge-suppression trap: `git log --name-only`
-    prints NO file-list line for a merge commit by default, even one that
-    survives history simplification under a pathspec (i.e. genuinely
-    touched the path via conflict resolution) — so without
-    `--diff-merges=first-parent`, the batched matcher would skip past the
-    merge's header (real, current `%ct`) straight to the next, OLDER commit
-    that does print a name line, silently returning a stale timestamp. This
-    pins that the merge commit's own epoch is returned instead.
-    """
-    from coordinator_core.ops.draft_plan_aging import _batch_git_commit_epochs
-
-    today = date(2026, 7, 22)
-    rel_path = "docs/plans/conflict.md"
-    _init_repo(tmp_path)
-    _run_git(tmp_path, "checkout", "-b", "main")
-
-    plans_dir = tmp_path / "docs" / "plans"
-    plans_dir.mkdir(parents=True, exist_ok=True)
-    plan_path = plans_dir / "conflict.md"
-
-    plan_path.write_text("base\n", encoding="utf-8")
-    _run_git(tmp_path, "add", rel_path)
-    _commit_at(tmp_path, "add base", commit_days_ago=20, today=today)
-
-    _run_git(tmp_path, "checkout", "-b", "side")
-    plan_path.write_text("side change\n", encoding="utf-8")
-    _run_git(tmp_path, "add", rel_path)
-    _commit_at(tmp_path, "side edit", commit_days_ago=15, today=today)
-
-    _run_git(tmp_path, "checkout", "main")
-    plan_path.write_text("trunk change\n", encoding="utf-8")
-    _run_git(tmp_path, "add", rel_path)
-    _commit_at(tmp_path, "trunk edit", commit_days_ago=14, today=today)
-
-    merge = subprocess.run(
-        ["git", "merge", "--no-ff", "--no-commit", "side"],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        **no_console_creationflags(),
-    )
-    assert merge.returncode != 0, "expected a real conflict to set up this fixture"
-
-    plan_path.write_text("resolved\n", encoding="utf-8")
-    _run_git(tmp_path, "add", rel_path)
-    _commit_at(tmp_path, "merge: resolve conflict", commit_days_ago=0, today=today)
-
-    merge_epoch = int(
-        subprocess.run(
-            ["git", "log", "-1", "--format=%ct"],
-            cwd=tmp_path,
-            capture_output=True,
-            text=True,
-            check=True,
-            **no_console_creationflags(),
-        ).stdout.strip()
-    )
-
-    result = _batch_git_commit_epochs(tmp_path, [rel_path])
-
-    assert rel_path in result
-    assert result[rel_path] == merge_epoch
-
-
-def test_list_stale_executing_multi_plan_uses_one_batched_git_log_call(tmp_path, monkeypatch):
-    """Regression pin for C14: with N `status: executing` plans present,
-    `list_stale_executing` must call `_batch_git_commit_epochs` exactly ONCE
-    (a single git-log walk), never once per plan.
-    """
-    today = date(2026, 7, 22)
-    _init_repo(tmp_path)
-    _write_and_commit_plan(tmp_path, "old-a.md", "executing", commit_days_ago=10, today=today)
-    _write_and_commit_plan(tmp_path, "old-b.md", "executing", commit_days_ago=20, today=today)
-    _write_and_commit_plan(tmp_path, "old-c.md", "executing", commit_days_ago=30, today=today)
-
-    call_count = 0
-    real_batch = _draft_plan_aging._batch_git_commit_epochs
-
-    def _counting_batch(repo_root, rel_paths):
-        nonlocal call_count
-        call_count += 1
-        return real_batch(repo_root, rel_paths)
-
-    monkeypatch.setattr(_draft_plan_aging, "_batch_git_commit_epochs", _counting_batch)
-
-    result = list_stale_executing(tmp_path, threshold_days=3, today=today)
-
-    assert call_count == 1
-    assert {e["path"] for e in result} == {
-        "docs/plans/old-a.md",
-        "docs/plans/old-b.md",
-        "docs/plans/old-c.md",
+    _write_exec_plan(tmp_path, "old.md", 10)
+
+    result = _listing(tmp_path)
+
+    assert result["stale"] == [{"path": "docs/plans/old.md", "age_days": 10}]
+    assert (result["total_executing"], result["total_stale"], result["next_offset"]) == (1, 1, None)
+    assert result["age_lookup"] == {
+        "status": "ok", "basis": "file_mtime",
+        "limit_of_basis": "a checkout or bulk rewrite resets file times: an age can read too low",
+        "failed_count": 0, "failures": [],
     }
-    assert result == sorted(result, key=lambda e: e["path"])
+    assert result["run_lookup"] == {"status": "ok", "unread_runs": 0, "error": None}
+    assert result["plans"][0]["run"] == {"state": "no_run_record"}
+    assert result["no_run_record"] == ["docs/plans/old.md"]
+    assert result["total_no_run_record"] == 1
 
 
-def test_list_stale_executing_is_idempotent_across_repeated_invocation(tmp_path):
-    today = date(2026, 7, 22)
+def test_list_stale_executing_threshold_splits_stale_from_fresh_and_future_ages_zero(tmp_path):
+    _write_exec_plan(tmp_path, "at.md", 3)
+    _write_exec_plan(tmp_path, "below.md", 2)
+    _write_exec_plan(tmp_path, "future.md", -5)
+
+    result = _listing(tmp_path)
+
+    assert [(p["age_days"], p["stale"]) for p in result["plans"]] == [(3, True), (2, False), (0, False)]
+    assert result["stale"] == [{"path": "docs/plans/at.md", "age_days": 3}]
+
+
+@pytest.mark.parametrize(
+    "name,status",
+    [("draft.md", "draft"), ("old.review.md", "executing"), ("old.plan-review-check.md", "executing")],
+)
+def test_list_stale_executing_excludes_other_statuses_and_sidecars(tmp_path, name, status):
+    _write_exec_plan(tmp_path, name, 30, status=status)
+
+    result = _listing(tmp_path)
+
+    assert (result["total_executing"], result["plans"], result["stale"]) == (0, [], [])
+
+
+@pytest.mark.parametrize("status", ['"executing"', "'executing'"])
+def test_list_stale_executing_reads_quoted_status_past_a_long_frontmatter(tmp_path, status):
+    path = tmp_path / "docs" / "plans" / "long.md"
+    path.parent.mkdir(parents=True)
+    path.write_text(f"---\npad: {'x' * 90000}\nstatus: {status}\n---\nbody\n", encoding="utf-8")
+
+    assert _listing(tmp_path)["total_executing"] == 1
+
+
+@pytest.mark.parametrize("pad", [10, 90000])
+def test_list_stale_executing_ignores_a_status_line_in_the_body(tmp_path, pad):
+    path = tmp_path / "docs" / "plans" / "body.md"
+    path.parent.mkdir(parents=True)
+    path.write_text(f"---\ntitle: t\n---\n{'x' * pad}\nstatus: executing\n", encoding="utf-8")
+
+    assert _listing(tmp_path)["total_executing"] == 0
+
+
+def test_list_stale_executing_no_docs_plans_dir_is_a_clean_zero(tmp_path):
+    result = _listing(tmp_path)
+
+    assert (result["total_executing"], result["stale"]) == (0, [])
+    assert result["age_lookup"]["status"] == "ok"
+
+
+def test_list_stale_executing_uncommitted_old_file_is_stale(tmp_path):
     _init_repo(tmp_path)
-    _write_and_commit_plan(tmp_path, "old.md", "executing", commit_days_ago=10, today=today)
+    _write_exec_plan(tmp_path, "uncommitted.md", 10)
 
-    first = list_stale_executing(tmp_path, threshold_days=3, today=today)
-    second = list_stale_executing(tmp_path, threshold_days=3, today=today)
+    assert _listing(tmp_path)["total_stale"] == 1
 
-    assert first == second == [{"path": "docs/plans/old.md", "age_days": 10}]
+
+def _fail_stat(monkeypatch, *names: str) -> None:
+    real_stat = os.stat
+
+    def _stat(path, *args, **kwargs):
+        if os.path.basename(os.fspath(path)) in names:
+            raise PermissionError("stat refused")
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(_draft_plan_aging.os, "stat", _stat)
+
+
+def test_list_stale_executing_one_stat_failure_is_partial_and_listed_first(tmp_path, monkeypatch):
+    _write_exec_plan(tmp_path, "a.md", 10)
+    _write_exec_plan(tmp_path, "b.md", 10)
+    _fail_stat(monkeypatch, "b.md")
+
+    result = _listing(tmp_path)
+
+    assert result["age_lookup"]["status"] == "partial"
+    assert result["age_lookup"]["failed_count"] == 1
+    assert result["plans"][0]["path"] == "docs/plans/b.md"
+    assert (result["plans"][0]["age_days"], result["plans"][0]["stale"]) == (None, None)
+    assert result["stale"] == [{"path": "docs/plans/a.md", "age_days": 10}]
+
+
+def test_list_stale_executing_all_stat_failures_give_null_stale(tmp_path, monkeypatch):
+    _write_exec_plan(tmp_path, "a.md", 10)
+    _write_exec_plan(tmp_path, "b.md", 10)
+    _fail_stat(monkeypatch, "a.md", "b.md")
+
+    result = _listing(tmp_path)
+
+    assert result["age_lookup"]["status"] == "failed"
+    assert result["stale"] is None and result["total_stale"] is None
+    assert result["total_executing"] == 2
+
+
+def test_list_stale_executing_counts_an_unreadable_plan_file(tmp_path, monkeypatch):
+    _write_exec_plan(tmp_path, "a.md", 10)
+    _write_exec_plan(tmp_path, "locked.md", 10)
+    real_read = _draft_plan_aging._read_plan_head
+
+    def _read(path):
+        if path.endswith("locked.md"):
+            raise PermissionError("read refused")
+        return real_read(path)
+
+    monkeypatch.setattr(_draft_plan_aging, "_read_plan_head", _read)
+
+    result = _listing(tmp_path)
+
+    assert result["total_executing"] == 1
+    assert result["age_lookup"]["status"] == "partial"
+    assert result["age_lookup"]["failures"][0]["path"] == "docs/plans/locked.md"
+
+
+def test_list_stale_executing_no_readable_plan_gives_null_totals(tmp_path, monkeypatch):
+    _write_exec_plan(tmp_path, "locked.md", 10)
+
+    def _read(path):
+        raise PermissionError("read refused")
+
+    monkeypatch.setattr(_draft_plan_aging, "_read_plan_head", _read)
+
+    result = _listing(tmp_path)
+
+    assert result["age_lookup"]["status"] == "failed"
+    assert (result["total_executing"], result["total_stale"], result["stale"]) == (None, None, None)
+    assert result["total_no_run_record"] is None
+
+
+def test_list_stale_executing_reads_a_cr_only_plan(tmp_path):
+    path = tmp_path / "docs" / "plans" / "cr.md"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"---\rstatus: executing\r---\rbody\r")
+
+    assert _listing(tmp_path)["total_executing"] == 1
+
+
+def test_list_stale_executing_listing_error_is_failed_not_empty(tmp_path):
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "plans").write_text("not a directory", encoding="utf-8")
+
+    result = _listing(tmp_path)
+
+    assert result["age_lookup"]["status"] == "failed"
+    assert (result["total_executing"], result["total_stale"], result["stale"]) == (None, None, None)
+    assert result["total_no_run_record"] is None
+
+
+def test_list_stale_executing_pages_every_plan_exactly_once(tmp_path):
+    for i in range(5):
+        _write_exec_plan(tmp_path, f"p{i}.md", i + 1)
+    _write_exec_plan(tmp_path, "2026-07/shard.md", 9)
+
+    seen, offset = [], 0
+    while offset is not None:
+        page = _listing(tmp_path, limit=2, offset=offset)
+        assert (page["total_executing"], page["total_stale"], page["limit"]) == (6, 4, 2)
+        seen += [p["path"] for p in page["plans"]]
+        offset = page["next_offset"]
+
+    assert seen[0] == "docs/plans/2026-07/shard.md"
+    assert sorted(seen) == ["docs/plans/2026-07/shard.md"] + [f"docs/plans/p{i}.md" for i in range(5)]
+
+
+def test_list_stale_executing_reports_each_run_state(tmp_path, monkeypatch):
+    live_id = "warp-live-20260701T000000-000001"
+    ended_id = "warp-ended-20260701T000000-000002"
+    for run_id, record in (
+        (live_id, {"sizing_rel": "state/sizings/live.yaml"}),
+        (ended_id, {"sizing_rel": "state/sizings/ended.yaml"}),
+    ):
+        run_dir = tmp_path / "state" / "warp" / run_id
+        run_dir.mkdir(parents=True)
+        (run_dir / "run.json").write_text(json.dumps(record), encoding="utf-8")
+    (tmp_path / "state" / "warp" / ended_id / "halted.json").write_text(
+        json.dumps({"status": "halted", "halted": "commit", "halted_at": "2026-07-01T01:00:00Z"}),
+        encoding="utf-8",
+    )
+    (tmp_path / "state" / "warp" / "warp-bad-20260701T000000-000003").mkdir()
+    (tmp_path / "state" / "warp" / "warp-bad-20260701T000000-000003" / "halted.json").write_text(
+        "{", encoding="utf-8"
+    )
+    monkeypatch.setattr(live_run_writes, "live_footprints", lambda root, exclude_run_id: {live_id: None})
+    for name in ("live", "ended", "bad", "none"):
+        _write_exec_plan(tmp_path, f"{name}.md", 10, sizing=name)
+
+    result = _listing(tmp_path)
+
+    runs = {p["path"].rsplit("/", 1)[-1]: p["run"] for p in result["plans"]}
+    assert runs["live.md"] == {"state": "live", "run_id": live_id}
+    assert runs["ended.md"]["state"] == "ended"
+    assert (runs["ended.md"]["halt_kind"], runs["ended.md"]["halted_at"]) == ("commit", "2026-07-01T01:00:00Z")
+    assert runs["bad.md"]["state"] == "unknown"
+    assert runs["none.md"] == {"state": "no_run_record"}
+    assert result["no_run_record"] == ["docs/plans/none.md"]
+
+
+def test_list_stale_executing_spawns_nothing_and_writes_nothing(tmp_path, monkeypatch):
+    _write_exec_plan(tmp_path, "old.md", 10, sizing="s")
+    before = _tree(tmp_path)
+
+    def _refuse(*args, **kwargs):
+        raise AssertionError("list_stale_executing must not spawn")
+
+    monkeypatch.setattr(subprocess, "run", _refuse)
+    monkeypatch.setattr(subprocess, "Popen", _refuse)
+
+    first = _listing(tmp_path)
+    second = _listing(tmp_path)
+
+    assert first == second
+    assert first["run_lookup"]["status"] == "ok"
+    assert _tree(tmp_path) == before
 
 
 def test_op_registered_under_contractual_key():
@@ -384,15 +342,32 @@ def test_handler_requires_integer_threshold_days(tmp_path):
 
 
 def test_handler_derives_worktree_root_from_common_dir(tmp_path):
-    today = date(2026, 7, 22)
     _init_repo(tmp_path)
-    _write_and_commit_plan(tmp_path, "old.md", "executing", commit_days_ago=10, today=today)
+    _write_exec_plan(tmp_path, "old.md", 10)
     common_dir = tmp_path / ".git"
 
-    result = _plan_list_stale_executing({"threshold_days": 3}, repo_root=common_dir)
+    result = _plan_list_stale_executing({"threshold_days": 3, "limit": 500, "offset": 0}, repo_root=common_dir)
 
-    assert result == {"stale": [{"path": "docs/plans/old.md", "age_days": result["stale"][0]["age_days"]}]}
-    assert result["stale"][0]["age_days"] >= 9
+    assert [e["path"] for e in result["stale"]] == ["docs/plans/old.md"]
+    assert (result["limit"], result["offset"]) == (500, 0)
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"threshold_days": True},
+        {"limit": 0},
+        {"limit": 501},
+        {"limit": True},
+        {"limit": 2.5},
+        {"limit": "2"},
+        {"offset": -1},
+        {"offset": False},
+    ],
+)
+def test_handler_refuses_bad_params(tmp_path, params):
+    with pytest.raises(ValueError, match=next(iter(params))):
+        _plan_list_stale_executing({"threshold_days": 3, **params}, repo_root=tmp_path / ".git")
 
 
 # ---------------------------------------------------------------------------
@@ -1394,7 +1369,7 @@ def test_ac10_cli_end_to_end_exit_code_sanity(tmp_path):
     directory, and never the reserved transport code 3.
     """
     _init_repo(tmp_path)
-    _write_and_commit_plan(tmp_path, "cli-sanity.md", "draft", commit_days_ago=1, today=date.today())
+    _write_exec_plan(tmp_path, "cli-sanity.md", 1, status="draft")
 
     repo_root = _repo_root_for_ac10()
     result = subprocess.run(
@@ -1488,28 +1463,6 @@ def _write_sharded_plan(repo: Path, month: str, name: str, status: str) -> None:
         f'---\ntitle: "fixture"\nstatus: {status}\ncreated: {_POST_CARRY_DATE}\n---\n\nbody\n',
         encoding="utf-8",
     )
-
-
-def test_list_stale_executing_reports_flat_and_sharded_plans_under_real_paths(tmp_path):
-    today = date(2026, 7, 22)
-    _init_repo(tmp_path)
-    _write_and_commit_plan(tmp_path, "flat.md", "executing", commit_days_ago=10, today=today)
-    _write_sharded_plan(tmp_path, "2026-07", "shard.md", "executing")
-    _run_git(tmp_path, "add", "docs/plans/2026-07/shard.md")
-    _commit_at = (today - timedelta(days=10)).isoformat() + "T12:00:00"
-    subprocess.run(
-        ["git", "commit", "-q", "-m", "add shard"], cwd=tmp_path, check=True,
-        capture_output=True, text=True,
-        env={**_base_env(), "GIT_AUTHOR_DATE": _commit_at, "GIT_COMMITTER_DATE": _commit_at},
-        **no_console_creationflags(),
-    )
-
-    result = list_stale_executing(tmp_path, threshold_days=3, today=today)
-
-    assert sorted(e["path"] for e in result) == [
-        "docs/plans/2026-07/shard.md",
-        "docs/plans/flat.md",
-    ]
 
 
 def test_list_orphaned_reports_flat_and_sharded_plans_under_real_paths(tmp_path):

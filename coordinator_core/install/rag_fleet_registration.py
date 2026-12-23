@@ -18,6 +18,10 @@ LITE_PRODUCERS = (
     "structural_index_lite_python,structural_index_treesitter,structural_index_typescript,"
     "doc_links_producer"
 )
+INDEX_HOST_ROLE_KEY = "remote_serving.role"
+RUNNER_LOCK_NAME = "runner.lock"
+_BIRTH_TOLERANCE_S = 2.0
+_GUARD_WAIT_S = 10.0
 EXTRACTOR_PACKAGE_REL = Path("packaging") / "symbol-extract"
 _CENSUS_MAX_DEPTH = 4
 _CENSUS_MAX_FILES = 4000
@@ -179,5 +183,120 @@ def registration_plan(rag: RagInstall) -> dict:
         # `index --non-interactive` refuses without `--kind`; detecting it spawns, so the worker
         # appends `--kind <project_rag_core.project_type.detect(root)>` to each index_argv.
         "index_needs_kind": True,
+        "index_host": is_index_host(),
         "extractor_argv": extractor_install_argv(rag, fleet_languages(roots.values())),
     }
+
+
+def is_index_host(flat: dict | None = None) -> bool:
+    """True only when the machine registry says `remote_serving.role` is `host`; any other
+    value, a missing key or an unreadable registry is a pull-only box."""
+    if flat is None:
+        try:
+            from coordinator_core import machine_resolver
+
+            flat = machine_resolver.merged_flat_registry()
+        except Exception:  # noqa: BLE001 -- unknown role reads as client
+            return False
+    value = flat.get(INDEX_HOST_ROLE_KEY)
+    return isinstance(value, str) and value.strip().lower() == "host"
+
+
+def _lock_path(work_dir: str | Path) -> Path:
+    return Path(work_dir) / RUNNER_LOCK_NAME
+
+
+def _read_lock(path: Path) -> dict | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("pid"), int):
+        return None
+    return data
+
+
+def _holder_live(holder: dict) -> bool:
+    from coordinator_core.ops import engine_children
+
+    pid = holder["pid"]
+    if not engine_children._alive(pid):
+        return False
+    birth = holder.get("birth")
+    live = engine_children.process_birth(pid)
+    if isinstance(birth, (int, float)) and birth and live is not None:
+        return abs(live - float(birth)) <= _BIRTH_TOLERANCE_S
+    return True
+
+
+def _self_record(owner: str | None) -> dict:
+    from coordinator_core.ops import engine_children
+
+    pid = os.getpid()
+    birth = engine_children.process_birth(pid)
+    default_owner = f"{pid}:{birth:.3f}" if birth is not None else f"{pid}:0"
+    return {"pid": pid, "birth": birth, "owner": owner or default_owner}
+
+
+def live_runner(work_dir: str | Path) -> int | None:
+    """Pid of the registration runner holding `work_dir/runner.lock`, or None when there is
+    no lock or its holder is dead (a pid-reuse birth mismatch counts as dead)."""
+    holder = _read_lock(_lock_path(work_dir))
+    if holder is None or not _holder_live(holder):
+        return None
+    return holder["pid"]
+
+
+def acquire_runner_lock(work_dir: str | Path, owner: str | None = None) -> bool:
+    """Take `work_dir/runner.lock` (`{pid, birth, owner}`); False while a live holder exists.
+
+    A dead or pid-reused holder is reaped through `engine_children.reap_owner` and replaced
+    atomically. Takers are serialised by an OS lock on `runner.lock.guard`, released by the
+    kernel if its holder dies."""
+    from coordinator_core import locked_write
+
+    path = _lock_path(work_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    guard, state = locked_write._guard_acquire(path.with_name(f"{RUNNER_LOCK_NAME}.guard"), _GUARD_WAIT_S)
+    if state == "busy":
+        return False
+    try:
+        return _take_runner_lock(path, owner)
+    finally:
+        locked_write._guard_release(guard)
+
+
+def _take_runner_lock(path: Path, owner: str | None) -> bool:
+    record = _self_record(owner)
+    payload = json.dumps(record)
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        pass
+    else:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+        return True
+    holder = _read_lock(path)
+    if holder is not None and _holder_live(holder):
+        return False
+    if holder is not None and isinstance(holder.get("owner"), str) and holder["owner"]:
+        from coordinator_core.ops import engine_children
+
+        engine_children.reap_owner(holder["owner"])
+    tmp = path.with_name(f"{RUNNER_LOCK_NAME}.{os.getpid()}.tmp")
+    tmp.write_text(payload, encoding="utf-8")
+    os.replace(tmp, path)
+    after = _read_lock(path)
+    return after is not None and after["pid"] == os.getpid()
+
+
+def release_runner_lock(work_dir: str | Path) -> None:
+    """Delete `work_dir/runner.lock` only when this process holds it."""
+    path = _lock_path(work_dir)
+    holder = _read_lock(path)
+    if holder is not None and holder["pid"] == os.getpid():
+        try:
+            path.unlink()
+        except OSError:
+            pass

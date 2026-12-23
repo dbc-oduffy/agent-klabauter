@@ -170,7 +170,9 @@ def run_benchmark(base: Optional[Path] = None, asks: int = ASKS) -> Row:
         from coordinator_core.temp_layout import scratch_root
 
         base = scratch_root() / f"idle-tick-budget-{os.getpid()}"
-        base.mkdir(parents=True, exist_ok=True)
+        from coordinator_core.run_scratch import ensure_root_entry
+
+        ensure_root_entry(base, "benchmarks.idle_tick_unlanded_ask_budget", process_bound=True)
     try:
         return measure(Path(base), asks)
     finally:

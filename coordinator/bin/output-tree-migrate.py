@@ -4,8 +4,8 @@
 `output-tree-migrate.py (<tree> | --all) [--dry-run] [--repo-root PATH]`. A file or a run folder at a tree's
 root moves whole by rename; the tracked ones then move in the git index with one write per tree. A dated name
 takes its own month; an undated one takes the month its stem (the name up to the first dot) was first added, so
-a plan and its sidecars stay together, or its mtime when git never held the stem. Each move adds a row to
-the tree's REDIRECTS.md. An entry with uncommitted changes, or one a live or parked run names, is skipped and
+a plan and its sidecars stay together, or its mtime when git never held the stem. The tree's REDIRECTS.md
+gets a row for each moved entry whose name does not give its month; the date in a name finds the rest. An entry with uncommitted changes, or one a live or parked run names, is skipped and
 listed. A tree whose REDIRECTS.md is uncommitted is refused, unless the change is this tool's own unfinished
 run, which is then completed. Undeclared state trees are listed, never moved. Nothing is committed. Exit 0
 done, 1 conflict, refused tree or failed move, 2 the tool could not run.
@@ -301,6 +301,9 @@ def _resume(root: Path, out: TreePlan, code: str, deleted: list[str]) -> None:
     # A finished run leaves REDIRECTS.md staged; unstaged with moved entries, it died before `git add`.
     if not unfinished and not (out.kept and code[0] in " ?"):
         out.refused = refusal
+        if out.kept:
+            out.refused += (f", left staged by a finished run: commit it, or `git restore --staged {index_rel}` "
+                            "and run again to rebuild it")
         out.kept.clear()
         return
     out.rebuild, out.base, out.staged = True, head, code[0] not in " ?"
@@ -422,6 +425,19 @@ def _index_text(tree: str, base: bytes | None, moves: list[tuple[str, str]]) -> 
     return ("\n".join(prefix + [""] + table + suffix) + "\n").encode("utf-8")
 
 
+def _needing_a_row(root: Path, tree: str, moved: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """The moves the shard rule does not already find: rows for the others made indexes past the commit size limit."""
+    otl = _otl()
+
+    def by_rule(old: str) -> str | None:
+        try:
+            return otl.shard_path(tree, old, root)
+        except ValueError:
+            return None
+
+    return [(old, new) for old, new in moved if by_rule(old) != new]
+
+
 def _replace_index(index: Path, data: bytes | None) -> None:
     """Swap the index in whole; None removes it."""
     if data is None:
@@ -507,7 +523,8 @@ def apply_moves(root: Path, moves: list[tuple[str, str, bool]], vanished: list[s
 
 def _apply_tree(root: Path, plan: TreePlan) -> bool:
     """Move one tree's entries and index what moved; False when a move failed."""
-    # invariant: every row is on disk before its entry moves, so an interrupted run leaves no moved entry unfindable.
+    # invariant: every row is on disk before its entry moves, so an interrupted run can be completed; the rows
+    # the shard rule makes needless go once all entries are where they belong.
     index = root / plan.tree / _otl().REDIRECTS_NAME
     if plan.rebuild:
         before = plan.base
@@ -529,16 +546,19 @@ def _apply_tree(root: Path, plan: TreePlan) -> bool:
             if os.path.lexists(root / n) and not os.path.lexists(root / o)]
     for old in vanished:
         print(f"skipped: {old} -- vanished")
-    if len(done) != len(planned):
-        publish(plan.kept + done)
+    settled = plan.kept + done
+    # A MigrateError can leave the git index behind the files; the next run then needs every row.
+    lasting = settled if isinstance(error, MigrateError) else _needing_a_row(root, plan.tree, settled)
+    if lasting != plan.kept + planned:
+        publish(lasting)
     rel = index.relative_to(root).as_posix()
     # Staged with the renames: a commit scoped to `<tree>/` skips an untracked index.
-    if (index.is_file() or plan.staged) if plan.rebuild else bool(done):
+    if (index.is_file() or plan.staged) if plan.rebuild else bool(done) and index.is_file():
         res = _call(root, "add", "--", rel)
         if res.returncode != 0 and _call(root, "check-ignore", "-q", "--", rel).returncode != 0:
             error = error or MigrateError(f"git add {rel} failed: {_why(res)}")
     if done:
-        print(f"# applied {len(done)} move(s); index {rel}; nothing committed")
+        print(f"# applied {len(done)} move(s), {len(lasting)} with a row in {rel}; nothing committed")
     if error:
         print(f"{plan.tree}: {error}", file=sys.stderr)
     return error is None

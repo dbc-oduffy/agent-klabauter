@@ -3836,6 +3836,59 @@ def login_agent_state(dest_dir, agent_dir=None) -> str:
     return "current"
 
 
+BOOTSTRAP_TRIES = 10
+
+
+def _bootstrap_login_agent(run, domain, target, sleep=time.sleep) -> bool:
+    """Load the agent; True once launchd holds it.
+
+    trap: launchd refuses a bootstrap while the job's bootout is still finishing, and a job left out stays out until
+    the next login with nothing linking the boxes."""
+    for attempt in range(BOOTSTRAP_TRIES):
+        if attempt:
+            sleep(0.5)
+        boot = run("bootstrap", domain, str(target))
+        if boot is None:
+            return False
+        if boot.returncode == 0:
+            return True
+        held = run("print", f"{domain}/{LOGIN_AGENT_LABEL}")
+        if attempt and held is not None and held.returncode == 0:
+            return True
+    return False
+
+
+def ensure_login_agent_loaded(dest_dir, launchctl=None, uid=None, agent_dir=None, sleep=time.sleep) -> "str | None":
+    """Load this install's macOS login agent when its plist is on disk but launchd does not hold it.
+
+    Returns "present", "loaded", "load FAILED", or None where there is nothing to load: another platform, no plist,
+    a plist of another install, a DISABLED marker, a label the user disabled, or machine mutation switched off."""
+    if sys.platform != "darwin" or _unimatrix_off():
+        return None
+    root = Path(agent_dir) if agent_dir else login_agent_dir()
+    if not agent_dir:
+        _refuse_real_agent_dir(root)
+    target, _ = _login_agent_paths(root)
+    try:
+        if str(Path(dest_dir) / AUTOLINK_SCRIPT).encode("utf-8") not in target.read_bytes():
+            return None
+    except OSError:
+        return None
+    run = launchctl or run_launchctl
+    domain = f"gui/{uid if uid is not None else os.getuid()}"
+    held = run("print", f"{domain}/{LOGIN_AGENT_LABEL}")
+    if held is None:
+        return "load FAILED"
+    if held.returncode == 0:
+        return "present"
+    off = run("print-disabled", domain)
+    if off is not None and re.search(rf'"{re.escape(LOGIN_AGENT_LABEL)}" => (disabled|true)', off.stdout or ""):
+        return None
+    if _machine_mutation_refusal(target, "launchd autolink bootstrap"):
+        return None
+    return "loaded" if _bootstrap_login_agent(run, domain, target, sleep) else "load FAILED"
+
+
 def _reload_login_agent(target, launchctl=None, uid=None):
     """Reload a loaded agent so launchd runs the plist now on disk; "updated" when nothing was loaded."""
     run = launchctl or run_launchctl
@@ -3844,8 +3897,7 @@ def _reload_login_agent(target, launchctl=None, uid=None):
     if loaded is None or loaded.returncode != 0:
         return "updated"
     run("bootout", f"{domain}/{LOGIN_AGENT_LABEL}")
-    boot = run("bootstrap", domain, str(target))
-    return "updated and reloaded" if boot is not None and boot.returncode == 0 else "updated, reload FAILED"
+    return "updated and reloaded" if _bootstrap_login_agent(run, domain, target) else "updated, reload FAILED"
 
 
 PS_NICE_ARGV = ["ps", "-axo", "pid,ppid,nice,command"]
@@ -3921,8 +3973,7 @@ def _bounce_agent(target, launchctl, uid):
     run = launchctl or run_launchctl
     domain = f"gui/{uid if uid is not None else os.getuid()}"
     run("bootout", f"{domain}/{LOGIN_AGENT_LABEL}")
-    boot = run("bootstrap", domain, str(target))
-    return "bounced" if boot is not None and boot.returncode == 0 else "bounce FAILED"
+    return "bounced" if _bootstrap_login_agent(run, domain, target) else "bounce FAILED"
 
 
 def bounce_messaging(roster, ps=None, term=None, kill=None, alive=None, launchctl=None, uid=None,

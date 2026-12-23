@@ -119,6 +119,40 @@ def test_unserved_release_conditions_are_none(kwargs) -> None:
     assert unserved_blocking_reason(ledger, kwargs.get("serving", ())) is None
 
 
+def test_a_revised_row_order_releases_the_unserved_refusal() -> None:
+    assert unserved_blocking_reason(_ledger(), (), True) is None
+    assert unserved_blocking_reason(_ledger(), (), False) is not None
+
+
+@pytest.mark.parametrize(
+    ("at", "revised_at", "expected"),
+    [
+        ("2026-12-01T00:00:05Z", "2026-12-01T00:00:05Z", True),
+        ("2026-12-01T00:00:06Z", "2026-12-01T00:00:05Z", True),
+        ("2026-12-01T00:00:04Z", "2026-12-01T00:00:05Z", False),
+        ("2026-12-01T00:00:05Z", None, False),
+    ],
+)
+def test_order_counts_against_revised_at_when_the_record_is_rewritten_after_it(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, at, revised_at, expected
+) -> None:
+    import json
+    import os
+
+    from coordinator_core.ops.dispatch_emit import run_order
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.refire_noop import order_revised_since_halt
+
+    run_dir = record_dir(tmp_path, "ask-1")
+    run_dir.mkdir(parents=True)
+    monkeypatch.setattr(run_order, "read_entry_for_sizing", lambda *_a: (["C2", "C1"], at))
+    marker = {"status": "halted", **({"revised_at": revised_at} if revised_at else {})}
+    (run_dir / "halted.json").write_text(json.dumps(marker), encoding="utf-8")
+    later = 4102444800  # 2100-01-01
+    os.utime(run_dir / "halted.json", (later, later))
+    assert order_revised_since_halt(tmp_path, "ask-1", "state/sizings/s.yaml") is expected
+
+
 def _gate_repo(repo, row_disposition, register_rows) -> None:
     from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import REL
     from coordinator_core.ops.dispatch_emit.tests.test_ask_gate_resume import PLAN_REL

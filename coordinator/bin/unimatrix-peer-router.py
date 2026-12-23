@@ -369,6 +369,8 @@ def default_legs_dir():
 
 MAX_TRANSPORT_ORIGINS = 512
 MAX_TRANSPORT_LISTENERS = 64
+TRANSPORT_IDLE_TTL_SECONDS = 1800
+TRANSPORT_RETURN_WINDOW_SECONDS = 86400
 SENDER_REFUSAL_NAME_CAP = 10
 NOFILE_TARGET = 65536
 NOFILE_OPEN_MAX = 10240
@@ -2136,6 +2138,7 @@ class Router:
         self.pruned = set()
         self.direct_replies = {}
         self.transport_used = {}
+        self.transport_used_at = {}
         self.transport_tick = 0
         self.transport_far_absences = {}
         self.transport_servers = {}
@@ -5901,6 +5904,7 @@ class Router:
                 _unlink(str(Path(self.state_dir) / "transport-origins" / (name + ".json")))
             self.transport_origins.pop(name, None)
             self.transport_used.pop(name, None)
+            self.transport_used_at.pop(name, None)
 
     def _observe_far_inventory(self, remote, generation, inventory):
         box = _contract().box_id(remote)
@@ -5940,6 +5944,7 @@ class Router:
             for name, source in tuple(self.transport_sources.items()):
                 if source is None and not self.transport_sending.get(name):
                     self._release_transport(name, forget=True)
+            self._reap_stale_transports()
             bindings = [(name, binding) for name, binding in self.transport_origins.items()
                         if isinstance(binding, dict) and binding.get("source_id")]
             if not bindings:
@@ -5969,9 +5974,43 @@ class Router:
                         self._release_transport(name, forget=False)
                         self.log("TRANSPORT-RESTORE-FAILED", name, exc)
 
-    def _transport_touch(self, name):
+    def _reap_stale_transports(self) -> None:
+        """invariant: a send in flight is never released; a released registered listener keeps its return."""
+        now = time.monotonic()
+        for name, source in tuple(self.transport_sources.items()):
+            if self.transport_sending.get(name):
+                continue
+            if now - self.transport_used_at.setdefault(name, now) >= TRANSPORT_IDLE_TTL_SECONDS:
+                self._release_transport(name, forget=source is None)
+                if source is not None:
+                    self.transport_released.add(name)
+        for name in tuple(self.transport_origins):
+            if name in self.transport_sources or self.transport_sending.get(name):
+                continue
+            if now - self.transport_used_at.setdefault(name, now) >= TRANSPORT_RETURN_WINDOW_SECONDS:
+                self._release_transport(name, forget=True)
+
+    def _transport_capacity_refusal(self, listeners_full: bool) -> RuntimeError:
+        by_box = {}
+        for binding in self.transport_origins.values():
+            identity = binding.get("source_id") if isinstance(binding, dict) else None
+            box = identity[1] if identity and isinstance(identity[1], str) else "unregistered"
+            by_box[box] = by_box.get(box, 0) + 1
+        idle = [(self.transport_used.get(name, 0), name) for name in self.transport_sources
+                if not self.transport_sending.get(name)]
+        oldest = min(idle)[1] if idle else None
+        busy = sum(1 for name in self.transport_sources if self.transport_sending.get(name))
+        cause = (f"listener cap {MAX_TRANSPORT_LISTENERS} reached ({len(self.transport_sources)} open, {busy} with a send in flight)"
+                 if listeners_full else f"saved-return cap {MAX_TRANSPORT_ORIGINS} reached ({len(self.transport_origins)} saved)")
+        top = ", ".join(f"{box}={count}" for box, count in sorted(by_box.items(), key=lambda kv: (-kv[1], kv[0]))[:5]) or "none"
+        return RuntimeError(f"transport capacity reached: {cause}; saved returns per origin box: {top}; "
+                            f"oldest idle listener: {oldest or 'none'}; retry the existing conversation "
+                            "or send directly to the registered peer")
+
+    def _transport_touch(self, name) -> None:
         self.transport_tick += 1
         self.transport_used[name] = self.transport_tick
+        self.transport_used_at[name] = time.monotonic()
 
     def _transport_started(self, name):
         self._transport_touch(name)
@@ -6050,6 +6089,7 @@ class Router:
                     self.transport_targets.pop(name, None)
                     self.transport_released.add(name)
                     raise
+                self._transport_touch(name)
                 return name
             name = self._transport_name(binding)
             new = name not in self.transport_origins
@@ -6057,11 +6097,9 @@ class Router:
                 self._reclaim_transport_listener()
             if new and binding["source_id"] and len(self.transport_origins) >= MAX_TRANSPORT_ORIGINS:
                 self._reclaim_transport_origin()
-            if (len(self.transport_sources) >= MAX_TRANSPORT_LISTENERS or
-                    (new and binding["source_id"] and len(self.transport_origins) >= MAX_TRANSPORT_ORIGINS)):
-                raise RuntimeError(f"transport capacity reached ({MAX_TRANSPORT_LISTENERS} listeners, "
-                                   f"{MAX_TRANSPORT_ORIGINS} saved returns); retry the existing conversation "
-                                   "or send directly to the registered peer")
+            listeners_full = len(self.transport_sources) >= MAX_TRANSPORT_LISTENERS
+            if listeners_full or (new and binding["source_id"] and len(self.transport_origins) >= MAX_TRANSPORT_ORIGINS):
+                raise self._transport_capacity_refusal(listeners_full)
             self.transport_sources[name] = source if binding["source_id"] else None
             self.transport_targets[name] = destination
             self.transport_released.discard(name)

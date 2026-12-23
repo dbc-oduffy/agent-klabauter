@@ -165,6 +165,12 @@ def refresh_installs(clone: Path) -> dict:
         )
     except Exception as exc:  # noqa: BLE001
         out["unimatrix"] = f"error: {type(exc).__name__}: {exc}"
+    try:  # without the job no pass moves the box links to the new code
+        job = klabauter_freshness_apply.ensure_link_job(clone, home)
+        if job is not None:
+            out["link_job"] = job
+    except Exception as exc:  # noqa: BLE001
+        out["link_job"] = f"error: {type(exc).__name__}: {exc}"
     try:
         from coordinator_core.install import klabauter_freshness_apply
 

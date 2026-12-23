@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -162,3 +164,113 @@ def test_registration_plan_is_json_and_covers_every_root(monkeypatch, tmp_path):
         assert plan["register_argv"][slug][-3:] == ["--register-only", "--project-root", root]
         assert "--non-interactive" in plan["index_argv"][slug]
     assert plan["extractor_argv"][:4] == ["/pin/python", "-m", "pip", "install"]
+
+
+@pytest.mark.parametrize(
+    "flat,expected",
+    [
+        ({"remote_serving.role": "host"}, True),
+        ({"remote_serving.role": " Host "}, True),
+        ({"remote_serving.role": "client"}, False),
+        ({"remote_serving.role": ""}, False),
+        ({}, False),
+    ],
+)
+def test_is_index_host_true_only_for_role_host(flat, expected):
+    assert rfr.is_index_host(flat) is expected
+
+
+def test_registration_plan_carries_index_host(monkeypatch, tmp_path):
+    _fleet(monkeypatch, {"repos.a": str(tmp_path), "remote_serving.role": "host"})
+    monkeypatch.setattr(rfr, "_symbol_extract_importable", lambda: True)
+    assert rfr.registration_plan(_rag(tmp_path))["index_host"] is True
+    _fleet(monkeypatch, {"repos.a": str(tmp_path)})
+    assert rfr.registration_plan(_rag(tmp_path))["index_host"] is False
+
+
+def _write_lock(work, pid, birth=None, owner="dead:1"):
+    work.mkdir(parents=True, exist_ok=True)
+    (work / "runner.lock").write_text(json.dumps({"pid": pid, "birth": birth, "owner": owner}), encoding="utf-8")
+
+
+def _dead_pid():
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    return proc.pid
+
+
+def test_lock_acquire_release_roundtrip(tmp_path):
+    work = tmp_path / "w"
+    assert rfr.live_runner(work) is None
+    assert rfr.acquire_runner_lock(work) is True
+    assert rfr.live_runner(work) == os.getpid()
+    rfr.release_runner_lock(work)
+    assert not (work / "runner.lock").exists()
+
+
+def test_lock_refused_while_live_holder_exists(tmp_path):
+    work = tmp_path / "w"
+    _write_lock(work, os.getpid(), None)
+    assert rfr.acquire_runner_lock(work) is False
+    assert rfr.live_runner(work) == os.getpid()
+
+
+def test_lock_taken_over_when_holder_dead_and_owner_reaped(tmp_path, monkeypatch):
+    from coordinator_core.ops import engine_children
+
+    reaped = []
+    monkeypatch.setattr(engine_children, "reap_owner", lambda o: reaped.append(o) or {})
+    work = tmp_path / "w"
+    _write_lock(work, _dead_pid(), None, owner="dead-owner")
+    assert rfr.live_runner(work) is None
+    assert rfr.acquire_runner_lock(work) is True
+    assert reaped == ["dead-owner"]
+    assert rfr.live_runner(work) == os.getpid()
+
+
+def test_lock_taken_over_on_birth_mismatch(tmp_path):
+    from coordinator_core.ops import engine_children
+
+    birth = engine_children.process_birth(os.getpid())
+    if birth is None:
+        pytest.skip("psutil unavailable")
+    work = tmp_path / "w"
+    _write_lock(work, os.getpid(), birth - 10000)
+    assert rfr.live_runner(work) is None
+    assert rfr.acquire_runner_lock(work) is True
+
+
+def test_concurrent_taker_losing_replace_race_returns_false(tmp_path, monkeypatch):
+    work = tmp_path / "w"
+    _write_lock(work, _dead_pid(), None, owner="")
+    real_replace = os.replace
+
+    def lose(src, dst):
+        real_replace(src, dst)
+        (work / "runner.lock").write_text(json.dumps({"pid": os.getpid() + 1, "birth": None, "owner": "x"}))
+
+    monkeypatch.setattr(os, "replace", lose)
+    assert rfr.acquire_runner_lock(work) is False
+
+
+def test_lock_refused_while_another_taker_holds_the_guard(tmp_path, monkeypatch) -> None:
+    from coordinator_core import locked_write
+
+    work = tmp_path / "w"
+    work.mkdir()
+    guard, state = locked_write._guard_acquire(work / "runner.lock.guard", 1.0)
+    assert state == "held"
+    monkeypatch.setattr(rfr, "_GUARD_WAIT_S", 0.05)
+    try:
+        assert rfr.acquire_runner_lock(work) is False
+        assert not (work / "runner.lock").exists()
+    finally:
+        locked_write._guard_release(guard)
+    assert rfr.acquire_runner_lock(work) is True
+
+
+def test_release_leaves_a_foreign_lock(tmp_path):
+    work = tmp_path / "w"
+    _write_lock(work, os.getpid() + 1, None)
+    rfr.release_runner_lock(work)
+    assert (work / "runner.lock").exists()

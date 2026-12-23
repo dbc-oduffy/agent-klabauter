@@ -109,6 +109,11 @@ def main(repo, get=None):
         out = dest / rel
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(base64.b64decode(b64))
+    try:
+        from coordinator_core import run_scratch
+        run_scratch.mark_root_child(dest, "group_em.run_delta", process_bound=True)
+    except (ImportError, AttributeError):
+        pass
     print(json.dumps({{"export_dir": str(dest), "head_sha": HEAD_SHA, "digest": DIGEST}}))
     return dest
 

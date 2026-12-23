@@ -14,9 +14,11 @@ import re
 from coordinator_core.bash_guards._commit_route import COMMIT_ROUTE
 from coordinator_core.ops.dispatch_emit.ask_contract import HALT_DESIGN_REVIEW
 from coordinator_core.ops.dispatch_emit.phase_ledger import (
+    BRIEF_ABSENT_HALT_PREFIX,
     HALT_PHASE,
     NO_SLICES_HALT_PREFIX,
     PHASES,
+    REVIEW_BRIEF_ABSENT_HALT,
     REVIEW_NO_SLICES_HALT,
     halt_kind_of,
 )
@@ -741,7 +743,7 @@ def refire_next_action_js(
             f"  const _legacyKind = {j(LEGACY_INPUT_KIND)};",
             f"  const _byHalt = {j(INPUT_BY_HALT)};",
             f"  const _haltPhase = {j(HALT_PHASE)};",
-            f"  const _phaseKey = (_k) => (typeof _k === 'string' && _k.startsWith({j(NO_SLICES_HALT_PREFIX)}) ? {j(REVIEW_NO_SLICES_HALT)} : _k);",
+            f"  const _phaseKey = (_k) => (typeof _k === 'string' && _k.startsWith({j(NO_SLICES_HALT_PREFIX)}) ? {j(REVIEW_NO_SLICES_HALT)} : typeof _k === 'string' && _k.startsWith({j(BRIEF_ABSENT_HALT_PREFIX)}) ? {j(REVIEW_BRIEF_ABSENT_HALT)} : _k);",
             "  let _input = null;",
             "  let _detail = null;",
             "  if (typeof _legacy === 'string') {",

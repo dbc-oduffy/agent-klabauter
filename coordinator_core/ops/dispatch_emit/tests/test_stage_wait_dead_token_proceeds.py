@@ -41,11 +41,11 @@ def _run_stage(root: Path, **fields: object) -> None:
     (root / "state" / "warp" / OWNER / "run-stage.json").write_text(json.dumps(fields), encoding="utf-8")
 
 
-def test_old_token_with_no_fire_record_and_no_heartbeat_is_cleared(repo, monkeypatch) -> None:
+def test_old_token_with_no_run_record_at_all_is_a_dead_orphan(repo, monkeypatch) -> None:
     _age_token(monkeypatch, co_tenant_owner._HEARTBEAT_WINDOW_S + 60)
     assert run_token.is_live(repo, OWNER)
     verdict = _eval(repo)
-    assert verdict.state == "cleared"
+    assert (verdict.state, verdict.payload) == ("dead", {"basis": "unfired-orphan"})
     assert "never-fired" not in blocker_check._POSITIVE_DEAD_BASES
 
 
@@ -74,3 +74,15 @@ def test_just_minted_token_with_nothing_else_stays_live(repo) -> None:
 def test_token_with_no_minted_at_stays_live(repo, monkeypatch) -> None:
     monkeypatch.setattr(run_token, "minted_at", lambda r, o: None)
     assert _eval(repo).state == "live"
+
+
+@pytest.mark.parametrize("record", ["none", "stale heartbeat"])
+def test_a_waiter_behind_a_token_that_never_fired_starts(repo, monkeypatch, record) -> None:
+    from coordinator_core.ops.dispatch_emit import stage_wait, stranded_wait
+
+    _age_token(monkeypatch, co_tenant_owner._HEARTBEAT_WINDOW_S + 60)
+    if record == "stale heartbeat":
+        _run_stage(repo, stage="halted", last_activity_at="2020-01-01T00:00:00+00:00")
+    stage_wait.park(repo, "waiter", [OWNER], ["a.py"], session_id="s1")
+    stranded_wait.sweep(repo)
+    assert stage_wait.read(repo, "waiter")["started"] is True

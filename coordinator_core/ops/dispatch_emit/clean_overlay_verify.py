@@ -2375,7 +2375,7 @@ def _claim_gap(holder: Path, basetemp: Path, tmp: Path) -> str:
         return f"claim parent carries no holder mark: {holder}"
     me = os.getpid()
     recorded, now = mark.get("procStart"), run_scratch.proc_start(me)
-    if mark.get("pid") != me or (recorded and now and recorded != now):
+    if mark.get("pid") != me or (recorded and now and now.isdigit() and recorded != now):
         return f"claim parent {holder} is held by pid {mark.get('pid')} (start {recorded}), not this process {me}"
     for directory in (basetemp, tmp):
         if not directory.is_dir():

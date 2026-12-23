@@ -573,3 +573,84 @@ A `file_path` rule is matched on every OS both as sent and with `\` read as `/`,
 reduced to `/`. The `external-workspace` probe rules a write out only when no folder of its `file_path` is named
 like a registered external workspace root (spelled or resolved) in the settings home's `machine-local/`
 registry files; a registry it cannot read for certain starts the command.
+
+## `hook-run --serve`: one process, many hook calls
+
+`hook-run --serve` keeps running and answers one hook call per line on stdin. A call that the running engine answers
+starts no process. The mode is recognised only when the image is named `hook-run` and `--serve` is its only argument. A
+required-private build refuses it. One-shot use is unchanged.
+
+Each request runs the same code as a one-shot call, on its own thread, with its own environment, directory, stdin and
+output. Up to 32 run at once; one more is dropped at once.
+
+**Request**: one JSON object per line, UTF-8.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `id` | yes | Number or string. Copied to the answer exactly as written. **It must be unique among the requests in flight**: serve does not check, and two answers with one id cannot be told apart. |
+| `args` | yes | Array of strings: what would follow `hook-run` on a command line. |
+| `stdin` | no | String: the bytes the one-shot call would read. Absent means empty. |
+| `env` | no | Object of strings: the request's **whole** environment, never merged. Absent means the environment serve was started with. |
+| `cwd` | no | Absolute path of an existing directory. Absent means the directory serve was started in. |
+
+**Answer**: `{"id":<id>,"code":<int>,"out":"<text>","err":"<text>"}` on one line, in completion order. `code` is a signed
+32-bit number: a child that ends with 0xC0000005 reads as -1073741819. A byte of output that is not valid UTF-8 becomes
+U+FFFD.
+
+### No answer line means: run the one-shot launcher
+
+**A request without an answer line has no verdict. It never means "allowed".** The caller must then run the one-shot
+launcher for the same call. It falls back at the first of these:
+
+- the line `hook-run --serve: dropped <id>: <reason>` on serve's stderr (`-` when no id could be read);
+- serve exits before the answer;
+- the caller's own deadline.
+
+Serve drops a request:
+
+- whose line is not a valid request (bad JSON, a wrong type, a missing field, a NUL in a string, an environment name
+  Windows does not take), is over the size cap or has no end;
+- whose `cwd` is not an absolute existing directory, or whose command line is over the Windows limit;
+- that arrives while 32 are in flight, or after serve's own image was renamed or replaced;
+- whose guard or command could not be started, for example because its directory has gone since;
+- that ran out of memory, pipes or threads. From that moment it writes nothing, sends nothing and starts nothing;
+- that crashed, or was still running 75 seconds after the end of the input.
+
+In the last three cases the engine or a command may already have acted, so the fallback can repeat a submission.
+
+An engine that is stopped, slow or restarting does not lead to a drop. The request then gets the answer the one-shot
+launcher gives in that state, guard refusals included.
+
+### When serve exits
+
+| Code | When |
+|---|---|
+| 0 | stdin closed. Requests in flight get up to 75 seconds; then serve ends their child processes and drops them. |
+| 0 | Its own exe path is missing or names another file. Checked once a second and before each request. Serve then runs no new request and drops each one that still arrives. It waits for what is in flight, until stdin closes and the 75 seconds are over. |
+| 1 | A request crashed: at once, without the other answers. |
+| 1 | An answer could not be written to stdout. |
+
+Never send a submission through serve if you repeat after exit 1. A crash also loses the answers that other requests had
+ready, including that of a submission the engine already holds.
+
+After an exit with 1 a child process that was running, such as a cold guard, is left to finish on its own. No job object
+ends it: an engine that the child starts would end with it.
+
+A fault that never reaches the handler (heap corruption, stack overflow) ends serve at once.
+
+### What differs from one-shot
+
+- **No caller pid on a submission.** `_caller` carries no `pid` when the op or the payload is an engine-ask or bug-blitz
+  submission. The engine lets a detached emit continue only when that process has exited, and serve does not exit.
+- **Serve is never the engine's parent.** Claude Code ends serve's whole process tree, and an engine in it would end too.
+  `CREATE_BREAKAWAY_FROM_JOB` does not prevent that. So serve starts its own image as
+  `hook-run --serve-start-detached server` (or `restart`); that process starts the engine, or
+  `warm-engine-stop.py --restart`, under the engine root it resolves itself, and exits at once. It takes no command:
+  anything but those two words ends with 2 and starts nothing. If it cannot be started, no engine is: serve never starts
+  one directly.
+- **A call that ran out of time does nothing more.** One-shot ends its process with the answer. In serve the thread runs
+  on, so its next output, file change, engine write or child start ends it instead.
+- **A grandchild that keeps a child's output open** is not waited for once the child has exited.
+
+Per-request state is `door_call_t`. Calls that touch process-wide state go through the wrapper block near the top of
+`door.c`; `tests/test_door_call_context.py` fails when one goes around it.

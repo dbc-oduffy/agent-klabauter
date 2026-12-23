@@ -43,6 +43,31 @@
 #endif
 
 
+/* Every environment read and every path opened or looked up in this file goes through these two. */
+static const door_host_t *dc_host;
+
+void door_core_set_host(const door_host_t *host) { dc_host = host; }
+
+static const char *dc_getenv(const char *name) {
+    return dc_host && dc_host->getenv ? dc_host->getenv(name) : getenv(name);
+}
+
+static const char *dc_path(const char *path, int utf8) {
+    return dc_host && dc_host->resolve_path ? dc_host->resolve_path(path, utf8) : path;
+}
+
+/* invariant: close-on-exec, or a child of another serve request inherits the file. */
+static FILE *dc_open_read(const char *path) {
+#ifdef _WIN32
+    return fopen(path, "rb");
+#else
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    FILE *f = fd >= 0 ? fdopen(fd, "rb") : NULL;
+    if (fd >= 0 && !f) close(fd);
+    return f;
+#endif
+}
+
 typedef struct {
     uint32_t state[5];
     uint64_t bitlen;
@@ -449,6 +474,288 @@ static int skip_json_value(cursor_t *c) {
         c->p++;
     }
     return c->p > c->end ? 0 : 1;
+}
+
+
+/* The bytes of the UTF-8 character at `p`, 0 when there is no valid one. */
+static size_t serve_utf8_char(const unsigned char *p, size_t len) {
+    unsigned char ch = p[0], lo = 0x80, hi = 0xBF;
+    size_t more;
+    if (ch < 0x80) return 1;
+    if (ch >= 0xC2 && ch <= 0xDF) more = 1;
+    else if (ch >= 0xE0 && ch <= 0xEF) {
+        more = 2;
+        if (ch == 0xE0) lo = 0xA0;
+        if (ch == 0xED) hi = 0x9F;
+    } else if (ch >= 0xF0 && ch <= 0xF4) {
+        more = 3;
+        if (ch == 0xF0) lo = 0x90;
+        if (ch == 0xF4) hi = 0x8F;
+    } else return 0;
+    if (len <= more || p[1] < lo || p[1] > hi) return 0;
+    for (size_t k = 2; k <= more; k++)
+        if (p[k] < 0x80 || p[k] > 0xBF) return 0;
+    return more + 1;
+}
+
+/* The length of the valid UTF-8 at the start of `data`. */
+static size_t serve_utf8_run(const char *data, size_t len) {
+    size_t i = 0, n;
+    while (i < len && (n = serve_utf8_char((const unsigned char *)data + i, len - i)) > 0) i += n;
+    return i;
+}
+
+static int serve_utf8_ok(const char *data, size_t len) { return serve_utf8_run(data, len) == len; }
+
+/* Each byte that is not UTF-8 becomes U+FFFD: a dropped answer would make the caller run the
+ * command a second time. */
+static int serve_append_text(buf_t *b, const buf_t *text) {
+    for (size_t at = 0; text && at < text->len;) {
+        size_t run = serve_utf8_run(text->data + at, text->len - at);
+        if (run && !buf_append_json_escaped(b, text->data + at, run)) return 0;
+        at += run;
+        if (at < text->len && !buf_append_cstr(b, "\xEF\xBF\xBD")) return 0;
+        at += at < text->len;
+    }
+    return 1;
+}
+
+/* Reads one strictly valid JSON string at `c->p` into a new NUL-terminated `*out` (NULL `out`:
+ * check only). Returns 0 with `*why` set, owning nothing. */
+static int serve_string(cursor_t *c, char **out, size_t *out_len, const char **why) {
+    const char *start = c->p, *p = c->p;
+    if (p >= c->end || *p != '"') { *why = "expected a string"; return 0; }
+    for (p++; p < c->end && *p != '"'; p++)
+        if (*p == '\\' && ++p >= c->end) break;
+    if (p >= c->end) { *why = "unterminated string"; return 0; }
+    size_t token = (size_t)(p + 1 - start);
+    if (!private_escapes(start, token)) { *why = "bad escape or control character in a string"; return 0; }
+    if (!serve_utf8_ok(start, token)) { *why = "invalid UTF-8"; return 0; }
+    buf_t text;
+    if (!buf_init(&text, token)) { *why = "out of memory"; return 0; }
+    if (!parse_json_string(c, &text)) { free(text.data); *why = "malformed string"; return 0; }
+    if (memchr(text.data, 0, text.len)) { free(text.data); *why = "NUL in a string"; return 0; }
+    if (!out) { free(text.data); return 1; }
+    if (!buf_append(&text, "", 1)) { free(text.data); *why = "out of memory"; return 0; }
+    *out = text.data;
+    if (out_len) *out_len = text.len - 1;
+    return 1;
+}
+
+static int serve_digits(cursor_t *c) {
+    const char *start = c->p;
+    while (c->p < c->end && *c->p >= '0' && *c->p <= '9') c->p++;
+    return c->p > start;
+}
+
+static int serve_number(cursor_t *c) {
+    if (c->p < c->end && *c->p == '-') c->p++;
+    if (c->p < c->end && *c->p == '0') c->p++;
+    else if (!serve_digits(c)) return 0;
+    if (c->p < c->end && *c->p == '.') { c->p++; if (!serve_digits(c)) return 0; }
+    if (c->p < c->end && (*c->p == 'e' || *c->p == 'E')) {
+        c->p++;
+        if (c->p < c->end && (*c->p == '+' || *c->p == '-')) c->p++;
+        if (!serve_digits(c)) return 0;
+    }
+    return 1;
+}
+
+static int serve_literal(cursor_t *c, const char *word) {
+    size_t n = strlen(word);
+    if ((size_t)(c->end - c->p) < n || memcmp(c->p, word, n) != 0) return 0;
+    c->p += n;
+    return 1;
+}
+
+static int serve_punct(cursor_t *c, char want) {
+    skip_ws(c);
+    if (c->p >= c->end || *c->p != want) return 0;
+    c->p++;
+    return 1;
+}
+
+/* After an element: 1 when another follows, 0 when `close` ended the list, -1 when malformed. */
+static int serve_more(cursor_t *c, char close) {
+    if (serve_punct(c, ',')) { skip_ws(c); return 1; }
+    return serve_punct(c, close) ? 0 : -1;
+}
+
+/* Strict, unlike skip_json_value, which accepts input such as `{"x":[}]}`. */
+static int serve_skip_value(cursor_t *c, int depth, const char **why) {
+    skip_ws(c);
+    *why = "malformed JSON";
+    if (c->p >= c->end) return 0;
+    char ch = *c->p;
+    if (ch == '"') return serve_string(c, NULL, NULL, why);
+    if (ch != '{' && ch != '[') {
+        if (ch == 't') return serve_literal(c, "true");
+        if (ch == 'f') return serve_literal(c, "false");
+        if (ch == 'n') return serve_literal(c, "null");
+        return serve_number(c);
+    }
+    if (depth >= 64) { *why = "nested too deeply"; return 0; }
+    char close = ch == '{' ? '}' : ']';
+    c->p++;
+    if (serve_punct(c, close)) return 1;
+    skip_ws(c);
+    int more;
+    do {
+        if (ch == '{') {
+            if (!serve_string(c, NULL, NULL, why)) return 0;
+            if (!serve_punct(c, ':')) { *why = "malformed JSON"; return 0; }
+        }
+        if (!serve_skip_value(c, depth + 1, why)) return 0;
+        *why = "malformed JSON";
+        more = serve_more(c, close);
+    } while (more > 0);
+    return more == 0;
+}
+
+static int serve_read_id(cursor_t *c, door_serve_request_t *req, const char **why) {
+    const char *start = c->p;
+    if (c->p < c->end && *c->p == '"') {
+        if (!serve_string(c, NULL, NULL, why)) return 0;
+    } else {
+        *why = "id is not a number or string";
+        if (!serve_number(c)) return 0;
+        if (c->p < c->end && !strchr(" \t\r\n,}", *c->p)) return 0;
+    }
+    size_t n = (size_t)(c->p - start);
+    req->id = (char *)malloc(n + 1);
+    if (!req->id) { *why = "out of memory"; return 0; }
+    memcpy(req->id, start, n);
+    req->id[n] = '\0';
+    return 1;
+}
+
+static int serve_read_args(cursor_t *c, door_serve_request_t *req, const char **why) {
+    if (!serve_punct(c, '[')) { *why = "args is not an array of strings"; return 0; }
+    size_t cap = 8;
+    req->argv = (char **)calloc(cap, sizeof *req->argv);
+    if (!req->argv) { *why = "out of memory"; return 0; }
+    if (serve_punct(c, ']')) return 1;
+    skip_ws(c);
+    int more;
+    do {
+        if (c->p < c->end && *c->p != '"') { *why = "args is not an array of strings"; return 0; }
+        char *item;
+        if (!serve_string(c, &item, NULL, why)) return 0;
+        if ((size_t)req->argc + 2 > cap) {
+            char **grown = (char **)realloc(req->argv, cap * 2 * sizeof *grown);
+            if (!grown) { free(item); *why = "out of memory"; return 0; }
+            req->argv = grown;
+            cap *= 2;
+        }
+        req->argv[req->argc++] = item;
+        req->argv[req->argc] = NULL;
+        more = serve_more(c, ']');
+    } while (more > 0);
+    if (more < 0) *why = "malformed JSON";
+    return more == 0;
+}
+
+static int serve_read_env(cursor_t *c, door_serve_request_t *req, const char **why) {
+    if (!serve_punct(c, '{')) { *why = "env is not an object of strings"; return 0; }
+    req->has_env = 1;
+    if (serve_punct(c, '}')) return 1;
+    skip_ws(c);
+    size_t cap = 0;
+    int more;
+    do {
+        if (req->envc == cap) {
+            size_t want = cap ? cap * 2 : 64;
+            door_serve_env_t *grown = (door_serve_env_t *)realloc(req->env, want * sizeof *grown);
+            if (!grown) { *why = "out of memory"; return 0; }
+            req->env = grown;
+            cap = want;
+        }
+        char *name, *value;
+        if (!serve_string(c, &name, NULL, why)) return 0;
+        if (!serve_punct(c, ':')) { free(name); *why = "malformed JSON"; return 0; }
+        skip_ws(c);
+        if (c->p < c->end && *c->p != '"') { free(name); *why = "env is not an object of strings"; return 0; }
+        if (!serve_string(c, &value, NULL, why)) { free(name); return 0; }
+        req->env[req->envc].name = name;
+        req->env[req->envc++].value = value;
+        more = serve_more(c, '}');
+    } while (more > 0);
+    if (more < 0) *why = "malformed JSON";
+    return more == 0;
+}
+
+int door_serve_parse(const char *line, size_t len, door_serve_request_t *req, const char **why) {
+    static const char *const fields[] = {"id", "args", "stdin", "env", "cwd"};
+    memset(req, 0, sizeof *req);
+    while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) len--;
+    if (len > DOOR_SERVE_LINE_MAX) { *why = "line too long"; return 0; }
+    cursor_t c = {line, line + len};
+    if (!serve_punct(&c, '{')) { *why = "not a JSON object"; return 0; }
+    unsigned seen = 0;
+    int more = !serve_punct(&c, '}');
+    if (more) skip_ws(&c);
+    while (more > 0) {
+        char *key;
+        if (!serve_string(&c, &key, NULL, why)) return 0;
+        int field = -1;
+        for (int i = 0; i < 5; i++) if (strcmp(key, fields[i]) == 0) field = i;
+        free(key);
+        if (field >= 0) {
+            if (seen & (1u << field)) { *why = "duplicate field"; return 0; }
+            seen |= 1u << field;
+        }
+        if (!serve_punct(&c, ':')) { *why = "malformed JSON"; return 0; }
+        skip_ws(&c);
+        int read;
+        switch (field) {
+            case 0: read = serve_read_id(&c, req, why); break;
+            case 1: read = serve_read_args(&c, req, why); break;
+            case 2:
+                read = c.p < c.end && *c.p == '"';
+                if (!read) *why = "stdin is not a string";
+                else read = serve_string(&c, &req->stdin_data, &req->stdin_len, why);
+                break;
+            case 3: read = serve_read_env(&c, req, why); break;
+            case 4:
+                read = c.p < c.end && *c.p == '"';
+                if (!read) *why = "cwd is not a string";
+                else read = serve_string(&c, &req->cwd, NULL, why);
+                break;
+            default: read = serve_skip_value(&c, 0, why); break;
+        }
+        if (!read) return 0;
+        more = serve_more(&c, '}');
+        if (more < 0) { *why = "malformed JSON"; return 0; }
+    }
+    skip_ws(&c);
+    if (c.p != c.end) { *why = "bytes after the request"; return 0; }
+    if (!req->id) { *why = "missing id"; return 0; }
+    if (!req->argv) { *why = "missing args"; return 0; }
+    if (!req->stdin_data && !(req->stdin_data = (char *)calloc(1, 1))) { *why = "out of memory"; return 0; }
+    return 1;
+}
+
+void door_serve_request_free(door_serve_request_t *req) {
+    free(req->id);
+    for (int i = 0; i < req->argc; i++) free(req->argv[i]);
+    free(req->argv);
+    free(req->stdin_data);
+    for (size_t i = 0; i < req->envc; i++) { free(req->env[i].name); free(req->env[i].value); }
+    free(req->env);
+    free(req->cwd);
+    memset(req, 0, sizeof *req);
+}
+
+int door_serve_answer(buf_t *b, const char *id, long code, const buf_t *out, const buf_t *err) {
+    size_t before = b->len;
+    char number[48];
+    snprintf(number, sizeof number, ",\"code\":%ld,\"out\":\"", code);
+    if (buf_append_cstr(b, "{\"id\":") && buf_append_cstr(b, id) && buf_append_cstr(b, number) &&
+        serve_append_text(b, out) && buf_append_cstr(b, "\",\"err\":\"") && serve_append_text(b, err) &&
+        buf_append_cstr(b, "\"}\n"))
+        return 1;
+    b->len = before;
+    return 0;
 }
 
 static int parse_json_int(cursor_t *c, long *out) {
@@ -1336,7 +1643,7 @@ int door_hook_spool_root(const char *payload, size_t len, buf_t *out) {
             struct stat st;
             memcpy(probe, cwd.data, n);
             memcpy(probe + n, "/.git", 6);
-            if (stat(probe, &st) == 0) { ok = buf_append(out, cwd.data, n) && buf_append(out, "", 1); break; }
+            if (stat(dc_path(probe, 0), &st) == 0) { ok = buf_append(out, cwd.data, n) && buf_append(out, "", 1); break; }
             while (n > 0 && cwd.data[n - 1] != '/' && cwd.data[n - 1] != '\\') n--;
             while (n > 1 && (cwd.data[n - 1] == '/' || cwd.data[n - 1] == '\\')) n--;
             if (n <= 1) break;
@@ -1355,12 +1662,12 @@ int door_spool_hook_payload(const char *root, const char *payload, size_t len,
 }
 #else
 static int spool_mkdir(const char *path, mode_t mode) {
-    return mkdir(path, mode) == 0 || errno == EEXIST;
+    return mkdir(dc_path(path, 0), mode) == 0 || errno == EEXIST;
 }
 
 /* The id of a pending `<id>.json` in `dir` whose payload asks what `key` names; 1 found. */
 static int spool_pending_duplicate(const char *dir, const char *key, char out_id[17]) {
-    DIR *d = opendir(dir);
+    DIR *d = opendir(dc_path(dir, 0));
     if (!d) return 0;
     int found = 0;
     struct dirent *e;
@@ -1368,7 +1675,7 @@ static int spool_pending_duplicate(const char *dir, const char *key, char out_id
         if (strlen(e->d_name) != 16 + 5 || memcmp(e->d_name + 16, ".json", 6) != 0) continue;
         char path[4096 + 96];
         snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
-        FILE *fh = fopen(path, "rb");
+        FILE *fh = dc_open_read(dc_path(path, 0));
         if (!fh) continue;
         buf_t data;
         if (buf_init(&data, 4096)) {
@@ -1449,7 +1756,7 @@ int door_spool_hook_payload(const char *root, const char *payload, size_t len,
         }
     }
     snprintf(path, sizeof path, "%s/%s.json", dir, out_id);
-    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    int fd = open(dc_path(path, 0), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     if (fd < 0) {
         result = (errno == EEXIST) ? 2 : 0;
         goto done;
@@ -1465,7 +1772,7 @@ int door_spool_hook_payload(const char *root, const char *payload, size_t len,
     if (off == body.len && closed) {
         result = 1;
     } else {
-        unlink(path);
+        unlink(dc_path(path, 0));
     }
 done:
     if (b_session) free(session.data);
@@ -1745,7 +2052,7 @@ static int pc_cwd_is_repo_root(pc_ctx *ctx) {
                 memcpy(path, ctx->cwd, n);
                 memcpy(path + n, "/.git", 6);
                 PC_STAT_STRUCT st;
-                if (PC_STAT(path, &st) == 0) ctx->git_state = 1;
+                if (PC_STAT(dc_path(path, 0), &st) == 0) ctx->git_state = 1;
                 free(path);
             }
         }
@@ -2067,7 +2374,7 @@ static int pc_dir_exists(const char *base, const char *name) {
     char p[1024];
     struct stat st;
     int n = snprintf(p, sizeof p, "%s/%s", base, name);
-    return n > 0 && (size_t)n < sizeof p && stat(p, &st) == 0;
+    return n > 0 && (size_t)n < sizeof p && stat(dc_path(p, 0), &st) == 0;
 }
 
 /* Lexical equality ignoring trailing separators; on Windows also case and
@@ -2092,10 +2399,10 @@ static int pc_path_equal(const char *a, const char *b) {
 
 /* Same rule as `coordinator_core._settings_home.settings_home`; no memo. */
 static int pc_settings_home(char *dst, size_t cap) {
-    const char *base = getenv("CLAUDE_HOME");
-    if (!base || !base[0]) base = getenv("USERPROFILE");
-    if (!base || !base[0]) base = getenv("HOME");
-    const char *sh = getenv("COORDINATOR_SETTINGS_HOME");
+    const char *base = dc_getenv("CLAUDE_HOME");
+    if (!base || !base[0]) base = dc_getenv("USERPROFILE");
+    if (!base || !base[0]) base = dc_getenv("HOME");
+    const char *sh = dc_getenv("COORDINATOR_SETTINGS_HOME");
     int n;
     if (sh && sh[0]) {
         if (base && base[0] && pc_dir_exists(base, PC_SETTINGS_DIR)) {
@@ -2118,7 +2425,7 @@ static int pc_settings_home(char *dst, size_t cap) {
 }
 
 static int pc_verdict_path(char *dst, size_t cap) {
-    const char *dir = getenv(PC_STATE_DIR_ENV);
+    const char *dir = dc_getenv(PC_STATE_DIR_ENV);
     int n;
     if (dir && dir[0]) {
         n = snprintf(dst, cap, "%s/" PC_VERDICT_FILE, dir);
@@ -2129,7 +2436,7 @@ static int pc_verdict_path(char *dst, size_t cap) {
     size_t used = strlen(ptr);
     n = snprintf(ptr + used, sizeof ptr - used, "/" PC_STATE_DIR_POINTER);
     if (n < 0 || (size_t)n >= sizeof ptr - used) return 0;
-    FILE *f = fopen(ptr, "rb");
+    FILE *f = dc_open_read(dc_path(ptr, 0));
     if (!f) return 0;
     char line[900];
     size_t got = fread(line, 1, sizeof line - 1, f);
@@ -2164,12 +2471,12 @@ static int pc_repo_served(const char *cwd) {
     char path[1024];
     if (!pc_verdict_path(path, sizeof path)) return 0;
     PC_STAT_STRUCT st;
-    if (PC_STAT(path, &st) != 0) return 0;
+    if (PC_STAT(dc_path(path, 0), &st) != 0) return 0;
     double age = difftime(time(NULL), st.st_mtime);
     if (age < 0 || age > PC_VERDICT_MAX_AGE_S) return 0;
     if (st.st_size <= 0 || st.st_size > PC_VERDICT_MAX_BYTES) return 0;
 
-    FILE *f = fopen(path, "rb");
+    FILE *f = dc_open_read(dc_path(path, 0));
     if (!f) return 0;
     size_t cap = (size_t)st.st_size;
     char *data = (char *)malloc(cap);
@@ -3259,12 +3566,22 @@ static char *pr_env(pr_ctx_t *x, const char *name) {
 #ifdef _WIN32
     wchar_t w[PR_PATH], wn[64];
     char *d = pr_alloc(x, PR_PATH * 3);
-    if (!d || !MultiByteToWideChar(PR_UTF8, 0, name, -1, wn, 64)) return d;
+    if (!d) return d;
+    if (dc_host && (dc_host->getenv || dc_host->getenv_utf8)) {
+        /* Code page 0 is the ANSI one `getenv` answers in; a value over PR_PATH fails the conversion. */
+        unsigned int page = dc_host->getenv_utf8 ? PR_UTF8 : 0;
+        const char *v = dc_host->getenv_utf8 ? dc_host->getenv_utf8(name) : dc_host->getenv(name);
+        if (!v || !MultiByteToWideChar(page, 0, v, -1, w, PR_PATH) ||
+            !WideCharToMultiByte(PR_UTF8, 0, w, -1, d, PR_PATH * 3, NULL, NULL))
+            d[0] = '\0';
+        return d;
+    }
+    if (!MultiByteToWideChar(PR_UTF8, 0, name, -1, wn, 64)) return d;
     unsigned long n = GetEnvironmentVariableW(wn, w, PR_PATH);
     if (!n || n >= PR_PATH || !WideCharToMultiByte(PR_UTF8, 0, w, -1, d, PR_PATH * 3, NULL, NULL)) d[0] = '\0';
     return d;
 #else
-    const char *v = getenv(name);
+    const char *v = dc_getenv(name);
     return pr_dup(x, v ? v : "", v ? strlen(v) : 0);
 #endif
 }
@@ -3398,8 +3715,11 @@ static int pr_root_spelling(const char *s) {
 static int pr_askable(const char *c) {
     if (c[0] == '/' && c[1] == '/') return 0;
 #ifdef _WIN32
-    wchar_t root[4] = { (wchar_t)(unsigned char)c[0], L':', L'\\', 0 };
-    unsigned int kind = GetDriveTypeW(pr_alpha(c[0]) && c[1] == ':' ? root : NULL);
+    /* A rootless path takes the request's drive, not the process's. */
+    const char *at = dc_path(c, 1);
+    if ((at[0] == '\\' || at[0] == '/') && (at[1] == '\\' || at[1] == '/')) return 0;
+    wchar_t root[4] = { (wchar_t)(unsigned char)at[0], L':', L'\\', 0 };
+    unsigned int kind = GetDriveTypeW(pr_alpha(at[0]) && at[1] == ':' ? root : NULL);
     return kind == 2 || kind == 3 || kind == 5 || kind == 6;
 #else
     return c[0] == '/';
@@ -3409,6 +3729,7 @@ static int pr_askable(const char *c) {
 enum { PR_ABSENT, PR_FILE, PR_DIR, PR_LINK };
 /* What `path` itself is (never what a link points at). The caller has asked `pr_askable`. */
 static int pr_stat(const char *path) {
+    path = dc_path(path, 1);
 #ifdef _WIN32
     wchar_t w[PR_PATH + 32];
     if (!MultiByteToWideChar(PR_UTF8, 0, path, -1, w, PR_PATH + 32)) return PR_ABSENT;
@@ -3432,12 +3753,13 @@ static int pr_stat(const char *path) {
 }
 
 static FILE *pr_open(const char *path) {
+    path = dc_path(path, 1);
 #ifdef _WIN32
     wchar_t w[PR_PATH + 64];
     if (!MultiByteToWideChar(PR_UTF8, 0, path, -1, w, PR_PATH + 64)) { errno = EINVAL; return NULL; }
     return _wfopen(w, L"rb");
 #else
-    return fopen(path, "rb");
+    return dc_open_read(path);
 #endif
 }
 
@@ -4202,6 +4524,97 @@ static int pr_delete_deny(const char *cmd, size_t len, const char *cwd, char *re
     return r;
 }
 
+/* `_FIND_ROOT_RE`: a drive root or the home directory, as the engine's guards spell them. */
+static int pr_find_root(const char *t) {
+    static const char *const homes[] = { "~", "$HOME", "${HOME}", NULL };
+    for (const char *const *h = homes; *h; h++) {
+        const char *r = t + strlen(*h);
+        if (pr_starts(t, *h) && (!*r || (*r == '/' && !r[1]))) return 1;
+    }
+    if (pr_alpha(t[0]) && t[1] == ':') return t[2 + strspn(t + 2, "/\\")] == '\0';
+    if (t[0] != '/') return 0;
+    if (pr_alpha(t[1])) t++;
+    return !t[1] || (t[1] == '/' && !t[2]);
+}
+
+static const char *pr_base(const char *t) {
+    const char *base = t;
+    for (; *t; t++) if (*t == '/') base = t + 1;
+    return base;
+}
+
+/* `_find_start`: the drive root or home directory a deleting `find` starts at, else NULL. */
+static const char *pr_find_start(pr_words_t a) {
+    static const char *const execs[] = { "-exec", "-execdir", "-ok", "-okdir", NULL };
+    static const char *const removes[] = { "rm", "rmdir", "unlink", NULL };
+    const char *start = NULL;
+    int deletes = 0, in_exec = 0;
+    size_t i = 0;
+    while (i < a.n && (di_eq(a.w[i], "-H") || di_eq(a.w[i], "-L") || di_eq(a.w[i], "-P"))) i++;
+    size_t tests = i;
+    while (tests < a.n && a.w[tests][0] != '-' && !di_eq(a.w[tests], "!")) tests++;
+    for (size_t k = tests; k < a.n; k++) {
+        const char *t = a.w[k];
+        if (in_exec && dg_in(pr_base(t), removes)) deletes = 1;
+        if (dg_in(t, execs)) in_exec = 1;
+        else if (di_eq(t, ";") || di_eq(t, "+")) in_exec = 0;
+        else if (!in_exec && di_eq(t, "-delete")) deletes = 1;
+    }
+    for (; i < tests && deletes && !start; i++) if (pr_find_root(a.w[i])) start = a.w[i];
+    return start;
+}
+
+static const char *pr_find_walk(pr_ctx_t *x, const char *cmd, int depth) {
+    static const char *const before[] = {
+        "sudo", "command", "time", "env", "nice", "nohup", "exec", "timeout", "stdbuf", NULL };
+    pr_words_t *segs = NULL;
+    size_t ns = 0;
+    char *text = pr_dup(x, cmd, strlen(cmd));
+    if (!text) return NULL;
+    pr_as_judged(text);
+    if (!pr_segments(x, text, 1, &segs, &ns)) pr_segments(x, text, 0, &segs, &ns);
+    for (size_t s = 0; s < ns && !x->failed; s++) {
+        pr_words_t w = segs[s];
+        const char *wrapped = NULL;
+        size_t i = w.n && di_eq(w.w[0], "(");
+        for (; i < w.n; i++) {
+            const char *t = w.w[i];
+            if (dg_in(t, before)) wrapped = t;
+            else if (wrapped && !di_eq(wrapped, "env") && pr_prefix_takes(wrapped, t)) i++;
+            else if (!di_eq(t, "{") && !(di_is_assignment(t) && !strpbrk(t, " \t\r\n")) &&
+                     !(wrapped && t[0] == '-' && !di_eq(wrapped, "time") && !di_eq(wrapped, "command")) &&
+                     !(wrapped && di_eq(wrapped, "timeout") && dg_is_duration(t))) break;
+        }
+        if (i >= w.n) continue;
+        const char *head = pr_base(w.w[i]), *start = NULL;
+        if (head != w.w[i] && w.w[i][0] != '/') continue;
+        pr_words_t args = { w.w + i + 1, w.n - i - 1 };
+        if (di_eq(head, "find")) start = pr_find_start(args);
+        else if (depth < PR_MAX_DEPTH && dg_in(head, pr_shells)) {
+            const char *nested = pr_nested(x, head, args);
+            if (nested) start = pr_find_walk(x, nested, depth + 1);
+        }
+        if (start) return start;
+    }
+    return NULL;
+}
+
+/* `find_refusal`. */
+static int pr_find_deny(const char *cmd, size_t len, const char *cwd, char *reason, size_t rcap) {
+    (void)cwd;
+    if (len > PR_MAX_COMMAND || memchr(cmd, '\0', len)) return 0;
+    pr_ctx_t x;
+    memset(&x, 0, sizeof x);
+    char *text = pr_dup(&x, cmd, len);
+    const char *start = text ? pr_find_walk(&x, text, 0) : NULL;
+    int r = start && !x.failed;
+    if (r && reason && rcap)
+        snprintf(reason, rcap, "BLOCKED by runaway-find: this `find` deletes, and it starts at '%.300s', a whole drive "
+                 "or the home directory. Start it at a named folder inside instead.", start);
+    pr_release(&x, NULL, 0);
+    return r;
+}
+
 typedef struct {
     const char *name;
     di_seg_fn match;
@@ -4226,11 +4639,13 @@ static const door_native_guard_row_t door_native_guard_rows[] = {
       "Use `scoped-pytest --allow <target> -- <pytest args>`.", NULL },
     /* DR-402's exclusion (unrecoverable loss), limited to the protected targets of `pr_judge`. */
     { "destructive-rm", NULL, 1, "-", "/s", "COORDINATOR_ALLOW_RM", NULL, pr_delete_deny },
+    /* The same loss by another command; the engine refuses every `find` from these places. */
+    { "runaway-find", NULL, 1, "find", NULL, "COORDINATOR_ALLOW_FIND_ROOT", NULL, pr_find_deny },
 };
 
 static int dg_override_set(const char *env_s, const char *env_e, const char *name) {
     if (!env_s) {
-        const char *v = getenv(name);
+        const char *v = dc_getenv(name);
         return v && di_eq(v, "1");
     }
     buf_t key;
@@ -4590,7 +5005,7 @@ static int wa_list_has(const char *list, const char *name, size_t nn) {
 /* 2 a directory, 1 anything else that exists, 0 plain not found, -1 any other failure. */
 static int wa_kind(const char *path) {
     PC_STAT_STRUCT st;
-    if (PC_STAT(path, &st) == 0) return (st.st_mode & S_IFMT) == S_IFDIR ? 2 : 1;
+    if (PC_STAT(dc_path(path, 0), &st) == 0) return (st.st_mode & S_IFMT) == S_IFDIR ? 2 : 1;
     return errno == ENOENT ? 0 : -1;
 }
 
@@ -4613,7 +5028,7 @@ static int wa_path_unsafe(const char *path) {
         if (i < n && !WA_IS_SEP(path[i])) continue;
         memcpy(tmp, path, i);
         tmp[i] = '\0';
-        unsigned long attrs = GetFileAttributesA(tmp);
+        unsigned long attrs = GetFileAttributesA(dc_path(tmp, 0));
         if (attrs != 0xFFFFFFFFUL && (attrs & 0x400UL)) return 1;
     }
     return 0;
@@ -4690,6 +5105,7 @@ __declspec(dllimport) int __stdcall CloseHandle(void *);
 
 /* 1 with the resolved path in `dst`, 0 when `path` plainly does not exist, -1 on any other failure. */
 static int wa_real_path(const char *path, char *dst, size_t cap) {
+    path = dc_path(path, 1);
 #ifdef _WIN32
     wchar_t w[WA_PATH_CAP], out[WA_PATH_CAP];
     if (!MultiByteToWideChar(65001 /* UTF-8 */, 8 /* reject invalid */, path, -1, w, WA_PATH_CAP)) return -1;
@@ -4892,7 +5308,7 @@ static int wa_registry_clear(const char *home, const char *name, const char *pat
     char file[WA_PATH_CAP];
     int n = snprintf(file, sizeof file, "%s/machine-local/%s", home, name);
     if (n <= 0 || (size_t)n >= sizeof file) return 0;
-    FILE *f = fopen(file, "rb");
+    FILE *f = dc_open_read(dc_path(file, 0));
     if (!f) {
         if (errno != ENOENT) return 0;
 #ifdef _WIN32
@@ -4924,16 +5340,16 @@ static int wa_probe_external_workspace(const wa_payload_t *p) {
 
     /* The engine's settings home, and the plugin's own rule for it. */
     if (!pc_settings_home(homes[0], sizeof homes[0])) goto out;
-    const char *sh = getenv("COORDINATOR_SETTINGS_HOME");
+    const char *sh = dc_getenv("COORDINATOR_SETTINGS_HOME");
     int w;
     if (sh && sh[0]) {
         w = snprintf(homes[1], sizeof homes[1], "%s", sh);
     } else {
-        const char *base = getenv("CLAUDE_HOME");
+        const char *base = dc_getenv("CLAUDE_HOME");
 #ifdef _WIN32
-        if (!base || !base[0]) base = getenv("USERPROFILE");
+        if (!base || !base[0]) base = dc_getenv("USERPROFILE");
 #endif
-        if (!base || !base[0]) base = getenv("HOME");
+        if (!base || !base[0]) base = dc_getenv("HOME");
         if (!base || !base[0]) goto out;
         w = snprintf(homes[1], sizeof homes[1], "%s/" PC_SETTINGS_DIR, base);
     }

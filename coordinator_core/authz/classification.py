@@ -77,6 +77,7 @@ class OpClass(enum.Enum):
 # privilege-escalation risk). Any caller doing OP_CLASSIFICATION["x"] = ... now fails loud.
 OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType({
     "box.dir_census": OpClass.COMPUTE_ONLY,  # Reads dir stats and owner marks; deletes nothing.
+    "box.root_inventory": OpClass.COMPUTE_ONLY,  # Reads roots and owner marks; writes nothing.
     "box_memory.admit": OpClass.MUTATING,  # Writes the admission-file reservation.
     "box_memory.register": OpClass.MUTATING,  # Writes the admission-file reservation.
     "box_memory.release": OpClass.MUTATING,  # Removes the admission-file reservation.
@@ -3002,6 +3003,21 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #      The in-flight run's later stages read the appended revision.
     # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
     "workflow.revise": OpClass.MUTATING,
+    # ledger.post_serve_verdict — MUTATING: rewrites one post_landing row of a sizing's requirement_register
+    # (met or open, owed record dropped) and stamps its `<row>-post-land-proof` owed-leg record discharged
+    # (ops/dispatch_emit/post_serve_verdict.py); nothing else.
+    # DR-208 five-question affirmation (citing ledger.post_serve_verdict handler):
+    #   1. Writes, deletes, or reorders any state file, queue, or git object?  YES.
+    #      The sizing's register row and one owed-leg yaml record; no git object.
+    #   2. Writes into rag's relational store?                                 No.
+    #   3. Opens any file for write (including sentinel creation)?             YES.
+    #      The sizing (under the register's locked write) and the owed-leg record.
+    #   4. Mutates shared mutable state outside its own module?                No.
+    #      The row and its owed-leg record belong to one landing.
+    #   5. Persistent state changes observable across process boundaries?     YES.
+    #      The ledger check and the owed-leg listing read the row and record afterwards.
+    # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
+    "ledger.post_serve_verdict": OpClass.MUTATING,
     # workflow.cancel — MUTATING: writes the run's halted.json (halted="cancelled") and drops the run from the
     # live-run index, unlinking its claim markers (ops/dispatch_emit/run_cancel.py); nothing else.
     # DR-208 five-question affirmation (citing workflow.cancel handler):
@@ -5131,8 +5147,8 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #     handler itself opens for write.
     #   percolate.scan_content_leakage_tiers — ops/scan_content_leakage.py:
     #     read-only content scan, no write.
-    #   plan.list_stale_executing — ops/draft_plan_aging.py: `git log` recency
-    #     read via subprocess.run to list (not mutate) stale plans, no write.
+    #   plan.list_stale_executing — ops/draft_plan_aging.py: stat and file reads
+    #     of plans and run records to list (not mutate) stale plans, no write.
     #   repo_setup.validate_target_root — ops/bootstrap_repo.py
     #     `_validate_target_root_op`: docstring is explicit — "Idempotency (AC7):
     #     purely read-only (dir-exists + is-a-git-repo check, no writes

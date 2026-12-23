@@ -196,8 +196,8 @@ def _sizing_run_names(root: str, sizing_rel: str) -> list[str]:
 
 def sizing_runs_all_terminal(root: str, sizings: list[str]) -> bool:
     """True when every run minted for `sizings` is halted or landed and at least one run exists, so
-    no fire of theirs is live. A `pipeline-research-*` record, an unreadable marker or any error
-    answers False (the run counts as live)."""
+    no fire of theirs is live. A live research run (`_live_research_runs`), an unreadable marker or any
+    error answers False (the run counts as live)."""
     try:
         from pathlib import Path
 
@@ -215,7 +215,7 @@ def sizing_runs_all_terminal(root: str, sizings: list[str]) -> bool:
             or warp_live._holds_ended_marker(Path(root), n)
             or live_runs.run_workflow_ended(Path(root), n)
             for n in names
-        )
+        ) and not any(_live_research_runs(root, _norm_rel(rel)) for rel in sizings)
     except Exception:
         return False
 
@@ -229,17 +229,94 @@ def _is_run_record_path(root: str, file_path: str, sizings: list[str]) -> bool:
     return any(rel.startswith(f"{base}/{n}/") for r in sizings for n in _sizing_run_names(root, r))
 
 
-def _research_run_names_sizing(root: str, norm: str) -> bool:
-    """True when a `pipeline-research-*` dir whose submission.json `sizing_rel` is `norm` sits under
-    the warp record dir or `scratch/warp` (halted or not, the record is written at submission).
-    An unreadable record is skipped."""
+#: A research record that is there and cannot be read: its sizing is unknown, never "another one".
+_UNREADABLE = object()
+_RESEARCH_SCOPE: ContextVar[dict | None] = ContextVar("em_write_research_scan", default=None)
+
+
+def _research_sizing(path: str) -> object:
+    """The normalized `sizing_rel` a research submission names, None when it names none or is not there,
+    `_UNREADABLE` when it is there and does not read."""
+    import json
+
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            record = json.load(fh)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except (OSError, ValueError):
+        return _UNREADABLE
+    named = record.get("sizing_rel") if isinstance(record, dict) else _UNREADABLE
+    return _norm_rel(named) if isinstance(named, str) else (named if named is _UNREADABLE else None)
+
+
+def _research_records(root: str) -> dict[str, object]:
+    """`{submission.json path: _research_sizing}` of every `pipeline-research-*` dir under the warp record dir and
+    `scratch/warp`. Listed once per `hand_write_deny` call (30,000 entries, about 27 ms); a readable record is
+    read once per process. Raises OSError for a root that is there and cannot be listed."""
     from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 
-    return any(
-        True
-        for base in (os.path.join(root, RECORD_DIR_ROOT), os.path.join(root, "scratch", "warp"))
-        for _ in _scan_records(base, "submission.json", norm, lambda name: name.startswith("pipeline-research-"))
-    )
+    scope = _RESEARCH_SCOPE.get()
+    if scope is not None and root in scope:
+        return scope[root]
+    out: dict[str, object] = {}
+    for base in (os.path.join(root, RECORD_DIR_ROOT), os.path.join(root, "scratch", "warp")):
+        try:
+            names = os.listdir(base)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        known = _NAMED_SIZINGS.setdefault(base, {})
+        for name in names:
+            if not name.startswith("pipeline-research-"):
+                continue
+            path = os.path.join(base, name, "submission.json")
+            named = known.get(name) or _research_sizing(path)
+            if isinstance(named, str):
+                known[name] = named
+            if named is not None:
+                out[path] = named
+    if scope is not None:
+        scope[root] = out
+    return out
+
+
+def _research_run_names_sizing(root: str, norm: str) -> bool:
+    """True when a research run, live or not, was submitted for the sizing `norm`."""
+    try:
+        return any(named == norm and _research_sizing(path) == norm for path, named in _research_records(root).items())
+    except OSError:
+        return False
+
+
+def _live_research_runs(root: str, norm: str) -> list[str]:
+    """The research runs of the sizing `norm` that have not finished, hold no ended marker and left a trace within
+    `MINTED_STALE_SECONDS`, the bar by which an ask's chained research run keeps the ask alive.
+
+    invariant: unknown counts as live. A submission or halt marker that does not read never ends a run with a
+    fresh trace, and an unlistable record root raises OSError. The trace bar keeps one broken old record from
+    holding every sizing live."""
+    import time
+    from pathlib import Path
+
+    names = sorted({
+        os.path.basename(os.path.dirname(path)) for path, named in _research_records(root).items()
+        if named is _UNREADABLE or (named == norm and _research_sizing(path) in (norm, _UNREADABLE))
+    })
+    if not names:
+        return []
+    from coordinator_core import warp_live
+    from coordinator_core.ops import warp_run_deliverable as wrd
+    from coordinator_core.ops.dispatch_emit import pipeline_run
+
+    base, now = Path(root), time.time()
+
+    def live(name: str) -> bool:
+        if pipeline_run.research_finished(base, name) or warp_live._holds_ended_marker(base, name):
+            return False
+        seen = wrd._own_activity_epoch(base, name, now)
+        return seen is not None and now - seen <= wrd.MINTED_STALE_SECONDS
+
+    return [name for name in names if live(name)]
 
 
 def warp_dir_cause(payload: dict) -> str | None:
@@ -855,7 +932,8 @@ def _judged_target(root: str, file_path: str) -> str:
 
 def _live_runs_of(root: str, session_id: str, touched: list[str]) -> dict[str, frozenset[str] | None]:
     """`{run id: declared write paths}` for each live run of the `touched` sizings; a run whose staged
-    manifest cannot be read maps to None. A sizing with no live run adds nothing. Any error answers {}."""
+    manifest cannot be read maps to None, and a research run declares no path. A sizing with no live run
+    adds nothing. Any error answers {}."""
     try:
         from pathlib import Path
 
@@ -867,6 +945,12 @@ def _live_runs_of(root: str, session_id: str, touched: list[str]) -> dict[str, f
             run_id = warp_live.live_run_for_sizing(Path(root), rel, session_id=session_id)
             if run_id and run_id not in out:
                 out[run_id] = live_run_writes._footprint(Path(root), run_id)
+            try:
+                research = _live_research_runs(root, _norm_rel(rel))
+            except OSError:  # an unlistable record root hides research runs, never the declared paths above
+                research = []
+            for name in research:
+                out.setdefault(name, frozenset())
         return out
     except Exception:
         return {}
@@ -920,8 +1004,12 @@ def hand_write_deny(payload: dict, session_id: str, file_path: str, host: str | 
     `_judge_hand_write`), judged under one `warp_live.listing_scope` so session-wide lookups run once."""
     from coordinator_core.warp_live import listing_scope
 
-    with listing_scope():
-        return _judge_hand_write(payload, session_id, file_path, host)
+    scan = _RESEARCH_SCOPE.set({})
+    try:
+        with listing_scope():
+            return _judge_hand_write(payload, session_id, file_path, host)
+    finally:
+        _RESEARCH_SCOPE.reset(scan)
 
 
 def _judge_hand_write(payload: dict, session_id: str, file_path: str, host: str | None) -> dict | None:

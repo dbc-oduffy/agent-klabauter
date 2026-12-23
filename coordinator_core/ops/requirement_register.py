@@ -64,6 +64,19 @@ RULING_SOURCE = "source"
 RULING_QUOTE = "quote"
 RULING_REF = "ref"
 RULING_ON = "on"
+ROW_PROOF_CLASS = "proof_class"
+PROOF_POST_LANDING = "post_landing"
+ROW_OWED = "owed"
+OWED_SHA = "sha"
+OWED_RUN_ID = "run_id"
+OWED_AT = "at"
+ROW_POST_SERVE = "post_serve"
+POST_SERVE_VERDICT = "verdict"
+POST_SERVE_DISCHARGED = "discharged"
+POST_SERVE_REOPENED = "reopened"
+POST_SERVE_SHA = "sha"
+POST_SERVE_EVIDENCE = "evidence"
+POST_SERVE_AT = "at"
 ROLLUP_UNCLAIMED = "unclaimed"
 ROLLUP_UNWIRED = "unwired"
 ROLLUP_COMPUTED_AT = "computed_at"
@@ -101,6 +114,12 @@ def wired_evidence(item: Mapping) -> dict[str, str] | None:
     if not (isinstance(command, str) and command.strip() and isinstance(observed, str) and observed.strip()):
         return None
     return {EVIDENCE_COMMAND: command, EVIDENCE_OUTPUT: observed}
+
+
+def is_post_landing(row: Mapping) -> bool:
+    """True when the register row's `proof_class` is `post_landing`: it can only be met after the
+    landed commit is served, so a run lands with it owed instead of unmet."""
+    return isinstance(row, Mapping) and row.get(ROW_PROOF_CLASS) == PROOF_POST_LANDING
 
 
 STALL_DAYS = 7
@@ -756,7 +775,7 @@ def apply_verdicts(
         met = verdict.get(ROW_STATUS) == STATUS_MET
         evidence = wired_evidence(verdict)
         wired = verdict.get(ROW_WIRED) is True and evidence is not None
-        if verdict.get(JUDGE_EVIDENCE_ENTRY_POINT) == EVIDENCE_HAND_BUILT:
+        if verdict.get(JUDGE_EVIDENCE_ENTRY_POINT) == EVIDENCE_HAND_BUILT or is_post_landing(row):
             met = False
         ref = f"{_plan_key(plan_path)}@{sha}"
         met_by = [m for m in row.get(ROW_MET_BY) or [] if isinstance(m, str)]

@@ -280,8 +280,30 @@ def park(
             record["reason"] = reason
         if overlaps:
             record["overlap"], record["overlap_note"] = overlap_summary(overlaps)
+        record.update(_start_history(path, prior))
         _write(path, record)
     return record
+
+
+def _start_history(path: Path, prior: Optional[dict]) -> dict:
+    """What a repeat park keeps of the starts before it: `start_gen` (how many there were), `prior_start` (when the
+    last one was) and `settled_start` (the start whose resume has finished, stamped by `_resume_stage_waiter`).
+
+    invariant: a new park never starts under a marker that is already there. One the record does not count (left by
+    an engine that kept no count, or by a start still being written) belongs to an earlier start, at its file time."""
+    prior = prior or {}
+    gen, last = int(prior.get("start_gen") or 0), prior.get("prior_start")
+    if prior.get("started"):
+        gen, last = gen + 1, prior.get("started_at") or 0.0
+    while True:
+        try:
+            last = _claim_path(path, {"start_gen": gen}).stat().st_mtime
+        except OSError:
+            break
+        gen += 1
+    if not gen:
+        return {}
+    return {"start_gen": gen, "prior_start": last, "settled_start": prior.get("settled_start")}
 
 
 #: Overlapping paths named per blocker in a park record and its reason.
@@ -314,7 +336,8 @@ def clear(root: Path, run_id: str) -> None:
     path = _path(root, run_id)
     if path is None:
         return
-    for target in (path, path.with_suffix(_STARTED_SUFFIX), path.with_suffix(_LOCK_SUFFIX)):
+    claims = [_claim_path(path, {"start_gen": gen}) for gen in range(int((read(root, run_id) or {}).get("start_gen") or 0) + 1)]
+    for target in (path, *claims, path.with_suffix(_LOCK_SUFFIX)):
         try:
             target.unlink()
         except OSError:
@@ -334,14 +357,61 @@ def _notify_started(root: Path, record: dict) -> None:
         pass
 
 
-def _claim_start(path: Path) -> bool:
-    """True for exactly one caller: the marker is created O_EXCL."""
+def _claim_path(path: Path, record: Mapping) -> Path:
+    """The start marker of the record's current park: `<run>.started`, then `<run>.<n>.started` after n starts.
+
+    trap: a run woken once and parked again needs a marker of its own. With the first one still there no wake wins,
+    and removing it would let a wake that is still queueing its refire be followed by a second."""
+    gen = int(record.get("start_gen") or 0)
+    return path.with_suffix(f".{gen}{_STARTED_SUFFIX}" if gen else _STARTED_SUFFIX)
+
+
+def _claim_start(path: Path, record: Mapping) -> bool:
+    """True for exactly one caller per park: the marker is created O_EXCL."""
     try:
-        fd = os.open(str(path.with_suffix(_STARTED_SUFFIX)), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        fd = os.open(str(_claim_path(path, record)), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except OSError:
         return False
     os.close(fd)
     return True
+
+
+#: A start that never reported its resume finished (its process died) stops holding the next one after this.
+START_SETTLE_S = 600.0
+
+
+def _refire_queued(root: Path, run_id: str) -> bool:
+    """True when the ask spool holds a refire of `run_id` that is not minted yet, whichever session queued it."""
+    from coordinator_core.ask_spool import record as spool
+    from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_RUN_ID_ARG
+
+    base = spool.spool_dir(str(root))
+    try:
+        names = [n for n in os.listdir(base) if n.endswith((spool.PENDING_SUFFIX, spool.CLAIMED_SUFFIX))]
+    except OSError:
+        return False
+    for name in names:
+        try:
+            _header, payload = spool.read_entry(os.path.join(base, name))
+            args = json.loads(payload)["tool_input"]["args"]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if isinstance(args, dict) and args.get(RESUME_RUN_ID_ARG) == run_id:
+            return True
+    return False
+
+
+def _may_start(root: Path, path: Path, record: Mapping) -> bool:
+    """False when this park's start is already claimed, or the start before this park has not finished its resume, or
+    the refire it queued still waits in the ask spool: a second start would run the waiter twice."""
+    if _claim_path(path, record).exists():
+        return False
+    if not record.get("start_gen"):
+        return True
+    last = record.get("prior_start") or 0.0
+    if record.get("settled_start") != last and time.time() - float(last) < START_SETTLE_S:
+        return False
+    return not _refire_queued(root, record["run_id"])
 
 
 def wake_on_end(root: Path, ended_run_id: str) -> list[dict]:
@@ -410,16 +480,20 @@ def _start_cleared(root: Path, path: Path, record: dict) -> Optional[dict]:
 
     if record.get("resume_action", "refire") == "refire" and run_hold.blocks_launch(root, record["run_id"]):
         return None
+    if not _may_start(root, path, record):
+        return None
     recovery = _admit_halted_waiter(root, record)
     if recovery is False:
         return None
-    if not _claim_start(path):
+    if not _claim_start(path, record):
         return None
     if not record.get("notified"):
         _notify_started(root, record)
         record["notified"] = True
     record["started"] = True
     record["started_at"] = time.time()
+    if recovery is not None:
+        record["settled_start"] = record["started_at"]
     _write_quiet(path, record)
     return record if recovery is None else None
 
@@ -435,7 +509,7 @@ def reopen_start(root: Path, run_id: str) -> bool:
         record = read(root, run_id)
         if record is None or not record.get("started"):
             return False
-        marker = path.with_suffix(_STARTED_SUFFIX)
+        marker = _claim_path(path, record)
         try:
             marker.unlink(missing_ok=True)
         except OSError:
@@ -445,7 +519,7 @@ def reopen_start(root: Path, run_id: str) -> bool:
         try:
             _write(path, record)
         except OSError:
-            _claim_start(path)
+            _claim_start(path, record)
             return False
     return True
 

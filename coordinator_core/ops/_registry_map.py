@@ -34,6 +34,7 @@ from typing import Dict
 # __init__.py for the order-dependent drift-guard failure that shape produces.
 OP_MODULE_MAP: Dict[str, str] = {
     "box.dir_census": "coordinator_core.ops.box_dir_census",
+    "box.root_inventory": "coordinator_core.ops.box_root_inventory",
     "box_memory.admit": "coordinator_core.ops.box_memory_admit",
     "box_memory.register": "coordinator_core.ops.box_memory_admit",
     "box_memory.release": "coordinator_core.ops.box_memory_admit",
@@ -567,6 +568,7 @@ OP_MODULE_MAP: Dict[str, str] = {
     "workflow.late_rows":                     "coordinator_core.ops.dispatch_emit.requirements_ledger",
     "workflow.revise":                        "coordinator_core.ops.dispatch_emit.requirements_ledger",
     "workflow.cancel":                        "coordinator_core.ops.dispatch_emit.run_cancel",
+    "ledger.post_serve_verdict":              "coordinator_core.ops.dispatch_emit.post_serve_verdict",
     "workflow.cancelled_check":               "coordinator_core.ops.dispatch_emit.run_cancel",
     "job.start":                              "coordinator_core.ops.job_cancel",
     "job.cancel":                             "coordinator_core.ops.job_cancel",

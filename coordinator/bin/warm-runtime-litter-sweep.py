@@ -58,6 +58,7 @@ import shutil
 import sys
 
 from pathlib import Path
+from typing import Callable
 
 _EXIT_OK = 0
 _EXIT_NO_BASE = 0
@@ -127,9 +128,39 @@ def _names_a_live_server(record: dict | None) -> bool:
         return True
 
 
+def _live_pymp_checker() -> "Callable[[Path], bool]":
+    """invariant: without the health module every ``pymp-*`` holder counts as live."""
+    try:
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        from cc_invoke import require_dispatch_engine_on_path
+
+        require_dispatch_engine_on_path()
+        from coordinator_core.warm.forkserver_health import live_pymp_dirs, pymp_dir_is_live
+    except Exception as exc:  # noqa: BLE001 -- fail closed, but say why litter will not be reclaimed
+        print(f"  warm-runtime-litter-sweep: forkserver health unavailable ({exc!r}); keeping every pymp-* holder", file=sys.stderr)
+        live, is_live = None, (lambda path, live: True)
+    else:
+        live, is_live = live_pymp_dirs(), pymp_dir_is_live
+
+    def holds_live(entry: Path) -> bool:
+        if entry.name.startswith("pymp-"):
+            return is_live(entry, live)
+        try:
+            with os.scandir(entry) as it:
+                pymp = [Path(e.path) for e in it if e.name.startswith("pymp-") and e.is_dir(follow_symlinks=False)]
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+        return any(is_live(p, live) for p in pymp)
+
+    return holds_live
+
+
 def _sweep(base: Path, *, apply: bool) -> tuple[int, int, int, list[str]]:
     removed = kept_live = kept_unreadable = 0
     failures: list[str] = []
+    holds_live_pymp = _live_pymp_checker()
 
     try:
         entries = sorted(entry for entry in base.iterdir() if entry.is_dir())
@@ -141,6 +172,11 @@ def _sweep(base: Path, *, apply: bool) -> tuple[int, int, int, list[str]]:
         if record is not None and _names_a_live_server(record):
             kept_live += 1
             print(f"  keep (live pid {record.get('pid')}): {entry.name}")
+            continue
+
+        if holds_live_pymp(entry):
+            kept_live += 1
+            print(f"  keep (live forkserver pymp dir): {entry.name}")
             continue
 
         if not apply:

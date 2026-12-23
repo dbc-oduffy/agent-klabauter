@@ -1,6 +1,7 @@
 """Read-only purge planner for ``fleet.scratch_hygiene``: classify each top-level entry of
 ``<repo>/scratch``, ``<repo>/state/scratch`` and ``coordinator_temp_root(repo)`` into the
-contract's action set. Nothing under ``state/queue-grind`` is ever a candidate.
+contract's action set. Nothing under ``state/queue-grind`` or ``.coordinator-local/coordinator-sessions``
+(live claims, commit ledger, run fires; ``session.reap`` owns ended sessions) is ever a candidate.
 
 ``scratch/warp/`` is not an entry: each run's directory and its ``.workflow.mjs`` and
 ``.workflow.mjs.emitted.json`` files are. An entry of an open run is ``skipped-live``
@@ -536,7 +537,6 @@ def _candidate_roots(repo_root: Path) -> tuple[tuple[Path, Optional[str], Path],
     return (
         (repo_root / "scratch", _WARP_DIRNAME, repo_root),
         (repo_root / "state" / "scratch", None, repo_root),
-        (repo_root / ".coordinator-local" / "coordinator-sessions", None, repo_root),
         (temp_root, _PYTEST_DIRNAME, temp_root.parent),
     )
 

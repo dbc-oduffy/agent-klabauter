@@ -243,7 +243,7 @@ def _retire_landed(root: Path, path: Path, landed_under: str) -> Optional[dict]:
         record = stage_wait.read(root, path.stem)
         if not record or record.get("started") or record.get("status") == STATUS_ATTENTION:
             return None
-        if not stage_wait._claim_start(path):
+        if not stage_wait._claim_start(path, record):
             return None
         record.update(
             started=True, started_at=time.time(), retired_landed=landed_under, typed_blockers=[], blockers=[]
@@ -312,7 +312,7 @@ def hold_close_landed(root: Path, waiter: dict, sha: Optional[str], reason: str)
     }
     if path is not None:
         try:
-            path.with_suffix(stage_wait._STARTED_SUFFIX).unlink()
+            stage_wait._claim_path(path, stage_wait.read(root, run_id) or {}).unlink()
         except OSError:
             pass
         hold = path.with_suffix(HOLD_SUFFIX)

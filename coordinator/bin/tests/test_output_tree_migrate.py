@@ -86,7 +86,9 @@ def test_apply_moves_and_writes_lf_redirects(mig, repo, capsys):
     assert (repo / A_MOVED).is_file() and not (repo / PLAN_A).exists()
     assert (repo / "docs/plans/2026-10/2026-10-05-beta.md").is_file()
     raw = (repo / "docs/plans/REDIRECTS.md").read_bytes()
-    assert f"| `{PLAN_A}` | `{A_MOVED}` |".encode() in raw and b"\r" not in raw
+    assert f"| `{UNDATED}` | `docs/plans/2026-03/notes.md` |".encode() in raw and b"\r" not in raw
+    assert PLAN_A.encode() not in raw and mig.otl.resolve(PLAN_A, repo) == A_MOVED
+    assert "3 move(s), 1 with a row" in out.out
     staged = _git(repo, "diff", "--cached", "--name-status")
     assert "R" in staged and "A\tdocs/plans/REDIRECTS.md" in staged
     assert "nothing committed" in out.out and _git(repo, "rev-list", "--count", "HEAD").strip() == "2"
@@ -128,10 +130,23 @@ def test_rerun_is_idempotent_and_appends_new_rows(mig, repo, capsys):
     assert rc == 0 and "nothing to move" in out.out
     assert (repo / "docs/plans/REDIRECTS.md").read_text(encoding="utf-8") == first
     _write(repo, "docs/plans/2026-11-02-gamma.md")
-    _commit(repo)
+    _write(repo, "docs/plans/later.md")
+    _commit(repo, date="2026-12-03T12:00:00Z")
     assert _run(mig, repo, "docs/plans", capsys=capsys)[0] == 0
     idx = (repo / "docs/plans/REDIRECTS.md").read_text(encoding="utf-8")
-    assert "2026-11-02-gamma.md" in idx and idx.count("2026-11-01-alpha.md") == 2
+    assert "docs/plans/2026-12/later.md" in idx and idx.count("notes.md") == 2 and "gamma" not in idx
+
+
+def test_a_tree_of_dated_names_gets_no_index_and_every_old_path_resolves(mig, repo, capsys):
+    names = ["2026-05-01-x.md", "ask-20260601T101010-a1"]
+    for name in names:
+        _write(repo, f"state/sizings/{name}" + ("" if name.endswith(".md") else "/run.md"))
+    _commit(repo)
+    assert _run(mig, repo, "state/sizings", capsys=capsys)[0] == 0
+    assert not (repo / "state/sizings/REDIRECTS.md").exists()
+    assert [mig.otl.resolve(f"state/sizings/{n}", repo) for n in names] == [
+        f"state/sizings/2026-05/{names[0]}", f"state/sizings/2026-06/{names[1]}"]
+    assert "??" not in _git(repo, "status", "--porcelain")
 
 
 def test_all_takes_shared_and_repo_month_trees(mig, repo, capsys):
@@ -180,8 +195,8 @@ def test_partial_rename_failure_still_indexes_what_moved(mig, repo, capsys, monk
     monkeypatch.setattr(mig.os, "replace", fail_november)
     rc, out = _run(mig, repo, "docs/plans", capsys=capsys)
     assert rc == 1 and "boom" in out.err
-    idx = (repo / "docs/plans/REDIRECTS.md").read_text(encoding="utf-8")
-    assert "2026-10-05-beta.md" in idx and "alpha" not in idx
+    assert not (repo / "docs/plans/REDIRECTS.md").exists()
+    assert mig.otl.resolve(PLAN_B, repo) == "docs/plans/2026-10/2026-10-05-beta.md"
     staged = _git(repo, "diff", "--cached", "--name-status", "-M")
     assert "2026-10/2026-10-05-beta.md" in staged and "alpha" not in staged
 
@@ -236,6 +251,8 @@ def test_interrupted_run_completes_on_rerun(mig, repo, capsys, monkeypatch, tmp_
     assert _run(mig, twin, "docs/plans", capsys=capsys)[0] == 0
 
     _interrupt(mig, repo, monkeypatch, after)
+    held = (repo / INDEX).read_text(encoding="utf-8")
+    assert all(f"`{rel}`" in held for rel in (PLAN_A, PLAN_B, UNDATED))
     rc, out = _run(mig, repo, "docs/plans", capsys=capsys)
     assert rc == 0, out.out + out.err
     assert _state(repo) == _state(twin)
@@ -248,10 +265,10 @@ def test_rerun_leaves_no_row_for_an_entry_it_now_skips(mig, repo, capsys, monkey
         _write(repo, rel, "edited\n")
     rc, out = _run(mig, repo, "docs/plans", capsys=capsys)
     assert rc == 0, out.out + out.err
-    idx = (repo / INDEX).read_text(encoding="utf-8")
+    assert left == [PLAN_A, UNDATED] and not (repo / INDEX).exists()
     for rel in left:
-        assert f"skipped: {rel} -- uncommitted" in out.out and f"`{rel}`" not in idx
-    assert sum(line.startswith("| `") for line in idx.splitlines()) == 3 - len(left)
+        assert f"skipped: {rel} -- uncommitted" in out.out
+    assert mig.otl.resolve(B_OLD, repo) == B_NEW
 
 
 @pytest.mark.parametrize("foreign", [False, True], ids=["completed-run", "foreign-edit"])
@@ -265,6 +282,7 @@ def test_uncommitted_index_that_is_not_an_unfinished_run_is_refused(mig, repo, c
     before = _snapshot(repo)
     rc, out = _run(mig, repo, "docs/plans", capsys=capsys)
     assert rc == 1 and "has an uncommitted change" in out.out
+    assert ("git restore --staged docs/plans/REDIRECTS.md" in out.out) is not foreign
     assert _snapshot(repo) == before
 
 

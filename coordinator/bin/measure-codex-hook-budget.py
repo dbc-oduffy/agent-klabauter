@@ -267,7 +267,9 @@ def main(argv: list[str] | None = None) -> int:
             emit(measure_cold(parent / f"cold{index}", f"cold{index:02d}"))
             emit(measure_warm(parent / f"warm{index}", f"warm{index:02d}"))
     try:
-        out_dir.mkdir(parents=True, exist_ok=True)
+        from coordinator_core.run_scratch import ensure_root_entry  # noqa: PLC0415
+
+        ensure_root_entry(out_dir, "measure-codex-hook-budget")
         (out_dir / f"run-{int(time.time())}.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
     except OSError as exc:
         print(json.dumps({"warning": f"scratch output not written: {exc}"}), file=sys.stderr)

@@ -1,5 +1,5 @@
 {
-  "total": 54,
+  "total": 53,
   "exclude_dir_patterns": [
     "/tests/",
     "/test-fixtures/"
@@ -21,7 +21,6 @@
     "coordinator/bin/percolate-mirror.py": 4,
     "coordinator/bin/percolate-push.py": 3,
     "coordinator/bin/percolate-round.py": 2,
-    "coordinator/bin/publish.py": 1,
     "coordinator/bin/red-set-report.py": 2,
     "coordinator/bin/refresh-plugin-live-install.py": 6,
     "coordinator/bin/regen-cockpit-schema.py": 2,

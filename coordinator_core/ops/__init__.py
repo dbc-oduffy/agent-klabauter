@@ -97,6 +97,7 @@ _logger = _logging.getLogger(__name__)
 
 _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.ops.box_dir_census", 'registers "box.dir_census"'),
+    ("coordinator_core.ops.box_root_inventory", 'registers "box.root_inventory"'),
     ("coordinator_core.ops.box_memory_admit", 'registers "box_memory.admit", "box_memory.register", "box_memory.release"'),
     ("coordinator_core.ops.codex_status", 'registers "codex_status.refresh", "codex_status.snapshot"'),
     ("coordinator_core.ops.external_session", 'registers "external_session.handle"'),
@@ -255,6 +256,7 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.ops.dispatch_emit.checkpoint_reds", 'registers "dispatch.checkpoint_reds"'),
     ("coordinator_core.ops.dispatch_emit.requirements_ledger", 'registers "workflow.revise"'),
     ("coordinator_core.ops.dispatch_emit.run_cancel", 'registers "workflow.cancel", "workflow.cancelled_check"'),
+    ("coordinator_core.ops.dispatch_emit.post_serve_verdict", 'registers "ledger.post_serve_verdict"'),
     ("coordinator_core.ops.dispatch_emit.engine_identity", 'registers "run.engine_identity"'),
     ("coordinator_core.ops.job_cancel", 'registers "job.start", "job.cancel"'),
     ("coordinator_core.ops.dispatch_emit.revise_absorb", 'registers "workflow.pending_revisions"'),

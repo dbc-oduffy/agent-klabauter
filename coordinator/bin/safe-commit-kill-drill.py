@@ -59,6 +59,14 @@ def scratch_base() -> Path:
     return Path(value) / "safe-commit-kill-drill"
 
 
+def ensure_root_entry(folder: Path, writer: str) -> Path:
+    """`run_scratch.ensure_root_entry` behind this drill's engine bootstrap; the stall drill shares it."""
+    _bootstrap()
+    from coordinator_core import run_scratch
+
+    return run_scratch.ensure_root_entry(folder, writer)
+
+
 def claim_dir(engine_root: Optional[Path]) -> Path:
     """The installed engine's `dispatch-claims` directory (each file is `<key>` holding the worker pid)."""
     _bootstrap()
@@ -309,6 +317,7 @@ def main(argv: Optional[list] = None) -> int:
     except DrillRefusal as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 2
+    ensure_root_entry(base, "safe-commit-kill-drill")
     cases: list = args.case or list(_CASES)
     results: "list[tuple[bool, str]]" = []
     try:

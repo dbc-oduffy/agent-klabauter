@@ -22,6 +22,7 @@ import uuid
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
+from coordinator_core import run_scratch
 from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.group_em import box_transport, leg_placement, run_delta
 from coordinator_core.ipc import register_op
@@ -205,6 +206,14 @@ def _git(repo: Path, args: Sequence[str], data: Optional[bytes] = None) -> "subp
     return subprocess.run(["git", "-C", str(repo), *args], input=data, capture_output=True, **no_console_creationflags())
 
 
+def _exclude_owner_mark(export: Path) -> None:
+    """Keep the export's owner mark out of its baseline commit and any later diff."""
+    exclude = export / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    with open(exclude, "a", encoding="utf-8") as fh:
+        fh.write(f"\n/{run_scratch.MARK_FILE}\n")
+
+
 def _scratch_root() -> Path:
     """`paths.scratch_root`, else the managed Temp root: a box without the key still runs its test leg."""
     from coordinator_core import temp_layout
@@ -241,7 +250,7 @@ def remote_run(params: dict, repo_root: Optional[Path] = None) -> dict:
             return {"ok": False, "reason": "bundle_unusable"}
     job = f"{digest[:16]}-{uuid.uuid4().hex[:8]}"
     jdir = _job_dir(scratch, job)
-    jdir.mkdir(parents=True, exist_ok=True)
+    run_scratch.ensure_root_entry(jdir, "ops.test_leg_remote")
     atomic_write_bytes(jdir / "job.json", json.dumps({
         "repo": str(repo), "head_sha": head, "digest": digest, "patch_b64": params["patch_b64"],
         "files_b64": params["files_b64"], "targets": targets, "budget_s": budget_s,
@@ -387,11 +396,14 @@ def _wrap(jdir: Path) -> int:
         if applied.returncode != 0:
             raise RuntimeError((applied.stderr or applied.stdout)[-300:])
         export = Path(json.loads(applied.stdout.strip().splitlines()[-1])["export_dir"])
+        run_scratch.bind_root_mark(export, os.getpid())  # the apply process has exited; this one owns the export
         stage = "checkout"
         ident = ["-c", "user.name=test-leg", "-c", "user.email=test-leg@localhost", "-c", "commit.gpgsign=false"]
         for step in (["init", "-q"], ["add", "-A"], [*ident, "commit", "-q", "--no-verify", "-m", "test-leg"]):
             if _git(export, step).returncode != 0:
                 raise RuntimeError(f"git {step[-1]} failed")
+            if step[0] == "init":
+                _exclude_owner_mark(export)
         stage = "run"
         leg = subprocess.run([sys.executable, "-m", "coordinator_core.ops.test_leg_run", "--repo-root", str(export),
                               "--out", str(jdir / "tests.json"), "--budget-s", str(spec["budget_s"]), "--",

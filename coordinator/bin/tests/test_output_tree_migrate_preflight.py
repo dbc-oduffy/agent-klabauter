@@ -219,11 +219,13 @@ def test_failed_moves_leave_no_row_and_no_new_index(mig, repo, capsys, monkeypat
 
 
 def test_text_below_the_redirect_table_is_kept(mig, repo, capsys):
+    _write(repo, "docs/plans/undated.md")
     _write(repo, INDEX, "# t\n\n| old path | new path |\n| --- | --- |\n| `a` | `b` |\n\nKeep me.\n")
     _commit(repo)
     assert _run(mig, repo, "docs/plans", capsys=capsys)[0] == 0
     text = (repo / INDEX).read_text(encoding="utf-8")
-    assert "Keep me." in text and "| `a` | `b` |" in text and PLAN_A in text
+    assert "Keep me." in text and "| `a` | `b` |" in text
+    assert text.index("| `docs/plans/undated.md` |") < text.index("Keep me.")
 
 
 def test_undecodable_index_refuses_the_tree(mig, repo, capsys):

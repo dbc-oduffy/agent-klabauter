@@ -23,7 +23,7 @@ def _safe_rel(rel: object) -> Optional[PurePosixPath]:
     if not (isinstance(rel, str) and rel.strip()):
         return None
     path = PurePosixPath(rel.replace("\\", "/"))
-    if path.is_absolute() or ".." in path.parts or ":" in path.parts[0]:
+    if not path.parts or path.is_absolute() or ".." in path.parts or ":" in path.parts[0]:
         return None
     return path
 

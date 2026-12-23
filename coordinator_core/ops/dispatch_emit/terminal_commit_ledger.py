@@ -856,17 +856,30 @@ def _ledger_gate(
             "verdict, or revise with workflow.revise and re-run the check",
             refused="ledger-unjudged",
         ), ledger, []
-    result = requirements_ledger.judge(
-        ledger, verdict, _routed_from_manifest(manifest_path), gated=gated, operator=operator,
-        repo_root=worktree_root, plan_text=plan_text,
-        wave_reviews=[w for w in (inline_review or {}).get("wave_reviews") or [] if isinstance(w, dict)],
-        noted_paths=requirements_ledger.noted_paths(worktree_root, run_dir),
-        code_paths=code_paths,
-        review_verdicts=review_floor.verdict_count(inline_review, sidecar_root or worktree_root),
-        note_ids=requirements_ledger.note_ids(run_dir), inline_review=inline_review,
-        reopen_closed_at=requirements_ledger.reopen_closed_at_of(run_dir),
-    )
-    result = _land_em_blocked_rows(result, verdict, manifest_gated, operator)
+    from coordinator_core.ops.dispatch_emit import land_run
+
+    def judged() -> dict:
+        out = requirements_ledger.judge(
+            ledger, verdict, _routed_from_manifest(manifest_path), gated=gated, operator=operator,
+            repo_root=worktree_root, plan_text=plan_text,
+            wave_reviews=[w for w in (inline_review or {}).get("wave_reviews") or [] if isinstance(w, dict)],
+            noted_paths=requirements_ledger.noted_paths(worktree_root, run_dir),
+            code_paths=code_paths,
+            review_verdicts=review_floor.verdict_count(inline_review, sidecar_root or worktree_root),
+            note_ids=requirements_ledger.note_ids(run_dir), inline_review=inline_review,
+            reopen_closed_at=requirements_ledger.reopen_closed_at_of(run_dir),
+        )
+        return _land_em_blocked_rows(out, verdict, manifest_gated, operator)
+
+    result = judged()
+    if not result["pass"] and land_run._only_stale_tests(result):
+        try:
+            manifest_data = json.loads(Path(manifest_path).read_text(encoding="utf-8")) if manifest_path else None
+        except (OSError, ValueError):
+            manifest_data = None
+        result = land_run._rerun_stale_then_rejudge(
+            worktree_root, run_dir, ledger, result, judged, manifest_data, plan_text,
+        )
     since_halt: dict = {}
     if resume_ledger is not None:
         resume_ledger = pre_halt_credit.with_notes(resume_ledger, requirements_ledger.read_notes(run_dir))
@@ -928,6 +941,8 @@ def _ledger_gate(
         all_of_pm_ask=ledger.all_of_pm_ask,
         awaiting_operator=_awaiting_operator(result["open"]),
         **({"since_halt": since_halt} if since_halt else {}),
+        **land_run._stale_rerun_pending_field(result),
+        **land_run._stranded_green_field(result),
     ), ledger, []
 
 
@@ -947,6 +962,9 @@ def _ledger_writeback(worktree_root: Path, ledger, verdict: object, run_id: str,
     owed = requirements_ledger.post_commit_owed(verdict, sha)
     if owed:
         out["post_commit_owed"] = owed
+    landing_owed = requirements_ledger.post_landing_owed(ledger, sha, verdict)
+    if landing_owed:
+        out["post_landing_owed"] = landing_owed
     return out
 
 

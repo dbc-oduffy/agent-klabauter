@@ -144,7 +144,7 @@ def test_resubmission_after_a_withdrawn_or_minted_twin_queues_a_new_entry(repo) 
 
 def test_evaluate_held_ready_and_dead_surface_then_flag_removal_releases(repo, _no_gem_notice) -> None:
     sid = held.hold(repo, _payload(), [{"kind": "run_landed", "ref": OWNER}], session_id="s1")
-    _marker(repo, status="halted", sizing_rel=SIZING, halted="ledger_check")
+    _marker(repo, status="halted", sizing_rel=SIZING, halted="commit")
     assert _state(repo, sid) == held.HELD
     _marker(repo, status="halted", sizing_rel=SIZING, halted=DEAD_HALT)
     flag = pending_oracle.flag_path(repo, sid, held.FLAG_ROW)
@@ -157,6 +157,14 @@ def test_evaluate_held_ready_and_dead_surface_then_flag_removal_releases(repo, _
     flag.unlink()
     assert _state(repo, sid) == held.READY
     assert _state(repo, sid) == held.READY
+
+
+def test_a_ledger_check_halt_that_withholds_nothing_is_dead_and_one_that_withholds_holds(repo, _no_gem_notice) -> None:
+    sid = held.hold(repo, _payload(), [{"kind": "run_landed", "ref": OWNER}], session_id="s1")
+    _marker(repo, status="halted", sizing_rel=SIZING, halted="ledger-check", run_artifacts={"withheld": {"a.py": "red"}})
+    assert _state(repo, sid) == held.HELD
+    _marker(repo, status="halted", sizing_rel=SIZING, halted="ledger-check")
+    assert _state(repo, sid) == held.DEAD
 
 
 def test_a_closed_flag_releases_like_a_removed_one(repo) -> None:
@@ -201,7 +209,7 @@ def test_a_spool_ref_blocker_follows_its_entry_to_the_run_it_minted(repo) -> Non
     minted = Path(record.entry_path(str(repo), ahead, record.MINTED_SUFFIX))
     header, payload = record.read_entry(str(minted))
     minted.write_bytes(json.dumps({**header, "run_id": OWNER}).encode() + b"\n" + payload)
-    _marker(repo, status="halted", sizing_rel=SIZING, halted="ledger_check")
+    _marker(repo, status="halted", sizing_rel=SIZING, halted="commit")
     assert _state(repo, behind) == held.HELD
     (repo / "state" / "warp" / OWNER / "halted.json").unlink()
     assert _state(repo, behind) == held.READY
@@ -487,7 +495,7 @@ def test_an_entry_held_behind_a_resumed_run_stays_held(repo) -> None:
 
 def test_a_halted_run_does_not_release_a_run_landed_blocker(repo) -> None:
     sid = held.hold(repo, _payload(), [{"kind": "run_landed", "ref": OWNER}], session_id="s1")
-    _marker(repo, status="halted", sizing_rel=SIZING, halted="ledger_check")
+    _marker(repo, status="halted", sizing_rel=SIZING, halted="commit")
     assert _state(repo, sid) == held.HELD
 
 

@@ -45,6 +45,56 @@ typedef struct {
 } door_private_binding_t;
 int door_parse_private_binding(const char *json, size_t len, door_private_binding_t *out);
 
+/* Where this file reads the environment and resolves paths. A serving process answers each request
+ * from that request's own environment and directory; with no host, or a NULL member, the process's
+ * own are used. Set once, before any thread that calls into this file starts; `host` must outlive
+ * every call. The callbacks pick the calling thread's request. Every returned pointer must stay
+ * valid for the whole request. */
+typedef struct {
+    /* The value as the C runtime's `getenv` would give it (ANSI code page on Windows), NULL unset. */
+    const char *(*getenv)(const char *name);
+    /* The path to open for `path`; never NULL. An absolute or empty path comes back unchanged; a
+     * relative, `\dir` or `C:dir` one is resolved against the request's cwd. `utf8` is 1 when the
+     * caller decodes the bytes as UTF-8, 0 for the ANSI code page; the answer keeps that encoding.
+     * POSIX paths are bytes either way. */
+    const char *(*resolve_path)(const char *path, int utf8);
+    /* Optional, Windows: the value as UTF-8, NULL unset. NULL member converts `getenv`'s bytes,
+     * which loses characters outside the ANSI code page. */
+    const char *(*getenv_utf8)(const char *name);
+} door_host_t;
+void door_core_set_host(const door_host_t *host);
+
+/* =========================================================================
+ * `hook-run --serve` lines: one JSON request per line in, one answer line out.
+ * ========================================================================= */
+
+/* Longest request line. A `stdin` just over DOOR_STDIN_MAX_BYTES with every byte escaped as \u00XX
+ * still parses, so the door's own oversized-stdin refusal is reachable. */
+#define DOOR_SERVE_LINE_MAX (8u * DOOR_STDIN_MAX_BYTES)
+
+typedef struct {
+    char *name, *value;
+} door_serve_env_t;
+
+/* All strings UTF-8 and NUL-terminated; none holds an embedded NUL. */
+typedef struct {
+    char *id;               /* the raw JSON token, quotes included for a string; NULL if unread */
+    int argc;
+    char **argv;            /* `args` only, no program name; argv[argc] is NULL */
+    char *stdin_data;       /* never NULL after success; "" when absent */
+    size_t stdin_len;
+    int has_env;            /* 0: keep the environment serve was started with */
+    size_t envc;
+    door_serve_env_t *env;  /* request order; names are not de-duplicated */
+    char *cwd;              /* NULL when absent */
+} door_serve_request_t;
+
+/* Parses one line (a trailing CR/LF is allowed). Returns 1 for a valid request; 0 with a short
+ * reason in `*why`, `out->id` still set when it was read before the fault. Call
+ * door_serve_request_free after either result. */
+int door_serve_parse(const char *line, size_t len, door_serve_request_t *req, const char **why);
+void door_serve_request_free(door_serve_request_t *req);
+
 
 void sha1_hex16(const unsigned char *data, size_t len, char out[17]);
 
@@ -64,6 +114,11 @@ int buf_append_cstr(buf_t *b, const char *s);
 
 
 int buf_append_json_escaped(buf_t *b, const char *s, size_t len);
+
+/* The `--serve` answer: appends `{"id":<id>,"code":N,"out":"..","err":".."}` and a newline to `b`.
+ * A NULL `out`/`err` is empty; a byte in them that is not UTF-8 becomes U+FFFD. Returns 0, leaving
+ * `b` as it was, when memory runs out. */
+int door_serve_answer(buf_t *b, const char *id, long code, const buf_t *out, const buf_t *err);
 
 
 typedef struct {
@@ -479,14 +534,14 @@ int build_hook_deny_envelope(buf_t *out, const char *reason);
 int door_payload_is_irreversible(const char *payload, size_t plen);
 
 /* 1 when `payload` (a Bash or PowerShell PreToolUse call) hits a deny case of
- * block-empty-source-push, block-worktree-creation, guard-uncapped-pytest-plugin or destructive-rm
+ * block-empty-source-push, block-worktree-creation, guard-uncapped-pytest-plugin, destructive-rm or runaway-find
  * (`door_native_guard_rows` in door_core.c); `reason` (when `rcap` > 0) is then the
  * deny text naming the guard, else "". 0 for an allow, an unparseable payload, a
  * non-command tool, or an override the guard honours. No allocation beyond the
  * command's own tokens, no spawn; only the `destructive-rm` row looks at file attributes. */
 int door_native_guard_verdict(const char *payload, size_t plen, char *reason, size_t rcap);
 
-/* The `destructive-rm` row alone, for a call the engine took and never answered: 1 with the deny text
+/* The `destructive-rm` and `runaway-find` rows alone, for a call the engine took and never answered: 1 with the deny text
  * when the payload recursively deletes a drive root, home, the settings home, a repository or a folder
  * holding one. Reads env and a few file attributes; no spawn, no directory listing. */
 int door_protected_delete_verdict(const char *payload, size_t plen, char *reason, size_t rcap);

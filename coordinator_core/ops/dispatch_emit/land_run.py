@@ -8311,6 +8311,30 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         reply["ledger_advisory"] = ledger_advisory
     if declared_write_advisory:
         reply["declared_write_unattributed"] = declared_write_advisory
+    if ledger is not None and ledger.sizing_rel and ledger.post_landing and not withheld_product:
+        still_owed = {o["id"] for o in requirements_ledger.post_landing_owed(ledger, sha, params.get("ledger_verdict"))}
+        # Only the rulings that end a post-landing row; every other row was written, or refused, above.
+        ruled = [
+            r for r in requirements_ledger.normalize_verdict(params.get("ledger_verdict") or {}).get("items") or []
+            if isinstance(r, dict) and r.get("id") in set(ledger.post_landing) - still_owed
+        ]
+        try:
+            requirements_ledger.apply_verdict(root, ledger.sizing_rel, {"items": ruled}, run_id=art_run_id, sha=sha)
+        except Exception as exc:  # noqa: BLE001 -- the commit stands; the owed record is reported unwritten
+            reply["requirements_writeback_error"] = str(exc)
+        proof_served = {reg for p in _post_landing_rows(plan_text) for reg in p["register_rows"]}
+        owed_gate_proofs = [
+            *owed_gate_proofs,
+            *(
+                {
+                    "id": owed["id"],
+                    "recheck": "coordinator-invoke ledger.post_serve_verdict "
+                    + json.dumps({"sizing": ledger.sizing_rel, "row_id": owed["id"], "sha": sha}),
+                }
+                for owed in requirements_ledger.post_landing_owed(ledger, sha, params.get("ledger_verdict"))
+                if owed["id"] not in proof_served
+            ),
+        ]
     owed_landing = record_owed_post_landing(root, art_run_id, request.plan_path, plan_text, sha, owed_gate_proofs)
     if owed_landing:
         reply["owed_post_landing"] = owed_landing

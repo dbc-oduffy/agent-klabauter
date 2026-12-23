@@ -21,7 +21,10 @@ MARK_FILE = ".owner.json"
 OWNER_SESSION = "session"
 OWNER_RUN = "run"
 OWNER_PID = "pid"
-OWNER_KINDS = frozenset({OWNER_SESSION, OWNER_RUN, OWNER_PID})
+#: A folder the engine made directly under a configured root (`run_scratch.ensure_root_entry`).
+OWNER_ENGINE = "engine"
+_WRITABLE_KINDS = frozenset({OWNER_SESSION, OWNER_RUN, OWNER_PID})
+OWNER_KINDS = _WRITABLE_KINDS | {OWNER_ENGINE}
 
 #: Slack between a mark's `created` stamp and a live pid's start time before the pid counts as reused.
 _PID_REUSE_SLACK_SECS = 5.0
@@ -65,10 +68,10 @@ def write_mark(
 
     `owner_kind` is `session`, `run` or `pid`; `owner_id` is stringified. `repo` is the owning repo
     root (a run mark needs it to find its ledger). `ttl_hours` is the age floor for a pruner, or None.
-    Raises ValueError for an unknown kind or an empty owner id.
+    Raises ValueError for a kind it cannot write (unknown, or `engine`) or an empty owner id.
     """
-    if owner_kind not in OWNER_KINDS:
-        raise ValueError(f"owner_kind {owner_kind!r} is not one of {sorted(OWNER_KINDS)}")
+    if owner_kind not in _WRITABLE_KINDS:
+        raise ValueError(f"owner_kind {owner_kind!r} is not one of {sorted(_WRITABLE_KINDS)}")
     oid = str(owner_id).strip()
     if not oid:
         raise ValueError("owner_id is empty")
@@ -194,8 +197,35 @@ def owner_alive(mark: Optional[dict]) -> Optional[bool]:
             return _session_alive(mark)
         if kind == OWNER_RUN:
             return _run_alive(mark)
-        return _pid_alive(mark)
+        if kind == OWNER_PID:
+            return _pid_alive(mark)
+        # invariant: no sweep may act on an engine mark; `engine_owner_state` holds the real answer.
+        return None
     except Exception:  # noqa: BLE001 -- fail closed to keep
+        return None
+
+
+def engine_owner_state(mark: Optional[dict]) -> Optional[bool]:
+    """For an ``engine`` mark, what an inventory reports: True for a standing folder, the pid and start
+    token's verdict for a process-bound one, None for any doubt or another kind. Never for deletion."""
+    if not isinstance(mark, dict) or mark.get("owner_kind") != OWNER_ENGINE:
+        return None
+    bound = mark.get("process_bound")
+    if bound is False:
+        return True
+    pid = mark.get("pid")
+    if bound is not True or not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return None
+    try:
+        from coordinator_core import run_scratch
+
+        verdict = run_scratch.owner_verdict(mark)
+        if verdict == "dead":
+            return False
+        if verdict == "alive" and mark.get("procStart") and run_scratch.proc_start(pid) is not None:
+            return True
+        return None
+    except Exception:  # noqa: BLE001 -- doubt reads unknown
         return None
 
 

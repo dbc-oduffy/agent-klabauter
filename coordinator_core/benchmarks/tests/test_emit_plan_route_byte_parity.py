@@ -11,7 +11,7 @@ or `--restamp` reads, and the code is what moves.
 
 Volatile values are replaced by placeholders before comparing, and nothing else is touched:
 the pytest launcher's interpreter, the repo root, the emitting session id (full and 8-char prefix), the run-base commit sha (full
-and 12-char prefix), the receipt's `emitted_at`, and the receipt's `sha256`, which is recomputed
+and 12-char prefix), the receipt's `emitted_at` and host-detected `emit_host` (dropped), and the receipt's `sha256`, which is recomputed
 over the normalised script because the raw digest covers the volatile values.
 """
 
@@ -50,14 +50,24 @@ RUN_BASE_PREFIX_TOKEN = "<RUN_BASE_PREFIX12>"
 EMITTED_AT_TOKEN = "<EMITTED_AT>"
 
 
+_PRE_DELIVERY_SUFFIX = ".predelivery"
+
 # The door refuses `--plan` outside a warm worker, so the probe marks the interpreter resident
 # first and then runs the door's own `main`, exactly as a warm pool worker does.
+# invariant: the goldens hold `deliver_script`'s input, not the delivered bytes.
 _RESIDENT_DOOR_PROBE = (
     "import importlib.util, os, sys\n"
     "repo_root, door_path, *args = sys.argv[1:]\n"
     "sys.path.insert(0, repo_root)\n"
     "from coordinator_core.warm import residency\n"
     "residency.mark_resident()\n"
+    "from coordinator_core.ops.dispatch_emit import plan_route\n"
+    "_deliver = plan_route.deliver_script\n"
+    "def _saving_deliver(js):\n"
+    f"    with open(args[args.index('--out') + 1] + {_PRE_DELIVERY_SUFFIX!r}, 'wb') as fh:\n"
+    "        fh.write(js.encode('utf-8'))\n"
+    "    return _deliver(js)\n"
+    "plan_route.deliver_script = _saving_deliver\n"
     "sys.path.insert(0, os.path.dirname(door_path))\n"
     "spec = importlib.util.spec_from_file_location('door', door_path)\n"
     "door = importlib.util.module_from_spec(spec); spec.loader.exec_module(door)\n"
@@ -127,6 +137,7 @@ def normalise_script(text: str, repo: Path, session_id: str, run_base: str) -> s
 
 def normalise_receipt(raw_receipt: str, normalised_script: str, repo: Path, session_id: str, run_base: str) -> str:
     receipt = json.loads(normalise_script(raw_receipt, repo, session_id, run_base))
+    receipt.pop("emit_host", None)  # present only when the box's caller env names a host
     receipt["session_id"] = SESSION_ID_TOKEN
     receipt["emitted_at"] = EMITTED_AT_TOKEN
     receipt["sha256"] = hashlib.sha256(normalised_script.encode("utf-8")).hexdigest()
@@ -165,7 +176,9 @@ def emission(tmp_path_factory: pytest.TempPathFactory):
     raw_script = out.read_bytes() if out.is_file() else b""
     raw_receipt = receipt_path.read_bytes().decode("utf-8") if receipt_path.is_file() else ""
     run_base = _git(repo, "rev-parse", "HEAD")
-    script = normalise_script(raw_script.decode("utf-8"), repo, _SESSION_ID, run_base)
+    saved = out.with_name(out.name + _PRE_DELIVERY_SUFFIX)
+    pre_delivery = saved.read_bytes().decode("utf-8") if saved.is_file() else ""
+    script = normalise_script(pre_delivery, repo, _SESSION_ID, run_base)
     return {
         "rc": done.returncode,
         "stderr": done.stderr,

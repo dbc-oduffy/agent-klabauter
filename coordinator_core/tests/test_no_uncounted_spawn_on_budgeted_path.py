@@ -2320,6 +2320,10 @@ _BUDGETED_ENTRYPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
         "coordinator_core/ops/box_dir_census.py",
         ("dir_census",),
     ),
+    "box.root_inventory": (
+        "coordinator_core/ops/box_root_inventory.py",
+        ("root_inventory",),
+    ),
     "codex_status.refresh": (
         "coordinator_core/ops/codex_status.py",
         ("refresh",),
@@ -6204,8 +6208,6 @@ _FROZEN_UNENROLLED_SPAWN_SITES: frozenset = frozenset(
         ("coordinator_core/ops/cutover_gate.py", "resolve_cutover_schema", "git", 0),
         ("coordinator_core/ops/detect_changed_dependency_manifests.py", "_run_git", "git", 0),
         ("coordinator_core/ops/distill_apply_disposal.py", "_run_git", "git", 0),
-        ("coordinator_core/ops/draft_plan_aging.py", "_batch_git_commit_epochs", "git", 0),
-        ("coordinator_core/ops/draft_plan_aging.py", "_git_commit_epoch", "git", 0),
         ("coordinator_core/ops/draft_plan_aging.py", "_has_real_work_or_completion_match", "git", 0),
         ("coordinator_core/ops/ensure_python3_exe_shim.py", "_classify_python3", "python3", 0),
         ("coordinator_core/ops/hibernate_machine.py", "_run_binary", "<dynamic>", 0),
@@ -7723,35 +7725,11 @@ def test_named_argv0_sites_in_tranche_b_are_dispositioned_on_their_own_terms():
 #: non-resolution reason tranche a/b's own entries name. Not this
 #: sub-chunk's file to resolve (the C2a widening's own accuracy is that
 #: chunk's contract), flagged again here for the EM in this sub-chunk's own
-#: run-report sidecar. `draft_plan_aging.py`'s three sites belong to
+#: run-report sidecar. `draft_plan_aging.py`'s one site belongs to
 #: `check_one`/`scan` (the CLI-entry code path), which `_plan_list_orphaned`
 #: -> `list_orphaned` never calls -- genuinely not reachable from the
 #: budgeted op.
 _NAMED_ARGV0_DISPOSITIONS_C: dict[tuple[str, str, str, int], str] = {
-    (
-        "coordinator_core/ops/draft_plan_aging.py",
-        "_batch_git_commit_epochs",
-        "git",
-        0,
-    ): (
-        "2026-08-23 exempt -- one batched git-log walk resolving every "
-        "candidate's most-recent-commit epoch (this function's own "
-        "docstring, \"was one `_git_commit_epoch` spawn per candidate\"); "
-        "belongs to `scan`'s CLI-entry code path, not `plan.list_orphaned`"
-        "'s `_plan_list_orphaned` -> `list_orphaned` chain (hand-read "
-        "2026-08-23: `list_orphaned` never calls `scan`, `check_one`, or "
-        "either git-epoch helper)."
-    ),
-    (
-        "coordinator_core/ops/draft_plan_aging.py",
-        "_git_commit_epoch",
-        "git",
-        0,
-    ): (
-        "2026-08-23 exempt -- the per-path git-log epoch read `_batch_git_"
-        "commit_epochs` superseded (module's own C14 batching note); same "
-        "non-reachable CLI-entry scope as this file's other two sites."
-    ),
     (
         "coordinator_core/ops/draft_plan_aging.py",
         "_has_real_work_or_completion_match",
@@ -7761,8 +7739,7 @@ _NAMED_ARGV0_DISPOSITIONS_C: dict[tuple[str, str, str, int], str] = {
         "2026-08-23 exempt -- `check_one`'s Condition-3b real-work-or-"
         "completion check (renamed from `_has_recent_real_work_commit` "
         "2026-08-31), one call per plan file scanned by the CLI `scan`/"
-        "`main` entry; same non-reachable scope as this file's other two "
-        "sites."
+        "`main` entry; `plan.list_orphaned` never calls it."
     ),
     (
         "coordinator_core/ops/hibernate_machine.py",
@@ -8066,9 +8043,9 @@ def test_named_argv0_sites_in_tranche_c_are_dispositioned_on_their_own_terms():
         "reaches outside tranche c's own file scope:\n"
         + "\n".join(f"  {k}" for k in stale)
     )
-    assert len(_NAMED_ARGV0_DISPOSITIONS_C) == 23, (
+    assert len(_NAMED_ARGV0_DISPOSITIONS_C) == 21, (
         f"_NAMED_ARGV0_DISPOSITIONS_C carries "
-        f"{len(_NAMED_ARGV0_DISPOSITIONS_C)} entries, not the 23 "
+        f"{len(_NAMED_ARGV0_DISPOSITIONS_C)} entries, not the 21 "
         "still-frozen named-argv0 sites tranche c's own file list names "
         "now that C6 (2026-08-23) drained the 2 dead "
         "`_commit_delivered_memo` ordinals, C10 (2026-08-23) enrolled "
@@ -8516,12 +8493,15 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # which calls `warp_consumed_cleanup.cleanup_consumed_runs` and reaches the
     # `cruft_sweep.py::_delete_paths_batch` rm site.
     # 13 -> 12, 2026-12-12: re-measured reach-only static ceiling.
-    "distill.apply_disposal": 12,
+    # 12 -> 13 (e615b9ddc11): `_distill_refused_repos.refused_repos` asks the machine-local CLI,
+    # the only reader that expands the list's `${repos.<key>}` entries; once per call, not per row.
+    "distill.apply_disposal": 13,
     # distill.bookkeeping: in-process composition of apply_disposal, archive_plans and
     # scratch_hygiene, so the sites are theirs; measured 14 reachable static git sites.
     # 14 -> 15, measured 2026-12-02: same f495372a2a site as distill.apply_disposal above.
     # 15 -> 14, 2026-12-12: re-measured reach-only static ceiling.
-    "distill.bookkeeping": 14,
+    # 14 -> 15: same e615b9ddc11 site as distill.apply_disposal above.
+    "distill.bookkeeping": 15,
     "memo.transition": 4,
     "merge_assemble.apply": 1,
     # 8 -> 9 -> 8, 2026-10-22: sweep_scratch asks `_unborn_scratch_repo.scratch_clone_failures`
@@ -8872,7 +8852,9 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     "review_mint.bookkeep_wave": 3,
     # Lowered 6 -> 5 2026-10-02: 261b1cc1df removed one reachable site; 5 -> 4 by 7d1da49c7a.
     # 4 -> 5, 2026-10-29: `rollback_check._git`, reach-only; where executed 2 spawns, 156-188ms process.
-    "review_mint.record_superseding_review": 3,
+    # 3 -> 4: a `met` criterion is checked by the coverage rule, which runs the plan's sites
+    # command (`verify_coverage.coverage._run_sites`); no `met` over coverage, no spawn.
+    "review_mint.record_superseding_review": 4,
     "review_stamp.check": 1,
     # 4 -> 5, 2026-10-29: `rollback_check._git`, reach-only; where executed 2 spawns, 156-188ms process.
     "review_stamp.mint": 3,

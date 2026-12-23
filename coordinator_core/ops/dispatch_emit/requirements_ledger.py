@@ -111,6 +111,7 @@ OUT_OF_SCOPE_REF = "out_of_scope"
 STATUSES = ("met", "not_met", "drifted", "superseded", "post_commit", "departed", "deferred")
 #: Verdict-item key carrying why a `departed` row was deliberately not done; blank or absent fails.
 DEPARTURE_REASON_KEY = "departure_reason"
+OWED_POST_LANDING_REASON = "owed-post-landing"
 #: Verdict-item keys of a `deferred` row: who deferred it, why, and the run ids it waits on; each is required.
 DEFERRER_KEY = "deferred_by"
 DEFERRAL_REASON_KEY = "deferral_reason"
@@ -165,6 +166,7 @@ _PARAMS = (
     Field("revision_kind", "str"),
     Field("all_of_pm_ask", "bool"),
     Field("out_of_scope", "str_list"),
+    Field("post_landing", "str_list"),
     Field("withhold_paths", "list"),
     Field("release_withhold", "list"),
     Field("accept_partial", "list"),
@@ -253,7 +255,9 @@ class Item:
 class Ledger:
     """The rows a run is judged against, including original obligations with unverified rulings.
     `withheld` (`{id, reason}`) are the rows a `workflow.revise` ruled out of scope: not judged,
-    always carried open."""
+    always carried open.
+
+    invariant: `post_landing` ids are never written met and a `not_met` one still fails the judge; only `ledger.post_serve_verdict` does that."""
 
     items: tuple[Item, ...]
     all_of_pm_ask: bool
@@ -261,6 +265,7 @@ class Ledger:
     withheld: tuple[dict, ...] = ()
     unauthenticated_dispositions: tuple[str, ...] = ()
     run_id: Optional[str] = None
+    post_landing: tuple[str, ...] = ()
 
     def to_json(self) -> dict:
         return {"items": [i.to_json() for i in self.items], "all_of_pm_ask": self.all_of_pm_ask}
@@ -1761,6 +1766,7 @@ def _ledger_of(rows: Sequence[Mapping], all_of: bool, sizing_rel: Optional[str])
     items = []
     withheld = []
     disputed = []
+    post_landing = []
     for row in rows:
         if row.get(rr.ROW_STATUS) in (rr.STATUS_DEFERRED, rr.STATUS_WAIVED):
             if rr.pm_obligation(row.get(rr.ROW_ANCHOR)):
@@ -1782,8 +1788,12 @@ def _ledger_of(rows: Sequence[Mapping], all_of: bool, sizing_rel: Optional[str])
             anchor if isinstance(anchor, str) else "", _sender(anchor),
             discharge if discharge in rr.SANDBOX_DISCHARGE_KINDS else "",
         ))
+        if rr.is_post_landing(row) and row.get(rr.ROW_STATUS) != rr.STATUS_MET:
+            post_landing.append(str(row.get(rr.ROW_ID)))
     all_of = all_of or any(i.origin == ORIGIN_PM_VERBATIMS for i in items)  # PM words are never optional
-    return Ledger(tuple(items), all_of, sizing_rel, tuple(withheld), tuple(disputed))
+    return Ledger(
+        tuple(items), all_of, sizing_rel, tuple(withheld), tuple(disputed), post_landing=tuple(post_landing),
+    )
 
 
 def ledger_ids(rows: Sequence[Mapping]) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -3585,7 +3595,7 @@ def revise(
     origin: Optional[str] = None, turn: Optional[Mapping] = None, unwiden: Sequence = (),
     exit_criterion: Optional[str] = None, add_writes: Sequence = (), park_rows: Sequence = (),
     widen_row: Sequence = (), move_widened: Optional[Mapping] = None, test_targets: Sequence = (),
-    requirement: Optional[str] = None, revision_kind: Optional[str] = None,
+    requirement: Optional[str] = None, revision_kind: Optional[str] = None, post_landing: Sequence[str] = (),
 ) -> tuple[Ledger, Path, Optional[str]]:
     """Append the EM's revision (and/or set the flag) on an emitted run: a register row when the
     run's sizing is bound, else a queued revision `bind` folds in. `origin="pm"` with a cited `turn`
@@ -3603,6 +3613,9 @@ def revise(
     `withhold_paths` (`[{path, reason}]`, `run_withhold.validate` before any write) rules product paths
     out of the run's terminal commit: it is recorded to the run's `withhold.jsonl`, needs no bound
     sizing, adds no register row and no inbox entry, and alone satisfies the non-empty precondition.
+    `post_landing` (register row ids) stamps `proof_class: post_landing` on each bound row, which then
+    lands owed instead of met; an unknown or closed row, or an id also in `out_of_scope`, refuses with
+    nothing written.
     `add_paths` (repo-relative paths) names write paths the run was not sized for: any outside the run's
     write set widens it through an engine-written row on the sizing's plan spine
     (`outcome["footprint_widened"] = [{row, paths}]`); with no readable plan it refuses, naming the
@@ -3702,6 +3715,7 @@ def revise(
             raise LedgerRefused("requirement cannot combine with out_of_scope: a ruling out adds no row")
         verbatim = requirement
     text = verbatim.strip() if isinstance(verbatim, str) else ""
+    post_ids = [str(i).strip() for i in dict.fromkeys(post_landing) if str(i).strip()]
     move_entry: Optional[dict] = None
     if move_widened is not None:
         move_entry = _validate_move_widened(move_widened)
@@ -3710,7 +3724,7 @@ def revise(
             or stop_after or retract_note is not None or claim or owned_red or pre_existing or add_paths
             or retract_row is not None or widened or accept_partial or ledger_verdict or base_ref
             or order_rows is not None or origin is not None or exit_criterion is not None or add_writes or park_rows or widen_row
-            or unwiden
+            or unwiden or post_ids
         ):
             raise LedgerRefused("move_widened combines with note only: add_paths, add_writes, widen_row and widened write before it can refuse")
     unwiden_entries: list[dict] = []
@@ -3728,7 +3742,7 @@ def revise(
             or stop_after or retract_note is not None or claim or owned_red or pre_existing or add_paths
             or retract_row is not None or widened or accept_partial or ledger_verdict or base_ref
             or order_rows is not None or origin is not None or exit_criterion is not None or add_writes or park_rows or widen_row
-            or move_entry is not None
+            or move_entry is not None or post_ids
         ):
             raise LedgerRefused("unwiden combines with note only: add_paths, add_writes, widen_row and widened write before it can refuse")
     named = [str(i) for i in out_of_scope]
@@ -3842,14 +3856,16 @@ def revise(
         and not accept_entries and not red_entries and not pre_entries and not build_only and stop_after is None and retraction is None and not add_paths
         and not widened and row_retraction is None and not ledger_verdict and base_ref is None and order_entries is None
         and not unwiden_entries and ec_text is None and not add_writes and not park_entries and not widen_row
-        and not release_entries and move_entry is None and not test_targets
+        and not release_entries and move_entry is None and not test_targets and not post_ids
     ):
         raise LedgerRefused(
             "workflow.revise needs a non-empty verbatim, note, all_of_pm_ask, withhold_paths, release_withhold, add_writes, test_targets, widen_row, "
-            "accept_partial, park_rows, credit_chunks, order_rows, retract_note, retract_row, unwiden, move_widened, build_only, stop_after, base_ref, exit_criterion, ledger_verdict, or a combination"
+            "accept_partial, park_rows, credit_chunks, order_rows, retract_note, retract_row, unwiden, move_widened, build_only, post_landing, stop_after, base_ref, exit_criterion, ledger_verdict, or a combination"
         )
     if named and not text:
         raise LedgerRefused("out_of_scope needs a non-empty verbatim: the ruling carries its words")
+    if overlap := [i for i in post_ids if i in named]:
+        raise LedgerRefused(f"post_landing and out_of_scope both name {', '.join(overlap)}: a row cannot be ruled out and owed")
     if origin is not None and origin != PM_ORIGIN_PARAM:
         raise LedgerRefused(f"origin takes only {PM_ORIGIN_PARAM!r}, got {origin!r}")
     if turn is not None and origin is None:
@@ -3875,7 +3891,7 @@ def revise(
         or stop_after or retraction is not None or row_retraction is not None or claim or accept_entries
         or add_paths or widened or ledger_verdict or base_ref or order_entries is not None or unwiden_entries
         or ec_text is not None or add_writes or park_entries or widen_row or release_entries or move_entry is not None
-        or test_targets
+        or test_targets or post_ids
     )
     if (
         (text or has_note) and str(run_id).startswith("ask-")
@@ -3919,6 +3935,8 @@ def revise(
             raise LedgerRefused(f"revision_kind is taken only on a research pipeline run, not {run_id!r}")
     if has_note and run is not None:
         _refuse_unhonourable_note(root, run, str(note))
+    if post_ids and (run is None or not isinstance(run.get("sizing_rel"), str) or not run["sizing_rel"].strip()):
+        raise LedgerRefused("post_landing needs a run bound to a sizing: it stamps register rows")
     if unwiden_entries:
         _unwiden_rows(root, run_id, run, unwiden_entries, outcome)
     if move_entry is not None:
@@ -3938,6 +3956,10 @@ def revise(
         [*add_paths, *({"row": e["chunk"], "path": e["path"]} for e in (*admitted, *row_widened) if e.get("scope") != "external")], outcome,
         plan_covers_unstaged=pipeline_sizing is not None,
     )
+    if post_ids:
+        _stamp_post_landing(root, run["sizing_rel"], post_ids)
+        if outcome is not None:
+            outcome["post_landing"] = post_ids
     if admitted:
         from coordinator_core.ops.dispatch_emit import run_add_writes
 
@@ -3985,7 +4007,7 @@ def revise(
             if (
                 named or all_of_pm_ask is not None or withheld_entries or credit_entries or red_entries or pre_entries or build_only
                 or stop_after or retraction is not None or claim or accept_entries or base_ref or order_entries is not None
-                or ec_text is not None or park_entries or release_entries or as_requirement
+                or ec_text is not None or park_entries or release_entries or as_requirement or post_ids
             ):
                 raise LedgerRefused(
                     f"{run_id!r} is a research pipeline run: it takes only a verbatim or note revision, "
@@ -4038,7 +4060,7 @@ def revise(
             if (
                 named or all_of_pm_ask is not None or withheld_entries or credit_entries or red_entries or pre_entries or build_only
                 or stop_after or retraction is not None or claim or accept_entries or base_ref or order_entries is not None
-                or ec_text is not None or park_entries or release_entries or as_requirement
+                or ec_text is not None or park_entries or release_entries or as_requirement or post_ids
             ):
                 raise LedgerRefused(
                     f"{run_id!r} is a bug-blitz run: it takes only a verbatim or note revision, "
@@ -4074,7 +4096,7 @@ def revise(
         if (
             named or all_of_pm_ask is not None or withheld_entries or credit_entries or red_entries or pre_entries or build_only
             or stop_after or retraction is not None or row_retraction is not None or accept_entries or base_ref
-            or order_entries is not None or ec_text is not None or park_entries or release_entries
+            or order_entries is not None or ec_text is not None or park_entries or release_entries or post_ids
         ):
             raise LedgerRefused(
                 f"no ledger-bearing run {run_id!r} under {RECORD_DIR_ROOT}: emit it first "
@@ -4324,6 +4346,28 @@ def revise(
     if has_note or retraction is not None:
         _refresh_successor_view(root, run_id)
     return ledger or Ledger((), bool(run.get("all_of_pm_ask"))), dir_, added
+
+
+def _stamp_post_landing(root: Path, sizing_rel: str, ids: Sequence[str]) -> None:
+    """Stamp `proof_class: post_landing` on each register row of `ids` in one register write; LedgerRefused,
+    nothing written, on an unknown id, a closed (met/waived) row or a design-conformance row."""
+    from coordinator_core.locked_write import MutateAbort
+
+    def edit(rows: list[dict]) -> list[dict]:
+        by_id = {str(r.get(rr.ROW_ID)): r for r in rows}
+        unknown = [i for i in ids if i not in by_id]
+        if unknown:
+            raise MutateAbort(f"post_landing names no register row: {', '.join(unknown)}")
+        for rid in ids:
+            row = by_id[rid]
+            if row.get(rr.ROW_STATUS) in (rr.STATUS_MET, rr.STATUS_WAIVED):
+                raise MutateAbort(f"post_landing names a row already {row.get(rr.ROW_STATUS)}: {rid}")
+            if _is_design(row.get(rr.ROW_ANCHOR)):
+                raise MutateAbort(f"post_landing names design-conformance row {rid}: it is met only on its evidence")
+            row[rr.ROW_PROOF_CLASS] = rr.PROOF_POST_LANDING
+        return rows
+
+    _mutate_register(root, sizing_rel, edit)
 
 
 def _refresh_successor_view(root: Path, run_id: str) -> None:
@@ -4952,6 +4996,7 @@ def judge(
             failures.append({"id": rid, "reason": "judged twice"})
         by_id[rid] = row
     order = {item.id: n for n, item in enumerate(ledger.items)}
+    post_landing_ids = set(ledger.post_landing)
     criterion = by_id.get(CRITERION_ITEM_ID)
     if criterion is not None and criterion.get("status") != "met":
         criterion = None
@@ -4967,6 +5012,13 @@ def judge(
             if row is None or row.get("status") != "met":
                 open_rows.append({"id": item.id, "reason": "em-context"})
             continue
+        if item.id in post_landing_ids:
+            if _is_design(item.anchor):
+                failures.append({"id": item.id, "reason": "a design row is met only on its evidence, never post_landing"})
+                continue
+            if row is None or row.get("status") in ("met", "post_commit"):
+                open_rows.append({"id": item.id, "reason": OWED_POST_LANDING_REASON, "post_landing": True})
+                continue
         if item.sandbox_discharge and not rr.pm_obligation(item.anchor):
             if row is None or row.get("status") != "met":
                 entry = {
@@ -4991,7 +5043,7 @@ def judge(
             and not row.get("withheld_by")
             and not _owed_by_open(row, operator)
         )
-        if no_remaining and _no_remaining_evidence(row):
+        if no_remaining and item.id not in post_landing_ids and _no_remaining_evidence(row):
             status = "met"
         design = _is_design(item.anchor)
         if design and status == "met":
@@ -5147,7 +5199,7 @@ def judge(
     obligated = {item.id for item in ledger.items if rr.pm_obligation(item.anchor)}
     failures.extend(
         {"id": row["id"], "reason": row["reason"]} for row in open_rows
-        if row["id"] in required and row["reason"] != "em-context" and not row.get("departed")
+        if row["id"] in required and row["reason"] != "em-context" and not row.get("departed") and not row.get("post_landing")
         and not row["reason"].startswith(SANDBOX_DISCHARGE_REASON_PREFIX)
         and not (row["id"] not in obligated and row["reason"].startswith("withheld_by "))
     )
@@ -5273,7 +5325,8 @@ def apply_verdict(
     is `deferred` with a `ledger.deferred:<deferrer>:<run ids>` ruling (reason as quote); the next run lists
     the row open. A `not_met` item whose `remaining` is only
     post-commit acts reads as `post_commit` (`normalize_verdict`). Every judged row gets
-    `last_progress_at`."""
+    `last_progress_at`. A `post_landing` row, named or not, is never written `met`: it reads `partial`
+    with `owed: {sha, run_id, at}` (unchanged when it already owes this `sha`)."""
     verdict = normalize_verdict(verdict)
     judged = {str(r.get("id")): r for r in verdict.get("items") or [] if isinstance(r, Mapping)}
     stamp = _now()
@@ -5289,6 +5342,18 @@ def apply_verdict(
         text_of = {str(r.get(rr.ROW_ID)): str(r.get(rr.ROW_TEXT) or "") for r in rows}
         for row in rows:
             got = judged.get(str(row.get(rr.ROW_ID)))
+            if (
+                rr.is_post_landing(row)
+                and row.get(rr.ROW_STATUS) not in (rr.STATUS_DEFERRED, rr.STATUS_WAIVED, rr.STATUS_MET)
+                and (got is None or got.get("status") not in ("superseded", "deferred"))
+            ):
+                held = row.get(rr.ROW_OWED)
+                if isinstance(held, Mapping) and held.get("sha") == sha:
+                    continue
+                row[rr.ROW_STATUS] = rr.STATUS_PARTIAL
+                row[rr.ROW_OWED] = {"sha": sha, "run_id": run_id, "at": stamp}
+                row[rr.ROW_LAST_PROGRESS_AT] = stamp
+                continue
             if got is None or row.get(rr.ROW_STATUS) in (rr.STATUS_DEFERRED, rr.STATUS_WAIVED):
                 continue
             status = got.get("status")
@@ -5351,6 +5416,17 @@ def close_dischargeable(item: Mapping) -> bool:
         got.get("status") == "post_commit" and isinstance(acts, list) and bool(acts)
         and all(isinstance(a, str) and a in CLOSE_DISCHARGED_ACTS for a in acts)
     )
+
+
+def post_landing_owed(ledger: Ledger, sha: str, verdict: object = None) -> list[dict]:
+    """`{id, sha}` per undischarged `post_landing` item of `ledger`: what the run still owes once `sha` landed.
+    An item `verdict` rules `superseded` or `deferred` is not owed."""
+    items = verdict.get("items") if isinstance(verdict, Mapping) else None
+    ruled = {
+        str(r.get("id")) for r in items or []
+        if isinstance(r, Mapping) and r.get("status") in ("superseded", "deferred")
+    }
+    return [{"id": rid, "sha": sha} for rid in getattr(ledger, "post_landing", ()) if rid not in ruled]
 
 
 def post_commit_owed(verdict: Mapping, sha: str, discharged: Collection[str] = ()) -> list[dict]:
@@ -5714,6 +5790,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     (`{row_id, reason}`: deletes one open, unclaimed revision row of the bound sizing's register;
     replied as `retracted_row`), `build_only` (bool: removes the bound sizing's
     `research` block; needs an emitted run bound to a sizing; adds no row; replied as `research_dropped`),
+    `post_landing` (list of register row ids: stamps `proof_class: post_landing`, so each lands owed and is
+    met only by `ledger.post_serve_verdict`; needs a run bound to a sizing; replied as `post_landing`),
     `stop_after` (str, only "plan": records the park marker so `dispatch.ask_stage` parks the run after
     planning; needs an emitted run; adds no row; replied as `stop_after`; a run that has staged is left
     untouched and a same-lineage successor that parks after plan is minted (once), replied as `successor`,
@@ -5851,7 +5929,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
             unwiden=params.get("unwiden") or (), exit_criterion=params.get("exit_criterion"),
             add_writes=params.get("add_writes") or (), widen_row=params.get("widen_row") or (),
             move_widened=params.get("move_widened"), test_targets=params.get("test_targets") or (),
-            revision_kind=params.get("revision_kind"),
+            revision_kind=params.get("revision_kind"), post_landing=params.get("post_landing") or (),
         )
     except LedgerRefused as exc:
         return {"error": str(exc), **({"code": exc.code} if exc.code else {})}
@@ -5995,6 +6073,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         out["reopened"] = True
     if params.get("base_ref"):
         out["base_ref"] = params["base_ref"]
+    if outcome.get("post_landing"):
+        out["post_landing"] = outcome["post_landing"]
     if "exit_criterion" in outcome:
         out["exit_criterion"] = outcome["exit_criterion"]
     if params.get("widened"):
@@ -6221,7 +6301,7 @@ def _land_on_verdict(
     return full, None
 
 
-_APPLIED_KEYS = ("widened", "footprint_widened", "unwidened", "add_writes", "test_targets", "widen_row", "move_widened", "research_dropped", "claimed", "stop_after", "base_ref", "exit_criterion", "withhold_paths", "release_withhold", "accept_partial", "park_rows", "credit_chunks", "order_rows", "owned_red", "pre_existing", "retracted_note", "retracted_row", "withheld")
+_APPLIED_KEYS = ("widened", "footprint_widened", "unwidened", "add_writes", "test_targets", "widen_row", "move_widened", "research_dropped", "claimed", "stop_after", "base_ref", "exit_criterion", "post_landing", "withhold_paths", "release_withhold", "accept_partial", "park_rows", "credit_chunks", "order_rows", "owned_red", "pre_existing", "retracted_note", "retracted_row", "withheld")
 _ORDERING_WORDS = re.compile(r"order|ahead of|before|first|priorit", re.IGNORECASE)
 _CHUNK_ID_TOKEN = re.compile(r"\b[A-Za-z]{1,3}\d{1,3}(?:-?[A-Za-z]{1,2})?\b")
 

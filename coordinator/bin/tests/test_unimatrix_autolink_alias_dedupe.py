@@ -153,7 +153,7 @@ def test_two_spellings_with_no_live_pair_collapse_to_one_link_under_the_canonica
     sp = Spawner()
     run(env, sp)
     assert len(sp.cmds) == 2 and {c[c.index("--remote") + 1] for c in sp.cmds} == {SHORT}
-    assert [n for n in records(env)] == ["autolink-example_operator_at_machine_b.json"]
+    assert [n for n in records(env)] == ["autolink-example-operator_at_machine-b.json"]
 
 
 def test_an_old_raw_slug_record_is_read_once_then_folded_into_the_canonical_one(env):
@@ -163,7 +163,7 @@ def test_an_old_raw_slug_record_is_read_once_then_folded_into_the_canonical_one(
     canon = env.al.record_path(env.sdir, LONG)
     assert sp.cmds == [] and canon.is_file() and not legacy.exists()
     assert json.loads(canon.read_text())["bridge"]["pid"] == 2001
-    assert canon.name == "autolink-example_operator_at_machine_b.json"
+    assert canon.name == "autolink-example-operator_at_machine-b.json"
 
 
 def test_a_link_in_flight_for_the_box_defers_the_duplicate_cleanup(env):

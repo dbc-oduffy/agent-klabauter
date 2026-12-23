@@ -60,6 +60,10 @@ NO_SLICES_HALT_PREFIX = "review prep returned no slices"
 #: Synthetic halt kind of a free-text halt starting with NO_SLICES_HALT_PREFIX; see `halt_kind_of`.
 REVIEW_NO_SLICES_HALT = "review_no_slices"
 
+# invariant: equals review_mint.execute_review.PREP_BRIEF_ABSENT_HALT.
+BRIEF_ABSENT_HALT_PREFIX = "review brief file absent"
+REVIEW_BRIEF_ABSENT_HALT = "review_brief_absent"
+
 #: Halt kind of a run stopped before its test leg because a selected test file's authoring row never ran.
 UNAUTHORED_TEST_HALT = "test_row_unauthored"
 
@@ -67,6 +71,7 @@ UNAUTHORED_TEST_HALT = "test_row_unauthored"
 HALT_PHASE = {
     "review_blocked": "review",
     REVIEW_NO_SLICES_HALT: "review",
+    REVIEW_BRIEF_ABSENT_HALT: "review",
     "review_floor": "review",
     "test_infra_failure": "test",
     "footprint_gap": "execute",
@@ -149,11 +154,14 @@ def _dependents(phase: str) -> set:
 
 
 def halt_kind_of(halted: object) -> object:
-    """The HALT_PHASE key of a `halted` value: a free-text no-slices halt maps to REVIEW_NO_SLICES_HALT.
+    """The HALT_PHASE key of a `halted` value: a free-text no-slices halt maps to REVIEW_NO_SLICES_HALT and an
+    absent-brief halt to REVIEW_BRIEF_ABSENT_HALT.
 
     Every other value is returned unchanged. Every HALT_PHASE lookup goes through it; `resume.halted` stays verbatim."""
     if isinstance(halted, str) and halted.startswith(NO_SLICES_HALT_PREFIX):
         return REVIEW_NO_SLICES_HALT
+    if isinstance(halted, str) and halted.startswith(BRIEF_ABSENT_HALT_PREFIX):
+        return REVIEW_BRIEF_ABSENT_HALT
     return halted
 
 

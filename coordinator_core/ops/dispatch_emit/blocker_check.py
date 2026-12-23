@@ -187,12 +187,8 @@ def _spooled_behind_waiter(root: Path, owner: str) -> bool:
         return False
 
 
-#: Halt kinds that park a run for a resume, so the waiter holds them live although `dispatch.run_terminality` calls an undriven halt terminal.
-_HELD_PAUSES = ("commit", "ledger_check")
-
-
 def _marker_dead(root: Path, owner: str, marker: dict) -> bool:
-    """True when `dispatch.run_terminality`'s read-only classifier calls the marker terminal and not resumable, and it is no held pause (`_HELD_PAUSES`) and a halted one withheld nothing. A live driver, a resumable halt or any withheld work keeps it live."""
+    """True when `dispatch.run_terminality`'s read-only classifier calls the marker terminal and not resumable, and a halted one is no `commit` pause (parked for a resume) and withheld nothing. A live driver, a resumable halt or any withheld work keeps it live."""
     from coordinator_core.ops.dispatch_emit import run_terminality
 
     reply = run_terminality.classify_marker(root, owner, marker, reconcile=False)
@@ -200,7 +196,7 @@ def _marker_dead(root: Path, owner: str, marker: dict) -> bool:
         return False
     if marker.get("status") != halted_run.STATUS_HALTED:
         return True
-    return marker.get("halted") not in _HELD_PAUSES and not halted_run._withheld_of(marker)
+    return marker.get("halted") != "commit" and not halted_run._withheld_of(marker)
 
 
 def _run_end(root: Path, owner: str, home: Optional[Path] = None, _depth: int = 0) -> Verdict:

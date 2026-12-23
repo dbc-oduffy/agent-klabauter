@@ -174,7 +174,9 @@ def _submit(params: dict, repo_root: Optional[Path]) -> dict:
     family = _apm_family(repo_root)
     consult_id = f"apm-{uuid.uuid4().hex[:12]}"
     root = Path(repo_root) if repo_root else Path.cwd()
-    directory.mkdir(parents=True, exist_ok=True)
+    from coordinator_core import run_scratch
+
+    run_scratch.ensure_root_entry(directory, "ops.apm_consult")
     request = directory / f"{consult_id}.request.json"
     request.write_text(
         json.dumps({"consult_id": consult_id, "prompt": _prompt(question, context_paths, clears), "question": question,

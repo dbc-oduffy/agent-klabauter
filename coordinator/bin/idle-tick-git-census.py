@@ -348,7 +348,9 @@ def main(argv: Optional[list] = None) -> int:
         from coordinator_core.temp_layout import scratch_root
 
         base = scratch_root() / f"idle-tick-census-{os.getpid()}"
-        base.mkdir(parents=True, exist_ok=True)
+        from coordinator_core.run_scratch import ensure_root_entry
+
+        ensure_root_entry(base, "idle-tick-git-census", process_bound=True)
         try:
             with fixture_environment(base):
                 rows = run_passes(build_fixture(base, args.minted), args.passes, args.force_drain, args.attribute)

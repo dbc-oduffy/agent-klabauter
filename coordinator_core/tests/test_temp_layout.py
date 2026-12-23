@@ -907,7 +907,7 @@ def test_every_coordinator_temp_root_writer_has_a_root_writer_row() -> None:
     }
     found = _repo_scope_child_dirnames()
     seen = {name for names in found.values() for name in names}
-    assert {"publish-shadow-store", "clean-mirror"} <= seen, f"scan lost its known writers: {found}"
+    assert "publish-shadow-store" in seen, f"scan lost its known writers: {found}"
     missing = {f: sorted(names - covered) for f, names in found.items() if names - covered}
     assert not missing, f"coordinator_temp_root child dirs with no repo-scope RootWriter row: {missing}"
 

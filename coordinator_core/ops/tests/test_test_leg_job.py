@@ -148,6 +148,8 @@ def test_spawn_detached_breakaway_then_downgrade(tmp_path, monkeypatch):
         return _P()
 
     monkeypatch.setattr(remote.os, "name", "nt")
+    # trap: with os.name "nt", pathlib builds a WindowsPath, which a POSIX host refuses.
+    monkeypatch.setattr(remote, "_engine_env", dict)
     monkeypatch.setattr(remote, "no_console_creationflags", lambda: {"creationflags": 0x08000000})
     monkeypatch.setattr(remote.subprocess, "Popen", fake_popen)
     assert remote._spawn_detached(["x"], tmp_path) == 7

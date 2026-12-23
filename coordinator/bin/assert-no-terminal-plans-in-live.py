@@ -137,6 +137,10 @@ def main(argv: list[str]) -> int:
         print("OK: docs/plans/ contains zero terminal plans")
         return 0
 
+    if os.path.join(_SCRIPT_DIR, "..", "lib") not in sys.path:
+        sys.path.insert(0, os.path.join(_SCRIPT_DIR, "..", "lib"))
+    import output_tree_layout  # noqa: E402  (sys.path-dependent)
+
     active_handoff_refs = ""
     state_root = _coordinator_state_root()
     if state_root:
@@ -156,7 +160,7 @@ def main(argv: list[str]) -> int:
 
             # An unreadable folder raises: a missed handoff would let its plan be archived.
             rels = sorted(os.listdir(handoffs_dir))
-            for month in [n for n in rels if re.fullmatch(r"\d{4}-\d{2}", n)]:
+            for month in [n for n in rels if output_tree_layout._MONTH_DIR.match(n) and os.path.isdir(os.path.join(handoffs_dir, n))]:
                 rels += [os.path.join(month, n) for n in sorted(os.listdir(os.path.join(handoffs_dir, month)))]
             for rel in rels:
                 if not rel.endswith(".md"):
@@ -170,10 +174,6 @@ def main(argv: list[str]) -> int:
                 active_handoff_refs += "\n" + _read_full(hfile)
 
     live_plan_refs = ""
-    if os.path.join(_SCRIPT_DIR, "..", "lib") not in sys.path:
-        sys.path.insert(0, os.path.join(_SCRIPT_DIR, "..", "lib"))
-    import output_tree_layout  # noqa: E402  (sys.path-dependent)
-
     for entry in output_tree_layout.iter_tree_entries(root, "docs/plans", "*.md"):
         name = entry.name
         lfile = str(entry)

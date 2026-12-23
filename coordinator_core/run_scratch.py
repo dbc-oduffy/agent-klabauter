@@ -267,6 +267,105 @@ def read_mark(directory) -> dict | None:
 _read_mark = read_mark
 
 
+def _configured_roots() -> list[Path]:
+    out = []
+    for pin, key in ((SCRATCH_PIN_ENV, _KEYS[SCRATCH]), (BUILD_PIN_ENV, _KEYS[BUILD]), (None, "paths.durable_root")):
+        value = (os.environ.get(pin) if pin else None) or configured(key)
+        if value:
+            out.append(Path(value))
+    return out
+
+
+def _root_child(path: Path) -> tuple[Path, Path] | None:
+    """``(root, direct child of it holding path)`` for the deepest configured root above ``path``, else None."""
+    best: tuple[int, Path, Path] | None = None
+    for root in _configured_roots():
+        for norm in (os.path.abspath, os.path.realpath):
+            base, target = Path(os.path.normcase(norm(root))), Path(os.path.normcase(norm(path)))
+            if base not in target.parents:
+                continue
+            depth = len(base.parts)
+            if best is None or depth > best[0]:
+                best = (depth, root, root / Path(norm(path)).parts[depth])
+            break
+    return None if best is None else (best[1], best[2])
+
+
+def _engine_mark(writer: str, process_bound: bool, pid: int) -> dict:
+    """invariant: never carries ``complete``, so no sweep reads it as a claim."""
+    mark = {
+        "owner_kind": "engine",
+        "owner_id": writer,
+        "repo": None,
+        "created": _now().isoformat(),
+        "ttl_hours": None,
+        "process_bound": process_bound,
+    }
+    if process_bound:
+        mark.update(pid=pid, procStart=proc_start(pid), procStartScheme=proc_start_scheme())
+    return mark
+
+
+def _try_engine_mark(folder: Path, writer: str, process_bound: bool, pid: int) -> bool:
+    try:
+        _write_mark(folder, _engine_mark(writer, process_bound, pid))
+    except Exception:
+        return False
+    return True
+
+
+def ensure_root_entry(path, writer: str, process_bound: bool = False) -> Path:
+    """``mkdir -p path``, marking the direct child of a configured root that holds it when this call's own mkdir made it.
+
+    ``writer`` names the creating code; ``process_bound`` ties the mark to this process when ``path`` is that direct
+    child itself, else the folder is standing. Outside every configured root it only creates. A failed mark never fails the creation.
+    """
+    target = Path(path)
+    try:
+        found = _root_child(target)
+    except Exception:
+        found = None
+    if found is not None:
+        root, child = found
+        root.mkdir(parents=True, exist_ok=True)
+        try:
+            child.mkdir()
+        except FileExistsError:
+            pass
+        else:
+            # invariant: a shared ancestor of `target` is never process-bound; it outlives this process.
+            own = os.path.normcase(os.path.realpath(child)) == os.path.normcase(os.path.realpath(target))
+            _try_engine_mark(child, writer, process_bound and own, os.getpid())
+    target.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def mark_root_child(folder, writer: str, process_bound: bool = False) -> bool:
+    """Mark ``folder`` when its parent is a configured root; call only when your own mkdir made it. Never raises."""
+    try:
+        target = Path(folder)
+        found = _root_child(target)
+        if found is None or os.path.normcase(os.path.realpath(found[1])) != os.path.normcase(os.path.realpath(target)):
+            return False
+        return _try_engine_mark(target, writer, process_bound, os.getpid())
+    except Exception:
+        return False
+
+
+def bind_root_mark(folder, pid: int) -> bool:
+    """Rebind the engine mark of ``folder`` to the process ``pid``; False when it has no engine mark. Never raises."""
+    target = Path(folder)
+    mark = read_mark(target)
+    if mark is None or mark.get("owner_kind") != "engine":
+        return False
+    # external-constraint: Windows refuses to replace a mark while another process reads it.
+    for wait in (0.0, 0.01, 0.05):
+        time.sleep(wait)
+        if _try_engine_mark(target, str(mark.get("owner_id")), True, int(pid)):
+            return True
+    return False
+
+
 def _is_claim_mark(mark: dict | None) -> bool:
     return mark is not None and "procStart" in mark and "complete" in mark
 
@@ -298,6 +397,7 @@ def _remove(path: Path) -> bool:
     refused untouched. A dir that survives is re-marked dead so the next sweep retries it. Never raises."""
     if not _NAME_RE.match(path.name):
         return False
+    before = read_mark(path)
     try:
         if sys.version_info >= (3, 12):
             shutil.rmtree(path, ignore_errors=False, onexc=_clear_readonly_and_retry)
@@ -308,7 +408,11 @@ def _remove(path: Path) -> bool:
     if not path.exists():
         return True
     try:
-        _write_mark(path, _claim_mark(0, SCRATCH))
+        if before is not None and before.get("pid") != os.getpid() and owner_verdict(before) != "dead":
+            if read_mark(path) is None:
+                _write_mark(path, before)
+        else:
+            _write_mark(path, _claim_mark(0, SCRATCH))
     except OSError:
         pass
     return False
@@ -317,7 +421,7 @@ def _remove(path: Path) -> bool:
 def owner_verdict(mark: dict) -> str:
     """``dead`` for an exited pid or a same-scheme start token that differs; ``held`` for a live pid whose
     ``procStartScheme`` is missing, unknown or not `proc_start_scheme()` (tokens on different clocks are never compared);
-    else ``alive``."""
+    or whose current start token cannot be read or is not a decimal integer; else ``alive``."""
     pid = mark.get("pid")
     if not isinstance(pid, int) or isinstance(pid, bool) or not pid_alive(pid):
         return "dead"
@@ -327,9 +431,28 @@ def owner_verdict(mark: dict) -> str:
     recorded = mark.get("procStart")
     if recorded:
         current = proc_start(pid)
-        if current is not None and current != recorded:
+        if current is None or not str(current).isdigit():
+            return "held"
+        if current != str(recorded):
             return "dead"
     return "alive"
+
+
+def _name_pid_may_own(name: str) -> bool:
+    """True when the pid in a claim ``name`` is alive and did not start after the name's stamp (a process younger than
+    the claim is a reused pid, never its owner); an unreadable start token keeps the entry."""
+    match = _NAME_RE.match(name)
+    if not match or not pid_alive(match.group("pid")):
+        return False
+    token = proc_start(match.group("pid"))
+    if token is None or not token.isdigit():
+        return True
+    seconds = int(token) / 1e9 if int(token) >= 10**18 else int(token) / 1e7 - 11644473600
+    try:
+        stamp = datetime.strptime(match.group("ts"), _STAMP_FMT).replace(tzinfo=timezone.utc).timestamp()
+    except ValueError:  # digits that are no date: not a name `claim` makes
+        return False
+    return seconds <= stamp + 60
 
 
 def owner_alive(mark: dict) -> bool:
@@ -431,7 +554,7 @@ def sweep_kind(
             continue
         if mark is None:
             try:
-                if time.time() - entry.stat().st_mtime > MARKLESS_MAX_AGE_S:
+                if time.time() - entry.stat().st_mtime > MARKLESS_MAX_AGE_S and not _name_pid_may_own(entry.name):
                     doomed.append(path)
             except OSError:
                 pass
@@ -446,6 +569,9 @@ def sweep_kind(
     doomed.extend(p for _, _, p in complete[max(keep, 0):])
     removed: list[str] = []
     for path in doomed[: cap if cap is not None else len(doomed)]:
+        fresh = read_mark(path)
+        if fresh is not None and _is_claim_mark(fresh) and fresh.get("complete") is not True and owner_verdict(fresh) != "dead":
+            continue
         if _remove(path):
             removed.append(str(path))
             if record is not None:
@@ -493,7 +619,7 @@ def claim(
     ``record`` receives the sweep and claim identities."""
     kind_dir = kind_dir_for(repo, kind, root)
     slug = _segment(slug, "slug")
-    kind_dir.mkdir(parents=True, exist_ok=True)
+    ensure_root_entry(kind_dir, "run_scratch.claim")
     sweep_kind(kind_dir, KEEP_DEFAULT, CLAIM_SWEEP_CAP, record=record)
     owner = os.getpid() if pid is None else int(pid)
     start = _now()
@@ -520,7 +646,7 @@ def ensure_claim(path, pid: int | None = None) -> Path:
         raise ValueError(f"not a run_scratch claim: {target}")
     if not target.is_dir():
         owner = int(match.group("pid")) if pid is None else int(pid)
-        target.mkdir(parents=True, exist_ok=True)
+        ensure_root_entry(target, "run_scratch.ensure_claim")
         _write_mark(target, _claim_mark(owner, SCRATCH))
     return target
 

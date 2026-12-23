@@ -16,7 +16,7 @@ Result bindings (C13 reads these names verbatim): ``_reviewPrep``,
 
 from __future__ import annotations
 
-from typing import Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
 
 from coordinator_core._settings_home import settings_home_basename
 from coordinator_core.ops.review_mint.post_exec_tail import ReviewGroup, group_slice_prefix
@@ -29,7 +29,7 @@ from coordinator_core.ops.review_mint.roster import (
     VALID_TIERS,
 )
 from coordinator_core.ops.review_mint.final_review import FINAL_REVIEW_PHASE, final_review_mandate
-from coordinator_core.ops.review_mint.compose import _agent_call_literal, prompt_literal, with_sidecar_clause
+from coordinator_core.ops.review_mint.compose import _OPTS_OPEN, _agent_call_literal, prompt_literal, with_sidecar_clause
 from coordinator_core.ops.review_mint.wave_not_run import (
     NO_REVIEW as _WAVE_NO_REVIEW,
     REJECTED as _WAVE_REJECTED,
@@ -279,6 +279,51 @@ def _size_gated(full_prompt: str, lean_prompt: str) -> str:
     return f"({_SMALL_DIFF_JS} ? {_prompt_literal(lean_prompt)} : {_prompt_literal(full_prompt)})"
 
 
+# invariant: equals phase_ledger.BRIEF_ABSENT_HALT_PREFIX.
+PREP_BRIEF_ABSENT_HALT = "review brief file absent"
+_PREP_BRIEF_ABSENT_REFUSAL = "A staged review brief is absent, so no reviewer ran. Resume."
+# external-constraint: emitted JS has no filesystem primitive, so presence rides `review.reverify.sample` (absent replies null).
+_BRIEF_GUARD_JS = (
+    "  let _briefAbsent = null;\n"
+    "  const _briefOk = async (p) => {\n"
+    "    if (_briefAbsent) throw new Error('brief absent');\n"
+    "    if (typeof engineOp != 'function' || typeof REPO_ROOT != 'string' || typeof _runId != 'string') return p;\n"
+    "    const _root = REPO_ROOT.replace(/\\\\/g, '/').replace(/\\/*$/, '/');\n"
+    "    const _rel = [...String(p).matchAll(/Read (\\S+\\/prompts\\/\\S+\\.md) in/g)]"
+    ".map(m => m[1]).filter(f => f.startsWith(_root)).map(f => f.slice(_root.length));\n"
+    "    const _s = _rel.length && await engineOp('review.reverify.sample', { run_id: _runId, paths: _rel }).then(r => r?.sample, () => 0);\n"
+    "    const _gone = _s && _rel.find(f => _s[f] === null);\n"
+    "    if (!_gone) return p;\n"
+    "    _briefAbsent = _gone;\n"
+    "    throw new Error('brief absent');\n"
+    "  };\n"
+)
+_BRIEF_AGENT_OPEN = "agent("
+_BRIEF_CALL_JS = "await (typeof _briefOk == 'function' ? _briefOk : _p => _p)("
+# invariant: follows every join that can dispatch a review agent, before its results are read.
+_BRIEF_ABSENT_RETURN_JS = (
+    f"  if (typeof _briefAbsent === 'string') return {{ halted: {_js_string_literal(PREP_BRIEF_ABSENT_HALT + ' (')} + _briefAbsent + ')', "
+    f"reason: {_js_string_literal(_PREP_BRIEF_ABSENT_REFUSAL)}, prep: null, wave: null, integration: null }};\n"
+)
+
+
+def _brief_checked(body: str) -> str:
+    """``body`` (an ``agent(prompt, { label: ...})`` call) with its prompt argument passed through ``_briefOk``, so a
+    staged brief absent from disk throws before the agent is dispatched. Any other shape is returned as it was."""
+    at = body.rfind(_OPTS_OPEN)
+    if not body.startswith(_BRIEF_AGENT_OPEN) or at < 0 or body.count(_OPTS_OPEN) != 1:
+        return body
+    return f"{_BRIEF_AGENT_OPEN}{_BRIEF_CALL_JS}{body[len(_BRIEF_AGENT_OPEN):at]}){body[at:]}"
+
+
+def _with_brief_guard(phases: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
+    """``phases`` with the guard declared at the top of the first phase when any block calls ``_briefOk``."""
+    if not phases or not any("_briefOk" in block for _, block in phases):
+        return phases
+    title, block = phases[0]
+    return [(title, _BRIEF_GUARD_JS + block), *phases[1:]]
+
+
 def _degrading(call: str, on_error: str = "") -> str:
     """``call`` (``agent(...)`` or ``() => agent(...)``) rewritten so a
     rejection resolves to ``null`` instead of throwing the run past its
@@ -288,6 +333,7 @@ def _degrading(call: str, on_error: str = "") -> str:
     catch, with the rejection bound to ``e``, before the null return.
     Review-phase calls only."""
     body = call[len("() => "):] if call.startswith("() => ") else call
+    body = _brief_checked(body)
     wrapped = (
         "(async () => { try { return await " + body + "; } catch (e) { "
         + (on_error + " " if on_error else "")
@@ -544,6 +590,7 @@ _GROUPED_SLICES_CLAUSE = (
 #: Prefix of the `halted` string the emitted script returns when review prep yields nothing
 #: to review over a diff that has product files. Fails the run closed before anything lands.
 NO_SLICES_HALT = "review prep returned no slices"
+PREP_NO_VERDICT_CAUSE = "prep reply incomplete: no verdict or error"
 #: Verdict stamped on an incomplete prep reply whose run left no unreviewed own diff; the run proceeds
 #: verify-only to commit instead of halting.
 NOTHING_NEW_VERDICT = "nothing-new-to-review"
@@ -1056,7 +1103,7 @@ _PREP_GUARDS_JS = (
     "if (_reviewPrep?.verdict) _prepCause.push('prep verdict: ' + _reviewPrep.verdict); "
     "if (_reviewPrep?.error) _prepCause.push('prep error: ' + "
     "(typeof _reviewPrep.error === 'string' ? _reviewPrep.error : JSON.stringify(_reviewPrep.error))); "
-    "if (!_prepCause.length) _prepCause.push(_reviewPrep ? 'prep reply incomplete: no verdict or error' + "
+    f"if (!_prepCause.length) _prepCause.push(_reviewPrep ? {_js_string_literal(PREP_NO_VERDICT_CAUSE)} + "
     f"(typeof _prepRetried !== 'undefined' && _prepRetried ? {_js_string_literal(PREP_RETRY_CAUSE_SUFFIX)} : '') "
     ": typeof _prepAgentRejection !== 'undefined' && _prepAgentRejection "
     "? 'prep agent rejected: ' + _prepAgentRejection : 'prep reply absent'); "
@@ -2598,8 +2645,10 @@ def compose_execute_review(
                 + "  let _prepAgentRejection = null;\n"
                 + f"  const _prepAsk = () => {_degrading(prep_call, '_prepAgentRejection = String(e?.message ?? e);')};\n"
                 + "  const _reviewPrep = await _prepAsk();\n"
+                + _BRIEF_ABSENT_RETURN_JS
                 + _PREP_EMPTY_RETRY_JS
                 + _PREP_INCOMPLETE_RETRY_JS
+                + _BRIEF_ABSENT_RETURN_JS
                 + (
                     f"  if (Array.isArray({slice_filter_js}) && {slice_filter_js}.length && _reviewPrep && "
                     f"Array.isArray(_reviewPrep.slices) && _reviewPrep.slices.some(s => {slice_filter_js}.includes(s?.id))) "
@@ -3007,14 +3056,17 @@ def compose_execute_review(
         wave_lines.insert(1, "  const _reviewRejects = [];\n  let _reviewSlotSeq = 0;")
         wave_lines.append(f"  const _waveThunks = [\n{map_lines}\n  ];")
         wave_lines.append("  const _waveRaw = await parallel(_waveThunks);")
+        wave_lines.append(_BRIEF_ABSENT_RETURN_JS.rstrip("\n"))
         wave_lines.append(_WAVE_RETRY_EMPTY_JS.rstrip("\n"))
         wave_lines.append(_WAVE_PREP_INCOMPLETE_RETRY_JS.rstrip("\n"))
         wave_lines.append("  const _reviewWave = _waveRaw.map(r => (r ? (r.review ?? null) : null));")
         if prep_run_id is not None:
             wave_lines.append(_foreign_prep_helper_js(prep_slice_id, prep_run_id).rstrip("\n"))
             wave_lines.append(_FOREIGN_PREP_WAVE_RERUN_JS.rstrip("\n"))
+        wave_lines.append(_BRIEF_ABSENT_RETURN_JS.rstrip("\n"))
     elif active_groups:
         wave_lines.append(f"  const _wholeWave = await parallel([\n{map_lines}\n  ]);")
+        wave_lines.append(_BRIEF_ABSENT_RETURN_JS.rstrip("\n"))
         wave_lines.append(
             "  const _groupReviews = _groupRaw.map(arr => (Array.isArray(arr) ? arr : [])"
             ".map(r => (r ? (r.review ?? null) : null)));"
@@ -3022,6 +3074,7 @@ def compose_execute_review(
         wave_lines.append("  const _reviewWave = [..._groupReviews.flat(), ..._wholeWave];")
     else:
         wave_lines.append(f"  const _reviewWave = await parallel([\n{map_lines}\n  ]);")
+        wave_lines.append(_BRIEF_ABSENT_RETURN_JS.rstrip("\n"))
     if tracked:
         for slot, a in tracked:
             wave_lines.append(
@@ -3066,6 +3119,7 @@ def compose_execute_review(
         wave_lines.append(
             _REVIEW_REJECTED_JS
             + _PREP_FROM_WAVE_JS
+            + _BRIEF_ABSENT_RETURN_JS
             + _prep_guards_js(prep_slice_id if prep_run_id is not None else None, define_helper=False)
         )
     if safe_run_id:
@@ -3137,7 +3191,8 @@ def compose_execute_review(
                 f"  const {INTEGRATION_NOT_RUN_VAR} = {not_run_js};\n"
                 f"  const _reviewIntegration = "
                 f"{f'(_verifyOnly || {INTEGRATION_NOT_RUN_VAR})' if integration_gate else '_verifyOnly'} ? null : "
-                f"await {_degrading(integration_call)};"
+                f"await {_degrading(integration_call)};\n"
+                + _BRIEF_ABSENT_RETURN_JS.rstrip("\n")
             )
         phases.append((integration_phase, integration_block))
 
@@ -3176,7 +3231,8 @@ def compose_execute_review(
         share_prompt_head = executor_rows_js is not None and not prep_in_wave
     if share_prompt_head:
         phases = _share_prompt_head(phases, prompt_head)
-    return phases
+    # invariant: the presence check is a run's own; without a run key the `_briefOk` calls stay inert.
+    return _with_brief_guard(phases) if safe_run_id else phases
 
 
 #: The judge's independence contract: it adjudicates from the artifacts that

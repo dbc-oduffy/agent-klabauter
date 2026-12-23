@@ -206,6 +206,8 @@ from coordinator_core.ipc import register_op
 from coordinator_core.ops import discover_working_repos as _discover_working_repos
 from coordinator_core.session import core as _session_core
 from coordinator_core.session import liveness as _session_liveness
+from coordinator_core.warm.forkserver_health import live_pymp_dirs
+from coordinator_core.warm.pytest_basetemp_sweep import holds_live_pymp
 
 _SLUG_ENCODE_RE = re.compile(r"[:\\/.]")
 
@@ -439,6 +441,7 @@ def _apply_size_cut(
     floor_days: float,
     large_file_bytes: int = _DEFAULT_SIZE_CUT_LARGE_FILE_BYTES,
     large_file_floor_days: float = _DEFAULT_SIZE_CUT_LARGE_FILE_FLOOR_DAYS,
+    live_pymp: Optional[frozenset] = None,
 ) -> dict:
     import math
 
@@ -530,6 +533,10 @@ def _apply_size_cut(
         cohort_bytes_settled = 0
         for e in eligible_entries:
             if reclaim:
+                if holds_live_pymp(e["path"], live_pymp):
+                    e["verdict"] = "kept-live-pymp"
+                    e["action"] = "kept"
+                    continue
                 try:
                     shutil.rmtree(Path(e["path"]))
                 except OSError as exc:
@@ -676,6 +683,8 @@ def sweep_scratchpads(
                              ``size_cut_target_bytes``; dry-run action only.
         "size-cut-reclaimed"   — as above, deleted this call
                              (``reclaim=True`` only).
+        "kept-live-pymp"  — dead + aged, but it is or holds a ``pymp-*`` dir a live
+                             process has a socket in; never deleted.
         "watchdog-bail"   — the wall-clock ceiling tripped before this
                              directory was reached; never evaluated this
                              call, never reclaimable — re-checked next call.
@@ -694,6 +703,7 @@ def sweep_scratchpads(
     if slug_to_root_map is None:
         slug_to_root_map = _build_slug_to_root_map()
 
+    live_pymp = live_pymp_dirs()
     entries: List[dict] = []
     counts: dict = {}
     bytes_reclaimable = 0
@@ -815,6 +825,13 @@ def sweep_scratchpads(
                     _bump("too-recent")
                     continue
 
+                if holds_live_pymp(scratchpad_path, live_pymp):
+                    entry["verdict"] = "kept-live-pymp"
+                    entry["action"] = "kept"
+                    entries.append(entry)
+                    _bump("kept-live-pymp")
+                    continue
+
                 if not reclaim:
                     entry["verdict"] = "reclaimable"
                     entry["action"] = "preview"
@@ -855,6 +872,7 @@ def sweep_scratchpads(
         floor_days=size_cut_floor_days,
         large_file_bytes=size_cut_large_file_bytes,
         large_file_floor_days=size_cut_large_file_floor_days,
+        live_pymp=live_pymp,
     )
     counts = {}
     for e in entries:

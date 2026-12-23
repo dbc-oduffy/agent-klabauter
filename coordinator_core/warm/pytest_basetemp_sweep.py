@@ -47,6 +47,7 @@ from coordinator_core.percolate.shadow_store import (
     STORE_DIRNAME as SHADOW_STORE_DIRNAME,
     ShadowStore,
 )
+from coordinator_core.warm.forkserver_health import live_pymp_dirs, pymp_dir_is_live
 
 MAX_AGE_SECS = 6 * 3600
 INTERVAL_SECS = 3600
@@ -124,6 +125,22 @@ def _lock_pid(basetemp: Path) -> Optional[int]:
         return int((basetemp / ".lock").read_text(encoding="utf-8", errors="replace").strip())
     except (OSError, ValueError):
         return None
+
+
+def holds_live_pymp(path, live: Optional[frozenset]) -> bool:
+    """invariant: every sweep removal asks this first; an undecidable liveness read keeps any ``pymp-*`` holder."""
+    path = Path(path)
+    if path.name.startswith("pymp-"):
+        return pymp_dir_is_live(path, live)
+    if live is not None:
+        prefixes = (os.path.normpath(path) + os.sep, os.path.realpath(path) + os.sep)
+        return any(os.path.basename(d).startswith("pymp-") and d.startswith(prefixes) for d in live)
+    try:
+        with os.scandir(path) as it:
+            pymp = [Path(e.path) for e in it if e.name.startswith("pymp-") and e.is_dir(follow_symlinks=False)]
+    except OSError:
+        return False
+    return any(pymp_dir_is_live(p, live) for p in pymp)
 
 
 def _is_link_or_junction(path: Path) -> bool:
@@ -222,6 +239,7 @@ def sweep_once(
     """One sweep; returns ``{"removed": [...], "kept": int, "failed": [...]}``. Never raises."""
     report: dict = {"removed": [], "kept": 0, "failed": []}
     try:
+        live = live_pymp_dirs()
         root = _basetemp_root(temp_root)
         clock = time.time() if now is None else now
         alive = pid_alive or _default_pid_alive
@@ -241,6 +259,10 @@ def sweep_once(
                 pid = _lock_pid(path)
                 if pid is not None and alive(pid):
                     report["kept"] += 1
+                    continue
+                if holds_live_pymp(path, live):
+                    report["kept"] += 1
+                    report.setdefault("kept_live_pymp", []).append(entry.name)
                     continue
                 _remove_in_batches(path, batch_size=batch_size, pause_secs=pause_secs, sleep=sleep)
                 report["removed"].append(entry.name)
@@ -267,6 +289,7 @@ class _Reaper:
         self.pause_secs = pause_secs
         self.deadline = time.monotonic() + budget_secs
         self.report: dict = {"removed": [], "failed": []}
+        self.live = live_pymp_dirs()
 
     def expired(self) -> bool:
         return time.monotonic() >= self.deadline
@@ -282,6 +305,9 @@ class _Reaper:
         if self.expired():
             return
         try:
+            if holds_live_pymp(path, self.live):
+                self.report.setdefault("kept_live_pymp", []).append(str(path))
+                return
             if path.is_dir() and not path.is_symlink():
                 _remove_in_batches(
                     path, batch_size=self.batch_size, pause_secs=self.pause_secs, sleep=self.sleep,
@@ -369,7 +395,7 @@ class _Reaper:
                 self.note(run, age, evictable=evictable)
 
     def reap_run_temp(self, run_temp: Path) -> None:
-        _reap_dead_owner_dirs(run_temp, cap=RUN_TEMP_REAP_CAP)
+        _reap_dead_owner_dirs(run_temp, cap=RUN_TEMP_REAP_CAP, keep=lambda p: holds_live_pymp(p, self.live))
         for run in self.children(run_temp, dirs_only=True):
             age = self.age(run)
             if age is not None:

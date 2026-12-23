@@ -26,6 +26,7 @@ _MappingProxyType = type(type.__dict__)
 
 _OP_KEY_SCOPE: Dict[str, str] = {
     "box.dir_census": "none",
+    "box.root_inventory": "none",
     "box_memory.admit": "none",
     "box_memory.register": "none",
     "box_memory.release": "none",
@@ -1052,6 +1053,8 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "dispatch.live_measure":               "common_dir",
     # workflow.revise — appends to a warp run's ledger under the caller's own worktree's run dir.
     "workflow.revise":                          "common_dir",
+    # ledger.post_serve_verdict — rewrites a sizing's register row and an owed-leg record in the caller's own worktree.
+    "ledger.post_serve_verdict":                "common_dir",
     # workflow.cancel — marks a warp run cancelled in the caller's own worktree's record dir and live-run index.
     "workflow.cancel":                          "common_dir",
     # workflow.cancelled_check — COMPUTE_ONLY: reads a warp run's cancelled marker under the caller's own worktree's record dir.

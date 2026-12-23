@@ -66,6 +66,10 @@ def test_missing_none_unsafe_and_unknown_sources_are_skipped_without_raising(rep
     assert run_pins.pin(repo, RUN, {"plan": "../escape.md", "handoff": "/abs.md"}).keys() == {"sizing"}
 
 
+def test_a_bare_dot_source_is_skipped_not_raised(repo) -> None:
+    assert run_pins.pin(repo, RUN, {"sizing": SIZING, "plan": ".", "handoff": "./"}).keys() == {"sizing"}
+
+
 def test_a_skipped_source_keeps_the_earlier_pin(repo) -> None:
     run_pins.pin(repo, RUN, _rels())
     (repo / SIZING).unlink()

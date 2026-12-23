@@ -38,6 +38,7 @@ import stat
 import time
 from typing import Dict, List, Optional, Tuple
 
+from coordinator_core.ops.records_off_switch import prune_held
 from coordinator_core.session import record_homes
 
 DEFAULT_MAX_AGE_DAYS = 7
@@ -199,6 +200,8 @@ def sweep_repo_scratch(
         "tombstones": [],
         "errors": [],
     }
+    if prune_held(repo_root):
+        return result
     scratch = os.path.join(repo_root, "scratch")
     items = _list_items(scratch)
     if not items:

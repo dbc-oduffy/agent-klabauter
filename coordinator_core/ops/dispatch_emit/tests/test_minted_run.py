@@ -280,6 +280,48 @@ def test_abandon_refuses_a_run_whose_stage_reads_landed(tmp_path):
     assert not (rdir / halted_run.HALTED_FILE).exists()
 
 
+def _minted_stage_refire(tmp_path, monkeypatch, halted=None, live_fire=False):
+    """A re-minted refire: stage minted, no staged_at, the refiring EM's session live, optional halt marker."""
+    from coordinator_core.warm import live_runs
+
+    rdir = _repo(tmp_path)
+    (rdir / "run-stage.json").write_text(json.dumps({"stage": "minted", "session_id": "em-sess"}), encoding="utf-8")
+    if halted:
+        (rdir / halted_run.HALTED_FILE).write_text(json.dumps({"status": "halted", "halted": halted}), encoding="utf-8")
+    monkeypatch.setattr(live_runs, "_owner_live", lambda session_id, memo=None: True)
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id: live_fire)
+    monkeypatch.setattr(abandoned_runs, "_handler", lambda params, repo_root=None: {"ok": True, "skipped": []})
+    return rdir
+
+
+def test_minted_stage_unmarked_run_with_live_owner_starts_and_abandons(tmp_path, monkeypatch):
+    _minted_stage_refire(tmp_path, monkeypatch)
+    assert _call(tmp_path, "start")["refusal"] is None
+    assert _call(tmp_path, "abandon")["refusal"] is None
+
+
+@pytest.mark.parametrize("halt", ["emit_refused", "run_failed", "minted, not started: x"])
+def test_minted_stage_halt_marked_run_with_live_owner_abandons(tmp_path, monkeypatch, halt):
+    rdir = _minted_stage_refire(tmp_path, monkeypatch, halted=halt)
+    out = _call(tmp_path, "abandon")
+    assert out["ok"] is True and out["refusal"] is None
+    assert halted_run._read(rdir)["halted"] == "abandoned"
+
+
+def test_minted_stage_live_fire_twin_still_refuses_abandon(tmp_path, monkeypatch):
+    rdir = _minted_stage_refire(tmp_path, monkeypatch, halted="emit_refused", live_fire=True)
+    out = _call(tmp_path, "abandon")
+    assert out["ok"] is False and out["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED)
+    assert halted_run._read(rdir)["halted"] == "emit_refused"
+
+
+def test_minted_stage_closed_marker_still_refuses_abandon(tmp_path, monkeypatch):
+    rdir = _minted_stage_refire(tmp_path, monkeypatch)
+    (rdir / halted_run.HALTED_FILE).write_text(json.dumps({"status": halted_run.STATUS_CLOSED}), encoding="utf-8")
+    out = _call(tmp_path, "abandon")
+    assert out["ok"] is False and out["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED)
+
+
 def test_start_refuses_a_halt_marked_run_and_abandon_admits_it(tmp_path, monkeypatch):
     rdir = _repo(tmp_path)
     (rdir / halted_run.HALTED_FILE).write_text(json.dumps({"status": "halted"}), encoding="utf-8")

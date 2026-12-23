@@ -599,3 +599,32 @@ A `file_path` rule is matched on every OS both as sent and with `\` read as `/`,
 reduced to `/`. The `external-workspace` probe rules a write out only when no folder of its `file_path` is named
 like a registered external workspace root (spelled or resolved) in the settings home's `machine-local/`
 registry files; a registry it cannot read for certain starts the command.
+
+## `hook-run --serve`: one process, many hook calls
+
+The request, answer, no-answer and exit rules are in `README.md`, section "`hook-run --serve`". They hold here
+unchanged. What is specific to this door:
+
+- Each request runs `door_call_main` on its own thread, with a second thread for its deadline. That thread stands in
+  for `alarm()`, of which a process has only one.
+- `hooks.foreign_hook` and `--when-applies` run their command as a child. In one-shot, `hooks.foreign_hook` replaces the
+  door with it. The answer's code is the child's exit code, or 128 plus the signal that ended it. Such a command has no
+  time limit of its own, so it can outlive the caller's deadline.
+- A `cwd` is reported with its symbolic links resolved, as a process started there would report it.
+- The image check compares device, inode, size and modification time.
+- Serve is never the engine's parent. Claude Code ends the helper's whole process tree, and an engine in that tree would
+  end with it. So serve starts `hook-run --serve-start-detached server` (or `restart`), which finds the engine root as a
+  call does, starts the engine in a new session and exits at once. It takes no command: anything else is refused with
+  exit code 2. When it cannot be started, no engine is started.
+- An `id` must be unique among the requests in flight. A second one is not detected, and both answers carry it.
+- A command that cannot be started gives no answer line. In one-shot such a hook call passes with a message.
+- When stdin has ended, the requests in flight get 75 seconds. After that their commands are ended with SIGKILL.
+- A crash ends the process at once with exit code 1, and a command that was running then is left to finish. Answers
+  that other requests had ready are lost too, also that of a submission the engine already holds. Never send a
+  submission through serve if you repeat after exit 1.
+- After the image was renamed or replaced, each request that still arrives is dropped by its id. Serve exits when nothing
+  is in flight or waiting in stdin.
+- A foreign hook and a `--when-applies` command each run in a process group of their own, so that ending one ends what it
+  started. A signal to serve's group does not reach them.
+- Serve raises its soft limit on open files to 4096, or to the hard limit when that is lower. Its commands inherit that.
+- Serve ignores SIGPIPE; the commands it runs get the default action, as in one-shot.

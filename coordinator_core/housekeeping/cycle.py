@@ -686,6 +686,8 @@ OP_KEY = "housekeeping.cycle"
 #: Move cap applied when the caller passes no `cap`.
 DEFAULT_CAP = 150
 
+_KNOWN_KEYS = frozenset({"cap", "close", "transition"})
+
 
 def _setup_error(message: str) -> Dict[str, Any]:
     return {"exit_code": 1, "error": message}
@@ -693,6 +695,9 @@ def _setup_error(message: str) -> Dict[str, Any]:
 
 def _handler(params: Dict[str, Any], repo_root: Optional[Path] = None) -> Dict[str, Any]:
     """`housekeeping.cycle` — clear finished gates, file terminal handoffs.
+
+    Any other key is a setup error and nothing runs. There is no preview:
+    `dry_run` is refused, never ignored.
 
     Params:
         cap (int)             positive move cap. Absent means DEFAULT_CAP
@@ -713,6 +718,14 @@ def _handler(params: Dict[str, Any], repo_root: Optional[Path] = None) -> Dict[s
     """
     if repo_root is None:
         return _setup_error("repo_root handler arg is None")
+
+    unknown = sorted(set(params) - _KNOWN_KEYS)
+    if unknown:
+        return _setup_error(
+            f"unknown param(s): {', '.join(unknown)}; nothing ran. "
+            f"Accepted: {', '.join(sorted(_KNOWN_KEYS))}. "
+            "Archive preview: handoff-housekeeping --dry-run"
+        )
 
     common_dir = repo_root if isinstance(repo_root, Path) else Path(repo_root)
 

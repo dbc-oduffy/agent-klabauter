@@ -346,7 +346,9 @@ def _disposable_clone(scratch_root: Path) -> Iterator[dict]:
     tmp_root = scratch_root / f"percolate-round-real-{uuid.uuid4().hex[:12]}"
     origin_dir = tmp_root / "origin.git"
     work_dir = tmp_root / "work"
-    tmp_root.mkdir(parents=True, exist_ok=False)
+    from coordinator_core.run_scratch import ensure_root_entry
+
+    ensure_root_entry(tmp_root, "benchmarks.percolate_round_ab", process_bound=True)
     try:
         bare_clone = _git(
             ["clone", "--bare", "--no-hardlinks", str(live_mirror), str(origin_dir)],

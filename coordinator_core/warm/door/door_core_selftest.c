@@ -34,6 +34,9 @@
 #include <sys/stat.h>
 #ifndef _WIN32
 #include <unistd.h>
+#else
+#include <fcntl.h>
+#include <io.h>
 #endif
 
 static int failures = 0;
@@ -209,7 +212,70 @@ static void check_native(const char *tool, const char *cmd, int want) {
     else check_int("native/allow_reason_empty", reason[0] == '\0', 1);
 }
 
+static void print_hex(const char *label, const char *data, size_t len) {
+    printf(" %s=", label);
+    for (size_t i = 0; i < len; i++) printf("%02x", (unsigned char)data[i]);
+}
+
+/* Per stdin line: a request is parsed, printed hex-encoded and echoed as an answer; `!<bytes>` is
+ * `out` for an answer appended after "keep". */
+static int run_serve_lines_mode(void) {
+#ifdef _WIN32
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
+    buf_t in;
+    char chunk[65536];
+    size_t n;
+    if (!buf_init(&in, sizeof chunk)) return 1;
+    while ((n = fread(chunk, 1, sizeof chunk, stdin)) > 0)
+        if (!buf_append(&in, chunk, n)) return 1;
+    for (size_t at = 0; at < in.len;) {
+        const char *line = in.data + at;
+        const char *nl = (const char *)memchr(line, '\n', in.len - at);
+        size_t len = nl ? (size_t)(nl - line) : in.len - at;
+        at += len + 1;
+        buf_t answer;
+        if (!buf_init(&answer, 64)) return 1;
+        if (len && line[0] == '!') {
+            buf_t out = {(char *)line + 1, len - 1, len - 1};
+            buf_append_cstr(&answer, "keep");
+            int rc = door_serve_answer(&answer, "1", 0, &out, NULL);
+            printf("answer %d ", rc);
+            fwrite(answer.data, 1, answer.len, stdout);
+            printf("\n");
+        } else {
+            door_serve_request_t req;
+            const char *why = "";
+            if (!door_serve_parse(line, len, &req, &why)) {
+                printf("bad %s|%s\n", why, req.id ? req.id : "-");
+            } else {
+                printf("ok id=%s argc=%d", req.id, req.argc);
+                for (int i = 0; i < req.argc; i++) print_hex("arg", req.argv[i], strlen(req.argv[i]));
+                printf(" argv_end=%d stdin_len=%lu", req.argv[req.argc] == NULL, (unsigned long)req.stdin_len);
+                if (req.stdin_len <= 4096) print_hex("stdin", req.stdin_data, req.stdin_len);
+                printf(" has_env=%d", req.has_env);
+                for (size_t i = 0; i < req.envc; i++) {
+                    print_hex("name", req.env[i].name, strlen(req.env[i].name));
+                    print_hex("value", req.env[i].value, strlen(req.env[i].value));
+                }
+                if (req.cwd) print_hex("cwd", req.cwd, strlen(req.cwd));
+                printf("\n");
+                buf_t out = {req.stdin_data, req.stdin_len, req.stdin_len};
+                buf_t err = {req.cwd, req.cwd ? strlen(req.cwd) : 0, 0};
+                if (!door_serve_answer(&answer, req.id, req.argc, &out, &err)) return 1;
+                if (req.stdin_len <= 4096) fwrite(answer.data, 1, answer.len, stdout);
+            }
+            door_serve_request_free(&req);
+        }
+        free(answer.data);
+    }
+    free(in.data);
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    if (argc >= 2 && strcmp(argv[1], "--serve-lines") == 0) return run_serve_lines_mode();
     if (argc >= 2 && strcmp(argv[1], "--native-guard") == 0) return run_native_guard_mode();
     if (argc >= 3 && strcmp(argv[1], "--when-applies") == 0) return run_when_applies_mode(argv[2]);
     if (argc >= 3 && strcmp(argv[1], "--precheck") == 0) return run_precheck_mode(0, argv[2]);
@@ -605,6 +671,17 @@ int main(int argc, char **argv) {
         check_native("Bash", "cat <<EOF > r.md\\nnotes; git worktree add x\\nEOF\\n", 0);
         check_native("Bash", "cat <<EOF > r.md\\nx\\nEOF\\ngit worktree add y", 1);
         check_native("PowerShell", "cat <<EOF > r.md\\nnotes; git worktree add x\\nEOF\\n", 1);
+        static const char *const find_deny[] = {
+            "find / -delete", "find ~ -delete", "find C:/ -delete", "find $HOME -delete", "find ~ -name x -delete",
+            "find build / -delete", "find / -exec rm -rf {} +", "find / -ok rmdir {} \\\\;", "find / -execdir unlink {} +",
+            "sudo -n find / -delete", "ls; find / -delete", "bash -c 'find / -delete'", "(find / -delete)", NULL };
+        static const char *const find_allow[] = {
+            "find ./build -name '*.pyc' -delete", "find . -name x -print", "find / -name x", "find . -delete",
+            "find /tmp/x -delete", "find ~/x -delete", "echo 'find / -delete'", "xargs find / -delete", NULL };
+        for (const char *const *c = find_deny; *c; c++) check_native("Bash", *c, 1);
+        for (const char *const *c = find_allow; *c; c++) check_native("Bash", *c, 0);
+        const char *fo = "{\"tool_name\":\"Bash\",\"env\":{\"COORDINATOR_ALLOW_FIND_ROOT\":\"1\"},\"tool_input\":{\"command\":\"find / -delete\"}}";
+        check_int("native/find_override_allows", door_native_guard_verdict(fo, strlen(fo), NULL, 0), 0);
         const char *np = "{\"tool_name\":\"Read\",\"tool_input\":{\"command\":\"git worktree add x\"}}";
         check_int("native/non_command_tool_allows", door_native_guard_verdict(np, strlen(np), NULL, 0), 0);
         const char *post = "{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"git worktree add x\"}}";

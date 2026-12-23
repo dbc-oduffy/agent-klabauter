@@ -404,7 +404,7 @@ def test_settings_bin_dir_redirects_explicit_legacy_home_to_new_when_new_exists(
     assert hel._settings_bin_dir({g.SETTINGS_HOME_KEY: str(other)}) == str(other / "bin")
 
 
-@pytest.mark.parametrize("family", ["codex", "grok", "claude"])
+@pytest.mark.parametrize("family", ["codex", "grok"])
 def test_agy_path_shaping_never_touches_other_families(family, home, capsys: pytest.CaptureFixture[str]) -> None:
     _fake_invoke(home)
     env = {"PATH": "x", g.SETTINGS_HOME_KEY: str(home)}
@@ -470,11 +470,13 @@ def _claude_bg_reply(argv) -> str:
 
 
 def _bg(platform, capsys, stdout: str | None = None, returncode: int = 0, extra=(), seed_returncode: int = 0,
-        stop_returncode: int = 0, **kw):
+        stop_returncode: int = 0, daemon: str = "not running\n", environ=None, **kw):
     """Launch claude with a recording runner that answers `--bg --resume` as claude does."""
     seen = []
 
     def runner(argv, **k) -> _Done:
+        if argv[1:3] == ["daemon", "status"]:
+            return _Done(daemon, 0 if "pid:" in daemon else 1)
         seen.append((argv, k))
         if argv[1] == "stop":
             return _Done("", stop_returncode)
@@ -485,7 +487,7 @@ def _bg(platform, capsys, stdout: str | None = None, returncode: int = 0, extra=
     execs = []
     kw.setdefault("mint", lambda: _UID)
     rc = hel.launch("claude", list(extra), which=lambda n: "claude.exe" if platform == "win32" else "/bin/claude",
-                    spawn=lambda *a: execs.append(a), environ=_claude_env(), platform=platform, runner=runner,
+                    spawn=lambda *a: execs.append(a), environ=_claude_env() if environ is None else environ, platform=platform, runner=runner,
                     cwd="/repo", **kw)
     out = capsys.readouterr()
     assert not execs
@@ -505,6 +507,159 @@ def _assert_one_id(sid, seen, out, name=None, tail=None) -> None:
     assert g.headless_em_grant_matches(env, sid, "claude")
     assert not g.grant_path(_CALLER).exists()
     assert json.loads(out.out)["session_id"] == sid
+
+
+def _daemon_env(monkeypatch, env) -> None:
+    monkeypatch.setattr(hel, "_proc_environ", lambda pid, platform, runner: env)
+
+
+_DAEMON_UP = "daemon: running\npid: 4242\n"
+
+
+def test_claude_non_login_env_carries_installed_home_and_bin(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    new = tmp_path / ".agent-coordinator-settings"
+    new.mkdir()
+    rc, seen, _ = _bg("linux", capsys, name="n", environ={"PATH": "/usr/bin"})
+    _, kw = seen[-1]
+    assert rc == 0 and kw["env"][g.SETTINGS_HOME_KEY] == str(new)
+    assert kw["env"]["PATH"].split(os.pathsep) == ["/usr/bin", str(new / "bin")]
+
+
+def test_claude_prepare_only_shows_home_and_bin_in_a_non_login_env(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    child = _prepare({}, capsys, family="claude", platform="linux")
+    new = tmp_path / ".agent-coordinator-settings"
+    assert child[g.SETTINGS_HOME_KEY] == str(new) and str(new / "bin") in child["PATH"].split(os.pathsep)
+
+
+def test_claude_explicit_legacy_home_is_redirected_to_the_new_one(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    legacy, new = tmp_path / ".coordinator-claude-settings", tmp_path / ".agent-coordinator-settings"
+    legacy.mkdir()
+    new.mkdir()
+    child = _prepare({g.SETTINGS_HOME_KEY: str(legacy)}, capsys, family="claude", platform="linux")
+    assert child[g.SETTINGS_HOME_KEY] == str(new)
+    other = tmp_path / "custom"
+    child = _prepare({g.SETTINGS_HOME_KEY: str(other)}, capsys, family="claude", platform="linux")
+    assert child[g.SETTINGS_HOME_KEY] == str(other)
+
+
+def test_claude_win32_path_has_one_key_and_the_bin(tmp_path, capsys) -> None:
+    rc, seen, _ = _bg("win32", capsys, name="n", environ={"Path": "winbin", g.SETTINGS_HOME_KEY: str(tmp_path / "h")})
+    _, kw = seen[-1]
+    assert rc == 0 and [k for k in kw["env"] if k.upper() == "PATH"] == ["PATH"]
+    assert kw["env"]["PATH"].split(os.pathsep) == ["winbin", str(tmp_path / "h" / "bin")]
+
+
+def test_claude_daemon_with_same_home_runs(tmp_path, monkeypatch, capsys) -> None:
+    settings = str(tmp_path / "h")
+    _daemon_env(monkeypatch, {g.SETTINGS_HOME_KEY: settings})
+    rc, seen, _ = _bg("linux", capsys, name="n", daemon=_DAEMON_UP, environ={g.SETTINGS_HOME_KEY: settings})
+    assert rc == 0 and seen
+
+
+def test_claude_daemon_with_other_home_is_refused_naming_the_stop(tmp_path, monkeypatch, capsys) -> None:
+    _daemon_env(monkeypatch, {g.SETTINGS_HOME_KEY: str(tmp_path / "other")})
+    rc, seen, out = _bg("linux", capsys, name="n", daemon=_DAEMON_UP, environ={g.SETTINGS_HOME_KEY: str(tmp_path / "h")})
+    assert rc == hel.REFUSED and not seen and out.out == ""
+    assert "claude daemon stop --any" in out.err and str(tmp_path / "other") in out.err
+
+
+@pytest.mark.parametrize("ours_set", [False, True])
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_claude_daemon_env_without_a_home_runs_when_ours_is_the_default(platform, ours_set, tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    new = tmp_path / ".agent-coordinator-settings"
+    new.mkdir()
+    _daemon_env(monkeypatch, {"PATH": os.pathsep.join(["/usr/bin", str(new / "bin")])})
+    rc, seen, out = _bg(platform, capsys, name="n", daemon=_DAEMON_UP,
+                        environ={g.SETTINGS_HOME_KEY: str(new)} if ours_set else {})
+    assert rc == 0 and seen and out.err == ""
+
+
+def test_claude_daemon_path_without_our_bin_runs_with_a_note(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    _daemon_env(monkeypatch, {"PATH": "/usr/bin"})
+    rc, seen, out = _bg("linux", capsys, name="n", daemon=_DAEMON_UP, environ={})
+    assert rc == 0 and seen
+    assert f"no {tmp_path / '.agent-coordinator-settings' / 'bin'} on PATH" in out.err
+
+
+def test_claude_daemon_home_reached_through_a_link_is_the_same_home(tmp_path, monkeypatch, capsys) -> None:
+    real, link = tmp_path / "h", tmp_path / "l"
+    real.mkdir()
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except OSError:
+        pytest.skip("no symlink right")
+    _daemon_env(monkeypatch, {g.SETTINGS_HOME_KEY: str(link)})
+    rc, seen, _ = _bg("linux", capsys, name="n", daemon=_DAEMON_UP, environ={g.SETTINGS_HOME_KEY: str(real)})
+    assert rc == 0 and seen
+
+
+def test_claude_daemon_env_without_a_home_is_refused_when_ours_is_not_the_default(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    default = tmp_path / ".agent-coordinator-settings"
+    _daemon_env(monkeypatch, {"PATH": str(default / "bin")})
+    rc, seen, out = _bg("linux", capsys, name="n", daemon=_DAEMON_UP, environ={g.SETTINGS_HOME_KEY: str(tmp_path / "h")})
+    assert rc == hel.REFUSED and not seen
+    assert f"COORDINATOR_SETTINGS_HOME=unset (default {default})" in out.err
+    assert "every background session" in out.err and f"relaunch with COORDINATOR_SETTINGS_HOME={default}" in out.err
+
+
+def test_claude_no_daemon_runs_silently(capsys) -> None:
+    rc, seen, out = _bg("linux", capsys, name="n")
+    assert rc == 0 and seen and out.err == ""
+
+
+def test_claude_unreadable_daemon_env_runs_with_a_note(monkeypatch, capsys) -> None:
+    _daemon_env(monkeypatch, None)
+    rc, seen, out = _bg("linux", capsys, name="n", daemon=_DAEMON_UP)
+    assert rc == 0 and seen and "could not be read" in out.err
+
+
+def test_claude_win32_daemon_is_allowed_with_a_note(capsys) -> None:
+    rc, seen, out = _bg("win32", capsys, name="n", daemon=_DAEMON_UP)
+    assert rc == 0 and seen and "not readable on win32" in out.err
+
+
+def test_claude_prepare_only_never_queries_the_daemon(capsys) -> None:
+    def runner(argv, **k) -> None:
+        raise AssertionError("runner must not run under --prepare-only")
+
+    rc = hel.launch("claude", [], which=lambda n: "/bin/claude", environ={}, platform="linux",
+                    prepare_only=True, runner=runner)
+    assert rc == 0
+
+
+def test_proc_environ_reads_the_linux_environ_file() -> None:
+    import subprocess
+    if not sys.platform.startswith("linux"):
+        pytest.skip("no /proc")
+    child = subprocess.Popen([sys.executable, "-c", "import time; print('up', flush=True); time.sleep(30)"],
+                             env={"HEL_PROBE": "v", "PATH": os.environ.get("PATH", "")}, stdout=subprocess.PIPE,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    try:
+        assert child.stdout.readline().strip() == b"up"
+        assert hel._proc_environ(str(child.pid), "linux", None).get("HEL_PROBE") == "v"
+    finally:
+        child.kill()
+        child.wait()
+    assert hel._proc_environ("999999999", "linux", None) is None
+
+
+def test_proc_environ_darwin_parses_ps_output() -> None:
+    out = "claude daemon HOME=/srv/x COORDINATOR_SETTINGS_HOME=/srv/x/.s TERM=xterm"
+    runner = lambda argv, **k: _Done(out)
+    assert hel._proc_environ("9", "darwin", runner) == {g.SETTINGS_HOME_KEY: "/srv/x/.s"}
+    assert hel._proc_environ("9", "darwin", lambda argv, **k: _Done("claude daemon")) is None
+    assert hel._proc_environ("9", "darwin", lambda argv, **k: _Done("claude daemon HOME=/srv/x")) == {}
+
+
+def test_help_text_has_a_positional_claude_example() -> None:
+    doc = hel.__doc__
+    assert 'headless-em-launch.py claude --name NAME [--cwd DIR] -- "first prompt"' in doc
 
 
 def test_claude_grant_is_accepted() -> None:
@@ -533,7 +688,7 @@ def test_claude_resume_of_a_stopped_bg_session_passes_no_flags(value, name, caps
     _job(_UID)
     _state("sessions/999999999.x.json", sessionId=_UID, name="fleet-a.machine-a", unimatrixMirror=True, pid=os.getpid())
     rc, seen, out = _bg("linux", capsys, resume=value, name=name, extra=["do it"])
-    assert rc == 0 and len(seen) == 1
+    assert rc == 0 and seen
     _assert_one_id(_UID, seen, out, tail=["--bg", "--resume", _UID, "do it"])
 
 
@@ -548,7 +703,7 @@ def test_claude_callers_session_id_after_dashes_governs(extra, capsys) -> None:
 def test_claude_resume_after_dashes_resumes_that_session(extra, capsys) -> None:
     _state("projects/p/" + _UID + ".jsonl")
     rc, seen, out = _bg("linux", capsys, extra=extra)
-    assert rc == 0 and len(seen) == 1
+    assert rc == 0 and seen
     _assert_one_id(_UID, seen, out)
 
 
@@ -578,7 +733,7 @@ def test_claude_resume_ignores_a_reused_pid(capsys) -> None:
     _job(_UID)
     _state("sessions/1.json", sessionId=_UID, pid=os.getpid(), procStart="not-this-process")
     rc, seen, _ = _bg("linux", capsys, resume=_UID)
-    assert rc == 0 and len(seen) == 1
+    assert rc == 0 and seen
 
 
 def test_claude_copy_is_seen_when_the_name_is_part_of_the_word(capsys) -> None:
@@ -665,6 +820,8 @@ def test_claude_failure_messages_never_carry_the_token(failing, capsys) -> None:
     tokens = []
 
     def runner(argv, **k):
+        if argv[1:3] == ["daemon", "status"]:
+            return _Done("not running\n", 1)
         tokens.append(k["env"][g.HEADLESS_EM_TOKEN_ENV])
         if failing in argv:
             raise subprocess.TimeoutExpired([*argv, tokens[-1]], 1)

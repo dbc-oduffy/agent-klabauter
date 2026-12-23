@@ -250,6 +250,26 @@ def test_refresh_installs_runs_the_unimatrix_refresh_and_rebuilds_a_drifted_laun
     }
 
 
+@pytest.mark.parametrize("job, want", [("loaded", "loaded"), (None, None), (OSError("x"), "error: OSError: x")])
+def test_refresh_installs_loads_the_link_job_and_reports_it(tmp_path, monkeypatch, job, want):
+    from coordinator_core import _settings_home
+    from coordinator_core.install import door_install, klabauter_freshness_apply as kfa
+
+    monkeypatch.setattr(_settings_home, "settings_home", lambda: tmp_path / "home")
+    monkeypatch.setattr(kfa, "refresh_installer_copies", lambda co, home: [])
+    monkeypatch.setattr(door_install, "launcher_engine_stamp_drift", lambda b, e: None)
+
+    def ensure(checkout, home):
+        if isinstance(job, Exception):
+            raise job
+        return job
+
+    monkeypatch.setattr(kfa, "refresh_unimatrix_if_stale", lambda co, home: None)
+    monkeypatch.setattr(kfa, "ensure_link_job", ensure)
+    out = engine_roll.refresh_installs(tmp_path / "clone")
+    assert out.get("link_job") == want and out["unimatrix"] == "current"
+
+
 def test_refresh_installs_leaves_a_current_launcher_alone_and_reports_a_failed_leg(tmp_path, monkeypatch):
     from coordinator_core import _settings_home
     from coordinator_core.install import door_install, klabauter_freshness_apply as kfa
@@ -345,6 +365,7 @@ def test_refresh_installs_brings_a_stale_vibe_installer_copy_level_and_leaves_a_
     monkeypatch.setattr(door_install, "launcher_engine_stamp_drift", lambda b, e: None)
     _isolate_vibe_home(monkeypatch, kfa, vibe)
 
+    monkeypatch.setattr(kfa, "ensure_link_job", lambda co, home: None)
     assert engine_roll.refresh_installs(clone)["vibe"] == "current"
     assert not vibe.exists()
 

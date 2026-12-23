@@ -62,10 +62,22 @@ from pathlib import Path
 from typing import Iterator, Optional
 
 from coordinator_core.ops.dispatch_emit import run_pointers
-from coordinator_core.ops.dispatch_emit.engine_record_home import engine_record_dir, legacy_record_dir
+from coordinator_core.ops.dispatch_emit.engine_record_home import (  # noqa: F401  re-export
+    TTL_SECONDS,
+    _CLAIMED,
+    _DIR,
+    _ESCROW,
+    _HALTED,
+    _RETIRED,
+    _RUN_ID_RE,
+    _SPENT,
+    _common_dir,
+    _under,
+    engine_record_dir,
+    legacy_record_dir,
+)
 from coordinator_core.ops.dispatch_emit.halt_resume_record import bounded_read
 
-TTL_SECONDS = 24 * 3600
 #: Deadline for a read of the legacy in-`.git` home (the stalling drive); a stall reads as absent.
 LEGACY_READ_DEADLINE_MS = 150.0
 KINDS = ("ask", "grind")
@@ -75,18 +87,6 @@ CLAIM_MAX_AGE_SECONDS = 60.0
 #: A same-process claim whose holder thread exited is adoptable only after this age: racing
 #: redeemers that read the claim just after a fast winner exits must lose, not adopt it.
 THREAD_EXIT_GRACE_SECONDS = 2.0
-_DIR = "coordinator-warp-run-tokens"
-#: Where `redeem` creates the claim record; `consume` or `release` ends it.
-_CLAIMED = "claimed"
-#: Where `consume(landed=...)` leaves the receipt of a landed commit; `mint` removes a stale one.
-_SPENT = "spent"
-#: Where `note_halt_landing` leaves the receipt of a landed halted-run record commit, which never spends the token.
-_HALTED = "halted"
-#: Where `escrow` keeps a launcher child's plaintext token for the stage-time twin write.
-_ESCROW = "escrow"
-#: Where a record removed without a landed commit (`consume`, `discard`, a re-`mint`) leaves its
-#: receipt, which `halt_own_token` reads; `mint` removes a stale one.
-_RETIRED = "retired"
 #: Digests of earlier tokens a `carry_prior` re-mint keeps admitting, newest first, and how many.
 _PRIOR = "prior"
 MAX_PRIOR = 7
@@ -96,7 +96,6 @@ RETENTION_SECONDS = 7 * 24 * 3600
 #: The record fields every receipt (retired, spent, halted) copies from the record it replaces.
 _RECEIPT_KEYS = ("run_id", "sha256", "script_path", "minted_at", _PRIOR)
 _RETIRED_IDENTITY_KEYS = ("session_id", "sizing_rel", "kind", "ask_sha256")
-_RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}\Z")
 TOKEN_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
@@ -163,25 +162,6 @@ class WriteGate:
 
 #: The gate of the emit running in this context; `mint` honours it. Unset outside the submit hook.
 WRITE_GATE: "contextvars.ContextVar[Optional[WriteGate]]" = contextvars.ContextVar("run_token_write_gate", default=None)
-
-
-def _common_dir(repo_root: Path) -> Optional[Path]:
-    """`<main worktree>/.git` for a worktree root or a common dir; None when neither holds."""
-    root = Path(repo_root)
-    if root.name == ".git" and root.is_dir():
-        return root
-    dot_git = root / ".git"
-    if dot_git.is_dir():
-        return dot_git
-    if dot_git.is_file():
-        # A linked worktree: `gitdir: <common>/worktrees/<name>`.
-        text = dot_git.read_text(encoding="utf-8", errors="replace").strip()
-        if text.startswith("gitdir:"):
-            gitdir = Path(text[len("gitdir:"):].strip())
-            if not gitdir.is_absolute():
-                gitdir = (root / gitdir).resolve()
-            return gitdir.parent.parent if gitdir.parent.name == "worktrees" else gitdir
-    return None
 
 
 def _record_path(
@@ -269,11 +249,6 @@ def _kind_state(kind: dict) -> Optional[str]:
     if kind.get("halted") or kind.get("escrow") or kind.get("retired"):
         return None
     return "claimed" if kind.get("claimed") else "live"
-
-
-def _under(base: Path, run_id: str, claimed: bool, spent: bool, halted: bool, escrow: bool, retired: bool) -> Path:
-    sub = _SPENT if spent else _HALTED if halted else _ESCROW if escrow else _RETIRED if retired else _CLAIMED if claimed else None
-    return (base / sub if sub else base) / f"{run_id}.json"
 
 
 def _legacy_path(repo_root: Path, run_id: str, **kind: bool) -> Optional[Path]:
@@ -1981,6 +1956,7 @@ def _resume_stage_waiter(repo_root: Path, waiter: dict, sha: Optional[str] = Non
                 "attention": {"kind": "no_sizing", "ref": waiter["run_id"], "flagged_at": time.time()},
             })
         done = True if outcome in (REFIRE_SPOOLED, REFIRE_ESCROW) else None
+    _stamp_resume(repo_root, waiter["run_id"], {"settled_start": waiter.get("started_at")})
     if done is not None:
         now = time.time()
         fields = {

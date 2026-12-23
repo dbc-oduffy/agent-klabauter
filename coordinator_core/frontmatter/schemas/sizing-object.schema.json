@@ -1308,6 +1308,69 @@
               "last_progress_at": {
                 "type": "string"
               },
+              "proof_class": {
+                "type": "string",
+                "enum": [
+                  "post_landing"
+                ],
+                "description": "`post_landing`: the row can only be met after the landed commit is served; a run lands with it owed on the landed sha and a post-serve verdict discharges or reopens it. Absent reads an ordinary row."
+              },
+              "owed": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "sha",
+                  "run_id",
+                  "at"
+                ],
+                "properties": {
+                  "sha": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "run_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "at": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "description": "The landing that owes a post_landing row: the landed sha, the run that landed it, and when."
+              },
+              "post_serve": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "verdict",
+                  "sha",
+                  "evidence",
+                  "at"
+                ],
+                "properties": {
+                  "verdict": {
+                    "type": "string",
+                    "enum": [
+                      "discharged",
+                      "reopened"
+                    ]
+                  },
+                  "sha": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "evidence": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "at": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "description": "The post-serve verdict on a post_landing row: discharged, or reopened with the evidence that refuted it."
+              },
               "sandbox_discharge": {
                 "type": "string",
                 "enum": [

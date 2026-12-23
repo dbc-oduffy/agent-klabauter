@@ -121,6 +121,7 @@ def test_a_decision_pause_holder_keeps_its_dependents_parked(repo, monkeypatch) 
 
 def test_a_holder_stranded_wait_already_refires_is_left_to_it_until_its_cause_clears(repo, monkeypatch) -> None:
     _halt_holder(repo, "co_tenant_dependency", refused_paths=PEER)
+    _open_live_verdict(monkeypatch)
     _park(repo)
 
     assert stage_wait.resume_halted_holders(repo, now=1000.0) == []
@@ -338,3 +339,14 @@ def test_a_mirror_busy_pause_ignores_a_receipt_bound_to_another_run(repo, monkey
     receipt.write_text(json.dumps({"fire_id": FIRE_ID, "run_id": "someone-else", "repo_root": str(repo)}), encoding="utf-8")
 
     assert pause_resume.cause_cleared(repo, pause, now=1000.0) is False
+
+
+def test_a_real_halt_record_with_withheld_work_is_resumed_once_its_cause_clears(repo, monkeypatch) -> None:
+    _halt_holder(
+        repo, "co_tenant_dependency", refused_paths=PEER, extra={"run_artifacts": {"withheld": {"a.py": "kept"}}})
+    assert blocker_check._run_end(repo, HOLDER).state == blocker_check.LIVE
+    _no_owner(monkeypatch)
+    _park(repo)
+    assert stage_wait.resume_halted_holders(repo) == []
+    monkeypatch.setattr(pause_resume.git_state, "head_sha", lambda root, **kw: MOVED)
+    assert [a["action"] for a in stage_wait.resume_halted_holders(repo)] == ["holder-resume"]

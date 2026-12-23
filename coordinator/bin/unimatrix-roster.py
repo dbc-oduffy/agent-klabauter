@@ -810,7 +810,10 @@ UNREACHED_ANSWER_TTL_SECONDS = 300.0
 def _ssh_config_stamp() -> tuple:
     """(path, mtime_ns, size) of each config file ssh reads: the user and system files and every `Include`."""
     home = Path(os.path.expanduser("~/.ssh"))
-    system = Path(os.environ.get("ProgramData", "C:/ProgramData")) / "ssh" if os.name == "nt" else Path("/etc/ssh")
+    if os.name == "nt":
+        system = Path(os.environ.get("ProgramData") or os.environ.get("SystemDrive", "C:") + os.sep + "ProgramData") / "ssh"
+    else:
+        system = Path("/etc/ssh")
     stamp, seen = [], set()
 
     def walk(path: Path, base: Path, depth: int) -> None:
@@ -1228,7 +1231,7 @@ def box_label(remote):
 def stable_label(remote):
     """`box_label` without a trailing mDNS `.local`, the label a mirror name carries.
 
-    Trap: the ssh alias differs by supervisor generation (`Mac-mini.local`, then `Mac-mini`); a name built
+    Trap: the ssh alias differs by supervisor generation (`box.local`, then `box`); a name built
     from the raw alias changes on every box restart and breaks each cached address."""
     label = box_label(remote)
     return label[:-len(".local")] if label.lower().endswith(".local") and len(label) > len(".local") else label

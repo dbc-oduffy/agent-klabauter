@@ -122,7 +122,7 @@ def main(argv: "list[str] | None" = None) -> int:
 
     out_dir = run_scratch.scratch_root() / "bench-repo-key-gate"
     try:
-        out_dir.mkdir(parents=True, exist_ok=True)
+        run_scratch.ensure_root_entry(out_dir, "bench-repo-key-gate")
         (out_dir / f"{args.row}.json").write_text(json.dumps({
             "line": line, "drift_hits": sorted(map(list, drift)), "codename_hits": sorted(map(list, codename)),
         }, indent=1, default=str), encoding="utf-8")

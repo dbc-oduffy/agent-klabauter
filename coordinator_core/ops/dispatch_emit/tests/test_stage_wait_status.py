@@ -50,7 +50,8 @@ def _marker(repo, status, run_id="waiter"):
 
 def _listing(repo):
     home = run_token._record_home(repo)
-    return sorted((p.name, p.stat().st_mtime_ns, p.stat().st_size) for p in home.rglob("*") if p.is_file())
+    return sorted((p.name, p.stat().st_mtime_ns, p.stat().st_size) for p in home.rglob("*")
+                  if p.is_file() and p.name != "coordinator-warp-run-pointers.json")  # a lookup cache a read may write
 
 
 def test_a_run_parked_on_a_live_blocker_is_waiting(repo, states) -> None:

@@ -759,7 +759,7 @@ def test_a_research_target_refusal_halt_resumes_from_its_scout_values_without_th
             "let _halted = null, _writes = [], _gated = [], _sizingRel = null;\n"
             "const _runId = 'run-1', REPO_ROOT = '/r', _SESSION_ID = null, _crossRepoApproved = false;\n"
             "const _agentDefsClause = () => ''; const _agentHead = () => ''; const _agentRead = () => ''; "
-            "const _briefPrecedenceTail = '';\nconst phase = () => {};\nconst _ragGate = async () => {};\n"
+            "const _briefPrecedenceTail = '';\nconst _refireCmd = () => 'refire';\nconst phase = () => {};\nconst _ragGate = async () => {};\n"
             f"const args = {args_js};\n"
             + m._prelude(m._compose())
             + "\nlet _ragBlock = '';\n"

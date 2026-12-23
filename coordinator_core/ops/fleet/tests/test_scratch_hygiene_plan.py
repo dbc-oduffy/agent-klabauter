@@ -672,3 +672,18 @@ def test_run_plan_state_without_a_plan_edge_is_unresolvable(repo, sizing) -> Non
     path = repo / "state/sizings/2026-11/2026-11-20-x.yaml"
     path.unlink() if sizing is None else path.write_text(sizing, encoding="utf-8")
     assert run_plan_state(repo, _PLAN_RUN) == PlanState(UNRESOLVABLE)
+
+
+def test_session_hub_is_never_a_candidate(tmp_path: Path) -> None:
+    """Claims, the commit ledger and session folders stay, however long they have been quiet."""
+    repo = tmp_path / "repo"
+    hub = repo / ".coordinator-local" / "coordinator-sessions"
+    for name in ("plan-claims", ".commit-ledger", "8c9b80f1-81aa-4884-8837-13e0a2b0043d"):
+        (hub / name).mkdir(parents=True)
+        (hub / name / "record").write_text("x", encoding="utf-8")
+    old = repo / "scratch" / "old"
+    old.mkdir(parents=True)
+    _backdate(repo)
+    found = plan.purge_candidates(repo)
+    assert str(old) in found
+    assert not [p for p in found if "coordinator-sessions" in p]

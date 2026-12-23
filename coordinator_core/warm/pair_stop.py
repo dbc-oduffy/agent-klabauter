@@ -907,6 +907,13 @@ def _rotated_stamp(old_stamp: bytes) -> bytes:
     return f"{text}+restart-{uuid.uuid4().hex[:12]}\n".encode("utf-8")
 
 
+def _read_stamp_text(root: Path) -> Optional[str]:
+    from coordinator_core.warm import skew
+
+    current = skew.read_engine_stamp_bytes(root)
+    return current.decode("utf-8", errors="replace").strip() if current is not None else None
+
+
 def restart_warm_pair(
     engine_root: Path,
     *,
@@ -942,8 +949,25 @@ def restart_warm_pair(
     old_source_head = skew.read_engine_source_head_bytes(root)
     if old_stamp is None or old_source_head is None:
         return RestartResult(RESTART_UNSUPPORTED)
-    if _record_pid(breadcrumb.read_breadcrumb(root)) is None and not find_pair_processes(root):
+    crumb = breadcrumb.read_breadcrumb(root)
+    pair = find_pair_processes(root)
+    if _record_pid(crumb) is None and not pair:
         return RestartResult(RESTART_NO_ENGINE)
+    if (
+        _record_pid(crumb) is None
+        and isinstance(crumb, dict)
+        and isinstance(crumb.get("pid"), int)
+        and not any(p.role == ROLE_SERVER for p in pair)
+    ):
+        # invariant: a gone server has nothing to hand over from, so no successor is booted
+        if not stop_warm_pair(root).ok():
+            return RestartResult(RESTART_NOT_ANSWERING, _read_stamp_text(root))
+        print(
+            f"[restart] the warm server recorded under {root} is gone; its leftovers are stopped "
+            f"and the next request cold-starts the installed code",
+            file=err if err is not None else sys.stderr,
+        )
+        return RestartResult(RESTART_COLD_FALLTHROUGH, _read_stamp_text(root))
     if start_successor is None:
         from coordinator_core.warm.handover import start_successor_pair_in_hold as start_successor
     rotated_stamp = _rotated_stamp(old_stamp)
@@ -953,8 +977,7 @@ def restart_warm_pair(
         return bool(start_successor(root, err=err, late_budget_secs=SUCCESSOR_RETRY_BUDGET_SECS, **records))
 
     def _stamp_now() -> Optional[str]:
-        current = skew.read_engine_stamp_bytes(root)
-        return current.decode("utf-8", errors="replace").strip() if current is not None else None
+        return _read_stamp_text(root)
 
     answered = _swap(
         old_stamp=old_stamp,

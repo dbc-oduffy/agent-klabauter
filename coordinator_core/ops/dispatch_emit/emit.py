@@ -8340,7 +8340,34 @@ def _found_material_present(repo_root: Path, run_id: str) -> bool:
         return False
     if not (isinstance(doc, dict) and any(isinstance(doc.get(k), list) for k in ("findings", "thin_corpus"))):
         return False
-    return not _prior_pre_planning_belt_halt(repo_root, run_id)
+    if _prior_pre_planning_belt_halt(repo_root, run_id):
+        return False
+    if _basis_records_outage(repo_root / record_homes.home_rel("warp") / run_id):
+        from coordinator_core.ops.dispatch_emit import rag_health as _rag_health
+
+        if _rag_health.repo_verdict(repo_root) is None:
+            return False
+    return True
+
+
+_OUTAGE_BASIS_MARKERS = ("example-retrieval-repo unreachable", "no band searched")
+
+
+def _basis_records_outage(run_dir: Path) -> bool:
+    """Whether the run's cached pre-planning (`corpus-basis.md`, `pre-planning/*/corpus-basis.md`, `research-found-material.json`) records an infra outage."""
+    paths = [run_dir / "corpus-basis.md", run_dir / "research-found-material.json"]
+    try:
+        paths.extend(sorted((run_dir / "pre-planning").glob("*/corpus-basis.md")))
+    except OSError:
+        pass
+    for path in paths:
+        try:
+            text = path.read_text(encoding="utf-8").lower()
+        except (OSError, ValueError):
+            continue
+        if any(marker in text for marker in _OUTAGE_BASIS_MARKERS):
+            return True
+    return False
 
 
 def _sizing_tshirt(repo_root: Path, sizing_rel: str) -> Optional[str]:

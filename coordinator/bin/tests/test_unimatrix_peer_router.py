@@ -2536,6 +2536,107 @@ def test_transport_listener_cap_never_evicts_a_face_with_a_send_in_flight(dirs, 
     assert set(r.transport_sources) == {busy, third}
 
 
+def _fill_transport_listeners(r, count, *, sending=False):
+    names = [f"unimatrix-transport-fill{i}-on-box" for i in range(count)]
+    for name in names:
+        r.transport_sources[name], r.transport_targets[name] = "em", "other"
+        r._transport_touch(name)
+        if sending:
+            r.transport_sending[name] = 1
+    return names
+
+
+def _local_binding(local_box, session):
+    return {"source": "em", "destination": "other",
+            "source_id": ["claude", local_box, session], "destination_id": ["claude", local_box, session + "-d"]}
+
+
+@portable
+def test_transport_64_idle_listeners_plus_one_send_evicts_the_lru_idle_one_and_delivers(dirs, monkeypatch):
+    r, _, _ = _transport_router(dirs, monkeypatch)
+    monkeypatch.setattr(r, "_spawn_face", lambda name: asyncio.sleep(0))
+    del r.transport_sources["t"], r.transport_targets["t"]
+    names = _fill_transport_listeners(r, pr.MAX_TRANSPORT_LISTENERS)
+    assert pr.MAX_TRANSPORT_LISTENERS == 64 and len(r.transport_sources) == 64
+    face = run(r._transport_face("em", "other"))
+    assert face not in names and face in r.transport_sources
+    assert names[0] not in r.transport_sources and all(n in r.transport_sources for n in names[1:])
+    assert len(r.transport_sources) == pr.MAX_TRANSPORT_LISTENERS
+
+
+@portable
+def test_transport_tick_reaps_dead_origin_listeners_but_spares_live_and_busy_ones(dirs, monkeypatch):
+    r, _, _ = _transport_router(dirs, monkeypatch)
+    del r.transport_sources["t"], r.transport_targets["t"]
+    local = pr._contract().local_box()
+    bindings = {s: _local_binding(local, s) for s in ("dead", "live", "busy")}
+    names = {s: r._transport_name(b) for s, b in bindings.items()}
+    for s, b in bindings.items():
+        r.transport_origins[names[s]] = b
+        r.transport_sources[names[s]], r.transport_targets[names[s]] = b["source"], b["destination"]
+        r._transport_touch(names[s])
+    r.transport_sending[names["busy"]] = 1
+
+    def witness(wanted):
+        return {tuple(i) for s in ("live", "busy") for i in (bindings[s]["source_id"], bindings[s]["destination_id"])}
+    monkeypatch.setattr(r, "_live_transport_identities", witness)
+    run(r._reconcile_transports())
+    assert names["dead"] not in r.transport_sources and names["dead"] not in r.transport_origins
+    assert names["live"] in r.transport_sources and names["busy"] in r.transport_sources
+
+
+@portable
+def test_transport_tick_releases_ttl_idle_listeners_keeps_their_return_and_drops_expired_returns(dirs, monkeypatch):
+    r, _, _ = _transport_router(dirs, monkeypatch)
+    del r.transport_sources["t"], r.transport_targets["t"]
+    local = pr._contract().local_box()
+    bindings = {s: _local_binding(local, s) for s in ("idle", "fresh", "old", "busy")}
+    names = {s: r._transport_name(b) for s, b in bindings.items()}
+    for s, b in bindings.items():
+        r.transport_origins[names[s]] = b
+        r._transport_touch(names[s])
+    for s in ("idle", "fresh", "busy"):
+        r.transport_sources[names[s]], r.transport_targets[names[s]] = "em", "other"
+    r.transport_sending[names["busy"]] = 1
+    now = time.monotonic()
+    r.transport_used_at[names["idle"]] = now - pr.TRANSPORT_IDLE_TTL_SECONDS - 1
+    r.transport_used_at[names["busy"]] = now - pr.TRANSPORT_RETURN_WINDOW_SECONDS - 1
+    r.transport_used_at[names["old"]] = now - pr.TRANSPORT_RETURN_WINDOW_SECONDS - 1
+    monkeypatch.setattr(r, "_live_transport_identities",
+                        lambda wanted: {tuple(i) for b in bindings.values() for i in (b["source_id"], b["destination_id"])})
+    run(r._reconcile_transports())
+    assert names["idle"] not in r.transport_sources and names["idle"] in r.transport_origins
+    assert names["idle"] in r.transport_released
+    assert names["fresh"] in r.transport_sources and names["busy"] in r.transport_sources
+    assert names["old"] not in r.transport_origins
+
+    monkeypatch.setattr(r, "_bind_transport_face", lambda name: asyncio.sleep(0))
+    idle = bindings["idle"]
+    monkeypatch.setattr(r, "_transport_binding", lambda source, destination, rows: {
+        "source": idle["destination"], "destination": idle["source"],
+        "source_id": idle["destination_id"], "destination_id": idle["source_id"]})
+    assert run(r._transport_face("other", "em")) == names["idle"]
+    run(r._reconcile_transports())
+    assert names["idle"] in r.transport_sources
+
+
+@portable
+def test_transport_refusal_at_a_cap_of_all_busy_listeners_names_its_holders(dirs, monkeypatch):
+    r, _, _ = _transport_router(dirs, monkeypatch)
+    monkeypatch.setattr(r, "_spawn_face", lambda name: asyncio.sleep(0))
+    del r.transport_sources["t"], r.transport_targets["t"]
+    names = _fill_transport_listeners(r, pr.MAX_TRANSPORT_LISTENERS, sending=True)
+    for i, name in enumerate(names[:3]):
+        r.transport_origins[name] = {"source": "em", "destination": "other",
+                                     "source_id": ["claude", "machine-a", f"s{i}"], "destination_id": None}
+    with pytest.raises(RuntimeError) as err:
+        run(r._transport_face("em", "other"))
+    text = str(err.value)
+    assert "capacity" in text and "listener cap 64" in text and "64 open, 64 with a send in flight" in text
+    assert "machine-a=3" in text and "oldest idle listener: none" in text
+    assert len(r.transport_sources) == 64
+
+
 @portable
 def test_transport_origin_cap_forgets_the_least_recently_used_unbound_origin_and_its_receipt(dirs, monkeypatch):
     r, _, _ = _transport_router(dirs, monkeypatch)

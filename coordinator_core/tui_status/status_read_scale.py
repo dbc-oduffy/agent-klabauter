@@ -16,7 +16,6 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -174,13 +173,15 @@ def measure(unrelated: int, scratch_base: Path | None = None) -> list[dict]:
     """One result per scenario at `unrelated` unrelated records; the fixture is deleted before returning.
 
     Raises `SettingsKeyMissing` naming `paths.scratch_root` when the key is unset and no base is given."""
-    from coordinator_core import machine_resolver
+    from coordinator_core import machine_resolver, run_scratch
 
     root = scratch_base if scratch_base is not None else Path(machine_resolver.require_key(SCRATCH_ROOT_KEY))
     root.mkdir(parents=True, exist_ok=True)
     results = []
     for name in SCENARIOS:
-        base = Path(tempfile.mkdtemp(prefix="status-read-scale-", dir=root))
+        base = run_scratch.ensure_root_entry(
+            root / f"status-read-scale-{os.getpid()}-{uuid4().hex[:12]}", "tui_status.status_read_scale", process_bound=True
+        )
         try:
             results.append(_scenario(name, base, unrelated))
         finally:

@@ -7,6 +7,7 @@ edit only when the file's bytes differ from the run's `measured-rev.json`.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 from datetime import datetime, timezone
@@ -431,6 +432,32 @@ def _not_in_tested_blobs(repo_root: Path, run_id: Optional[str], newer: Sequence
     ]
 
 
+@functools.lru_cache(maxsize=1)
+def generated_artifact_paths() -> frozenset:
+    """Posix paths, relative to the engine's own root, the contract emitter writes (`emit_op_catalog.OUTPUTS`).
+
+    Empty when the emitter cannot be imported, so the gate stays strict."""
+    try:
+        from coordinator_core.contract import emit_op_catalog
+
+        return frozenset(Path(p).relative_to(emit_op_catalog._REPO).as_posix() for p in emit_op_catalog.OUTPUTS.values())
+    except Exception:
+        return frozenset()
+
+
+def _posix_rel(path: str) -> str:
+    out = path.replace("\\", "/")
+    while out.startswith("./"):
+        out = out[2:]
+    return out
+
+
+def _without_generated(writes: Sequence[str]) -> list:
+    """`writes` less the emitter's generated artifacts: their consistency is the emitter's own `--check`."""
+    generated = generated_artifact_paths()
+    return [w for w in writes if not (isinstance(w, str) and _posix_rel(w) in generated)]
+
+
 def _net_writes(repo_root: Path, writes: Sequence[str]) -> list:
     """`writes` less each file whose check-in bytes equal its HEAD blob: a no-net restore has nothing to test.
 
@@ -470,6 +497,7 @@ def stale_tests_refusal(
     record names, is refused. A missing hash is never a match. None also when no
     write exists or every write's bytes equal HEAD (a no-net restore). A naive stamp is refused, never assumed UTC.
     """
+    writes = _without_generated(writes)
     if _nothing_testable(writes):
         return None
     newest = _newest_write(repo_root, _net_writes(repo_root, writes))

@@ -459,7 +459,10 @@ def _record_matched_head_leg(
         except ValueError:
             # A run id that is no record-dir name has no record dir: the manifest-side copy alone is written.
             pass
+    from coordinator_core import run_scratch
+
     for dest in dict.fromkeys(dests):
+        run_scratch.ensure_root_entry(dest.parent, "ops.dispatch_test_leg")
         atomic_write_bytes(dest, body)
     return {"test_verdict": stamped.get("status_after", stamped.get("status")), "result": stamped}
 
@@ -485,6 +488,7 @@ def _detached_reply(plan_file: Path, root: Path, plan_id: str, sha: str, targets
 
     A live receipt replies `test-leg-running`; an absent one, or one whose job ended without a verdict the
     caller could read, spawns `test_leg_job` and replies `test-leg-started`. Either way the call returns at once."""
+    from coordinator_core import run_scratch
     from coordinator_core.ops import test_leg_job, test_leg_remote
 
     job = test_leg_job.job_id(plan_id, sha)
@@ -492,7 +496,7 @@ def _detached_reply(plan_file: Path, root: Path, plan_id: str, sha: str, targets
     paths = test_leg_job.receipt_paths(plan_file, root)
     if not paths:
         raise CallerFacingValidationError(f"dispatch.test_leg: plan {str(plan_file)!r} has no receipt home")
-    paths[0].parent.mkdir(parents=True, exist_ok=True)
+    run_scratch.ensure_root_entry(paths[0].parent, "ops.dispatch_test_leg")
     reply = {"receipt_path": paths[0].as_posix(), "job_id": job, "agent_type": AGENT_TYPE}
     if test_leg_job.receipt_is_live(receipt):
         return {"status": "test-leg-running", **reply, "job_id": (receipt or {}).get("job_id", job)}

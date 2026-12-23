@@ -20,7 +20,6 @@ import os
 import shutil
 import socket
 import sys
-import tempfile
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -364,7 +363,7 @@ def verify(explicit_root: str | None = None) -> dict:
 
     base = temp_layout.scratch_root()
     base.mkdir(parents=True, exist_ok=True)
-    scratch = Path(tempfile.mkdtemp(prefix="verify-codex-worker-gateway-", dir=base)).resolve()
+    scratch = temp_layout.mkdtemp_in("verify-codex-worker-gateway-", base).resolve()
     try:
         results = run_scenarios(Harness(workflow, headless, scratch))
     finally:

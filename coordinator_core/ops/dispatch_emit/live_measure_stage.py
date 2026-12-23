@@ -287,7 +287,9 @@ def _scratch_log(tree: Path, run_id: str, row_id: str, text: str, scratch_dir: O
 
             scratch_dir = temp_layout.scratch_root(tree)
         log = Path(scratch_dir) / "live-measure" / run_id / f"{row_id}.log"
-        log.parent.mkdir(parents=True, exist_ok=True)
+        from coordinator_core import run_scratch
+
+        run_scratch.ensure_root_entry(log.parent, "ops.dispatch_emit.live_measure_stage")
         log.write_text(text, encoding="utf-8")
     except OSError:
         return
