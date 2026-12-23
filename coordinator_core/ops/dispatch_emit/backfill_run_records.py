@@ -48,15 +48,24 @@ def _record_root() -> str:
     return RECORD_DIR_ROOT
 
 
+def _evidence_root() -> str:
+    from coordinator_core.ops.dispatch_emit.run_artifacts import EVIDENCE_ROOT
+
+    return EVIDENCE_ROOT
+
+
 def _run_names(root: Path) -> list:
-    """Sorted safe run-dir names under the record root (one directory listing)."""
+    """Sorted safe run ids with a dir under the record root or the evidence root."""
     from coordinator_core.ops._path_guard import safe_id
 
-    try:
-        with os.scandir(root / _record_root()) as it:
-            return sorted(e.name for e in it if e.is_dir(follow_symlinks=False) and safe_id(e.name))
-    except OSError:
-        return []
+    names: set = set()
+    for home in (_record_root(), _evidence_root()):
+        try:
+            with os.scandir(root / home) as it:
+                names.update(e.name for e in it if e.is_dir(follow_symlinks=False) and safe_id(e.name))
+        except OSError:
+            continue
+    return sorted(names)
 
 
 def _cursor_path(root: Path) -> Optional[Path]:
@@ -153,14 +162,15 @@ def _now() -> float:
 
 
 def _window_hits(root: Path, names: list, specs: Optional[list] = None) -> set:
-    """Run ids among `names` with an untracked or modified file under their run dir: one `git ls-files`.
+    """Run ids among `names` with an untracked or modified run-dir file or outcome file: one `git ls-files`.
 
-    `specs` replaces the per-name pathspecs (the whole-tree call passes the record root alone).
+    `specs` replaces the per-name pathspecs (the whole-tree call passes the two roots alone).
     """
     from coordinator_core.git.run import run_git
+    from coordinator_core.ops.dispatch_emit.run_artifacts import outcome_rel
 
     prefix = _record_root()
-    specs = specs if specs is not None else [f"{prefix}/{n}" for n in names]
+    specs = specs if specs is not None else [*(f"{prefix}/{n}" for n in names), *(outcome_rel(n) for n in names)]
     proc = run_git(
         ["-C", str(root), "--no-optional-locks", "ls-files", "-m", "-o", "--exclude-standard", "-z", "--", *specs],
         binary=True,
@@ -171,10 +181,14 @@ def _window_hits(root: Path, names: list, specs: Optional[list] = None) -> set:
     hits: set = set()
     wanted = set(names)
     for raw in proc.stdout_bytes.split(b"\0"):
-        parts = raw.decode("utf-8", "surrogateescape").split("/")
+        rel = raw.decode("utf-8", "surrogateescape")
+        parts = rel.split("/")
         depth = prefix.count("/") + 1
-        if len(parts) > depth and parts[depth] in wanted:
-            hits.add(parts[depth])
+        if rel.startswith(prefix + "/"):
+            if len(parts) > depth and parts[depth] in wanted:
+                hits.add(parts[depth])
+        elif len(parts) > 1 and parts[-2] in wanted and rel == outcome_rel(parts[-2]):
+            hits.add(parts[-2])
     return hits
 
 
@@ -205,25 +219,31 @@ def _commit(root: Path, batch: list, dirty: dict) -> dict:
     from coordinator_core.lifecycle import git_common_dir
     from coordinator_core.ops.ceremony import commit_v2
 
+    from coordinator_core.ops.dispatch_emit.run_artifacts import outcome_rel
+    from coordinator_core.ops.dispatch_emit.run_record_set import split_oversize
+
     runs = [rid for rid, _ps in batch]
     message = f"backfill: untracked records of {len(runs)} ended run(s)\n\n" + "\n".join(f"- {r}" for r in runs) + "\n"
     blobs: dict = {}
     held: list = []
     paths: list = []
     for rid, ps in batch:
-        mine = [p for p in ps if p in dirty.get(rid, ())]
+        mine = [p for p in ps if p in dirty.get(rid, ()) and p != outcome_rel(rid)]
         got, withheld = checkpoint_own_blobs(root, rid, mine, message) if mine else ({}, [])
         blobs.update(got)
         held.extend(withheld)
         paths.extend(p for p in ps if p not in set(withheld))
+    paths, oversize = split_oversize(root, paths)
     if not paths:
+        if oversize:
+            return {"committed": True, "sha": None, "paths": [], "held": held, "oversize": oversize}
         return {"committed": False, "error": "every owed record path holds a peer hunk", "held": held}
     params = {"paths": paths, "message": message, "one_commit": True, "on_main_reason": _ON_MAIN_REASON}
     if blobs:
         params["supplied_blobs"] = blobs
     out = commit_v2._handler(params, repo_root=git_common_dir(root))
     out = dict(out) if isinstance(out, dict) else {"error": repr(out)}
-    out["paths"], out["held"] = paths, held
+    out["paths"], out["held"], out["oversize"] = paths, held, oversize
     return out
 
 
@@ -231,6 +251,10 @@ def backfill(root: Path, max_batches: int) -> dict:
     """Commit up to `max_batches` batches of ended runs' owed record paths; see the module docstring for the reply."""
     from coordinator_core.ops.dispatch_emit.run_record_set import run_record_set
 
+    from coordinator_core.ops.dispatch_emit import process_artifact_policy
+
+    if not process_artifact_policy.hosts_coordinator_state(root):
+        return {"ok": True, "committed": [], "remaining": 0, "complete": True, "unattributed": []}
     max_batches = min(max_batches, MAX_BATCHES)
     names = _run_names(root)
     state = _read_state(root)
@@ -247,7 +271,7 @@ def backfill(root: Path, max_batches: int) -> dict:
     incomplete: list = []
     owing_order: list = []
     examined = 0
-    all_hits = _window_hits(root, names, [_record_root()])
+    all_hits = _window_hits(root, names, [_record_root(), _evidence_root()])
     deadline = _now() + SCAN_DEADLINE_S
     for w in range(MAX_WINDOWS):
         window = ring[w * WINDOW_RUNS : (w + 1) * WINDOW_RUNS]
@@ -275,6 +299,7 @@ def backfill(root: Path, max_batches: int) -> dict:
     batches = _batches(pending)
     committed: list = []
     held_all: list = []
+    oversize_all: list = []
     failure: Optional[str] = None
     done_units = 0
     for batch in batches[:max_batches]:
@@ -287,6 +312,7 @@ def backfill(root: Path, max_batches: int) -> dict:
             done_units += len(batch)
             continue
         held_all.extend(out.get("held") or ())
+        oversize_all.extend(out.get("oversize") or ())
         if out.get("committed") is not True:
             failure = str(out.get("error") or out)
             break
@@ -312,6 +338,8 @@ def backfill(root: Path, max_batches: int) -> dict:
     }
     if failure is not None:
         reply["error"] = failure
+    if oversize_all:
+        reply["oversize"] = sorted(set(oversize_all))
     if incomplete:
         reply["incomplete_runs"] = sorted(set(incomplete))
     return reply

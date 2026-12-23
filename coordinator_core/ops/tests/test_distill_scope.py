@@ -550,6 +550,19 @@ def test_warp_runs_cohort_admits_only_terminal_unconsumed_unparked_runs(fixture_
         assert result.manifest["cohort_modes"]["warp_runs"] == "harvest"
 
 
+def test_warp_runs_cohort_offers_an_abandoned_run_without_an_outcome_file(fixture_repo) -> None:
+    for name in ("warp-halt-file", "warp-bare", "warp-open-state"):
+        _warp_run(fixture_repo, name, terminal=False, halted="stalled" if name == "warp-halt-file" else None)
+    for name, state in (("warp-halt-file", "abandoned"), ("warp-bare", "abandoned"), ("warp-open-state", "halted")):
+        _write(fixture_repo / "state" / "run-evidence" / name / "outcome.json", json.dumps({"state": state}))
+
+    result = compute_scope(fixture_repo, run_id="2026-07-23-01h00")
+    assert result.manifest["cohorts"]["warp_runs"] == [
+        "state/warp/warp-bare/run.json",
+        "state/warp/warp-halt-file/halted.json",
+    ]
+
+
 def test_warp_runs_cohort_offers_nothing_when_the_log_is_unreadable(fixture_repo) -> None:
     _warp_run(fixture_repo, "warp-open")
     (fixture_repo / "state" / "distillation-log.md").write_bytes(b"\xff\xfe\x00bad")

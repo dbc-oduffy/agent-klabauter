@@ -28,9 +28,13 @@ def _repo(tmp_path: Path) -> Path:
     return root
 
 
-def _run(root: Path, name: str, days: float) -> Path:
+def _run(root: Path, name: str, days: float, read: bool = True) -> Path:
     d = root / "state" / "warp" / name
     d.mkdir(parents=True)
+    if read:
+        (root / "state" / "distillation-log.md").write_text(
+            f"## Run d1\n- state/warp/{name}/run.json -> DISTILLED, harvested (run: d1)\n", encoding="utf-8"
+        )
     for i in range(5):
         (d / f"junk{i}.txt").write_text("x", encoding="utf-8")
     t = NOW - days * 86400
@@ -49,6 +53,14 @@ def test_run_prunes_aged_untracked_state_warp(tmp_path):
     assert sw["pruned"]["files"] >= 1
     assert sw["census_after"]["untracked_files"] < sw["census_before"]["untracked_files"]
     assert not (old / "junk0.txt").exists()
+
+
+def test_an_aged_run_distill_has_not_read_is_kept(tmp_path):
+    root = _repo(tmp_path)
+    unread = _run(root, "unread-run", 60, read=False)
+    result = prune.run_prune(root, now=NOW, force=True, budget=5.0)
+    assert result["state_warp"]["pruned"]["files"] == 0
+    assert (unread / "junk0.txt").exists()
 
 
 def test_fresh_run_is_kept(tmp_path):

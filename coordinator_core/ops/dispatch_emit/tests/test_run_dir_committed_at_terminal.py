@@ -8,10 +8,11 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.install.runtime_ignore_apply import STATE_WARP_BLOCK_RULES
 from coordinator_core.ops.dispatch_emit import completion_receipt as cr
 from coordinator_core.ops.dispatch_emit import land_run
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
-from coordinator_core.ops.dispatch_emit import run_token, terminal_commit
+from coordinator_core.ops.dispatch_emit import run_record_check, run_token, terminal_commit
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_MANIFEST_MARKER,
     HALTED_RECORD_PARAM,
@@ -58,7 +59,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     _git(root, "config", "user.email", "t@example.com")
     _git(root, "config", "user.name", "t")
     _git(root, "config", "commit.gpgsign", "false")
-    _write(root, ".gitignore", "scratch/\n.coordinator-local/\n")
+    _write(root, ".gitignore", "\n".join(["scratch/", ".coordinator-local/", *STATE_WARP_BLOCK_RULES]) + "\n")
     _write(root, "README.md", "seed\n")
     _write(root, TRACKED_RECORD, "seed\n")
     _write(
@@ -103,7 +104,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def _the_run_writes(root: Path) -> list:
     """An untracked run-dir file, an untracked declared record write and a dirty tracked declared edit, with the run's write prints."""
-    _write(root, f"{RUN_DIR}/prompts/row-prompt.md", "prompt\n")
+    _write(root, f"{RUN_DIR}/returns.json", "{}\n")
     _write(root, NEW_RECORD, "evidence\n")
     _write(root, TRACKED_RECORD, "edited by the run\n")
     prints = {NEW_RECORD: blob_sha(b"evidence\n"), TRACKED_RECORD: blob_sha(b"edited by the run\n")}
@@ -164,14 +165,35 @@ _TERMINALS = {"landed": (_land, True, None), "halted": (_halt, True, None), "ref
 
 
 @pytest.mark.parametrize("terminal", sorted(_TERMINALS))
-def test_a_terminal_leaves_no_untracked_or_dirty_file_under_the_run_dir_or_its_record_writes(repo, terminal) -> None:
+def test_a_terminal_leaves_nothing_under_the_run_dir_or_its_record_writes_unnamed(repo, terminal) -> None:
     call, committed, refused = _TERMINALS[terminal]
     owned = _the_run_writes(repo)
     owed = run_record_set(repo, RUN)
-    assert {NEW_RECORD, f"{RUN_DIR}/prompts/row-prompt.md"} <= set(owed.untracked) and owed.dirty_tracked == (TRACKED_RECORD,), owed
+    assert {NEW_RECORD, f"{RUN_DIR}/returns.json"} <= set(owed.untracked) and TRACKED_RECORD in owed.dirty_tracked, owed
 
     out = call(repo)
 
     shown = {k: out.get(k) for k in ("committed", "refused", "error", "sha")}
     assert out.get("committed", False) is committed and out.get("refused") == refused, shown
-    assert _left_over(repo, owned) == {"untracked": [], "dirty": []}
+    left = _left_over(repo, owned)
+    named = {*(out.get("withheld") or ()), *((out.get("record_commit") or {}).get("withheld") or ())}
+    assert not {p for p in (*left["untracked"], *left["dirty"]) if p not in named}, (left, out.get("record_commit"))
+    assert not [p for p in (*left["untracked"], *left["dirty"]) if p.startswith(RUN_DIR + "/")], left
+
+
+def _halt_via_land(root: Path) -> dict:
+    return land_run._handler(
+        {HALTED_RECORD_PARAM: {"halted": "refusal", "run_id": RUN, "reason": "refused"}, "run_id": RUN, "script_path": "run.mjs"},
+        repo_root=root / ".git",
+    )
+
+
+@pytest.mark.parametrize("call", [_land, _halt, _halt_via_land], ids=["landed", "halted", "halted-via-land"])
+def test_the_record_check_passes_after_a_real_terminal(repo, call) -> None:
+    _write(repo, f"{RUN_DIR}/returns.json", "{}\n")
+    _write(repo, f"{RUN_DIR}/ask.md", "ask\n")
+
+    out = call(repo)
+
+    assert out.get("committed") is True, out
+    assert run_record_check.main(["--repo", str(repo), "--run", RUN]) == 0, out

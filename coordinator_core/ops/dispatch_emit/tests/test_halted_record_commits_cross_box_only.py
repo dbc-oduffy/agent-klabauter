@@ -23,7 +23,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 RUN_DIR = f"{RECORD_DIR_ROOT}/{RUN}"
 ENDED = "ask-20261128T000001-aaaaaa"
-LOCAL_ONLY = ("run.json", "prompts/x.md", "withheld-blobs/abc123", "evicted.json", "briefs/deep/b.md")
+LOCAL_ONLY = ("run-stage.json", "prompts/x.md", "withheld-blobs/abc123", "evicted.json", "briefs/deep/b.md")
 
 
 @pytest.fixture
@@ -67,13 +67,13 @@ def test_candidate_paths_and_the_run_record_set_admit_only_the_cross_box_files(o
 
 def test_a_tracked_local_record_file_that_changed_is_not_owed(open_repo):
     _fill_run_dir(open_repo)
-    _git(["add", "-f", f"{RUN_DIR}/run.json"], open_repo)
+    _git(["add", "-f", f"{RUN_DIR}/run-stage.json"], open_repo)
     _git(["commit", "-q", "-m", "legacy tracked run file"], open_repo)
-    (open_repo / RUN_DIR / "run.json").write_text('{"changed": true}\n', encoding="utf-8")
+    (open_repo / RUN_DIR / "run-stage.json").write_text('{"changed": true}\n', encoding="utf-8")
 
     owed = run_record_set(open_repo, RUN, ignored_among=lambda paths: [])
 
-    assert f"{RUN_DIR}/run.json" not in {*owed.untracked, *owed.dirty_tracked}
+    assert f"{RUN_DIR}/run-stage.json" not in {*owed.untracked, *owed.dirty_tracked}
 
 
 def test_a_peer_runs_dir_in_the_tree_never_lands_with_this_runs_halt_commit(open_repo):

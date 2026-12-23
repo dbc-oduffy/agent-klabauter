@@ -393,8 +393,8 @@ def _reap_posix(entry: dict, live: Optional[float]) -> dict:
                 time.sleep(0.02)
             try:
                 killpg(pgid, sigkill)
-            except ProcessLookupError:
-                pass
+            except (ProcessLookupError, PermissionError):
+                pass  # macOS answers EPERM, not success, for a group holding only zombies
             return {"pid": pid, "outcome": "reaped", "via": "pgid"}
         os.kill(pid, sigkill)
         return {"pid": pid, "outcome": "reaped", "via": "root_pid"}

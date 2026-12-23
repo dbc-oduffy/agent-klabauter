@@ -37,6 +37,10 @@ LEGS: tuple[str, ...] = (
     "partition",
     "foreign_claims",
     "write_sidecar",
+    "handler.pre_stage",
+    "handler.unattributed_edits",
+    "handler.negative_space",
+    "handler.stale_pins",
 )
 
 TOP = 3

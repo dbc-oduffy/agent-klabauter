@@ -17,7 +17,7 @@ from coordinator_core.ops.dispatch_emit import land_run
 from pathlib import Path
 import pytest
 
-GATE = "coordinator_core/tests/test_raw_writes_have_a_disposition.py::test_the_live_gate_is_green"
+GATE = "tests/test_gate.py::test_the_live_gate_is_green"
 PEER_FILES = [
     "coordinator_core/ops/dispatch_emit/land_resume.py",
     "coordinator_core/ops/dispatch_emit/tree_write_fence.py",

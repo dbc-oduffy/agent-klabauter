@@ -7,6 +7,7 @@ import pytest
 
 from coordinator_core.install import runtime_ignore_apply as mod
 from coordinator_core.install.runtime_ignore_apply import HEADER, apply_runtime_ignore
+from coordinator_core.ops.state_commit_policy import CROSS_BOX_RECORD_READERS
 from coordinator_core.workday_start.runtime_ignore_set import ENGINE_RUNTIME_IGNORE_RULES
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -49,6 +50,11 @@ def template(tmp_path: Path) -> Path:
 
 def _tracked(root: Path) -> set[str]:
     return set(_git(root, "ls-files").split())
+
+
+def _land(root: Path, run: str) -> None:
+    """Mark `run` finished (untracked `landed` marker), so it is clearable."""
+    _write(root, f"state/warp/{run}/halted.json", '{"status": "landed"}\n')
 
 
 def test_appends_only_missing_and_second_run_is_noop(repo, template):
@@ -131,6 +137,7 @@ def test_template_none_still_applies_engine_rule(repo, monkeypatch):
     monkeypatch.setattr(mod, "resolve_template_path", lambda: None)
     _write(repo, "state/warp/run1/prompts/a.md")
     _git(repo, "add", "-f", "-A")
+    _land(repo, "run1")
     res = apply_runtime_ignore(repo)
     assert res.skipped == "template not found"
     assert res.appended == RECEIPTS
@@ -143,6 +150,7 @@ def test_warp_prompts_ignored_and_untracked_keeping_other_state(repo, template):
     _write(repo, "state/warp/run1/prompts/sub/b.md")
     _write(repo, "state/plans/p.md")
     _git(repo, "add", "-f", "-A")
+    _land(repo, "run1")
     res = apply_runtime_ignore(repo, template)
     assert WARP not in res.appended
     assert set(res.untracked) == {
@@ -279,6 +287,7 @@ def test_setup_apply_runtime_gitignore_keeps_run_records_and_untracks_scratch(re
     for rel in (*records, *gone):
         _write(repo, rel)
     _git(repo, "add", "-f", "-A")
+    _land(repo, "r1")
     setup_mod.apply_runtime_gitignore(repo, None)
     tracked = _tracked(repo)
     assert set(records) <= tracked
@@ -321,7 +330,7 @@ def test_dead_writer_lock_is_reclaimed_by_the_next_apply(repo, template):
     )
     done = subprocess.run(
         [sys.executable, "-c", code, str(repo)], cwd=root, capture_output=True, text=True,
-        env={**os.environ, "PYTHONPATH": str(root)},
+        env={**os.environ, "PYTHONPATH": str(root), "COORDINATOR_SETTINGS_HOME": str(repo.parent / "settings")},
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     assert (done.returncode, done.stderr) == (1, "")
@@ -340,14 +349,15 @@ def test_state_warp_block_installed_with_records_reincluded_and_scratch_ignored(
     _write(repo, "state/warp/r1/run.json")
     _write(repo, "state/warp/r1/prompts/x.md")
     _git(repo, "add", "-f", "-A")
+    _land(repo, "r1")
     res = apply_runtime_ignore(repo, template)
     assert res.state_warp_block == "appended"
     text = (repo / ".gitignore").read_text(encoding="utf-8")
     assert text.count(mod.STATE_WARP_BLOCK_BEGIN) == 1
-    for name in ("run.json", "requirements.md", "pm-intent.md", "ask.md", "relayed-ask.md", "kept.json",
-                 "withheld-own-delta.json", "halted.json", "landed.json"):
+    for name in CROSS_BOX_RECORD_READERS:
         assert not _ignored(repo, f"state/warp/r9/{name}"), name
-    for rel in ("state/warp/r9/prompts/p.md", "state/warp/r9/stage.log", "state/warp/r9/sub/deep/f.txt",
+    for rel in ("state/warp/r9/withheld-own-delta.json", "state/warp/r9/landed.json",
+                "state/warp/r9/halted.json.pre-ruling", "state/warp/r9/prompts/p.md", "state/warp/r9/stage.log", "state/warp/r9/sub/deep/f.txt",
                 "state/warp/stray.txt"):
         assert _ignored(repo, rel), rel
     tracked = _tracked(repo)
@@ -396,9 +406,43 @@ def test_foreign_held_lock_is_left_and_apply_raises(repo, template, monkeypatch)
     assert "state/watch.json" in _tracked(repo)
 
 
+def test_open_and_holding_run_folders_stay_tracked_while_a_landed_run_is_untracked(repo, template):
+    open_run = ("state/warp/open/prompts/p.md", "state/warp/open/withheld-blobs/b")
+    holding = ("state/warp/holding/prompts/p.md", "state/warp/holding/withheld-blobs/unindexed")
+    done = ("state/warp/done/prompts/p.md",)
+    other = ("state/warp/open/receipt.json",)
+    for rel in (*open_run, *holding, *done, *other):
+        _write(repo, rel)
+    _git(repo, "add", "-f", "-A")
+    _land(repo, "holding")
+    _land(repo, "done")
+    res = apply_runtime_ignore(repo, template)
+    assert res.held == tuple(sorted((*open_run, *holding)))
+    assert set(res.untracked) == {*done, *other}
+    assert set(open_run) | set(holding) <= _tracked(repo)
+    assert not _tracked(repo) & {*done, *other}
+
+
+def test_predicate_failure_holds_every_run_folder(repo, template, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import run_clearable
+
+    def boom(*a, **k):
+        raise OSError("boom")
+
+    _write(repo, "state/warp/done/prompts/p.md")
+    _write(repo, "state/watch.json")
+    _git(repo, "add", "-f", "-A")
+    _land(repo, "done")
+    monkeypatch.setattr(run_clearable, "clearable_runs", boom)
+    res = apply_runtime_ignore(repo, template)
+    assert res.held == ("state/warp/done/prompts/p.md",)
+    assert res.untracked == ("state/watch.json",)
+    assert "state/warp/done/prompts/p.md" in _tracked(repo)
+
+
 def test_tracked_state_warp_scratch_is_untracked_and_kept_records_and_top_level_files_stay(repo, template):
     scratch = ("state/warp/r1/stage-receipt.json", "state/warp/r1/sub/deep/f.txt", "state/warp/r2/usage.json")
-    kept = ("state/warp/r1/run.json", "state/warp/r1/halted.json", "state/warp/r2/landed.json",
+    kept = ("state/warp/r1/run.json", "state/warp/r1/halted.json", "state/warp/r2/run-outcome.json",
             "state/warp/fold-bar-bypass-ledger.jsonl")
     for rel in (*scratch, *kept):
         _write(repo, rel)
@@ -408,3 +452,20 @@ def test_tracked_state_warp_scratch_is_untracked_and_kept_records_and_top_level_
     assert _tracked(repo) == set(kept)
     assert all((repo / rel).exists() for rel in scratch)
     assert apply_runtime_ignore(repo, template).untracked == ()
+
+
+def test_state_warp_block_reincludes_exactly_the_kept_list():
+    prefix = "!state/warp/*/"
+    names = [r[len(prefix):] for r in mod.STATE_WARP_BLOCK_RULES if r.startswith(prefix) and r != prefix]
+    assert sorted(names) == sorted(CROSS_BOX_RECORD_READERS)
+
+
+def test_tracked_withheld_own_delta_is_never_untracked_but_only_at_run_dir_top(repo, template):
+    exempt = "state/warp/r1/withheld-own-delta.json"
+    gone = ("state/warp/r1/sub/withheld-own-delta.json", "state/warp/r1/landed.json")
+    for rel in (exempt, *gone):
+        _write(repo, rel)
+    _git(repo, "add", "-f", "-A")
+    res = apply_runtime_ignore(repo, template)
+    assert set(res.untracked) == set(gone)
+    assert exempt in _tracked(repo)

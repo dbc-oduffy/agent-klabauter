@@ -89,8 +89,8 @@ def test_only_the_cross_box_record_files_are_record_dir_candidates(graph):
     _w(graph, f"{rec}/briefs/halted.json")
     _w(graph, f"{rec}/withheld-blobs/abc")
     a = ra.candidate_paths(graph, RUN)
-    assert a.by_class["record-dir"] == (f"{rec}/halted.json", f"{rec}/kept.json")
-    for local in ("ask.md", "run.json", "parent.json", "briefs/a.md", "briefs/halted.json", "withheld-blobs/abc"):
+    assert a.by_class["record-dir"] == tuple(f"{rec}/{n}" for n in ("ask.md", "halted.json", "kept.json", "run.json"))
+    for local in ("parent.json", "briefs/a.md", "briefs/halted.json", "withheld-blobs/abc"):
         assert a.class_of(f"{rec}/{local}") is None
 
 
@@ -138,7 +138,7 @@ def test_superseded_record_carries_only_the_cross_box_files(graph):
     _w(graph, f"state/warp/{OLD}/briefs/p.md")
     _w(graph, f"state/warp/{OLD}/halted.json")
     a = ra.candidate_paths(graph, RUN).with_superseded([OLD], "state/warp")
-    assert a.by_class["superseded-record"] == (f"state/warp/{OLD}/halted.json",)
+    assert a.by_class["superseded-record"] == (f"state/warp/{OLD}/halted.json", f"state/warp/{OLD}/run.json")
     got = ra.superseded_runs(graph, RUN, SIZING, [f"state/warp/{OLD}/briefs/p.md"])
     assert got == (OLD,)
 

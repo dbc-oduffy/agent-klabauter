@@ -122,9 +122,9 @@ def test_the_repo_ignore_rule_admits_exactly_the_allowlisted_run_files(repo):
     run_dir = f"{home_rel('warp')}/{RUN}"
     for name in sorted(CROSS_BOX_RECORD_FILES):
         assert not _ignored(repo, f"{run_dir}/{name}"), name
-    for name in ("run.json", "requirements.md", "halted.json", "landed.json"):
+    for name in ("run.json", "requirements.md", "halted.json"):
         assert not _ignored(repo, f"{run_dir}/{name}"), name
-    for name in ("run-stage.json", "evicted.json", "withheld-blobs/5d17713d"):
+    for name in ("run-stage.json", "landed.json", "evicted.json", "withheld-blobs/5d17713d"):
         assert _ignored(repo, f"{run_dir}/{name}"), name
     assert _ignored(repo, f"{run_dir}/nested/halted.json")
 
@@ -149,9 +149,9 @@ def test_every_path_a_halt_commit_stages_is_not_ignored_by_the_shipped_rule(repo
 
 def test_a_run_dir_path_outside_the_record_allowlist_is_not_a_record_path():
     run_dir = f"{home_rel('warp')}/{RUN}"
-    for name in ("evicted.json", "withheld-blobs/5d17713dabc", "nested/halted.json", "run-stage.json"):
+    for name in ("evicted.json", "withheld-blobs/5d17713dabc", "nested/halted.json", "run-stage.json", "halted-review.json", "landed.json"):
         assert not hrc.is_halt_record_path(f"{run_dir}/{name}"), name
-    for name in ("halted.json", "halted-review.json", "landed.json", "manifest.json", "run.json", "ask.md"):
+    for name in ("halted.json", "manifest.json", "run.json", "ask.md"):
         assert hrc.is_halt_record_path(f"{run_dir}/{name}"), name
 
 

@@ -2014,6 +2014,24 @@ def _tracked_warp_subdirs(repo_root: Path) -> Optional[set]:
     return pairs
 
 
+def _clearable_warp_runs(repo_root: Path, names: set, *, quiet: bool) -> Optional[set]:
+    """The subset of `names` that may lose held-back folders, one bulk call; prints the number held.
+    None when the check fails (callers delete nothing)."""
+    try:
+        from coordinator_core.ops.dispatch_emit.run_clearable import clearable_runs
+
+        clear = {n for n, v in clearable_runs(repo_root, names).items() if v.clearable}
+    except Exception as exc:  # noqa: BLE001 -- an unanswered check authorises no delete
+        _banner(f"[cruft-sweep] warp sweep skipped: clearable-run check failed: {exc!r}", quiet=quiet)
+        return None
+    if len(clear) < len(names):
+        _banner(
+            f"[cruft-sweep] warp sweep: {len(names) - len(clear)} run(s) held (not ended or holding unlanded work)",
+            quiet=quiet,
+        )
+    return clear
+
+
 def sweep_warp_prompts(
     repo_root: Path,
     *,
@@ -2024,9 +2042,12 @@ def sweep_warp_prompts(
 ) -> Tuple[int, int]:
     """Delete a terminal run's `state/warp/<run>/{prompts,withheld-blobs}/` once its outcome
     file is older than WARP_PROMPTS_RETENTION_DAYS; the manifest, ledger and every other run
-    file stay. A run with no outcome file is open and skipped, and a subdir holding any tracked
-    file is skipped (a sweep deletes only untracked or ignored paths). Returns (bytes, items);
-    dry_run counts without deleting."""
+    file stay. A run with no outcome file is open and skipped, a run distill has not read is
+    skipped (an unreadable distillation log skips all), and a subdir holding any tracked file is
+    skipped (a sweep deletes only untracked or ignored paths). Only runs
+    `run_clearable.clearable_runs` reports clearable are touched; a failed check deletes nothing.
+    Returns (bytes, items); dry_run counts without deleting."""
+    from coordinator_core.distill.warp_consumed import distill_read_runs
     from coordinator_core.ops.dispatch_emit.ask_contract import RUN_OUTCOME_FILE
 
     warp_root = Path(home_dir(str(repo_root), "warp"))
@@ -2040,7 +2061,13 @@ def sweep_warp_prompts(
             runs = sorted((e.path for e in it if e.is_dir(follow_symlinks=False)))
     except OSError:
         return 0, 0
+    read = distill_read_runs(repo_root)
+    if read is None:
+        _banner("[cruft-sweep] warp ephemera sweep skipped: distillation log unreadable", quiet=quiet)
+        return 0, 0
     for run in runs:
+        if os.path.basename(run) not in read:
+            continue
         if not wd.check():
             _banner(
                 f"[cruft-sweep] wall-clock ceiling bail on warp prompts sweep "
@@ -2064,6 +2091,11 @@ def sweep_warp_prompts(
             _banner("[cruft-sweep] warp ephemera sweep skipped: tracked-path index unreadable", quiet=quiet)
             return 0, 0
         due = [(p, s) for p, s in due if (p.parent.name, p.name) not in tracked]
+    if due:
+        clear = _clearable_warp_runs(repo_root, {p.parent.name for p, _ in due}, quiet=quiet)
+        if clear is None:
+            return 0, 0
+        due = [(p, s) for p, s in due if p.parent.name in clear]
     if dry_run:
         return sum(s for _, s in due), len(due)
     if not due:
@@ -2147,10 +2179,13 @@ def sweep_warp_runs(
     quiet: bool,
     watchdog_ceiling_secs: Optional[float] = None,
 ) -> Tuple[int, int]:
-    """Delete whole `state/warp/<run>/` dirs whose outcome file is older than
-    WARP_PROMPTS_RETENTION_DAYS, that hold no tracked file, and whose id no ledger,
-    doc or handoff names. A run with no outcome file is open and skipped. Returns
-    (bytes, items); dry_run counts without deleting."""
+    """Delete `state/warp/<run>/` dirs whose outcome file is older than
+    WARP_PROMPTS_RETENTION_DAYS, that distill has read, that hold no tracked file, and whose
+    id no ledger, doc or handoff names; `PERMANENT_RUN_FILES` stay, with the dir holding them.
+    A run with no outcome file is open and skipped; an unreadable distillation log skips all.
+    Only runs `run_clearable.clearable_runs` reports clearable are touched; a failed check
+    deletes nothing. Returns (bytes, items), one item per run; dry_run counts without deleting."""
+    from coordinator_core.distill.warp_consumed import distill_read_runs, removal_targets
     from coordinator_core.ops.dispatch_emit.ask_contract import RUN_OUTCOME_FILE
 
     warp_root = Path(home_dir(str(repo_root), "warp"))
@@ -2171,6 +2206,13 @@ def sweep_warp_runs(
             due[os.path.basename(run)] = Path(run)
     if not due:
         return 0, 0
+    read = distill_read_runs(repo_root)
+    if read is None:
+        _banner("[cruft-sweep] warp runs sweep skipped: distillation log unreadable", quiet=quiet)
+        return 0, 0
+    due = {name: path for name, path in due.items() if name in read}
+    if not due:
+        return 0, 0
     tracked = _tracked_warp_run_names(repo_root)
     if tracked is None:
         _banner("[cruft-sweep] warp runs sweep skipped: git ls-files state/warp failed", quiet=quiet)
@@ -2182,16 +2224,27 @@ def sweep_warp_runs(
     if cited is None:
         _banner("[cruft-sweep] wall-clock ceiling bail on warp runs citation scan; will finish next run", quiet=quiet)
         return 0, 0
-    targets = [(due[n], _dir_size_bytes(due[n])) for n in sorted(cands - cited)]
+    doomed = set(cands - cited)
+    if doomed:
+        clear = _clearable_warp_runs(repo_root, doomed, quiet=quiet)
+        if clear is None:
+            return 0, 0
+        doomed &= clear
+    targets = []
+    for name in sorted(doomed):
+        paths = removal_targets(due[name])
+        if paths:
+            size = sum(_dir_size_bytes(p) if p.is_dir() else _file_size(p) for p in paths)
+            targets.append((due[name], paths, size))
     if dry_run:
-        return sum(s for _, s in targets), len(targets)
+        return sum(s for _, _, s in targets), len(targets)
     if not targets:
         return 0, 0
-    results = _delete_paths_batch([p for p, _ in targets], watchdog=wd)
+    results = _delete_paths_batch([p for _, paths, _ in targets for p in paths], watchdog=wd)
     total_bytes = total_items = 0
-    for path, size in targets:
-        if not results.get(str(path), False):
-            _banner(f"[cruft-sweep] WARNING: delete failed, not counted as pruned: {path}", quiet=quiet)
+    for run_dir, paths, size in targets:
+        if not all(results.get(str(p), False) for p in paths):
+            _banner(f"[cruft-sweep] WARNING: delete failed, not counted as pruned: {run_dir}", quiet=quiet)
             continue
         total_bytes += size
         total_items += 1

@@ -7,18 +7,55 @@ from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, record_dir
-from coordinator_core.ops.dispatch_emit.run_artifacts import is_run_state
-from coordinator_core.ops.state_commit_policy import is_cross_box_record
+from coordinator_core.ops.dispatch_emit import process_artifact_policy
+from coordinator_core.ops.dispatch_emit import run_artifacts
+from coordinator_core.ops.dispatch_emit.run_artifacts import is_run_state, outcome_rel
+from coordinator_core.ops.state_commit_policy import is_cross_box_record, state_blob_violations
 from coordinator_core.ops.dispatch_emit.run_write_set import (
     _json_object,
     _norm,
     _plan_row_writes,
     _sizing_rel,
+    _split_peer_held,
     run_write_set_full,
 )
 
 _SCRATCH_PREFIX = "scratch/"
 _RECORD_ROOTS = ("state/", "docs/")
+_ARTIFACT_CLASSES = (
+    "sizing", "baton", "plan", "evidence-sidecar", "seam-sidecar", "slice-sizing", "handoff", "delivery-note",
+)
+
+
+def run_artifact_paths(root: Path, run_id: str) -> list:
+    """Repo-relative record files the run's own record graph names outside the run dir, its outcome included."""
+    found = run_artifacts.candidate_paths(Path(root), run_id)
+    named = [p for cls in _ARTIFACT_CLASSES for p in found.by_class.get(cls, ())]
+    outcome = outcome_rel(run_id)
+    return list(dict.fromkeys([*named, *([outcome] if (Path(root) / outcome).is_file() else [])]))
+
+
+def split_oversize(root: Path, paths: list) -> tuple:
+    """`(landable, oversize)`: `paths` minus `state/` files the blob gate would refuse for size; each oversize
+    one is added to the repo's local exclude so it does not read as untracked dirt."""
+    from coordinator_core.git.run import run_git
+
+    def read(rel: str) -> Optional[bytes]:
+        try:
+            return (Path(root) / rel).read_bytes()
+        except OSError:
+            return None
+
+    def head_size(rel: str) -> Optional[int]:
+        proc = run_git(["-C", str(root), "cat-file", "-s", f"HEAD:{rel}"])
+        return int(proc.stdout.strip()) if proc.returncode == 0 else None
+
+    refused = state_blob_violations(paths, read, head_size=head_size)
+    oversize = [line.rpartition(": ")[0] for line in refused if " bytes > " in line]
+    if not oversize:
+        return list(paths), []
+    process_artifact_policy.exclude_locally(root, oversize)
+    return [p for p in paths if p not in set(oversize)], sorted(oversize)
 
 
 class RunRecordSet(NamedTuple):
@@ -181,6 +218,12 @@ def run_record_set(
     live = [p for p in ordered if p not in held and not local_store(p)]
     product = tuple(dict.fromkeys([*plan_row_paths, *(p for p in live if not is_record(p))]))
     records = [p for p in live if p not in plan_rows and is_record(p)]
+    named_artifacts = [
+        p for p in run_artifact_paths(root, run_id)
+        if p not in held and p not in withheld_keys and p not in declared_product
+    ]
+    artifacts = set(_split_peer_held(root, named_artifacts, "", run_id)[0]) if named_artifacts else set()
+    records += [p for p in named_artifacts if p in artifacts]
     candidates = [p for p in dict.fromkeys([*run_dir, *records]) if (root / p).is_file() and not (root / p).is_symlink()]
 
     tracked = read_index_paths(root)
@@ -188,15 +231,46 @@ def run_record_set(
     ignored = set((ignored_among or (lambda ps: _check_ignore(root, ps)))(new)) if new else set()
     new = [p for p in new if p not in ignored]
     named = {_norm(p) for p in (run_write_prints.read(root, run_id) or {})}
-    untracked = tuple(p for p in new if p in in_run_dir or p in named)
-    withheld = tuple(p for p in new if p not in in_run_dir and p not in named)
+    admitted = in_run_dir | named | artifacts
+    untracked = tuple(p for p in new if p in admitted)
+    withheld = tuple(p for p in new if p not in admitted)
     dirty = tuple(_differs_from_head(root, [p for p in candidates if p in tracked]))
     return RunRecordSet(untracked=untracked, dirty_tracked=dirty, product=product, withheld=withheld, incomplete=truncated)
 
 
-def commit_run_record(root: Path, repo_root: Path, run_id: str, message: str = "") -> dict:
-    """One `ceremony.commit_v2` named-path commit of the run's untracked and dirty record members: `{sha, paths}`, `{error, paths}`, or `{}` when nothing is owed. A dirty tracked path under the run dir lands whole (engine stamps such as `run-stage.json` carry no write print, and no peer edits the run dir); any other dirty tracked path lands only the run's own hunks (a peer's stay dirty); a path wholly a peer's is named under `withheld`. Never raises."""
+def commit_run_records(root: Path, run_ids: list, message: str) -> dict:
+    """One `ceremony.commit_v2` commit over several ended runs: each run's untracked record members plus the dirty tracked files of its own run and evidence dirs; other dirty tracked paths stay. `{sha, paths}`, `{error, paths}`, or `{}` when nothing is owed or the repo hosts no coordinator state. Never raises."""
+    paths: list = []
     try:
+        if not process_artifact_policy.hosts_coordinator_state(root):
+            return {}
+        from coordinator_core.ops.dispatch_emit.halted_record_commit import _commit_v2_retrying_ref_cas
+
+        for run_id in run_ids:
+            owed = run_record_set(Path(root), run_id)
+            own = (f"{RECORD_DIR_ROOT}/{run_id}/", outcome_rel(run_id).rpartition("/")[0] + "/")
+            paths += [*owed.untracked, *(p for p in owed.dirty_tracked if p.startswith(own))]
+        paths, oversize = split_oversize(Path(root), list(dict.fromkeys(paths)))
+        if not paths:
+            return {"paths": [], "oversize": oversize} if oversize else {}
+        params = {"paths": paths, "message": message, "carry_stopped_runs": False}
+        landed = _commit_v2_retrying_ref_cas(Path(root), Path(root), params)
+    except Exception as exc:  # noqa: BLE001 -- a record commit never fails its caller
+        return {"error": f"{type(exc).__name__}: {exc}", "paths": sorted(paths)}
+    if not isinstance(landed, dict) or not landed.get("committed"):
+        why = (landed.get("error") or landed.get("refused")) if isinstance(landed, dict) else repr(landed)
+        return {"error": str(why or "ceremony.commit_v2 committed nothing"), "paths": sorted(paths)}
+    out: dict = {"sha": landed.get("process_sha") or landed.get("sha"), "paths": sorted(paths)}
+    if oversize:
+        out["oversize"] = oversize
+    return out
+
+
+def commit_run_record(root: Path, repo_root: Path, run_id: str, message: str = "") -> dict:
+    """One `ceremony.commit_v2` named-path commit of the run's untracked and dirty record members: `{sha, paths}`, `{error, paths}`, or `{}` when nothing is owed or the repo hosts no coordinator state. A dirty tracked path under the run dir or its evidence dir lands whole (engine stamps such as `run-stage.json` carry no write print, and no peer edits them); any other dirty tracked path lands only the run's own hunks (a peer's stay dirty); a path wholly a peer's is named under `withheld`, one over the state blob limit under `oversize`. Never raises."""
+    try:
+        if not process_artifact_policy.hosts_coordinator_state(root):
+            return {}
         from coordinator_core.git.checkpoint_hunks import checkpoint_own_blobs
         from coordinator_core.ops.dispatch_emit.halted_record_commit import _commit_v2_retrying_ref_cas
 
@@ -204,13 +278,16 @@ def commit_run_record(root: Path, repo_root: Path, run_id: str, message: str = "
         if not (owed.untracked or owed.dirty_tracked):
             return {}
         subject = message or f"warp run {run_id}: record of the run dir and its record writes"
-        run_prefix = f"{RECORD_DIR_ROOT}/{run_id}/"
-        in_run_dir = [p for p in owed.dirty_tracked if p.startswith(run_prefix)]
+        own_prefixes = (f"{RECORD_DIR_ROOT}/{run_id}/", outcome_rel(run_id).rpartition("/")[0] + "/")
+        in_run_dir = [p for p in owed.dirty_tracked if p.startswith(own_prefixes)]
         blobs, held = checkpoint_own_blobs(
             Path(root), run_id, [p for p in owed.dirty_tracked if p not in set(in_run_dir)], subject
         )
         paths = [*owed.untracked, *in_run_dir, *(p for p in owed.dirty_tracked if p not in set(in_run_dir) and p not in set(held))]
+        paths, oversize = split_oversize(Path(root), paths)
         if not paths:
+            if oversize:
+                return {"paths": [], "oversize": oversize, **({"withheld": sorted(held)} if held else {})}
             return {"error": "every owed record path holds a peer hunk", "paths": [], "withheld": sorted(held)}
         params: dict = {"paths": paths, "message": subject, "carry_stopped_runs": False}
         if blobs:
@@ -224,6 +301,8 @@ def commit_run_record(root: Path, repo_root: Path, run_id: str, message: str = "
     out: dict = {"sha": landed.get("process_sha") or landed.get("sha"), "paths": sorted(paths)}
     if held:
         out["withheld"] = sorted(held)
+    if oversize:
+        out["oversize"] = oversize
     if owed.incomplete:
         out["incomplete"] = True
     return out

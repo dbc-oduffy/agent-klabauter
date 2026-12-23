@@ -321,6 +321,7 @@ class CohortSpec:
             )
 
 
+#: Members come from `_warp_run_members`, not from expanding this glob.
 _WARP_RUNS_SPEC = CohortSpec(
     name=WARP_RUNS_COHORT,
     glob=record_homes.home_rel("warp") + "/*/run-outcome.json",
@@ -1028,8 +1029,8 @@ class _Cohorts:
 def _warp_runs_to_offer(worktree_root: Path, log_path: str) -> set[str]:
     """Run names the cleanup op would classify terminal, unconsumed and not parked: one predicate
     for admission and cleanup. An unreadable log offers nothing (fail closed)."""
-    from coordinator_core.distill.warp_consumed import classify_runs
-    from coordinator_core.ops.warp_consumed_cleanup import CONSUMING_DISPOSITIONS, _is_parked
+    from coordinator_core.distill.warp_consumed import CONSUMING_DISPOSITIONS, classify_runs
+    from coordinator_core.ops.warp_consumed_cleanup import _is_parked
 
     try:
         text = (worktree_root / log_path).read_text(encoding="utf-8")
@@ -1044,6 +1045,25 @@ def _warp_runs_to_offer(worktree_root: Path, log_path: str) -> set[str]:
         for name, cls in classify_runs(str(worktree_root), rows).items()
         if cls == "not-consumed" and not _is_parked(os.path.join(warp_root, name))
     }
+
+
+#: The file that stands for an admitted run in the manifest, first present wins.
+_WARP_RUN_MEMBER_FILES = ("run-outcome.json", "halted.json", "run.json")
+
+
+def _warp_run_members(worktree_root: Path, log_path: str) -> list[tuple[str, Any]]:
+    """One worktree-relative ``(path, entry)`` per admitted run that holds a member file. The log
+    is read only when some run dir holds one."""
+    warp_root = Path(record_homes.home_dir(str(worktree_root), "warp"))
+    found: dict[str, Path] = {}
+    for filename in _WARP_RUN_MEMBER_FILES:
+        for candidate in warp_root.glob(f"*/{filename}"):
+            if candidate.is_file():
+                found.setdefault(candidate.parent.name, candidate)
+    if not found:
+        return []
+    admitted = _warp_runs_to_offer(worktree_root, log_path)
+    return [(rel_id(path, worktree_root), _PathEntry(path)) for name, path in found.items() if name in admitted]
 
 
 def _gather_cohorts(
@@ -1126,17 +1146,16 @@ def _gather_cohorts(
         else _default_cohort_specs(handoffs_dir, memos_dir if memos_dir is not None else memo_archive)
     )
     data_driven: dict[str, list[str]] = {}
-    warp_admitted: set[str] | None = None
     for spec in resolved:
         members = data_driven.setdefault(spec.name, [])
-        for rel, entry in _cohort_files(worktree_root, spec):
+        files = (
+            _warp_run_members(worktree_root, log_path)
+            if spec.name == WARP_RUNS_COHORT
+            else _cohort_files(worktree_root, spec)
+        )
+        for rel, entry in files:
             if spec.name == LOGS_COHORT and rel.rsplit("/", 1)[-1].startswith(_LOG_NON_ENTRY_PREFIX):
                 continue
-            if spec.name == WARP_RUNS_COHORT:
-                if warp_admitted is None:
-                    warp_admitted = _warp_runs_to_offer(worktree_root, log_path)
-                if rel.rsplit("/", 2)[-2] not in warp_admitted:
-                    continue
             if spec.filter is not None and not _filter_fact(cache, spec.filter, rel, entry):
                 continue
             members.append(rel)

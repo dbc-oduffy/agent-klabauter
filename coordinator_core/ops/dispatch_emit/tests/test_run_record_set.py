@@ -8,9 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import land_run, run_record_set as rrs
+from coordinator_core.install.runtime_ignore_apply import STATE_WARP_BLOCK_RULES
+from coordinator_core.ops.dispatch_emit import land_run, run_record_check, run_record_set as rrs
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
+from coordinator_core.ops.state_commit_policy import STATE_BLOB_MAX_BYTES
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process]
@@ -76,7 +78,7 @@ def test_the_run_dir_and_declared_records_split_into_untracked_dirty_and_withhel
 
     got = rrs.run_record_set(repo, RUN)
 
-    assert set(got.untracked) == {f"{RUN_DIR}/halted.json", NEW_RECORD}
+    assert set(got.untracked) == {f"{RUN_DIR}/halted.json", f"{RUN_DIR}/manifest.json", NEW_RECORD}
     assert got.dirty_tracked == (TRACKED_RECORD,)
     assert got.withheld == (UNPRINTED_RECORD,)
     assert got.product == ()
@@ -248,6 +250,87 @@ def test_a_complete_listing_is_not_flagged_incomplete(repo) -> None:
     _dirty_the_run(repo)
 
     assert rrs.run_record_set(repo, RUN).incomplete is False
+
+
+SIZING = "state/sizings/2026-11/s.yaml"
+PLAN = "docs/plans/2026-11/p.md"
+
+
+def _record_graph(root: Path) -> None:
+    _write(root, f"{RUN_DIR}/run.json", json.dumps({"sizing_rel": SIZING}))
+    _write(root, SIZING, f"plan: {PLAN}\n")
+    _write(root, PLAN, f"---\nsizing_object: {SIZING}\n---\n")
+
+
+def test_the_unprinted_sizing_plan_and_outcome_are_admitted_and_other_unprinted_paths_are_not(repo) -> None:
+    _record_graph(repo)
+    _write(repo, UNPRINTED_RECORD, "unprinted\n")
+    outcome = f"state/run-evidence/{RUN}/outcome.json"
+    _write(repo, outcome, "{}\n")
+
+    got = rrs.run_record_set(repo, RUN)
+
+    assert {SIZING, PLAN, outcome} <= set(got.untracked)
+    assert got.withheld == (UNPRINTED_RECORD,)
+
+
+def test_a_peer_held_sizing_is_not_admitted(repo, monkeypatch) -> None:
+    _record_graph(repo)
+    monkeypatch.setattr(land_run, "_peer_held", lambda *a, **k: {SIZING: ["peer-session"]})
+
+    got = rrs.run_record_set(repo, RUN)
+
+    assert SIZING not in {*got.untracked, *got.dirty_tracked}
+    assert PLAN in got.untracked
+
+
+def test_an_oversize_record_is_left_out_named_and_hidden_and_the_rest_commits(repo, monkeypatch) -> None:
+    big = f"{RUN_DIR}/returns.json"
+    _write(repo, big, "x" * (STATE_BLOB_MAX_BYTES + 1))
+    _write(repo, f"{RUN_DIR}/halted.json", "{}\n")
+    seen = _capture_commit(monkeypatch, {"committed": True, "sha": "abc123"})
+
+    out = rrs.commit_run_record(repo, repo, RUN)
+
+    assert out["oversize"] == [big]
+    assert big not in seen[0]["paths"] and f"{RUN_DIR}/halted.json" in seen[0]["paths"]
+    assert big not in _git(repo, "status", "--porcelain", "-uall")
+
+
+@pytest.mark.foreign_repo
+def test_a_repo_hosting_no_coordinator_state_gets_no_record_commit(repo, monkeypatch) -> None:
+    _dirty_the_run(repo)
+    seen = _capture_commit(monkeypatch, {"committed": True, "sha": "abc123"})
+
+    assert rrs.commit_run_record(repo, repo, RUN) == {} and seen == []
+
+
+def _end_and_check(root: Path) -> None:
+    """Commit the run's record for real under the shipped ignore block, then run the per-run check."""
+    _write(root, ".gitignore", "\n".join(["scratch/", ".coordinator-local/", *STATE_WARP_BLOCK_RULES]) + "\n")
+    _git(root, "add", ".gitignore")
+    _git(root, "commit", "-q", "-m", "ignore block")
+    out = rrs.commit_run_record(root, root, RUN)
+    assert out.get("sha"), out
+    assert run_record_check.main(["--repo", str(root), "--run", RUN]) == 0
+
+
+@pytest.mark.parametrize("end", ["landed", "halted", "abandoned", "no-sizing"])
+def test_the_record_check_passes_after_each_kind_of_run_end(repo, end) -> None:
+    from coordinator_core.ops.dispatch_emit.run_artifacts import write_tracked_outcome
+
+    (repo / RUN_DIR / "manifest.json").unlink()
+    _write(repo, f"{RUN_DIR}/ask.md", "ask\n")
+    _write(repo, f"{RUN_DIR}/prompts/p.md", "scratch\n")
+    if end != "no-sizing":
+        _record_graph(repo)
+    if end in ("halted", "abandoned"):
+        _write(repo, f"{RUN_DIR}/halted.json", json.dumps({"status": "halted"}))
+    assert write_tracked_outcome(repo, RUN, "landed" if end == "no-sizing" else end)
+
+    _end_and_check(repo)
+
+    assert f"{RUN_DIR}/ask.md" in _git(repo, "ls-files").split()
 
 
 def _capture_commit(monkeypatch, reply: dict) -> list:

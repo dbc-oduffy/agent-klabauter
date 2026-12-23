@@ -1,24 +1,38 @@
 """sweep_warp_runs: a closed, untracked, uncited run dir past retention is deleted whole."""
 from __future__ import annotations
 
+import json
 import os
 import time
 
+from coordinator_core.git import git_state
 from coordinator_core.ops import cruft_sweep
+from coordinator_core.ops.dispatch_emit import run_clearable
 from coordinator_core.ops.dispatch_emit.ask_contract import RUN_OUTCOME_FILE
+from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
 from pathlib import Path
 import pytest
 
 DAY = 86400
 
 
-def _run(root, name, *, outcome_age_days=None):
+def _mark_read(root, name, disposition="DISTILLED") -> None:
+    log = root / "state" / "distillation-log.md"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("a", encoding="utf-8") as fh:
+        fh.write(f"## Run r1\n- state/warp/{name}/ -> {disposition}, fate (run: r1)\n")
+
+
+def _run(root, name, *, outcome_age_days=None, read=True):
+    if read:
+        _mark_read(root, name)
     run = root / "state" / "warp" / name
     (run / "prompts").mkdir(parents=True)
     (run / "prompts" / "p.md").write_text("x" * 10)
     if outcome_age_days is not None:
         f = run / RUN_OUTCOME_FILE
         f.write_text("{}")
+        (run / "halted.json").write_text('{"status": "landed"}')
         t = time.time() - outcome_age_days * DAY
         os.utime(f, (t, t))
     return run
@@ -106,15 +120,104 @@ def test_citation_followed_by_hyphenated_word_still_protects(tmp_path: Path) -> 
     assert run.exists()
 
 
+PERMANENT = ("ask.md", "relayed-ask.md", "pm-intent.md", "requirements.md")
+
+
+def _files(run: Path) -> set[str]:
+    return {p.relative_to(run).as_posix() for p in run.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("disposition", [None, "PRESERVE", "SKIP"])
+def test_run_distill_has_not_read_keeps_every_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, disposition
+) -> None:
+    _head_carries(monkeypatch)
+    name = "ask-20260101T000000-aaaaaa"
+    run = _run(tmp_path, name, outcome_age_days=30, read=False)
+    _blobs(run)
+    (run / "ask.md").write_text("ask")
+    if disposition:
+        _mark_read(tmp_path, name, disposition)
+    before = _files(run)
+    cruft_sweep.sweep_warp_prompts(tmp_path, now=time.time(), dry_run=False, quiet=True)
+    assert _sweep(tmp_path) == (0, 0)
+    assert _files(run) == before
+
+    _mark_read(tmp_path, name)
+    cruft_sweep.sweep_warp_prompts(tmp_path, now=time.time(), dry_run=False, quiet=True)
+    _, n = _sweep(tmp_path)
+    assert n == 1
+    assert _files(run) == {"ask.md"}
+    assert _sweep(tmp_path) == (0, 0)
+
+
+def test_permanent_files_survive_and_the_rest_goes(tmp_path: Path) -> None:
+    run = _run(tmp_path, "ask-20260101T000000-aaaaaa", outcome_age_days=30)
+    for f in PERMANENT + ("run.json",):
+        (run / f).write_text("x")
+    _, dry = _sweep(tmp_path, dry_run=True)
+    b, n = _sweep(tmp_path)
+    assert dry == n == 1 and b >= 10
+    assert _files(run) == set(PERMANENT)
+
+
+def test_unreadable_distillation_log_deletes_nothing(tmp_path: Path) -> None:
+    run = _run(tmp_path, "ask-20260101T000000-aaaaaa", outcome_age_days=30)
+    (tmp_path / "state" / "distillation-log.md").write_bytes(b"\xff\xfe\x00bad")
+    assert cruft_sweep.sweep_warp_prompts(tmp_path, now=time.time(), dry_run=False, quiet=True) == (0, 0)
+    assert _sweep(tmp_path) == (0, 0)
+    assert (run / "prompts" / "p.md").exists()
+
+
 def _blobs(run: Path) -> Path:
+    """An indexed withheld blob for `held.txt`; landed only once `_head_carries` says HEAD has it."""
     blobs = run / "withheld-blobs"
     blobs.mkdir()
-    (blobs / "a4cc").write_text("y" * 20)
+    data = b"y" * 20
+    sha = blob_sha(data)
+    (blobs / sha).write_bytes(data)
+    (run / "evicted.json").write_text(json.dumps({"held.txt": {"blob": sha}}))
     (run / "manifest.json").write_text("{}")
     return blobs
 
 
-def test_terminal_run_drops_prompts_and_blobs_keeps_manifest_and_outcome(tmp_path: Path) -> None:
+def _head_carries(monkeypatch: pytest.MonkeyPatch) -> None:
+    sha = blob_sha(b"y" * 20)
+    monkeypatch.setattr(git_state, "head_blobs", lambda root, rels: {rel: ("100644", sha) for rel in rels})
+
+
+@pytest.mark.parametrize("sweep", [cruft_sweep.sweep_warp_prompts, cruft_sweep.sweep_warp_runs])
+@pytest.mark.parametrize("case", ["unlanded", "parked", "usage_limit"])
+def test_an_unclearable_run_is_kept_by_each_sweep(tmp_path: Path, sweep, case) -> None:
+    held = _run(tmp_path, "ask-20260101T000000-aaaaaa", outcome_age_days=30)
+    if case == "unlanded":
+        _blobs(held)
+    else:
+        (held / "halted.json").write_text(json.dumps({"status": "halted", "halted": case}))
+    gone = _run(tmp_path, "ask-20260102T000000-bbbbbb", outcome_age_days=30)
+
+    _, n = sweep(tmp_path, now=time.time(), dry_run=False, quiet=True)
+
+    assert n == 1
+    assert (held / "prompts" / "p.md").exists()
+    assert not (gone / "prompts").exists()
+
+
+@pytest.mark.parametrize("sweep", [cruft_sweep.sweep_warp_prompts, cruft_sweep.sweep_warp_runs])
+def test_a_failing_clearable_check_deletes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sweep) -> None:
+    run = _run(tmp_path, "ask-20260101T000000-aaaaaa", outcome_age_days=30)
+
+    def boom(root, run_ids=None):
+        raise RuntimeError("check failed")
+
+    monkeypatch.setattr(run_clearable, "clearable_runs", boom)
+
+    assert sweep(tmp_path, now=time.time(), dry_run=False, quiet=True) == (0, 0)
+    assert (run / "prompts" / "p.md").exists()
+
+
+def test_terminal_run_drops_prompts_and_blobs_keeps_manifest_and_outcome(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _head_carries(monkeypatch)
     old = _run(tmp_path, "old", outcome_age_days=8)
     blobs = _blobs(old)
     fresh = _run(tmp_path, "fresh", outcome_age_days=6)
@@ -134,6 +237,7 @@ def test_open_run_blobs_kept(tmp_path: Path) -> None:
 
 
 def test_tracked_subdir_is_kept_untracked_sibling_dropped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _head_carries(monkeypatch)
     old = _run(tmp_path, "old", outcome_age_days=30)
     blobs = _blobs(old)
     monkeypatch.setattr(cruft_sweep, "_tracked_warp_subdirs", lambda root: {("old", "withheld-blobs")})
@@ -150,8 +254,7 @@ def test_unreadable_index_deletes_nothing(tmp_path: Path, monkeypatch: pytest.Mo
 
 
 def test_tracked_subdirs_come_from_the_index_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from coordinator_core.git import git_state
-
+    _head_carries(monkeypatch)
     run = _run(tmp_path, "old", outcome_age_days=30)
     blobs = _blobs(run)
     monkeypatch.setattr(cruft_sweep, "git_dir", lambda root: str(tmp_path / ".git"))

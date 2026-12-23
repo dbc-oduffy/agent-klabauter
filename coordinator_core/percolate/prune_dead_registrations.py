@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import ast
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 #: The single module-level list this transform rewrites. Kept as a named
@@ -267,7 +268,21 @@ def find_op_module_map_assign(tree: ast.Module) -> "ast.Assign | ast.AnnAssign |
     return None
 
 
-def _is_live(lookup_path: str, target_root: "str | Path", liveness_root: "str | Path | None") -> bool:
+def _published_module_path(lookup_path: str, basename_pairs: "Sequence[dict]") -> str:
+    """`lookup_path` as basename-rename spells it at the destination (`basename_pairs` is the
+    `basename_rename` section: exact basenames, a trailing slash marks a directory pair)."""
+    names = {pair['src']: pair['dst'] for pair in basename_pairs}
+    *parents, last = lookup_path.split('.')
+    parents = [names.get(part + '/', part + '/')[:-1] for part in parents]
+    renamed = names.get(last + '.py')
+    last = renamed[:-len('.py')] if renamed else names.get(last + '/', last + '/')[:-1]
+    return '.'.join([*parents, last])
+
+
+def _is_live(
+    lookup_path: str, target_root: "str | Path", liveness_root: "str | Path | None",
+    basename_pairs: "Sequence[dict]" = (),
+) -> bool:
     """True when the module ships: present under `target_root`, or -- for a sparse
     staged round -- already present under `liveness_root`, the row's real destination.
 
@@ -276,14 +291,21 @@ def _is_live(lookup_path: str, target_root: "str | Path", liveness_root: "str | 
     registry with ~280 of 282 rows dropped). The destination is the full payload the
     previous complete round landed, so presence there is the same liveness answer a
     full round computes.
+
+    Trap: `liveness_root` holds POST-rename basenames while the row names the source one, so a
+    renamed module this round did not stage is looked up under its published name too.
     """
     if resolve_module_file(lookup_path, target_root) is not None:
         return True
-    return liveness_root is not None and resolve_module_file(lookup_path, liveness_root) is not None
+    if liveness_root is None:
+        return False
+    published = _published_module_path(lookup_path, basename_pairs)
+    return any(resolve_module_file(path, liveness_root) is not None for path in {lookup_path, published})
 
 
 def _prune_registry_map(
-    target_root: "str | Path", liveness_root: "str | Path | None" = None
+    target_root: "str | Path", liveness_root: "str | Path | None" = None,
+    basename_pairs: "Sequence[dict]" = (),
 ) -> list[str]:
     """Drop every `OP_MODULE_MAP` entry whose module value is unresolvable
     under `target_root` -- the `_registry_map.py` analogue of the
@@ -321,7 +343,7 @@ def _prune_registry_map(
         module_path = value_node.value
         lookup_path = strip_payload_prefix(module_path, shape)
 
-        if _is_live(lookup_path, target_root, liveness_root):
+        if _is_live(lookup_path, target_root, liveness_root, basename_pairs):
             continue
 
         dropped_module_paths.append(module_path)
@@ -350,7 +372,8 @@ def _prune_registry_map(
 
 
 def prune_dead_registrations(
-    target_root: "str | Path", *, liveness_root: "str | Path | None" = None
+    target_root: "str | Path", *, liveness_root: "str | Path | None" = None,
+    basename_pairs: "Sequence[dict]" = (),
 ) -> list[str]:
     """Drop every `_EAGER_OP_MODULES` row unresolvable under `target_root`.
 
@@ -389,9 +412,10 @@ def prune_dead_registrations(
     would have to remember to also call.
 
     `liveness_root` (§ `_is_live`) is required for a staged round and must be the
-    row's real destination, in the same shape as `target_root`.
+    row's real destination, in the same shape as `target_root`. `basename_pairs` is the
+    section's `basename_rename` when basename-rename is active for the row.
     """
-    registry_map_dropped = _prune_registry_map(target_root, liveness_root)
+    registry_map_dropped = _prune_registry_map(target_root, liveness_root, basename_pairs)
 
     ops_init_path, shape = resolve_ops_registry(target_root)
     if ops_init_path is None:
@@ -419,7 +443,7 @@ def prune_dead_registrations(
         module_path = module_path_node.value
         lookup_path = strip_payload_prefix(module_path, shape)
 
-        if _is_live(lookup_path, target_root, liveness_root):
+        if _is_live(lookup_path, target_root, liveness_root, basename_pairs):
             continue
 
         dropped_module_paths.append(module_path)

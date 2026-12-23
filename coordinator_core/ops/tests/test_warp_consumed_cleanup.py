@@ -36,6 +36,7 @@ def _mkrun(root: Path, name: str, *, terminal: bool = True, halted: str | None =
     (d / "spine.md").write_text("spine\n", encoding="utf-8")
     if terminal:
         (d / RUN_OUTCOME_FILE).write_text("{}", encoding="utf-8")
+        (d / "halted.json").write_text(json.dumps({"status": "landed"}), encoding="utf-8")
     if halted is not None:
         (d / "halted.json").write_text(json.dumps({"halted": halted}), encoding="utf-8")
 
@@ -115,7 +116,8 @@ def test_act_removes_consumed_tracked_in_one_commit_and_untracked_dir(tmp_path: 
     assert out["removed_tracked"] == ["ask-consumed"]
     assert out["removed_untracked"] == ["ask-untracked"]
     assert out["failed"] == []
-    assert out["removed_paths"] == ["state/warp/ask-consumed/run-outcome.json",
+    assert out["removed_paths"] == ["state/warp/ask-consumed/halted.json",
+                                    "state/warp/ask-consumed/run-outcome.json",
                                     "state/warp/ask-consumed/spine.md"]
     assert not (tmp_path / "state/warp/ask-consumed").exists()
     assert not (tmp_path / "state/warp/ask-untracked").exists()
@@ -134,6 +136,32 @@ def test_second_run_is_idempotent_and_names_gone_run_already_deleted(tmp_path: P
         tmp_path, dry_run=False, runs=["ask-consumed"], harvest_committed_sha=harvest))
     assert again["already_deleted"] == ["ask-consumed"]
     assert again["removed_tracked"] == [] and again["removed_untracked"] == []
+    assert _git("rev-parse", "HEAD", cwd=tmp_path) == head
+
+
+def test_permanent_files_stay_on_disk_and_in_git_and_a_repeat_commits_nothing(tmp_path: Path) -> None:
+    permanent = ["ask.md", "pm-intent.md", "relayed-ask.md", "requirements.md"]
+    harvest = _build(tmp_path, _ROWS)
+    for run in ("ask-consumed", "ask-untracked"):
+        for name in permanent:
+            (tmp_path / "state/warp" / run / name).write_text("x\n", encoding="utf-8")
+    tracked = [f"state/warp/ask-consumed/{n}" for n in permanent]
+    _git("add", "--", *tracked, cwd=tmp_path)
+    _git("commit", "-q", "-m", "permanent", cwd=tmp_path)
+    (tmp_path / "state/warp/ask-consumed/loose.txt").write_text("x", encoding="utf-8")
+
+    out = _run(wcc.cleanup_consumed_runs(tmp_path, dry_run=False, harvest_committed_sha=harvest))
+    assert out["failed"] == []
+    assert out["removed_tracked"] == ["ask-consumed"]
+    assert out["removed_untracked"] == ["ask-untracked"]
+    for run in ("ask-consumed", "ask-untracked"):
+        assert sorted(p.name for p in (tmp_path / "state/warp" / run).iterdir()) == permanent
+    assert _git("ls-files", "state/warp/ask-consumed", cwd=tmp_path).split() == tracked
+
+    head = _git("rev-parse", "HEAD", cwd=tmp_path)
+    again = _run(wcc.cleanup_consumed_runs(tmp_path, dry_run=False, harvest_committed_sha=harvest))
+    assert again["already_deleted"] == ["ask-consumed", "ask-untracked"]
+    assert again["removable"] == []
     assert _git("rev-parse", "HEAD", cwd=tmp_path) == head
 
 
@@ -176,6 +204,47 @@ def test_run_demoted_between_plan_and_act_is_kept(tmp_path: Path) -> None:
     out = _run(wcc.cleanup_consumed_runs(tmp_path, dry_run=False, harvest_committed_sha=harvest))
     assert "ask-consumed" not in out["removed_tracked"]
     assert (tmp_path / "state/warp/ask-consumed/spine.md").exists()
+
+
+def test_a_consumed_run_holding_evicted_work_is_kept(tmp_path: Path) -> None:
+    harvest = _build(tmp_path, _ROWS)
+    sha = "a" * 40
+    run = tmp_path / "state/warp/ask-untracked"
+    (run / "evicted.json").write_text(json.dumps({"src/x.py": {"blob": sha}}), encoding="utf-8")
+    (run / "withheld-blobs").mkdir()
+    (run / "withheld-blobs" / sha).write_text("held\n", encoding="utf-8")
+
+    out = _run(wcc.cleanup_consumed_runs(tmp_path, dry_run=False, harvest_committed_sha=harvest))
+
+    assert {"run": "ask-untracked", "reason": "holds-unlanded-work"} in out["kept"]
+    assert out["removed_tracked"] == ["ask-consumed"]
+    assert (run / "withheld-blobs" / sha).exists()
+
+
+def test_a_consumed_run_that_has_not_ended_is_kept(tmp_path: Path) -> None:
+    _build(tmp_path, _ROWS)
+    (tmp_path / "state/warp/ask-untracked/halted.json").unlink()
+
+    out = _run(wcc.cleanup_consumed_runs(tmp_path, dry_run=True))
+
+    assert {"run": "ask-untracked", "reason": "not-ended"} in out["kept"]
+    assert out["removable"] == ["ask-consumed"]
+
+
+def test_a_failing_clearable_check_deletes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import run_clearable
+
+    harvest = _build(tmp_path, _ROWS)
+
+    def boom(root, run_ids=None):
+        raise RuntimeError("check failed")
+
+    monkeypatch.setattr(run_clearable, "clearable_runs", boom)
+    out = _run(wcc.cleanup_consumed_runs(tmp_path, dry_run=False, harvest_committed_sha=harvest))
+
+    assert out["blocked"] and out["removable"] == []
+    assert (tmp_path / "state/warp/ask-consumed").is_dir()
+    assert (tmp_path / "state/warp/ask-untracked").is_dir()
 
 
 def test_handler_refuses_without_repo_root_and_runs_dry(tmp_path: Path) -> None:

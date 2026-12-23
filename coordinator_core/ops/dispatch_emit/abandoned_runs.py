@@ -41,6 +41,8 @@ from coordinator_core.ops.dispatch_emit.halt_record_pathspec import RecordPathsp
 from coordinator_core.ops.dispatch_emit.worktree_snapshot import record_dir_changes
 from coordinator_core.ops.dispatch_emit.halted_run import _STAMP, HALTED_FILE, STATUS_CLOSED, STATUS_RESUMED
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_HALTED
+from coordinator_core.ops.dispatch_emit.run_record_set import run_dir_files, split_oversize
+from coordinator_core.ops.state_commit_policy import is_cross_box_record
 from coordinator_core.session.record_homes import home_dir
 from coordinator_core.warm.live_runs import owner_live as _owner_live, run_holds_paths, run_owner_basis, run_owner_holds, run_stage_live
 
@@ -710,6 +712,9 @@ def _reap(params: dict, repo_root: Optional[Path] = None) -> dict:
                 outcome = run_artifacts.write_tracked_outcome(root, run_id, "abandoned", halt_kind=HALTED_KIND)
             if outcome and outcome not in paths:
                 paths.append(outcome)
+            kept_files = [p for p in run_dir_files(root, run_id) if is_cross_box_record(p) and p not in paths]
+            skip = set(snapshot.ignored_among(kept_files)) if kept_files else set()
+            paths += [p for p in kept_files if p not in skip]
         sizing = sizing_of.get(run_id)
         if sizing and sizing in held_sizings:  # the record files still land; the graph beyond them waits
             base["skipped"].append({"run_id": run_id, "reason": "sizing-held-by-live-token", "path": sizing})
@@ -793,10 +798,13 @@ def _reap(params: dict, repo_root: Optional[Path] = None) -> dict:
     bases = [b for run_id in abandoned for b in landing_integrity.closing_bases(root, run_id, {})]
     for line in run_halted_trailer_lines(bases):
         message += "\n" + line
+    landing_paths, oversize = split_oversize(root, paths + sizings)
+    if oversize:
+        base["oversize"] = oversize
     commit_params: dict = {
-        "paths": paths + sizings,
+        "paths": landing_paths,
         "message": message,
-        "ignored_untracked": snapshot.ignored_among(paths + sizings),
+        "ignored_untracked": snapshot.ignored_among(landing_paths),
     }
     if gone:
         commit_params["deleted_paths"] = gone

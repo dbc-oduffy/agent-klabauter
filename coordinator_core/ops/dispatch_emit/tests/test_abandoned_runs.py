@@ -130,6 +130,10 @@ def _git(args, cwd: Path) -> str:
     ).stdout
 
 
+def _kept(run_id: str, *names: str) -> set[str]:
+    return {f"{ROOT}/{run_id}/{n}" for n in names}
+
+
 def _record(root: Path, run_id: str, *, age: float, sizing: str | None = None) -> None:
     rec = root / "state" / "warp" / run_id
     rec.mkdir(parents=True, exist_ok=True)
@@ -185,7 +189,9 @@ def test_reaper_lands_abandoned_runs_and_orphaned_sizing_in_one_commit(repo):
     assert out["sizings"] == [SIZING]
     assert _git(["rev-parse", "HEAD~1"], repo).strip() == head
     names = set(_git(["show", "--name-only", "--format=", "HEAD"], repo).split())
-    assert names == {f"state/run-evidence/{r}/outcome.json" for r in (STALE, STALE2)} | {SIZING}
+    assert names == {f"state/run-evidence/{r}/outcome.json" for r in (STALE, STALE2)} | {SIZING} | _kept(
+        STALE, "ask.md", "run.json", "halted.json"
+    ) | _kept(STALE2, "ask.md", "run.json", "halted.json")
     assert "Halted-By: abandoned" in _git(["log", "-1", "--format=%B"], repo)
     assert out["committed_sha"] == _git(["rev-parse", "HEAD"], repo).strip()
 
@@ -285,7 +291,7 @@ def test_superseded_run_reaped_inside_ttl_with_baton_plan_and_evidence(bare):
     assert set(out["artifacts"][FOO_OLD]) == {FOO_SIZING, FOO_BATON, FOO_PLAN, FOO_EVIDENCE}
     assert _committed_names(bare) == {
         f"state/run-evidence/{FOO_OLD}/outcome.json", FOO_SIZING, FOO_BATON, FOO_PLAN, FOO_EVIDENCE,
-    }
+    } | _kept(FOO_OLD, "ask.md", "run.json", "halted.json")
     assert f"state/warp/{FOO_NEW}/ask.md" in _porcelain(bare)
 
 
@@ -300,8 +306,9 @@ def test_halt_marked_run_reaped_inside_ttl(bare):
     out = _reap(bare)
 
     assert out["reaped"] == [FOO_OLD]
-    assert _committed_names(bare) == {f"state/run-evidence/{FOO_OLD}/outcome.json"}
-    assert not any(n.startswith("state/warp/") for n in _committed_names(bare))
+    assert _committed_names(bare) == {f"state/run-evidence/{FOO_OLD}/outcome.json"} | _kept(
+        FOO_OLD, "ask.md", "run.json", "halted.json"
+    )
 
 
 @pytest.mark.spawns_process
@@ -328,7 +335,9 @@ def test_late_modified_tracked_requirements_reaped_inside_ttl(bare):
     out = _reap(bare)
 
     assert out["reaped"] == [FOO_OLD]
-    assert _committed_names(bare) == {f"state/run-evidence/{FOO_OLD}/outcome.json"}
+    assert _committed_names(bare) == {f"state/run-evidence/{FOO_OLD}/outcome.json"} | _kept(
+        FOO_OLD, "requirements.md", "halted.json"
+    )
 
 
 @pytest.mark.spawns_process
@@ -935,7 +944,7 @@ def test_minted_never_fired_run_with_clean_record_files_is_reaped(bare):
     assert out["ok"] is True
     assert out["reaped"] == [MINTED]
     assert out["committed_sha"] == _git(["rev-parse", "HEAD"], bare).strip()
-    assert _committed_names(bare) == {f"state/run-evidence/{MINTED}/outcome.json"}
+    assert _committed_names(bare) == {f"state/run-evidence/{MINTED}/outcome.json"} | _kept(MINTED, "halted.json")
     assert json.loads((bare / f"state/run-evidence/{MINTED}/outcome.json").read_text())["state"] == "abandoned"
 
 

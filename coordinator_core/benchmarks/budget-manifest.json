@@ -517,6 +517,17 @@
       "spawn_count_budget": {},
       "_rationale": "Process time (parent plus child CPU, median of 5) of the default dispatch.ask_stage handler over a --shared clone of this repo that carries a halted run keeping blobs for 3 tracked paths, measured by coordinator_core/benchmarks/halted_stage_kept_paths_budget.py --assert-under-ms 500. Base 1544.9ms (pure-Python pack/delta reads of the kept blobs); after the batched kept-blob prefetch, cross-op index cache and bounded object store: 256.0ms (samples 256.0, 267.3, 260.7, 252.4, 251.4; 0 git spawns), measured 2026-12-11 with thread caps of 4. The 500ms target is the brightline, not the measured figure; the spawn_count_budget is empty because the stage path was measured at 0 git spawns. The benchmark's exit status is the enforcement; this entry satisfies budget.py._validated_budget's required shape."
     },
+    "dispatch.clearable_runs": {
+      "target_ms": 500,
+      "tolerance": {
+        "kind": "relative",
+        "value": 0.0
+      },
+      "spawn_count_budget": {
+        "rev_list_per_page": 1
+      },
+      "_rationale": "Process time of one handler page over this repo's state/warp (Windows, 2026-12-22, about 11,600 run dirs): five first pages gave a median of 140.6ms and a maximum of 468.8ms; over 117 successive pages the worst was 453.1ms. The page stops gathering on a process-time budget, but the landed-sha tree reads and driver checks run after it, so the worst page sits near the 500ms brightline, which is the target. At most one process: the git rev-list over candidate landed shas."
+    },
     "dispatch.run_terminality": {
       "target_ms": 300,
       "tolerance": {

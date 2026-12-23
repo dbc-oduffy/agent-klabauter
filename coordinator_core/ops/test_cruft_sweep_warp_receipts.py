@@ -12,6 +12,10 @@ DAY = 86400
 
 
 def _run(root, name, *, outcome_age_days=None):
+    log = root / "state" / "distillation-log.md"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("a", encoding="utf-8") as fh:
+        fh.write(f"## Run r1\n- state/warp/{name}/ -> DISTILLED, fate (run: r1)\n")
     run = root / "state" / "warp" / name
     (run / "receipts").mkdir(parents=True)
     (run / "receipts" / "C1.json").write_text("{}")
@@ -20,6 +24,7 @@ def _run(root, name, *, outcome_age_days=None):
     if outcome_age_days is not None:
         f = run / RUN_OUTCOME_FILE
         f.write_text("{}")
+        (run / "halted.json").write_text('{"status": "landed"}')
         t = time.time() - outcome_age_days * DAY
         os.utime(f, (t, t))
     return run
@@ -53,4 +58,4 @@ def test_prune_promotes_nothing_outside_state_warp(tmp_path: Path) -> None:
     _prune(tmp_path)
     created = _files(tmp_path) - before
     assert created == set()
-    assert all(p.startswith("state/warp/") for p in _files(tmp_path))
+    assert all(p.startswith("state/warp/") for p in _files(tmp_path) - {"state/distillation-log.md"})

@@ -7,7 +7,12 @@ from coordinator_core.ops import state_commit_policy as p
 
 
 def test_constants():
-    assert p.CROSS_BOX_RECORD_FILES == frozenset({"halted.json", "manifest.json", "kept.json", "returns.json"})
+    assert p.CROSS_BOX_RECORD_FILES == frozenset({
+        "run.json", "manifest.json", "requirements.md", "pm-intent.md", "ask.md", "relayed-ask.md",
+        "run-outcome.json", "halted.json", "kept.json", "returns.json",
+    })
+    assert p.PERMANENT_RUN_FILES == frozenset({"ask.md", "relayed-ask.md", "pm-intent.md", "requirements.md"})
+    assert p.PERMANENT_RUN_FILES <= p.CROSS_BOX_RECORD_FILES
     assert p.CROSS_BOX_RECORD_FILES == frozenset(p.CROSS_BOX_RECORD_READERS)
     assert p.STATE_BLOB_MAX_BYTES == 262144
     assert p.STATE_RUN_RETENTION_SECONDS == 14 * 86400
@@ -30,15 +35,34 @@ def test_every_allowlisted_file_names_an_existing_reader():
     import importlib
 
     for name, reader in p.CROSS_BOX_RECORD_READERS.items():
+        if ":" in reader:
+            repo, path = reader.split(":", 1)
+            assert repo.startswith("project-") and path, (name, reader)
+            continue
         module, func = reader.rsplit(".", 1)
-        mod = importlib.import_module(f"coordinator_core.ops.dispatch_emit.{module}")
-        assert callable(getattr(mod, func)), (name, reader)
+        if not module.startswith("coordinator_core."):
+            module = f"coordinator_core.ops.dispatch_emit.{module}"
+        assert callable(getattr(importlib.import_module(module), func)), (name, reader)
+
+
+@pytest.mark.parametrize("name", sorted(p.PERMANENT_RUN_FILES))
+def test_permanent_run_file(name):
+    assert p.is_permanent_run_file(f"state/warp/r1/{name}")
+    assert p.is_permanent_run_file(f"state\\warp\\r1\\{name}")
+    assert not p.is_permanent_run_file(f"state/warp/r1/sub/{name}")
+    assert not p.is_permanent_run_file(f"state/other/r1/{name}")
+
+
+def test_kept_but_not_permanent():
+    assert not p.is_permanent_run_file("state/warp/r1/run.json")
 
 
 @pytest.mark.parametrize(
     "rel",
     [
-        "state/warp/r1/run.json",
+        "state/warp/r1/landed.json",
+        "state/warp/r1/withheld-own-delta.json",
+        "state/warp/r1/halted.json.pre-ruling",
         "state/warp/r1/run-stage.json",
         "state/warp/r1/sub/halted.json",
         "state/warp/halted.json",

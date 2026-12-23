@@ -2848,6 +2848,11 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # DR-208 five-question affirmation: 1 No (reads only); 2 No; 3 No; 4 No; 5 No.
     # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
     "dispatch.run_terminality": OpClass.COMPUTE_ONLY,
+    # dispatch.clearable_runs — COMPUTE_ONLY: reads run records and git objects and returns which runs are
+    # clearable; its only process is a read-only `git rev-list` (ops/dispatch_emit/run_clearable.py).
+    # DR-208 five-question affirmation: 1 No (reads only); 2 No; 3 No; 4 No; 5 No.
+    # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
+    "dispatch.clearable_runs": OpClass.COMPUTE_ONLY,
     # dispatch.docs_check_rag_gate — COMPUTE_ONLY: reads the run's agent transcripts and returns a verdict;
     # writes no file and spawns no process (ops/dispatch_emit/docs_check_gate_op.py).
     # DR-208 five-question affirmation: 1 No (reads only); 2 No; 3 No; 4 No; 5 No.

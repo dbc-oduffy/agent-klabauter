@@ -227,7 +227,11 @@ def release_path(root: Path, run_id: str, path: str, reason: str, session_id: st
             if orphan is not None:
                 return orphan
             if settle_stopped(Path(root), run_id):
-                marker = halted_run.read_strict(rdir)
+                reply = release_path(root, run_id, path, reason, session_id)
+                from coordinator_core.ops.dispatch_emit.run_record_set import commit_run_record
+
+                committed = commit_run_record(Path(root), Path(root), run_id, f"warp: record abandoned run {run_id}")
+                return {**reply, "record_commit": committed} if committed else reply
         if marker is None or marker.get("status") != halted_run.STATUS_HALTED:
             hint = f". To land it past a differing kept blob, pass dropped=[\"{rel}\"] to dispatch.record_halted_run_landed" if marker else ""
             return {"ok": False, "error": f"run {run_id} is neither halted nor landed; only a halted run's hold can be released{hint}"}

@@ -192,6 +192,7 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.ops.dispatch_emit.emit_status", 'registers "dispatch.emit_status"'),
     ("coordinator_core.ops.dispatch_emit.reemit", 'registers "dispatch.reemit"'),
     ("coordinator_core.ops.dispatch_emit.run_terminality", 'registers "dispatch.run_terminality"'),
+    ("coordinator_core.ops.dispatch_emit.run_clearable", 'registers "dispatch.clearable_runs"'),
     ("coordinator_core.ops.dispatch_emit.land_credited", 'registers "dispatch.land_credited"'),
     ("coordinator_core.ops.dispatch_emit.land_remainder", 'registers "dispatch.land_verified_remainder"'),
     ("coordinator_core.ops.dispatch_emit.land_halted_run", 'registers "dispatch.land_halted_run"'),

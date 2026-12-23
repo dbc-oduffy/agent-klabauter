@@ -57,11 +57,17 @@ def _engine_state(repo):
     ev = repo / "state" / "queue-grind" / "q1" / "evidence" / "e.md"
     ev.parent.mkdir(parents=True)
     ev.write_text("e", encoding="utf-8")
+    resumer = record_dir(repo, "ask-20261101T000001-bbbbbb") / "run.json"
+    resumer.parent.mkdir(parents=True)
+    resumer.write_text(json.dumps({"resumed_from": RUN}), encoding="utf-8")
+    _git(repo, "add", "-f", resumer.relative_to(repo).as_posix())
+    _git(repo, "commit", "-q", "-m", "resume")
     return rdir
 
 
 def test_closure_sweep_leaves_no_dirt_once_runtime_ignore_applied(repo):
     rdir = _engine_state(repo)
+    (repo / ".git" / "info" / "exclude").write_text(".coordinator-local/\n", encoding="utf-8")
     apply_runtime_ignore(repo)
     _git(repo, "add", ".gitignore")
     _git(repo, "commit", "-q", "-m", "ignore")

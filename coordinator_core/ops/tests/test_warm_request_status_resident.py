@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import uuid
 from pathlib import Path
@@ -159,7 +161,9 @@ def resident_engine(runtime, tmp_path, monkeypatch):
         endpoint = rf"\\.\pipe\wrs-resident-{uuid.uuid4().hex}.{token}"
         listen = _listen_windows
     else:
-        endpoint = str(tmp_path / f"{token}.sock")
+        # AF_UNIX caps the path near 104 bytes on macOS; a pytest tmp_path is longer.
+        sock_dir = tempfile.mkdtemp(prefix="wrs-", dir="/tmp")
+        endpoint = f"{sock_dir}/{token}.sock"
         listen = _listen_unix
     stop = threading.Event()
     thread = threading.Thread(target=listen, args=(endpoint, stop), daemon=True)
@@ -170,6 +174,9 @@ def resident_engine(runtime, tmp_path, monkeypatch):
     )
     yield store
     stop.set()
+    if sys.platform != "win32":
+        thread.join(timeout=5)
+        shutil.rmtree(sock_dir, ignore_errors=True)
 
 
 def _fresh_cli_poll(tmp_path: Path, runtime: Path, key: str) -> dict:

@@ -1,12 +1,13 @@
 """coordinator_core.ops.state_run_prune -- prune aged, uncommitted `state/warp/<run_id>/` run dirs.
 
 One leg of `retention_run`; `census` counts what is left. A run dir is eligible only when its newest file is older than
-`STATE_RUN_RETENTION_SECONDS` (or, for a terminal run's scratch, `TERMINAL_THIN_SECONDS`), the run is ended (terminal per `run_terminality`, or absent from
+`TERMINAL_THIN_SECONDS`, the run is ended (terminal per `run_terminality`, or absent from
 the `live_run_index` and older than every live run), and it holds no `kept.json` or `withheld-own-delta.json` (the em_rule hand land reads it), and no
-ledger, doc or handoff cites its id (`cruft_sweep._cited_warp_run_ids`). A run
-`distill.warp_consumed.classify_runs` reports not-consumed stays, and an unreadable distillation log keeps every run.
-Only files git does not track are deleted (one `git ls-files` per pass); untracked
-cross-box records (`CROSS_BOX_RECORD_FILES`) stay for the backfill to commit. Any read error keeps
+ledger, doc or handoff cites its id (`cruft_sweep._cited_warp_run_ids`). A run with `prompts/`,
+`withheld-blobs/` or `evicted.json` also stays unless `run_clearable.clearable_runs` reports it clearable. Only runs in
+`distill.warp_consumed.distill_read_runs` are touched, and an unreadable distillation log keeps every run.
+Only files git does not track are deleted (one `git ls-files` per pass); top-level
+`CROSS_BOX_RECORD_FILES` and `PERMANENT_RUN_FILES` stay on every pass. Any read error keeps
 the file. Symlinks are never followed. Never raises.
 """
 
@@ -23,16 +24,8 @@ STATE_RUN_PRUNE_MAX_DIRS = 2000
 MAX_FILES_PER_RUN = 50000
 BUDGET_SECONDS = 30.0
 TERMINAL_THIN_SECONDS = 86400
-#: Top-level files a thinned terminal run keeps (with `CROSS_BOX_RECORD_FILES` and the keep markers).
-THIN_KEEP_FILES = frozenset({
-    "run.json", "requirements.md", "pm-intent.md", "ask.md", "relayed-ask.md",
-    "halted.json", "landed.json", "run-outcome.json", "kept.json", "withheld-own-delta.json",
-})
-#: Top-level name prefixes a thinned run also keeps; the `state/warp` ignore block re-includes `halted*` and `landed*`.
-THIN_KEEP_PREFIXES = ("halted", "landed")
 CITATION_SCAN_SECONDS = 5.0
 LS_FILES_TIMEOUT_S = 60.0
-DISTILLATION_LOG_RELPATH = "state/distillation-log.md"
 KEPT_NAME = "kept.json"
 WITHHELD_OWN_DELTA_NAME = "withheld-own-delta.json"
 _KEEP_MARKERS = (KEPT_NAME, WITHHELD_OWN_DELTA_NAME)
@@ -119,17 +112,19 @@ def _cited(root: Path, names: frozenset) -> "Optional[set]":
     return cruft_sweep._cited_warp_run_ids(root, names, cruft_sweep._Watchdog(ceiling_secs=CITATION_SCAN_SECONDS))
 
 
-def _unharvested(root: Path) -> "Optional[set]":
-    """Run names `classify_runs` reports not-consumed (terminal, no distillation-log row); None when the log is unreadable."""
-    from coordinator_core.distill._common import parse_distillation_log
-    from coordinator_core.distill.warp_consumed import classify_runs
+def _held(root: Path, record_root: str, names: list) -> set:
+    """Names from `names` that have held-back folders or `evicted.json` and are not clearable; one bulk
+    call. Raises when the check fails, so `prune` returns before any unlink."""
+    from coordinator_core.ops.dispatch_emit.halt_tree_evict import BLOBS_DIR, EVICTED_FILE
+    from coordinator_core.ops.dispatch_emit.run_clearable import clearable_runs
 
-    log = root / DISTILLATION_LOG_RELPATH
-    try:
-        rows = parse_distillation_log(log.read_text(encoding="utf-8")) if log.exists() else []
-    except Exception:  # noqa: BLE001 -- an unreadable log keeps every run
-        return None
-    return {name for name, kind in classify_runs(str(root), rows).items() if kind == "not-consumed"}
+    guarded = [
+        n for n in names
+        if any(os.path.lexists(root / record_root / n / part) for part in ("prompts", BLOBS_DIR, EVICTED_FILE))
+    ]
+    if not guarded:
+        return set()
+    return {n for n, verdict in clearable_runs(root, guarded).items() if not verdict.clearable}
 
 
 def _candidates(root: Path, record_root: str) -> list:
@@ -147,13 +142,11 @@ def _candidates(root: Path, record_root: str) -> list:
     return [name for _m, name in sorted(out)]
 
 
-def _doomed(
-    run_dir: Path, rel_prefix: str, files: list, tracked: frozenset, keep: frozenset, keep_prefixes: tuple = ()
-) -> list:
-    """Untracked files of a run that are not top-level `keep` names or `keep_prefixes` matches."""
+def _doomed(run_dir: Path, rel_prefix: str, files: list, tracked: frozenset, keep: frozenset) -> list:
+    """Untracked files of a run that are not top-level `keep` names."""
     out = []
     for path in files:
-        if path.parent == run_dir and (path.name in keep or (keep_prefixes and path.name.startswith(keep_prefixes))):
+        if path.parent == run_dir and path.name in keep:
             continue
         if f"{rel_prefix}/{path.relative_to(run_dir).as_posix()}" in tracked:
             continue
@@ -209,32 +202,35 @@ def prune(
     max_dirs: "Optional[int]" = None,
     budget_seconds: "Optional[float]" = None,
 ) -> dict:
-    """Delete untracked files of ended run dirs; returns `{"files": n, "runs": m}`.
+    """Delete untracked files of ended, distill-read run dirs; returns `{"files": n, "runs": m}`.
 
-    An ended run idle past `STATE_RUN_RETENTION_SECONDS` loses every untracked file but the
-    cross-box records; an ended run (terminal, or absent from the live index) idle past `TERMINAL_THIN_SECONDS` loses its untracked scratch
-    and keeps `THIN_KEEP_FILES`. `max_dirs` and `budget_seconds` default to the detached-leg
+    An ended run (terminal, or absent from the live index) idle past `TERMINAL_THIN_SECONDS`
+    loses every untracked file but the cross-box and permanent
+    records. `max_dirs` and `budget_seconds` default to the detached-leg
     drain bounds; a caller on a latency-sensitive path passes smaller ones. `budget_seconds` bounds
     the scan phase and the delete phase each, so one pass can take up to twice it.
     With `apply=False` nothing is deleted and the counts are what would go."""
     result = {"files": 0, "runs": 0}
     try:
+        from coordinator_core.distill.warp_consumed import distill_read_runs
         from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
         from coordinator_core.ops.state_commit_policy import (
             CROSS_BOX_RECORD_FILES,
-            STATE_RUN_RETENTION_SECONDS,
+            PERMANENT_RUN_FILES,
         )
 
         root = Path(repo_root)
         now = time.time() if now is None else now
-        cutoff = now - STATE_RUN_RETENTION_SECONDS
         thin_cutoff = now - TERMINAL_THIN_SECONDS
-        keep_full = frozenset(CROSS_BOX_RECORD_FILES)
-        keep_thin = keep_full | THIN_KEEP_FILES
+        keep = CROSS_BOX_RECORD_FILES | PERMANENT_RUN_FILES
         dir_cap = STATE_RUN_PRUNE_MAX_DIRS if max_dirs is None else max_dirs
         budget = BUDGET_SECONDS if budget_seconds is None else budget_seconds
         record_root = RECORD_DIR_ROOT
-        names = _candidates(root, record_root)
+        read = distill_read_runs(root)
+        if not read:
+            return result
+        # Filtered before the scan so unread runs never spend the dir cap.
+        names = [n for n in _candidates(root, record_root) if n in read]
         if not names:
             return result
         tracked = _tracked(root, record_root)
@@ -249,42 +245,36 @@ def prune(
             if scanned >= dir_cap or time.monotonic() > deadline:
                 break
             run_dir = root / record_root / name
-            if any(os.path.lexists(run_dir / keep) for keep in _KEEP_MARKERS):
+            if any(os.path.lexists(run_dir / marker) for marker in _KEEP_MARKERS):
                 continue
             files, dirs, newest = _walk(run_dir)
             if not files or newest >= thin_cutoff:
                 scanned += 1
                 continue
-            full = newest < cutoff
             if not _ended(root, record_root, name, newest, starts, floor):
                 scanned += 1
                 continue
-            doomed = _doomed(
-                run_dir, f"{record_root}/{name}", files, tracked,
-                keep_full if full else keep_thin, () if full else THIN_KEEP_PREFIXES,
-            )
+            doomed = _doomed(run_dir, f"{record_root}/{name}", files, tracked, keep)
             if not doomed:
                 continue
             scanned += 1
-            eligible.append((name, run_dir, doomed, dirs, cutoff if full else thin_cutoff))
+            eligible.append((name, run_dir, doomed, dirs))
         if not eligible:
             return result
         cited = _cited(root, frozenset(item[0] for item in eligible))
         if cited is None:
             return result
-        unharvested = _unharvested(root)
-        if unharvested is None:
-            return result
+        held = _held(root, record_root, [item[0] for item in eligible])
         delete_deadline = time.monotonic() + budget
-        for name, run_dir, doomed, dirs, run_cutoff in eligible:
-            if name in cited or name in unharvested:
+        for name, run_dir, doomed, dirs in eligible:
+            if name in cited or name in held:
                 continue
             if time.monotonic() > delete_deadline:
                 break
             removed = 0
             for path in doomed:
                 try:
-                    if os.lstat(path).st_mtime >= run_cutoff:
+                    if os.lstat(path).st_mtime >= thin_cutoff:
                         continue
                     if apply:
                         os.unlink(path)

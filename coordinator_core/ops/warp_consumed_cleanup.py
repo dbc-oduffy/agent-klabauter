@@ -1,12 +1,14 @@
 """warp.consumed_cleanup — remove state/warp run records that distill has consumed.
 
-A run is removable only when it is terminal (``run-outcome.json`` present, not parked) and the
+A run is removable only when it is terminal (``warp_consumed.classify_runs``, not parked) and the
 canonical distillation log carries a DISTILLED, PROMOTE or EPHEMERAL row naming the run directory
-or a path under it. Every other run is kept with a reason: ``not-terminal``, ``not-consumed`` or
-``preserved`` (only PRESERVE/SKIP rows name it). Fail-closed to keep: an unreadable tracked index
-or log deletes nothing. A non-dry-run delete runs only after ``verify_drain_ordering`` accepts the
-harvest sha (DR-228 § D2b(vii)). Tracked files leave in scoped git-rm commits, untracked run
-directories through ``cruft_sweep._delete_paths_batch``.
+or a path under it. Every other run is kept with a reason: ``not-terminal``, ``not-consumed``,
+``preserved`` (only PRESERVE/SKIP rows name it), or, from ``run_clearable.clearable_runs``,
+``holds-unlanded-work`` or ``not-ended``. Fail-closed to keep: an unreadable tracked index,
+log or clearable check deletes nothing. A non-dry-run delete runs only after ``verify_drain_ordering`` accepts the
+harvest sha (DR-228 § D2b(vii)). Tracked files leave in scoped git-rm commits, untracked ones
+through ``cruft_sweep._delete_paths_batch``. ``PERMANENT_RUN_FILES`` are never removed; a consumed
+run reduced to them reports ``already_deleted``.
 """
 
 from __future__ import annotations
@@ -17,13 +19,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from coordinator_core.distill._common import DistillLogRow, parse_distillation_log
-from coordinator_core.distill.warp_consumed import classify_runs, consumed_run_names
+from coordinator_core.distill.warp_consumed import (
+    CANONICAL_LOG_RELPATH,
+    CONSUMING_DISPOSITIONS,
+    classify_runs,
+    consumed_run_names,
+    read_log_rows,
+    removal_targets,
+)
 from coordinator_core.ipc import register_op
+from coordinator_core.ops.state_commit_policy import is_permanent_run_file
 from coordinator_core.session.record_homes import home_dir
 
-CANONICAL_LOG_RELPATH = "state/distillation-log.md"
-CONSUMING_DISPOSITIONS = frozenset({"DISTILLED", "PROMOTE", "EPHEMERAL"})
 _RUN_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _PATHSPEC_BYTES_PER_COMMIT = 200_000
 
@@ -36,18 +43,6 @@ class CleanupPlan:
     kept: list[dict[str, str]] = field(default_factory=list)
     already_deleted: list[str] = field(default_factory=list)
     blocked: str | None = None
-
-
-def _read_log_rows(worktree_root: Path) -> list[DistillLogRow] | None:
-    """Canonical-log rows; [] when the log does not exist; None when it exists but is unreadable."""
-    log_path = worktree_root / CANONICAL_LOG_RELPATH
-    try:
-        text = log_path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return []
-    except (OSError, UnicodeDecodeError):
-        return None
-    return parse_distillation_log(text)
 
 
 def _is_parked(run_dir: str) -> bool:
@@ -65,7 +60,7 @@ def plan_cleanup(
     from coordinator_core.ops.cruft_sweep import _tracked_warp_run_names
 
     plan = CleanupPlan()
-    rows = _read_log_rows(worktree_root)
+    rows = read_log_rows(worktree_root)
     if rows is None:
         plan.blocked = f"{CANONICAL_LOG_RELPATH} unreadable; nothing deleted"
         return plan
@@ -78,10 +73,15 @@ def plan_cleanup(
     preserved_names = consumed_run_names(r for r in rows if r.disposition not in CONSUMING_DISPOSITIONS)
     warp_root = home_dir(str(worktree_root), "warp")
     wanted = sorted(classes) if runs is None else sorted(set(runs))
+    consumed_names = consumed_run_names(consuming)
 
     for name in wanted:
         if not _RUN_NAME_RE.match(name):
             plan.kept.append({"run": name, "reason": "invalid-run-name"})
+            continue
+        run_dir = os.path.join(warp_root, name)
+        if name in consumed_names and os.path.isdir(run_dir) and not removal_targets(run_dir):
+            plan.already_deleted.append(name)
             continue
         cls = classes.get(name)
         if cls is None:
@@ -96,7 +96,31 @@ def plan_cleanup(
             plan.kept.append({"run": name, "reason": "preserved"})
         else:
             plan.kept.append({"run": name, "reason": cls})
+    _keep_unclearable(worktree_root, plan)
     return plan
+
+
+def _keep_unclearable(worktree_root: Path, plan: CleanupPlan) -> None:
+    """Move each removable run that is not clearable to ``kept``; one bulk call. A failed check
+    blocks the plan."""
+    if not plan.removable:
+        return
+    try:
+        from coordinator_core.ops.dispatch_emit import run_clearable
+
+        verdicts = run_clearable.clearable_runs(worktree_root, plan.removable)
+    except Exception as exc:  # noqa: BLE001 -- an unanswered check authorises no delete
+        plan.blocked = f"clearable-run check failed; nothing deleted: {exc!r}"
+        plan.removable = []
+        return
+    plan.removable = []
+    for name, verdict in verdicts.items():
+        if verdict.clearable:
+            plan.removable.append(name)
+            continue
+        open_reasons = (run_clearable.NOT_ENDED, run_clearable.DRIVER_LIVE, run_clearable.DRIVER_UNKNOWN)
+        reason = "not-ended" if verdict.reason in open_reasons else "holds-unlanded-work"
+        plan.kept.append({"run": name, "reason": reason})
 
 
 def _tracked_files_by_run(worktree_root: Path, runs: set[str]) -> dict[str, list[str]] | None:
@@ -191,10 +215,16 @@ async def cleanup_consumed_runs(
 
     from coordinator_core.ops.cruft_sweep import _delete_paths_batch
 
+    by_run = {
+        run: files
+        for run, tracked in by_run.items()
+        if (files := [p for p in tracked if not is_permanent_run_file(p)])
+    }
     untracked_runs = [r for r in plan.removable if r not in by_run]
-    gone = _delete_paths_batch([Path(warp_root) / r for r in untracked_runs])
+    targets = {r: removal_targets(Path(warp_root) / r) for r in untracked_runs}
+    gone = _delete_paths_batch([t for r in untracked_runs for t in targets[r]])
     for r in untracked_runs:
-        if gone.get(str(Path(warp_root) / r), False):
+        if all(gone.get(str(t), False) for t in targets[r]):
             result["removed_untracked"].append(r)
         else:
             result["failed"].append({"path": f"{r}/", "reason": "delete-failed"})
@@ -219,7 +249,7 @@ async def cleanup_consumed_runs(
             if all(p in committed_set for p in by_run[r]):
                 result["removed_tracked"].append(r)
                 if os.path.isdir(os.path.join(warp_root, r)):
-                    leftovers.append(Path(warp_root) / r)
+                    leftovers.extend(removal_targets(Path(warp_root) / r))
         if leftovers:
             _delete_paths_batch(leftovers)
     return result

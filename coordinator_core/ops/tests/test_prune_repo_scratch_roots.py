@@ -39,7 +39,9 @@ def _unit(space, name, days):
 
 
 def _prune(repo):
-    return pct.prune(repo_root=str(repo), roots=[(r, d, n) for r, d, n in pct.default_roots(str(repo))][1:])
+    # default_roots also lists the machine's live temp roots; pruning those here deletes real files.
+    roots = [row for row in pct.default_roots(str(repo)) if row[0].is_relative_to(repo)]
+    return pct.prune(repo_root=str(repo), roots=roots)
 
 
 def test_stale_unit_removed_fresh_kept_all_three_spaces(tmp_path):
@@ -48,7 +50,7 @@ def test_stale_unit_removed_fresh_kept_all_three_spaces(tmp_path):
     stale, fresh = [], []
     for s in spaces:
         stale.append(_unit(s, "old", 10))
-        fresh.append(_unit(s, "new", 1))
+        fresh.append(_unit(s, "new", 0.5))
     assert _prune(repo) == 3
     assert not any(p.exists() for p in stale)
     assert all(p.exists() for p in fresh)
@@ -216,7 +218,7 @@ def test_share_session_live_not_called_for_fresh_or_non_session(tmp_path, monkey
     from coordinator_core.session import liveness
 
     repo = _repo(tmp_path)
-    _unit(_share(repo), "fresh", 1)
+    _unit(_share(repo), "fresh", 0.5)
     _unit(_share(repo), ".pre-review", 8)
     _unit(_share(repo), "x.lock", 8)
     calls = []

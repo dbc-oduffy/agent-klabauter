@@ -1,0 +1,466 @@
+"""``dispatch.clearable_runs``: which ``state/warp`` runs may lose ``prompts/`` and ``withheld-blobs/``.
+
+A run is clearable only when it has ended and holds nothing: every blob its ``kept.json``, ``evicted.json``
+and ``withheld-own-delta.json`` record is at HEAD (or at its marker's landed ``sha`` when HEAD reaches it),
+no withheld path outside ``state/warp/`` lacks a recorded blob, and no ``withheld-blobs`` file is unnamed.
+Any read error, unknown state or missing folder is not clearable. Writes nothing.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+from pathlib import Path
+from typing import Iterable, NamedTuple, Optional
+
+from coordinator_core.ipc import register_op
+
+OP_NAME = "dispatch.clearable_runs"
+
+#: Process time the handler spends gathering records before it returns a page.
+PAGE_BUDGET_SECONDS = 0.15
+#: Charged against the page budget per distinct landed commit gathered: its tree walk runs after the gathering.
+LANDED_SHA_CHARGE_SECONDS = 0.02
+#: Runs a page holds at most: the driver checks also run after the gathering.
+PAGE_MAX_RUNS = 200
+
+CLEARABLE = "clearable"
+NOT_ENDED = "not-ended"
+MISSING = "missing-run-folder"
+UNSAFE_ID = "unsafe-run-id"
+UNREADABLE = "unreadable-record"
+READ_ERROR = "read-error"
+UNLANDED_BLOB = "unlanded-blob"
+NO_BLOB = "withheld-without-blob"
+UNINDEXED = "unindexed-blob"
+DRIVER_LIVE = "driver-live"
+DRIVER_UNKNOWN = "driver-unknown"
+
+_HELD_HALT_KINDS = ("parked", "commit", "ledger_check")
+_SHA40 = re.compile(r"[0-9a-f]{40}")
+
+
+class Verdict(NamedTuple):
+    """One run's answer: ``reason`` is ``clearable`` or why it is kept; ``paths`` are the paths at issue."""
+
+    clearable: bool
+    reason: str
+    paths: tuple = ()
+
+
+class _Unreadable(Exception):
+    pass
+
+
+class _Run(NamedTuple):
+    run_id: str
+    record: Path
+    blobs: dict  # {rel: set of recorded blob shas}
+    landed_sha: Optional[str]
+    marker: Optional[dict]  # set only for a `halted` marker, whose driver is still to be checked
+    evidence: Optional[str] = None  # tracked outcome the ending rests on; must be at HEAD
+
+
+def _keep(reason: str, paths: Iterable[str] = ()) -> Verdict:
+    return Verdict(False, reason, tuple(sorted(set(paths))))
+
+
+def _load_object(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise _Unreadable(path.name) from exc
+    if not isinstance(data, dict):
+        raise _Unreadable(path.name)
+    return data
+
+
+def _mapping(value: object, name: str) -> dict:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise _Unreadable(name)
+    return value
+
+
+def _rel(value: object, name: str) -> str:
+    from coordinator_core.ops.dispatch_emit.kept_work import _norm
+
+    rel = _norm(value)
+    if rel is None:
+        raise _Unreadable(name)
+    return rel
+
+
+def _add(blobs: dict, rel: object, sha: object, name: str) -> None:
+    if not isinstance(sha, str) or not _SHA40.fullmatch(sha):
+        raise _Unreadable(name)
+    blobs.setdefault(_rel(rel, name), set()).add(sha)
+
+
+def _held_records(record: Path, names: set, marker: Optional[dict]) -> tuple:
+    """``({rel: {blob}}, {withheld rel})`` over the three record files and the marker's withheld list."""
+    from coordinator_core.ops.dispatch_emit.halt_refire import WITHHELD_OWN_DELTA_FILE
+    from coordinator_core.ops.dispatch_emit.halt_tree_evict import EVICTED_FILE
+    from coordinator_core.ops.dispatch_emit.kept_work import KEPT_FILE, POST_CHECKPOINT_KEY
+
+    blobs: dict = {}
+    withheld: set = set()
+    if KEPT_FILE in names:
+        doc = _load_object(record / KEPT_FILE)
+        for entry in _mapping(doc.get("chunks"), KEPT_FILE).values():
+            for rel, sha in _mapping(_mapping(entry, KEPT_FILE).get("paths"), KEPT_FILE).items():
+                _add(blobs, rel, sha, KEPT_FILE)
+        for rel, sha in _mapping(doc.get(POST_CHECKPOINT_KEY), KEPT_FILE).items():
+            _add(blobs, rel, sha, KEPT_FILE)
+    if EVICTED_FILE in names:
+        for rel, entry in _load_object(record / EVICTED_FILE).items():
+            _add(blobs, rel, _mapping(entry, EVICTED_FILE).get("blob"), EVICTED_FILE)
+    if WITHHELD_OWN_DELTA_FILE in names:
+        doc = _load_object(record / WITHHELD_OWN_DELTA_FILE)
+        for rel, entry in _mapping(doc.get("paths"), WITHHELD_OWN_DELTA_FILE).items():
+            _add(blobs, rel, _mapping(entry, WITHHELD_OWN_DELTA_FILE).get("blob"), WITHHELD_OWN_DELTA_FILE)
+        # Named without a blob: never landed. `unchanged` equals HEAD and is not collected.
+        for key in ("unlandable", "excluded"):
+            listed = doc.get(key)
+            if listed is None:
+                continue
+            if not isinstance(listed, (list, dict)):
+                raise _Unreadable(WITHHELD_OWN_DELTA_FILE)
+            withheld.update(_rel(rel, WITHHELD_OWN_DELTA_FILE) for rel in listed)
+    if marker is not None:
+        artifacts = _mapping(marker.get("run_artifacts"), "halted.json")
+        listed = artifacts.get("withheld")
+        if listed is not None:
+            if not isinstance(listed, (list, dict)):
+                raise _Unreadable("halted.json")
+            withheld.update(_rel(rel, "halted.json") for rel in listed)
+    return blobs, withheld
+
+
+def _ended_without_marker(root: Path, run_id: str, record: Path, names: set) -> "bool | str":
+    """True, False, or the evidence path the ending rests on (ended only if HEAD tracks it)."""
+    from coordinator_core.ops.dispatch_emit import ask_contract
+    from coordinator_core.ops.dispatch_emit.land_run import _RECORDED_EXIT_OUTCOMES
+    from coordinator_core.ops.dispatch_emit.run_artifacts import outcome_rel
+
+    stage = None
+    if ask_contract.RUN_STAGE_FILE in names:
+        stage = _load_object(record / ask_contract.RUN_STAGE_FILE).get("stage")
+    if stage in ("staged", "executing"):
+        return False
+    if ask_contract.RUN_OUTCOME_FILE in names:
+        loop = _load_object(record / ask_contract.RUN_OUTCOME_FILE).get("objective_loop")
+        if isinstance(loop, dict) and loop.get("outcome") in _RECORDED_EXIT_OUTCOMES:
+            return True
+    if stage == "landed":
+        return True
+    rel = outcome_rel(run_id)
+    if not (root / rel).is_file():
+        return False
+    state = _load_object(root / rel).get("state")
+    return rel if state in ("landed", "shipped", "abandoned") else False
+
+
+def _gather(root: Path, run_id: str) -> "_Run | Verdict":
+    """A `_Run` still to be checked, or the `Verdict` already settled for it."""
+    from coordinator_core.ops._path_guard import safe_id
+    from coordinator_core.ops.dispatch_emit import ask_contract, halted_run
+    from coordinator_core.ops.dispatch_emit.halt_tree_evict import BLOBS_DIR
+
+    if not safe_id(run_id):
+        return _keep(UNSAFE_ID)
+    try:
+        folder = root / ask_contract.RECORD_DIR_ROOT / run_id
+        if not folder.is_dir():
+            return _keep(MISSING)
+        record = ask_contract.record_dir(root, run_id)
+        with os.scandir(record) as entries:
+            names = {e.name for e in entries}
+
+        marker = None
+        landed_sha = None
+        halted = None
+        evidence = None
+        if halted_run.HALTED_FILE in names:
+            try:
+                marker = halted_run.read_strict(record)
+            except ValueError:
+                return _keep(UNREADABLE)
+        if marker is None:
+            ended = _ended_without_marker(root, run_id, record, names)
+            if not ended:
+                return _keep(NOT_ENDED)
+            if isinstance(ended, str):
+                evidence = ended
+        else:
+            status = marker.get("status")
+            if status == halted_run.STATUS_HALTED:
+                kind = marker.get("halted")
+                if kind in _HELD_HALT_KINDS or halted_run.halt_is_resumable(kind):
+                    return _keep(NOT_ENDED)
+                halted = marker
+            elif status not in (halted_run.STATUS_LANDED, halted_run.STATUS_SUPERSEDED, halted_run.STATUS_CLOSED):
+                return _keep(NOT_ENDED)
+            sha = marker.get("sha")
+            if isinstance(sha, str) and _SHA40.fullmatch(sha):
+                landed_sha = sha
+
+        blobs, withheld = _held_records(record, names, marker)
+        bare = [p for p in withheld if p not in blobs and not p.startswith(ask_contract.RECORD_DIR_ROOT + "/")]
+        if bare:
+            return _keep(NO_BLOB, bare)
+
+        named = set().union(*blobs.values())
+        for base in {folder, record}:
+            try:
+                with os.scandir(base / BLOBS_DIR) as entries:
+                    stray = [f"{BLOBS_DIR}/{e.name}" for e in entries if e.name not in named]
+            except FileNotFoundError:
+                continue
+            if stray:
+                return _keep(UNINDEXED, stray)
+        return _Run(run_id, record, blobs, landed_sha, halted, evidence)
+    except _Unreadable:
+        return _keep(UNREADABLE)
+    except (OSError, ValueError):
+        return _keep(READ_ERROR)
+
+
+def _landed(root: Path, run: _Run, rel: str, sha: str, committed: Optional[str]) -> bool:
+    """True when `committed` is the recorded blob `sha`, or the checkin form of the run's own copy of it."""
+    from coordinator_core.ops.dispatch_emit.halt_tree_evict import BLOBS_DIR
+    from coordinator_core.ops.dispatch_emit.kept_work import blob_sha, checkin_form
+
+    if committed is None:
+        return False
+    if committed == sha:
+        return True
+    try:
+        data = (run.record / BLOBS_DIR / sha).read_bytes()
+        if blob_sha(data) != sha:
+            return False
+        form = checkin_form(root, rel, data)
+    except (OSError, ValueError):
+        return False
+    return form is not None and blob_sha(form) == committed
+
+
+def _reachable_trees(root: Path, shas: set) -> dict:
+    """``{commit sha: tree sha}`` for each of `shas` HEAD is or descends from; empty on any failed read."""
+    from coordinator_core.git.commit_walk import commit_meta
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.git.git_state import head_sha
+    from coordinator_core.git_ancestry import ancestors_of
+
+    try:
+        common = resolve_git_common_dir(root)
+        head = head_sha(root)
+        if head is None:
+            return {}
+        metas = {sha: commit_meta(common, sha) for sha in sorted(shas)}
+        readable = [sha for sha, meta in metas.items() if meta is not None and meta["tree"]]
+        ok, reached = ancestors_of(readable, head, cwd=str(root))
+    except Exception:  # noqa: BLE001 -- an unproven ancestor holds its runs
+        return {}
+    return {sha: metas[sha]["tree"] for sha in reached} if ok else {}
+
+
+def _head_shas(root: Path, runs: list) -> dict:
+    """``{rel: blob sha}`` at HEAD for every recorded and evidence path; empty when HEAD is unreadable."""
+    from coordinator_core.git.git_state import head_blobs
+
+    wanted = {rel for run in runs for rel in run.blobs}
+    wanted.update(run.evidence for run in runs if run.evidence)
+    try:
+        return {rel: sha for rel, (_mode, sha) in head_blobs(root, sorted(wanted)).items()}
+    except Exception:  # noqa: BLE001 -- an unreadable HEAD lands nothing
+        return {}
+
+
+def _unlanded(root: Path, runs: list, heads: dict) -> dict:
+    """``{run_id: [rel]}`` for each run with a recorded blob neither HEAD nor its landed commit carries."""
+    from coordinator_core.git.git_state import read_tree_spine
+
+    open_: dict = {}
+    for run in runs:
+        left = [
+            (rel, sha)
+            for rel, shas in run.blobs.items()
+            for sha in shas
+            if not _landed(root, run, rel, sha, heads.get(rel))
+        ]
+        if left:
+            open_[run.run_id] = (run, left)
+
+    by_commit: dict = {}
+    for run, left in open_.values():
+        if run.landed_sha is not None:
+            by_commit.setdefault(run.landed_sha, []).append((run, left))
+    if by_commit:
+        for commit, tree in _reachable_trees(root, set(by_commit)).items():
+            rels = sorted({rel for _run, left in by_commit[commit] for rel, _sha in left})
+            try:
+                spine = read_tree_spine(root, rels, root_tree_sha=tree)
+            except Exception:  # noqa: BLE001 -- an unreadable tree holds its runs
+                spine = None
+            if spine is None:
+                continue
+            for run, left in by_commit[commit]:
+                still = []
+                for rel, sha in left:
+                    parent, _, leaf = rel.rpartition("/")
+                    entry = spine.get(parent, {}).get(leaf)
+                    if not _landed(root, run, rel, sha, entry[1] if entry else None):
+                        still.append((rel, sha))
+                open_[run.run_id] = (run, still)
+    return {run_id: sorted({rel for rel, _sha in left}) for run_id, (_run, left) in open_.items() if left}
+
+
+def _driver_verdict(root: Path, run: _Run, owners: dict) -> Verdict:
+    """The verdict of a `halted` run that holds nothing: clearable only when terminal with no driver.
+
+    `owners` caches one fire-registry scan per call for markers that name no fire."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.halt_driver_liveness import LIVE, UNKNOWN, halt_driver_state
+    from coordinator_core.ops.dispatch_emit.run_terminality import classify_marker
+
+    try:
+        marker, record = run.marker, None
+        if not marker.get(halted_run.HALT_FIRE_FIELD):
+            from coordinator_core.ops.workflow_fire import session_runs
+
+            if not owners:
+                owners[None] = session_runs.fire_records_by_run(root)
+            owner = owners[None].get(run.run_id)
+            if owner is None or owner.fire_id is None:
+                return _keep(DRIVER_UNKNOWN)
+            marker = {**marker, halted_run.HALT_FIRE_FIELD: owner.fire_id}
+            record = owner.record
+        state = halt_driver_state(root, run.run_id, marker, record=record)["state"]
+        if state == LIVE:
+            return _keep(DRIVER_LIVE)
+        if state == UNKNOWN:
+            return _keep(DRIVER_UNKNOWN)
+        answer = classify_marker(root, run.run_id, marker, reconcile=False)
+    except Exception:  # noqa: BLE001 -- an unclassified run is kept
+        return _keep(READ_ERROR)
+    if not answer["terminal"] or answer["resumable"]:
+        return _keep(NOT_ENDED)
+    return Verdict(True, CLEARABLE)
+
+
+def _run_ids(root: Path) -> list:
+    from coordinator_core.ops._path_guard import safe_id
+    from coordinator_core.ops.dispatch_emit import ask_contract
+
+    try:
+        with os.scandir(root / ask_contract.RECORD_DIR_ROOT) as entries:
+            return sorted(e.name for e in entries if e.is_dir() and safe_id(e.name))
+    except FileNotFoundError:
+        return []
+
+
+def _verdicts(root: Path, names: list, deadline: Optional[float] = None) -> dict:
+    """Verdicts for a prefix of `names`: all of them, or those gathered by `deadline` (process time), at least one."""
+    out: dict = {}
+    pending: list = []
+    landed: set = set()
+    for name in names:
+        if deadline is not None and out and (
+            len(out) >= PAGE_MAX_RUNS
+            or time.process_time() + len(landed) * LANDED_SHA_CHARGE_SECONDS >= deadline
+        ):
+            break
+        got = _gather(root, name)
+        if isinstance(got, _Run):
+            pending.append(got)
+            if got.blobs and got.landed_sha:
+                landed.add(got.landed_sha)
+            out[name] = None
+        else:
+            out[name] = got
+
+    heads = _head_shas(root, pending) if pending else {}
+    ended = [run for run in pending if run.evidence is None or run.evidence in heads]
+    held = _unlanded(root, ended, heads) if ended else {}
+    owners: dict = {}
+    for run in pending:
+        if run.evidence is not None and run.evidence not in heads:
+            out[run.run_id] = _keep(NOT_ENDED)
+        elif run.run_id in held:
+            out[run.run_id] = _keep(UNLANDED_BLOB, held[run.run_id])
+        elif run.marker is not None:
+            out[run.run_id] = _driver_verdict(root, run, owners)
+        else:
+            out[run.run_id] = Verdict(True, CLEARABLE)
+    return out
+
+
+def clearable_runs(root: Path, run_ids: Optional[Iterable[str]] = None) -> dict:
+    """``{run_id: Verdict}`` for `run_ids`, or every run under ``state/warp``, in name order.
+
+    `root` is the worktree root. Only a `Verdict` with ``clearable`` true permits removing a run's
+    ``prompts/`` or ``withheld-blobs/``. Read-only, at most one git process, no time stop."""
+    root = Path(root)
+    names = _run_ids(root) if run_ids is None else sorted(set(run_ids))
+    return _verdicts(root, names)
+
+
+def _refuse(error: str) -> dict:
+    return {"ok": False, "error": error}
+
+
+@register_op(OP_NAME)
+def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
+    """JSON-RPC "dispatch.clearable_runs": one page of `clearable_runs` in name order.
+
+    Params: ``run_ids`` (list, narrows), ``after`` (run id, exclusive), ``detail`` (bool). Reply:
+    ``{ok, clearable, held_counts, examined, next_after}``; ``detail`` adds ``held``."""
+    from coordinator_core.lifecycle import main_worktree_root
+    from coordinator_core.ops._path_guard import safe_id
+
+    started = time.process_time()
+    if repo_root is None:
+        return _refuse(f"{OP_NAME} requires repo_root")
+    # The engine keys this op `show_top`: repo_root is the worktree root. `main_worktree_root` also takes `<repo>/.git`.
+    try:
+        root = Path(main_worktree_root(Path(repo_root)))
+    except ValueError as exc:
+        return _refuse(f"{OP_NAME}: {exc}")
+    params = params if isinstance(params, dict) else {}
+    run_ids = params.get("run_ids")
+    if run_ids is not None:
+        if not isinstance(run_ids, list) or not all(isinstance(r, str) and safe_id(r) for r in run_ids):
+            return _refuse(f"{OP_NAME}: run_ids must be a list of run ids")
+    after = params.get("after")
+    if after is not None and not (isinstance(after, str) and safe_id(after)):
+        return _refuse(f"{OP_NAME}: after must be a run id")
+
+    try:
+        names = _run_ids(root) if run_ids is None else sorted(set(run_ids))
+    except OSError as exc:
+        return _refuse(f"{OP_NAME}: cannot list runs: {exc}")
+    if after is not None:
+        names = [n for n in names if n > after]
+    verdicts = _verdicts(root, names, deadline=started + PAGE_BUDGET_SECONDS)
+
+    counts: dict = {}
+    for verdict in verdicts.values():
+        if not verdict.clearable:
+            counts[verdict.reason] = counts.get(verdict.reason, 0) + 1
+    reply = {
+        "ok": True,
+        "clearable": [n for n, v in verdicts.items() if v.clearable],
+        "held_counts": counts,
+        "examined": len(verdicts),
+        "next_after": names[len(verdicts) - 1] if len(verdicts) < len(names) else None,
+    }
+    if params.get("detail") is True:
+        reply["held"] = [
+            {"run_id": n, "reason": v.reason, "paths": list(v.paths)}
+            for n, v in verdicts.items() if not v.clearable
+        ]
+    return reply

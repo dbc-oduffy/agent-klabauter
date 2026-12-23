@@ -7,12 +7,14 @@ never counted. Drives plan.readiness_verdict and anchor_verdicts, the existing e
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from coordinator_core.ops import _anchor_premise, anchor_lane
 from coordinator_core.ops import plan_readiness_verdict as op
+from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.ops.dispatch_emit.run_truth_contract import (
     ANCHOR_BROKE,
     ANCHOR_HELD,
@@ -56,7 +58,6 @@ def _anchors_yaml(anchors: list) -> str:
 
 def _plan(root: Path, anchors: list) -> Path:
     (root / "docs" / "plans").mkdir(parents=True, exist_ok=True)
-    (root / ".git").mkdir(exist_ok=True)
     manifest = root / MANIFEST
     manifest.parent.mkdir(parents=True, exist_ok=True)
     manifest.write_text('{\n  "baseline_module_count": 18,\n  "headroom": 8\n}\n', encoding="utf-8")
@@ -65,11 +66,15 @@ def _plan(root: Path, anchors: list) -> Path:
         "census:\n  - question: q\n    command: echo a\n    result: '1'\n"
         "capabilities: []\n"
         + _anchors_yaml(anchors)
-        + "prime_exit_criterion:\n  statement: the op reports per class\n"
+        + "prime_exit_criterion:\n  statement: '`coordinator-invoke plan.readiness_verdict` reports per class; "
+        "`python -m pytest coordinator_core/ops/tests/test_replay_pf1_anchor_lane_3196ec.py` passes'\n"
         "  derived_from: state/sizings/2026-10-15-fixture.yaml\n"
         "---\n\n# Fixture\n\n## Tasks\n\n```yaml plan-tasks\n" + _SPINE + "```\n",
         encoding="utf-8",
     )
+    # An anchor check reads its files at the base ref, so HEAD has to resolve.
+    for args in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t.test", "commit", "-qm", "f", "--allow-empty"]):
+        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags())
     return root / ".git"
 
 

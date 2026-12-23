@@ -191,6 +191,7 @@ __all__ = [
     "foreign_deliveries",
     "note_commit",
     "take_due_repos",
+    "is_retrying_branch",
     "DUE_SWEEP_MIN_GAP_SECS",
     "reset_cadence_for_test",
 ]
@@ -684,6 +685,13 @@ def note_commit(repo_root: Union[str, Path]) -> None:
         entry = _backoff.get(Path(repo_root))
         if entry is not None:
             entry[1] = 0
+
+
+def is_retrying_branch(repo_root: Union[str, Path], branch: str) -> bool:
+    """True while the cadence holds `repo_root` due or in failure backoff. Cadence state is per
+    repo, so `branch` must be the checked-out one."""
+    with _cadence_lock:
+        return Path(repo_root) in _due_repos or Path(repo_root) in _backoff
 
 
 def mark_moved_heads(

@@ -516,19 +516,13 @@ def _withheld_reply(withheld: dict) -> dict:
 def is_halt_record_path(path: str) -> bool:
     """True when `path` is a run-record path the halt-records commit may stage: run state, sizing, plan,
     delivery or handoff. Any other path is product and lands only through the landing commit. A path under
-    the warp home is admitted only as a top-level `STATE_WARP_RECORD_FILES` name of a run dir."""
+    the warp home is admitted only as a top-level `CROSS_BOX_RECORD_FILES` name of a run dir."""
     norm = path.replace("\\", "/")
     if not norm.startswith(HALT_RECORD_PREFIXES):
         return False
-    warp = record_homes.home_rel("warp") + "/"
-    if not norm.startswith(warp):
+    if not norm.startswith(record_homes.home_rel("warp") + "/"):
         return True
-    from fnmatch import fnmatchcase
-
-    from coordinator_core.install.runtime_ignore_apply import STATE_WARP_RECORD_FILES
-
-    parts = norm[len(warp):].split("/")
-    return len(parts) == 2 and any(fnmatchcase(parts[1], pat) for pat in STATE_WARP_RECORD_FILES)
+    return is_cross_box_record(norm)
 
 
 def _stamp_run_baton(
@@ -847,17 +841,9 @@ LEAKED_PRODUCT_REFUSAL = "halt-record-product-leak"
 
 
 def _run_git(worktree_root: Path, *args: str) -> Optional[str]:
-    import subprocess
+    from coordinator_core.git.run import run_git
 
-    from coordinator_core.win_portability import no_console_creationflags
-
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(worktree_root), *args], capture_output=True, text=True, encoding="utf-8",
-            timeout=30, **no_console_creationflags(),
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
+    proc = run_git(["-C", str(worktree_root), *args], timeout=30)
     return proc.stdout if proc.returncode == 0 else None
 
 
@@ -1322,7 +1308,7 @@ def _record_set_owed(
     A tracked path holding a peer hunk it cannot split off is named in ``reply["record_withheld"]``
     and not landed. Product never enters. Never raises: a failure is ``reply["record_set_error"]``."""
     from coordinator_core.git.checkpoint_hunks import checkpoint_own_blobs
-    from coordinator_core.ops.dispatch_emit.run_record_set import run_record_set
+    from coordinator_core.ops.dispatch_emit.run_record_set import run_record_set, split_oversize
 
     try:
         owed = run_record_set(worktree_root, run_id)
@@ -1338,6 +1324,7 @@ def _record_set_owed(
             held = [p for p in held if p not in unbaselined or p in refused]
             failed = split_reply.get("own_split_read_failed", {})
             reasons.update({p: failed.get(p, "hunk a peer run recorded") for p in refused})
+        landable, oversize = split_oversize(worktree_root, [*fresh, *(p for p in dirty if p not in set(held))])
     except Exception as exc:  # noqa: BLE001 -- the record set never fails the halt commit
         return [], {}, {"record_set_error": f"{type(exc).__name__}: {exc}"}
     reply: dict = {}
@@ -1345,7 +1332,9 @@ def _record_set_owed(
         reply["record_withheld"] = {p: reasons.get(p, "peer hunk") for p in held}
     if owed.incomplete:
         reply["record_set_incomplete"] = True
-    return [*fresh, *(p for p in dirty if p not in set(held))], blobs, reply
+    if oversize:
+        reply["oversize"] = oversize
+    return landable, blobs, reply
 
 
 def _drop_ignored_records(worktree_root: Path, record_paths: list, ignored_excluded: list) -> list:
@@ -2084,10 +2073,15 @@ def _land(
         extra_evicted = {"evicted": eviction.evicted, **({"unimportable": eviction.unimportable} if eviction.unimportable else {})}
     else:
         extra_evicted = {}
+    from coordinator_core.ops.dispatch_emit.run_record_set import run_artifact_paths
+
     try:
         allowed = run_record_pathspec(
             run_id, record_dir_rel,
-            [p for p in (sizing_rel, baton_rel, outcome_rel, outcome_path, halt_plan, delivery_note_rel(run_id)) if isinstance(p, str) and p],
+            [
+                *(p for p in (sizing_rel, baton_rel, outcome_rel, outcome_path, halt_plan, delivery_note_rel(run_id)) if isinstance(p, str) and p),
+                *run_artifact_paths(worktree_root, run_id),
+            ],
         )
     except RecordPathspecError as exc:
         return _error(f"halt-record allow-set refused: {exc}", refused="halt-record-allow-set", **base)

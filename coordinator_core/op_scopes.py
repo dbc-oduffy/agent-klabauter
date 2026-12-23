@@ -954,6 +954,8 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "dispatch.research_belt_commission_mark":   "common_dir",
     # dispatch.run_terminality — COMPUTE_ONLY: run_dir is relative to the calling worktree.
     "dispatch.run_terminality":                 "show_top",
+    # dispatch.clearable_runs — COMPUTE_ONLY: reads state/warp under the calling worktree.
+    "dispatch.clearable_runs":                  "show_top",
     # dispatch.docs_check_rag_gate — COMPUTE_ONLY, "common_dir": detects UE and example-retrieval-repo in the CALLING
     # repo (`repo_root`), so the warm engine must resolve the caller's worktree.
     "dispatch.docs_check_rag_gate":             "common_dir",

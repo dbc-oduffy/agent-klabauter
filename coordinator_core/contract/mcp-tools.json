@@ -1856,6 +1856,13 @@
       "name": "dispatch__claim_cli_write"
     },
     {
+      "description": "JSON-RPC \"dispatch.clearable_runs\": one page of `clearable_runs` in name order.\n\nParams: ``run_ids`` (list, narrows), ``after`` (run id, exclusive), ``detail`` (bool). Reply:\n``{ok, clearable, held_counts, examined, next_after}``; ``detail`` adds ``held``.",
+      "inputSchema": {
+        "type": "object"
+      },
+      "name": "dispatch__clearable_runs"
+    },
+    {
       "description": "JSON-RPC \"dispatch.close_halted_run_rejected\": verify HEAD still equals the halt anchor, then close the run.\n\n``dispatch.close_halted_run_rejected``: closes a halted run whose withheld edits the EM deliberately rejects.\n\nParams: ``run_id`` (string, required), ``rejected_paths`` (non-empty list of withheld paths the EM rejects,\nrequired unless the run withholds nothing: then it may be omitted and the run closes with empty\ndispositions and no git spawn), ``reason`` (non-empty string, required, never defaulted). Fail-closed: the\nmarker is ``halted`` or ``resumed``, no live successor holds the run, and every withheld path classifies: a rejected path is ``rejected`` when HEAD's blob\nequals its blob at the halt anchor (``landed`` when HEAD already carries the kept blob instead); a path not named\nrejected must already be ``landed``/``lost``/``scratch-abandoned`` as ``close_halted_run_superseded`` classifies\nthem. Any other path refuses naming it; marker and index stay unchanged. On success the marker is rewritten\n``status: closed`` with ``closed: {reason, at, disposition: rejected}`` and ``path_dispositions`` (every path), the\nrun leaves the halt-withheld index and its parent ask ends as the superseded close ends it.\nTwo git spawns: ``rev-list`` (anchor), ``cat-file --batch-check`` (HEAD, anchor and kept blobs).\nA successful close then lands one scoped closure commit of the run's record files with ``Checkpoint-Run-Closed:``\ntrailers (``halted_run_close_commit.commit_close_records``): ``add`` and ``commit`` spawns beyond the two above, none on a\nrefusal; a refused commit never fails the close.\nReply: ``{ok, run_id, dispositions, reason, recorded, records_commit?, records_commit_error?}`` or ``{ok: false, error}``.",
       "inputSchema": {
         "type": "object"
@@ -2087,7 +2094,7 @@
       "name": "dispatch__release_halted_path"
     },
     {
-      "description": "JSON-RPC \"dispatch.release_run_token\": delete one run's unclaimed token record.\n\n``dispatch.release_run_token``: the sanctioned peer release of one warp run token.\n\nParams: ``{\"run_id\": str}``.\nReply: ``{ok, run_id, released, token_removed, index_entry_removed, claim_markers_removed,\nrecord: {session_id, sizing_rel, minted_at} | None}``; ``released`` is true when the unclaimed\ntoken record, the live-run index entry or a footprint claim marker existed and is now gone, and\n``record`` is null only when no token record was held. A stopped run (nothing executes it) is marked\n``abandoned`` (``abandoned_marked``) even when nothing was left to release, so its paths stop being claimed. The token's sha256 is never echoed. Removes the unclaimed record only\n(``run_token.discard``), so a terminal commit holding the claim is unaffected. No spawn, no git call.",
+      "description": "JSON-RPC \"dispatch.release_run_token\": delete one run's unclaimed token record.\n\n``dispatch.release_run_token``: the sanctioned peer release of one warp run token.\n\nParams: ``{\"run_id\": str}``.\nReply: ``{ok, run_id, released, token_removed, index_entry_removed, claim_markers_removed,\nrecord: {session_id, sizing_rel, minted_at} | None}``; ``released`` is true when the unclaimed\ntoken record, the live-run index entry or a footprint claim marker existed and is now gone, and\n``record`` is null only when no token record was held. A stopped run (nothing executes it) is marked\n``abandoned`` (``abandoned_marked``) even when nothing was left to release, so its paths stop being claimed. The token's sha256 is never echoed. Removes the unclaimed record only\n(``run_token.discard``), so a terminal commit holding the claim is unaffected. A run marked abandoned\nhas its record committed (``record_commit``); otherwise no spawn, no git call.",
       "inputSchema": {
         "type": "object"
       },

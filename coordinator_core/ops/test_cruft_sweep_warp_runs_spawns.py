@@ -17,12 +17,17 @@ DAY = 86400
 
 
 def _run(root, name, *, outcome_age_days=None):
+    log = root / "state" / "distillation-log.md"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("a", encoding="utf-8") as fh:
+        fh.write(f"## Run r1\n- state/warp/{name}/ -> DISTILLED, fate (run: r1)\n")
     run = root / "state" / "warp" / name
     (run / "prompts").mkdir(parents=True)
     (run / "prompts" / "p.md").write_text("x" * 10)
     if outcome_age_days is not None:
         f = run / RUN_OUTCOME_FILE
         f.write_text("{}")
+        (run / "halted.json").write_text('{"status": "landed"}')
         t = time.time() - outcome_age_days * DAY
         os.utime(f, (t, t))
     return run

@@ -10,16 +10,25 @@ from typing import Callable, Iterable, Optional
 
 from coordinator_core.session.record_homes import home_rel
 
-#: Top-level files of `state/warp/<run_id>/` that are committed, each with the `module.function` that
-#: reads it from a commit's tree or from another box's checkout after a pull. A file with no reader is not listed.
+#: Top-level files of `state/warp/<run_id>/` that are committed, each with one reader: `module.function`
+#: under `ops.dispatch_emit`, a full `coordinator_core.` dotted path, or `<sibling repo>:<path>`.
+#: A file with no reader is not listed.
 CROSS_BOX_RECORD_READERS: dict[str, str] = {
-    "halted.json": "ask_contract.read_halt_record",
+    "run.json": "example-cockpit-repo:src/lib/cockpit/working-on.ts",
     "manifest.json": "ask_contract.read_halt_record",
+    "requirements.md": "ask_contract.requirement_first_lines",
+    "pm-intent.md": "ask_route_witness._ask_path",
+    "ask.md": "halt_pauses._ask_record",
+    "relayed-ask.md": "halt_pauses._ask_record",
+    "run-outcome.json": "coordinator_core.distill.warp_consumed.classify_runs",
+    "halted.json": "ask_contract.read_halt_record",
     "kept.json": "kept_work.read",
     "returns.json": "row_returns.read",
 }
 #: The names of `CROSS_BOX_RECORD_READERS`: the one allowlist every enumerator reads.
 CROSS_BOX_RECORD_FILES = frozenset(CROSS_BOX_RECORD_READERS)
+#: The kept files no prune, sweep or cleanup deletes, at any age, whether or not distill has read the run.
+PERMANENT_RUN_FILES = frozenset({"ask.md", "relayed-ask.md", "pm-intent.md", "requirements.md"})
 #: A committed `state/` blob larger than this many bytes is refused.
 STATE_BLOB_MAX_BYTES = 262144
 #: The limit for text under `STATE_REFERENCE_PREFIX`: vendored reference pages, cited by path, that grow upstream.
@@ -36,13 +45,22 @@ def _norm(rel: str) -> str:
     return str(rel).replace("\\", "/").lstrip("/")
 
 
-def is_cross_box_record(rel: str) -> bool:
-    """True when `rel` is a top-level allowlisted file of `state/warp/<run_id>/` (never a nested one)."""
+def _run_dir_file_name(rel: str) -> Optional[str]:
     parts = PurePosixPath(_norm(rel)).parts
     root = PurePosixPath(home_rel("warp")).parts
     if len(parts) != len(root) + 2 or parts[: len(root)] != root:
-        return False
-    return parts[-1] in CROSS_BOX_RECORD_FILES
+        return None
+    return parts[-1]
+
+
+def is_cross_box_record(rel: str) -> bool:
+    """True when `rel` is a top-level allowlisted file of `state/warp/<run_id>/` (never a nested one)."""
+    return _run_dir_file_name(rel) in CROSS_BOX_RECORD_FILES
+
+
+def is_permanent_run_file(rel: str) -> bool:
+    """True when `rel` is a top-level `PERMANENT_RUN_FILES` file of a run dir; deletion legs skip it."""
+    return _run_dir_file_name(rel) in PERMANENT_RUN_FILES
 
 
 def state_blob_violations(

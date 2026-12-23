@@ -80,7 +80,8 @@ def test_an_unusable_base_export_leaves_every_red_unmeasured_not_pre_existing(wo
     root, _orig, _declared = world
     _dirty_sibling(root, monkeypatch, held=False)
     _write_export(root, AT_BASE, runner_exit=2)
-    out = _revert(root, base_export_path=EXPORT, failing_output=_output())
+    said = {n: "AssertionError: 41 <= 37" for n in AT_BASE}  # a red with no detail is indeterminate, not unmeasured
+    out = _revert(root, base_export_path=EXPORT, failing_output={**_output(), **said})
     assert out["base_unmeasured"] is True and out["pre_existing"] == []
     assert sorted(out["unmeasured"]) == sorted(AT_BASE)
 

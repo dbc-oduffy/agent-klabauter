@@ -33,7 +33,8 @@ def _repo(root: Path, sizing: str = SIZING) -> Path:
         "census:\n  - question: q\n    command: echo a\n    result: '1'\n"
         "capabilities: []\nanchor_premises: []\n"
         f"sizing_object: {sizing}\n"
-        "prime_exit_criterion:\n  statement: the op reports per class\n"
+        "prime_exit_criterion:\n  statement: '`coordinator-invoke plan.readiness_verdict` reports per class; "
+        "`python -m pytest coordinator_core/ops/tests/test_readiness_own_run_withheld_premise.py` passes'\n"
         f"  derived_from: {sizing}\n"
         "---\n\n# Fixture\n\n## Tasks\n\n```yaml plan-tasks\n" + _SPINE + "```\n",
         encoding="utf-8",

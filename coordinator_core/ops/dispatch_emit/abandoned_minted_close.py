@@ -110,6 +110,12 @@ def close_abandoned(
             resumed = _resumed_parents(wt, deadline)
         if name in resumed and _closable(wt, name, marker, current) and halted_run.mark_closed(rdir, CLOSE_REASON, at):
             closed.append(name)
+    if closed:
+        from coordinator_core.ops.dispatch_emit.run_record_set import commit_run_records
+
+        got = commit_run_records(wt, closed, f"warp: record closed abandoned runs {', '.join(closed)}")
+        if got.get("error"):
+            print(f"abandoned_minted_close: record commit failed: {got['error']}", file=sys.stderr)
     return closed
 
 

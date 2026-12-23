@@ -49,7 +49,8 @@ def test_a_leg_that_exceeds_its_budget_is_reported_over_budget(tmp_path, monkeyp
     assert code == test_leg_run.EXIT_TIMEOUT == 3
     assert verdict["over_budget"] is True
     assert verdict["status_after"] == "fail"
-    assert verdict["failing_detail"][0]["message"].startswith("timeout:")
+    assert verdict["summary"].startswith("timeout:") and verdict["failing_detail"] == []
+    assert verdict["timeout"]["budget_s"] == 1 and verdict["leg_type"] == "test_infra"
     assert verdict["elapsed_s"] < 30
 
 
@@ -71,7 +72,9 @@ def _review_test_leg_prompt() -> str:
 @pytest.mark.parametrize("compose", [_halt_reverify_prompt, _review_test_leg_prompt])
 def test_default_leg_prompt_runs_the_one_engine_command_and_never_loops(compose):
     prompt = compose()
-    assert prompt.count(_LEG_CLI) == 1
-    lowered = prompt.lower().replace("passed_alone", "")
+    # The halt re-verify leg runs through the remote wrapper of the same command.
+    cli = _LEG_CLI.replace("test_leg_run", "test_leg_remote") if compose is _halt_reverify_prompt else _LEG_CLI
+    assert prompt.count(cli) == 1
+    lowered = prompt.lower().replace("passed_alone", "").replace("background-isolation", "")
     for word in _FORBIDDEN:
         assert word not in lowered, f"{compose.__name__} prompt carries {word!r}"

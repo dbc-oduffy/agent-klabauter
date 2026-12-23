@@ -8,8 +8,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from coordinator_core.session.record_homes import home_rel
-
 _DAY = 86400.0
 _MB = 1024 * 1024
 
@@ -60,7 +58,8 @@ _LOCAL_IGNORE = ".coordinator-local/*"
 
 # Absent by design: .coordinator-local/coordinator-sessions (and its claim index),
 # state/plan-sidecars, state/ledgers, state/kill-ledger.md, state/memo-outbox,
-# .project-rag*. A test pins the absence.
+# .project-rag*. A test pins the absence. state/warp too: an age rule deletes runs distill has
+# not read; `state_run_prune` prunes the ones it has.
 CATEGORIES: tuple[Category, ...] = (
     _transient("scratch-top", "scratch", "*", "scratch/"),
     _transient("scratch-pytest-basetemp", "scratch", "**/pytest-of-*/pytest-*", "scratch/",
@@ -68,7 +67,6 @@ CATEGORIES: tuple[Category, ...] = (
     _transient("scratch-pytest-current", "scratch", "**/pytest-of-*/current", "scratch/"),
     _transient("state-scratch", "state/scratch", "*", "scratch/"),
     _transient("subagent-share", f"{_LOCAL}/subagent-share", "*", _LOCAL_IGNORE),
-    _record("warp-runs", home_rel("warp"), "*", home_rel("warp") + "/"),
     _record("review-trail-state", "state/review-trail", "*", "state/review-trail/"),
     _record("review-trail-local", f"{_LOCAL}/review-trail", "*", _LOCAL_IGNORE),
     _record("local-plan-sidecars", f"{_LOCAL}/plan-sidecars", "*", _LOCAL_IGNORE),

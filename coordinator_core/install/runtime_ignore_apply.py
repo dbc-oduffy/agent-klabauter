@@ -3,7 +3,8 @@
 `apply_runtime_ignore` appends the template rules the root `.gitignore` does not cover and
 untracks (in-process `index_write.splice_index` removal, index only, no git spawn) the tracked
 runtime files they match. Paths under `UNTRACK_EXEMPT_PREFIXES` (memo-outbox, committed warp and
-queue-grind records) are never untracked, except warp run prompts. `ENGINE_RULES` (engine-owned,
+queue-grind records) are never untracked, except warp run prompts. A run's `prompts/` and
+`withheld-blobs/` stay tracked unless `run_clearable` clears the run. `ENGINE_RULES` (engine-owned,
 warp run prompts) and `ENGINE_RUNTIME_IGNORE_RULES` (machine receipts) apply in addition to the
 template and even when the template is absent.
 `STATE_WARP_BLOCK_RULES` (state/warp scratch ignored, run-record files re-included) is installed
@@ -18,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from coordinator_core.git import index_write
+from coordinator_core.ops.state_commit_policy import CROSS_BOX_RECORD_FILES
 from coordinator_core.session import record_homes
 from coordinator_core.install.write_surface import (
     ShapedClause,
@@ -80,17 +82,41 @@ class ApplyResult:
     untracked: tuple[str, ...]
     skipped: str | None = None
     state_warp_block: str = ""
+    held: tuple[str, ...] = ()
+    """Matched run `prompts/` and `withheld-blobs/` paths left tracked because their run is not clearable."""
+
+
+_HELD_DIRS = frozenset({"prompts", "withheld-blobs"})
+
+
+def _held_paths(root: Path, tracked: tuple[str, ...]) -> tuple[str, ...]:
+    """The paths of `tracked` under a run's `_HELD_DIRS` whose run is not clearable; all of them
+    when the predicate fails."""
+    by_run: dict[str, list[str]] = {}
+    for path in tracked:
+        if path.startswith(f"{_WARP}/"):
+            parts = path[len(_WARP) + 1 :].split("/")
+            if len(parts) >= 3 and parts[1] in _HELD_DIRS:
+                by_run.setdefault(parts[0], []).append(path)
+    if not by_run:
+        return ()
+    try:
+        from coordinator_core.ops.dispatch_emit.run_clearable import clearable_runs
+
+        verdicts = clearable_runs(root, list(by_run))
+        cleared = {run_id for run_id, verdict in verdicts.items() if verdict.clearable}
+    except Exception:  # noqa: BLE001 -- an unanswered run stays tracked
+        cleared = set()
+    return tuple(sorted(p for run_id, paths in by_run.items() if run_id not in cleared for p in paths))
 
 
 ENGINE_RULES: tuple[str, ...] = (WARP_PROMPTS_RULE,)
 UNREAL_ONLY_RULES = frozenset({"Intermediate/"})
 
-STATE_WARP_RECORD_FILES: tuple[str, ...] = (
-    "run.json", "requirements.md", "pm-intent.md", "ask.md", "relayed-ask.md",
-    "kept.json", "withheld-own-delta.json", "returns.json", "run-outcome.json", "manifest.json",
-    "halted*", "landed*",
-)
-"""Top-level run-dir files a terminal run keeps; `state_run_prune.THIN_KEEP_FILES` plus the cross-box records."""
+STATE_WARP_RECORD_FILES: tuple[str, ...] = tuple(sorted(CROSS_BOX_RECORD_FILES))
+"""Top-level run-dir files the block re-includes: `state_commit_policy.CROSS_BOX_RECORD_FILES`."""
+UNTRACK_EXEMPT_RUN_FILES = frozenset({"withheld-own-delta.json"})
+"""Top-level run-dir names the block ignores but an already tracked copy of is never untracked."""
 
 STATE_WARP_BLOCK_BEGIN = "# >>> state/warp run artifacts (managed by coordinator setup; synced in place)"
 STATE_WARP_BLOCK_END = "# <<< state/warp run artifacts"
@@ -148,13 +174,17 @@ def _sync_state_warp_block(root: Path) -> str:
 def state_warp_scratch_tracked(root: Path) -> tuple[str, ...]:
     """Tracked paths below a run dir that the state/warp block ignores (scratch, not kept records).
 
-    Top-level files directly under `state/warp/` (the bypass ledger) are never reported.
+    Top-level files directly under `state/warp/` (the bypass ledger) and a run dir's
+    top-level `UNTRACK_EXEMPT_RUN_FILES` are never reported.
     """
     rules = _parse_rules("\n".join(STATE_WARP_BLOCK_RULES))
     return tuple(
         p
         for p in sorted(read_index_paths(root))
-        if p.startswith(f"{_WARP}/") and p.count("/") >= 3 and _covered(rules, p)
+        if p.startswith(f"{_WARP}/")
+        and p.count("/") >= 3
+        and not (p.count("/") == 3 and p.rsplit("/", 1)[1] in UNTRACK_EXEMPT_RUN_FILES)
+        and _covered(rules, p)
     )
 
 
@@ -210,6 +240,10 @@ def apply_runtime_ignore(repo_root: Path, template: Path | None = None) -> Apply
     known = set(findings.tracked)
     scratch = tuple(p for p in state_warp_scratch_tracked(root) if p not in known)
     findings = type(findings)(findings.missing, (*findings.tracked, *scratch))
+    held = _held_paths(root, findings.tracked)
+    if held:
+        kept = set(held)
+        findings = type(findings)(findings.missing, tuple(p for p in findings.tracked if p not in kept))
     if findings.missing:
         _append_rules(root, findings.missing)
     if findings.tracked:
@@ -221,4 +255,4 @@ def apply_runtime_ignore(repo_root: Path, template: Path | None = None) -> Apply
         ),
     )
     skipped = "template not found" if template is None else None
-    return ApplyResult(findings.missing, findings.tracked, skipped, block_outcome)
+    return ApplyResult(findings.missing, findings.tracked, skipped, block_outcome, held)

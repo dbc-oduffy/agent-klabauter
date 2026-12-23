@@ -79,6 +79,17 @@ def _peer_run(repo: Path, stage: str, writes: list) -> str:
     return run_id
 
 
+def _own_run(repo: Path) -> str:
+    """The admitting run's record with the sizing its exclusions are read from, and the written file."""
+    run_id = "warp-own-bbbbbb-20261201T000000-fedcba"
+    rec = repo / "state" / "warp" / run_id
+    rec.mkdir(parents=True)
+    (rec / "run.json").write_text(json.dumps({"sizing_rel": "sizing.yaml"}), encoding="utf-8")
+    (repo / "sizing.yaml").write_text("intent: fix the gap\n", encoding="utf-8")
+    (repo / "a.py").write_text("", encoding="utf-8")
+    return run_id
+
+
 def test_string_edge_becomes_chunk_dict(tmp_path: Path) -> None:
     repo, plan = _repo(tmp_path)
     result = _add(repo, plan, _task(depends_on=["C1"]))
@@ -112,9 +123,9 @@ def test_admit_run_id_refuses_a_live_peer_claim(tmp_path: Path) -> None:
     repo, plan = _repo(tmp_path)
     peer = _peer_run(repo, "staged", ["a.py"])
     before = plan.read_text(encoding="utf-8")
-    result = _add(repo, plan, _task(), admit_run_id="warp-own-bbbbbb-20261201T000000-fedcba")
+    result = _add(repo, plan, _task(body="Fix the gap."), admit_run_id=_own_run(repo))
     assert result["exit_code"] == 1 and not result["applied"]
-    assert f"a.py: {peer} (staged)" in result["error"]
+    assert f"a.py: claimed by a live run {peer} (staged)" in result["error"]
     assert result["owners"] == {"a.py": {peer: "staged"}}
     assert plan.read_text(encoding="utf-8") == before
 
@@ -122,7 +133,7 @@ def test_admit_run_id_refuses_a_live_peer_claim(tmp_path: Path) -> None:
 def test_admit_run_id_adds_the_row_when_the_claimant_is_terminal(tmp_path: Path) -> None:
     repo, plan = _repo(tmp_path)
     _peer_run(repo, "halted", ["a.py"])
-    result = _add(repo, plan, _task(), admit_run_id="warp-own-bbbbbb-20261201T000000-fedcba")
+    result = _add(repo, plan, _task(body="Fix the gap."), admit_run_id=_own_run(repo))
     assert result["exit_code"] == 0 and result["applied"], result
     assert _row(plan, "X1")["id"] == "X1"
 

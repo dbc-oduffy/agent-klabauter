@@ -6,7 +6,8 @@ record: {session_id, sizing_rel, minted_at} | None}``; ``released`` is true when
 token record, the live-run index entry or a footprint claim marker existed and is now gone, and
 ``record`` is null only when no token record was held. A stopped run (nothing executes it) is marked
 ``abandoned`` (``abandoned_marked``) even when nothing was left to release, so its paths stop being claimed. The token's sha256 is never echoed. Removes the unclaimed record only
-(``run_token.discard``), so a terminal commit holding the claim is unaffected. No spawn, no git call.
+(``run_token.discard``), so a terminal commit holding the claim is unaffected. A run marked abandoned
+has its record committed (``record_commit``); otherwise no spawn, no git call.
 """
 
 from __future__ import annotations
@@ -41,7 +42,13 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     marked = abandoned_runs.mark_abandoned_if_stopped(root, run_id, sizing if isinstance(sizing, str) else None)
     if not marked:
         marked = release_halted_path.settle_stopped(root, run_id)
+    committed: dict = {}
+    if marked:
+        from coordinator_core.ops.dispatch_emit.run_record_set import commit_run_record
+
+        committed = commit_run_record(root, root, run_id, f"warp: record abandoned run {run_id}")
     return {
+        **({"record_commit": committed} if committed else {}),
         "ok": True,
         "run_id": run_id,
         "abandoned_marked": marked,

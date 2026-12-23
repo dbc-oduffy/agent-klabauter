@@ -12,8 +12,8 @@ from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process]
 
-KEEP = ["state/warp/run-a/halted.json", "state/warp/run-a/manifest.json", "state/warp/run-b/kept.json"]
-DROP = ["state/warp/run-a/run.json", "state/warp/run-a/sub/halted.json", "state/warp/run-b/requirements.md"]
+KEEP = ["state/warp/run-a/halted.json", "state/warp/run-a/run.json", "state/warp/run-b/requirements.md"]
+DROP = ["state/warp/run-a/usage.json", "state/warp/run-a/sub/halted.json", "state/warp/run-b/landed.json"]
 
 
 def _git(root: Path, *args: str) -> str:

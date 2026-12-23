@@ -535,6 +535,7 @@ OP_MODULE_MAP: Dict[str, str] = {
     "dispatch.commit_merge":                   "coordinator_core.ops.dispatch_emit.merge_commit",
     "dispatch.supersede_slice":                "coordinator_core.ops.dispatch_emit.slice_supersede",
     "dispatch.run_terminality":                "coordinator_core.ops.dispatch_emit.run_terminality",
+    "dispatch.clearable_runs":                 "coordinator_core.ops.dispatch_emit.run_clearable",
     "dispatch.record_halted_run_landed":       "coordinator_core.ops.dispatch_emit.halted_run_landed",
     "dispatch.record_halted_run_effected":     "coordinator_core.ops.dispatch_emit.halted_run_effected",
     "dispatch.paused_runs":                    "coordinator_core.ops.dispatch_emit.halt_pauses",

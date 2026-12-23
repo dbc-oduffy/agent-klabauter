@@ -12,7 +12,7 @@ import pytest
 
 from coordinator_core.ops import state_run_prune
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
-from coordinator_core.ops.state_commit_policy import STATE_RUN_RETENTION_SECONDS
+from coordinator_core.ops.state_commit_policy import PERMANENT_RUN_FILES, STATE_RUN_RETENTION_SECONDS
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process]
@@ -29,7 +29,18 @@ def _git(root: Path, *args: str) -> str:
     ).stdout
 
 
-def _put(root: Path, run: str, rel: str, mtime: float, text: str = "x\n") -> Path:
+def _harvest_log(root: Path, run: str, disposition: str = "DISTILLED") -> None:
+    """Append a distillation-log row for `run`."""
+    log = root / "state" / "distillation-log.md"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("a", encoding="utf-8") as fh:
+        fh.write(f"## Run d1\n- state/warp/{run}/run-outcome.json -> {disposition}, harvested (run: d1)\n")
+
+
+def _put(root: Path, run: str, rel: str, mtime: float, text: str = "x\n", read: bool = True) -> Path:
+    """Write a run file; `read` also records the run as distill-read."""
+    if read:
+        _harvest_log(root, run)
     path = root / RECORD_DIR_ROOT / run / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
@@ -37,8 +48,8 @@ def _put(root: Path, run: str, rel: str, mtime: float, text: str = "x\n") -> Pat
     return path
 
 
-def _ended(root: Path, run: str, mtime: float = OLD) -> None:
-    _put(root, run, "halted.json", mtime, json.dumps({"status": "landed"}))
+def _ended(root: Path, run: str, mtime: float = OLD, read: bool = True) -> None:
+    _put(root, run, "halted.json", mtime, json.dumps({"status": "landed"}), read=read)
 
 
 @pytest.fixture
@@ -60,15 +71,48 @@ def test_aged_ended_run_loses_untracked_files_and_keeps_tracked_and_cross_box(re
     _ended(repo, RUN)
     tracked = _put(repo, RUN, "run.json", OLD)
     _git(repo, "add", "-f", str(tracked.relative_to(repo)))
-    gone = [_put(repo, RUN, "prompts/p.md", OLD), _put(repo, RUN, "withheld-blobs/ab/blob", OLD)]
+    sha = _git(repo, "rev-parse", "HEAD:README.md").strip()
+    gone = [
+        _put(repo, RUN, "prompts/p.md", OLD),
+        _put(repo, RUN, f"withheld-blobs/{sha}", OLD),
+        _put(repo, RUN, "evicted.json", OLD, json.dumps({"README.md": {"blob": sha}})),
+    ]
 
     out = state_run_prune.prune(repo, now=NOW)
 
-    assert out == {"files": 2, "runs": 1}
+    assert out == {"files": 3, "runs": 1}
     assert all(not p.exists() for p in gone)
     assert tracked.exists()
     assert (repo / RECORD_DIR_ROOT / RUN / "halted.json").exists()
     assert not (repo / RECORD_DIR_ROOT / RUN / "prompts").exists()
+
+
+@pytest.mark.parametrize("parts", [("evicted.json", "blob"), ("evicted.json",), ("blob",)])
+def test_an_aged_run_holding_unlanded_work_is_kept(repo, parts) -> None:
+    _ended(repo, RUN)
+    sha = "a" * 40
+    held = []
+    if "evicted.json" in parts:
+        held.append(_put(repo, RUN, "evicted.json", OLD, json.dumps({"src/x.py": {"blob": sha}})))
+    if "blob" in parts:
+        held.append(_put(repo, RUN, f"withheld-blobs/{sha}", OLD))
+
+    assert state_run_prune.prune(repo, now=NOW) == {"files": 0, "runs": 0}
+    assert all(p.exists() for p in held)
+
+
+def test_a_failing_clearable_check_deletes_nothing(repo, monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit import run_clearable
+
+    def boom(root, run_ids=None):
+        raise RuntimeError("check failed")
+
+    _ended(repo, RUN)
+    target = _put(repo, RUN, "prompts/p.md", OLD)
+    monkeypatch.setattr(run_clearable, "clearable_runs", boom)
+
+    assert state_run_prune.prune(repo, now=NOW) == {"files": 0, "runs": 0}
+    assert target.exists()
 
 
 def test_fresh_run_is_kept(repo) -> None:
@@ -123,25 +167,63 @@ def test_a_cited_run_is_kept_and_an_uncited_one_is_pruned(repo) -> None:
     assert kept.exists() and not gone.exists()
 
 
-def _harvest_log(root: Path, run: str) -> None:
-    log = root / "state" / "distillation-log.md"
-    log.parent.mkdir(parents=True, exist_ok=True)
-    log.write_text(
-        f"## Run d1\n- state/warp/{run}/run-outcome.json -> DISTILLED, harvested (run: d1)\n", encoding="utf-8"
-    )
+def test_an_unread_terminal_run_is_kept_and_a_read_one_is_pruned(repo) -> None:
+    read = "ask-20261101T000004-eeeeee"
+    for run, was_read in ((RUN, False), (read, True)):
+        _ended(repo, run, read=was_read)
+        _put(repo, run, "run-outcome.json", OLD, "{}", read=was_read)
+    kept = _put(repo, RUN, "prompts/p.md", OLD, read=False)
+    gone = _put(repo, read, "prompts/p.md", OLD)
 
-
-def test_an_unharvested_terminal_run_is_kept_and_a_harvested_one_is_pruned(repo) -> None:
-    harvested = "ask-20261101T000004-eeeeee"
-    for run in (RUN, harvested):
-        _ended(repo, run)
-        _put(repo, run, "run-outcome.json", OLD, "{}")
-    kept = _put(repo, RUN, "prompts/p.md", OLD)
-    gone = _put(repo, harvested, "prompts/p.md", OLD)
-    _harvest_log(repo, harvested)
-
-    assert state_run_prune.prune(repo, now=NOW) == {"files": 2, "runs": 1}
+    assert state_run_prune.prune(repo, now=NOW) == {"files": 1, "runs": 1}
     assert kept.exists() and not gone.exists()
+
+
+@pytest.mark.parametrize("disposition", [None, "PRESERVE", "SKIP"])
+def test_a_run_ended_without_an_outcome_is_kept_until_distill_reads_it(repo, disposition) -> None:
+    _ended(repo, RUN, read=False)
+    target = _put(repo, RUN, "prompts/p.md", OLD, read=False)
+    if disposition:
+        _harvest_log(repo, RUN, disposition)
+
+    assert state_run_prune.prune(repo, now=NOW) == {"files": 0, "runs": 0}
+    assert target.exists()
+
+    _harvest_log(repo, RUN)
+
+    assert state_run_prune.prune(repo, now=NOW) == {"files": 1, "runs": 1}
+    assert not target.exists()
+
+
+def test_a_read_run_with_no_ending_record_keeps_its_prompts(repo) -> None:
+    target = _put(repo, RUN, "prompts/p.md", OLD)
+
+    assert state_run_prune.prune(repo, now=NOW) == {"files": 0, "runs": 0}
+    assert target.exists()
+
+
+def test_the_full_pass_on_a_read_run_keeps_every_permanent_file(repo) -> None:
+    _ended(repo, RUN)
+    permanent = [_put(repo, RUN, name, OLD) for name in sorted(PERMANENT_RUN_FILES)]
+    nested = _put(repo, RUN, "stages/ask.md", OLD)
+    stale = _put(repo, RUN, "halted.json.pre-ruling", OLD)
+
+    assert len(permanent) == 4
+    assert state_run_prune.prune(repo, now=NOW) == {"files": 2, "runs": 1}
+    assert all(p.exists() for p in permanent)
+    assert not nested.exists() and not stale.exists()
+
+
+def test_unread_runs_do_not_spend_the_dir_cap(repo, monkeypatch) -> None:
+    monkeypatch.setattr(state_run_prune, "STATE_RUN_PRUNE_MAX_DIRS", 1)
+    unread = "ask-20261101T000005-ffffff"
+    _put(repo, unread, "prompts/p.md", OLD - 100, read=False)
+    os.utime(repo / RECORD_DIR_ROOT / unread, (OLD - 100, OLD - 100))
+    _ended(repo, RUN)
+    gone = _put(repo, RUN, "prompts/p.md", OLD)
+
+    assert state_run_prune.prune(repo, now=NOW) == {"files": 1, "runs": 1}
+    assert not gone.exists()
 
 
 def test_an_unreadable_distillation_log_keeps_everything(repo, monkeypatch) -> None:
@@ -224,7 +306,6 @@ def test_terminal_run_past_thin_age_keeps_only_its_record(repo) -> None:
         _put(repo, RUN, "agent.log", THIN_AGE),
         _put(repo, RUN, "stages/s1/dirt", THIN_AGE),
     ]
-    _harvest_log(repo, RUN)
 
     out = state_run_prune.prune(repo, now=NOW)
 
@@ -240,12 +321,11 @@ def test_thinning_keeps_every_record_the_state_warp_ignore_block_reincludes(repo
 
     _put(repo, RUN, "halted.json", THIN_AGE, json.dumps({"status": "landed"}))
     records = [
-        _put(repo, RUN, name.replace("*", "-x.json") if name.endswith("*") else name, THIN_AGE)
+        _put(repo, RUN, name, THIN_AGE)
         for name in STATE_WARP_RECORD_FILES
-        if name not in state_run_prune._KEEP_MARKERS
+        if name not in state_run_prune._KEEP_MARKERS and name != "halted.json"
     ]
     scratch = _put(repo, RUN, "prompts/p.md", THIN_AGE)
-    _harvest_log(repo, RUN)
 
     assert state_run_prune.prune(repo, now=NOW) == {"files": 1, "runs": 1}
     assert all(p.exists() for p in records)
@@ -264,10 +344,10 @@ def test_terminal_run_inside_thin_age_and_non_terminal_run_are_not_thinned(repo,
     assert keep_young.exists() and keep_live.exists()
 
 
-def test_thinning_still_honours_the_unharvested_guard(repo) -> None:
-    _put(repo, RUN, "halted.json", THIN_AGE, json.dumps({"status": "landed"}))
-    _put(repo, RUN, "run-outcome.json", THIN_AGE, "{}")
-    scratch = _put(repo, RUN, "prompts/p.md", THIN_AGE)
+def test_thinning_still_honours_the_distill_read_guard(repo) -> None:
+    _put(repo, RUN, "halted.json", THIN_AGE, json.dumps({"status": "landed"}), read=False)
+    _put(repo, RUN, "run-outcome.json", THIN_AGE, "{}", read=False)
+    scratch = _put(repo, RUN, "prompts/p.md", THIN_AGE, read=False)
 
     assert state_run_prune.prune(repo, now=NOW)["files"] == 0
     assert scratch.exists()

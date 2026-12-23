@@ -100,7 +100,7 @@ def test_end_to_end(tmp_path, monkeypatch):
     sess_before = sess.read_bytes()
 
     for cat in policy.CATEGORIES:
-        if cat.name in ("scratch-top", "scratch-pytest-basetemp", "scratch-pytest-current", "warp-runs"):
+        if cat.name in ("scratch-top", "scratch-pytest-basetemp", "scratch-pytest-current"):
             continue
         for name, days in (("a0", 0), ("a1", 1), ("a2", 2), ("a3", 40)):
             if cat.unit_glob.endswith(".log"):
@@ -137,7 +137,7 @@ def test_end_to_end(tmp_path, monkeypatch):
     assert _stamp(root).exists()
 
     for cat in policy.CATEGORIES:
-        if cat.name in ("scratch-top", "scratch-pytest-basetemp", "scratch-pytest-current", "warp-runs"):
+        if cat.name in ("scratch-top", "scratch-pytest-basetemp", "scratch-pytest-current"):
             continue
         base = root / cat.relpath
         for name, expect in (("a0", True), ("a1", True), ("a2", False), ("a3", False)):
@@ -146,8 +146,8 @@ def test_end_to_end(tmp_path, monkeypatch):
     assert (root / ".coordinator-local/subagent-share/tracked-old/f0.bin").exists()
     assert (root / "scratch/s0").exists() and (root / "scratch/s1").exists()
     assert not (root / "scratch/s2").exists() and not (root / "scratch/s3").exists()
-    for name, expect in (("w0", True), ("w1", True), ("w2", False), ("done", False), ("live", True)):
-        assert (root / "state/warp" / name).exists() is expect, name
+    for name in ("w0", "w1", "w2", "done", "live"):  # no distillation log: no run was read yet
+        assert (root / "state/warp" / name).exists(), name
     assert not (root / "scratch/warp/done").exists()
     assert (root / "scratch/warp/live").exists()
     assert tracked_md.read_bytes() == b"tracked bytes\n"
@@ -178,13 +178,18 @@ def test_no_index_keeps_everything(tmp_path, monkeypatch):
 def test_category_without_gitignore_line_is_skipped(tmp_path, monkeypatch):
     _small_policy(monkeypatch, keep=0)
     root = _make_repo(tmp_path)
-    (root / ".gitignore").write_text("state/warp/\n", encoding="utf-8")
+    kept_line = next(c.gitignore_line for c in policy.CATEGORIES if c.name == "review-trail-state")
+    (root / ".gitignore").write_text(kept_line + "\n", encoding="utf-8")
     _unit(root, "scratch/old", 100)
-    _warp(root, "old", 100)
+    _unit(root, "state/review-trail/old", 100)
     result = prune.run_prune(root, now=NOW)
     assert (root / "scratch/old").exists()
     assert result["skipped"]["scratch-top"] == "not_ignored"
-    assert not (root / "state/warp/old").exists()
+    assert not (root / "state/review-trail/old").exists()
+
+
+def test_no_age_rule_covers_engine_runs():
+    assert not [c.name for c in policy.CATEGORIES if c.relpath.startswith("state/warp")]
 
 
 def test_links_are_unlinked_never_descended_and_linked_root_is_skipped(tmp_path, monkeypatch):
@@ -340,7 +345,8 @@ def test_pytest_basetemp_prunes_stale_runs_inside_newest_dir(tmp_path):
     assert (root / "scratch" / "bt" / "keep.txt").exists()
 
 
-def test_stale_dangling_pytest_current_link_beyond_newest_is_removed(tmp_path):
+def test_stale_dangling_pytest_current_link_beyond_newest_is_removed(tmp_path, monkeypatch):
+    _small_policy(monkeypatch, keep=1)
     root = _make_repo(tmp_path)
     t = NOW - 40 * 86400
     links = []
