@@ -5,7 +5,7 @@ What this guard is, in four points (DoE tripwire A-BOX-CAP-COUNTS-COMMANDS-NOT-A
   1. It never counts dispatched agents. An idle agent costs the box nothing; a cap on agents
      throttles the fleet and leaves the box-killers running.
   2. It keys on the command's class and the calling session's process tree, both measured.
-  3. Heavy: typecheck (any tsc, a second one per session included), builds, unscoped test
+  3. Heavy: typecheck (any tsc), builds, unscoped test
      tiers, any vitest run whose workers are not capped, watch modes, `pnpm -r` and other
      every-workspace runs, UE launches, reindexes.
   4. A caller's claim of need never admits. No justification, priority or "light" field is read.
@@ -21,7 +21,7 @@ Legs, in order, each denying once (no hold, sleep or retry):
                through any shell the launch guard reads) is refused to every dispatched agent,
                listed types included, and the main thread's class for it is never widened; a
                coordinator:executor running only one-shot `tsc --noEmit` is admitted here and
-               bounded by the one-typecheck-per-session rule
+               bounded by the ram-floor leg
   box-hold     every heavy class, scoped tests included: a live Group EM box hold set by another
                session denies; the holder is admitted; an absent, expired or malformed record admits
   ram-floor    available RAM minus the reserve of every still-unattributed lease stays at or
@@ -420,7 +420,7 @@ def _identity_leg(payload: Dict[str, Any], command: str, heavy_name: str, cls) -
     if verdict.allowed:
         return None
     # Group EM ruling 2026-10-10: an executor verifies its own chunk with `tsc --noEmit`; the
-    # session-cap leg's one-typecheck rule still bounds it.
+    # ram-floor leg still bounds it.
     if payload.get("agent_type") == _EXECUTOR_TYPE and payload.get("agent_id") and cls.noemit_tsc:
         return None
     verifier = payload.get("agent_type") in _VERIFIER_TYPES or (
@@ -593,21 +593,6 @@ def _chain_pids(by_pid: Mapping[int, Any], start: int, anchor_pid: int) -> set:
     return chain
 
 
-def _second_typecheck(anchor, primitives) -> List[int]:
-    """Holder pids of the session's live, attributed typecheck leases."""
-    from coordinator_core.bash_guards import _heavy_lease_store as leases
-
-    leases.reap(primitives)
-    return [
-        r.holder_pid
-        for r in leases.live_leases()
-        if r.heavy_class == HeavyClass.TYPECHECK.value
-        and r.session_pid == anchor.pid
-        and r.session_ctime == anchor.ctime
-        and (r.holder_pid, r.holder_ctime) != (r.session_pid, r.session_ctime)
-    ]
-
-
 def _cap_leg(
     config: Mapping[str, Any],
     payload: Dict[str, Any],
@@ -615,7 +600,6 @@ def _cap_leg(
     *,
     heavy: bool,
     background: bool,
-    typecheck: bool = False,
     snapshot_out: Optional[List[Any]] = None,
     warn_out: Optional[List[str]] = None,
 ) -> Tuple[Optional[Any], Optional[Any], Optional[Any], int]:
@@ -696,19 +680,6 @@ def _cap_leg(
             0,
         )
     _attribute_open(census, rows, anchor)
-    running = _second_typecheck(anchor, primitives) if typecheck else []
-    if running:
-        return (
-            _deny_text(
-                LEG_SESSION_CAP,
-                "session already runs a typecheck: pids %s" % ", ".join(str(p) for p in running),
-                _retry("wait for it to finish"),
-                legacy="Wait for it to finish",
-            ),
-            anchor,
-            census,
-            launch,
-        )
     commands = (
         census_mod.live_heavy_commands(census_mod.heavy_roots(census.heavy, rows, anchor.pid), primitives)
         if heavy
@@ -812,8 +783,8 @@ def _fold_claimed(census, rows, anchor, chain):
 
 
 def _attribute_open(census, rows, anchor) -> None:
-    """Bind the session's open leases to the command trees they launched, before any count reads
-    them, so a running typecheck is seen by the one-typecheck rule."""
+    """Bind the session's open leases to the command trees they launched, so a running command's
+    memory is not also held back as an unattributed reserve."""
     from coordinator_core.bash_guards import _heavy_lease_store as leases
     from coordinator_core.bash_guards import _session_census as census_mod
 
@@ -944,8 +915,7 @@ def _admit(payload: Dict[str, Any], command: str, cls, config) -> Any:
     if not _bypassed(LEG_SESSION_CAP, payload, command):
         envelope, anchor, census, launch = _cap_leg(
             config, payload, primitives, heavy=heavy, background=cls.background,
-            typecheck=cls.heavy_class is HeavyClass.TYPECHECK, snapshot_out=snapshot,
-            warn_out=warnings,
+            snapshot_out=snapshot, warn_out=warnings,
         )
         if envelope is not None:
             return denied(LEG_SESSION_CAP, envelope, anchor, census)

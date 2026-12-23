@@ -92,7 +92,7 @@ def world(tmp_path, monkeypatch):
     _put(root, OWN, b"A = 2\n")
     _put(root, SHARED, SHARED_OWN)
     run_write_prints.record(root, RUN, [OWN, SHARED])
-    _put(root, CODE_B, b"B = 1\n_CACHE = {}\n")
+    _put(root, CODE_B, b"B = 1\n_CACHE = {1: 1}\n")
     _put(root, SHARED, SHARED_BOTH)
 
     seen = {rel: (root / rel).read_bytes() for rel in (OWN, SHARED)}

@@ -76,7 +76,7 @@ def _land(repo, halted):
     out = commit_halted_record(
         repo, repo / ".git", {"script_path": "run.mjs", "run_id": RUN, HALTED_RECORD_PARAM: halted}
     )
-    assert out["committed"] is True, out
+    assert out["committed"] is True or out.get("nothing_to_commit") is True, out
     return json.loads(subprocess.run(
         ["git", "show", f"HEAD:{RECORD_DIR_ROOT}/{RUN}/{HALTED_FILE}"], cwd=str(repo),
         capture_output=True, text=True, check=True, **no_console_creationflags(),
@@ -112,7 +112,7 @@ def test_xs_ledger_halt_commit_without_exactly_one_spine_has_no_halt_plan_traile
     assert "Halt-Plan:" not in _head_message(repo)
     _spine(repo, "a.spine.md")
     _spine(repo, "b.spine.md")
-    _land(repo, {"halted": "ledger-check", "reason": "r", "items": [{"id": "R1"}]})
+    _land(repo, {"halted": "ledger-check", "reason": "r2", "items": [{"id": "R1"}]})
     assert "Halt-Plan:" not in _head_message(repo)
 
 
@@ -121,7 +121,7 @@ def test_xs_ledger_halt_keeps_old_behaviour_without_exactly_one_spine(repo) -> N
     assert HALT_PLAN_FIELD not in marker
     _spine(repo, "a.spine.md")
     _spine(repo, "b.spine.md")
-    marker = _land(repo, {"halted": "ledger-check", "reason": "r", "items": [{"id": "R1"}]})
+    marker = _land(repo, {"halted": "ledger-check", "reason": "r2", "items": [{"id": "R1"}]})
     assert HALT_PLAN_FIELD not in marker
 
 

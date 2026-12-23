@@ -898,6 +898,27 @@ int door_hook_event_name(const char *json, size_t len, buf_t *out) {
     return door_json_top_string(json, len, "hook_event_name", out);
 }
 
+static const char *const door_dispatch_event_reverdict_tools[] = {
+    "Bash", "PowerShell", "Write", "Edit", "MultiEdit", "NotebookEdit",
+};
+
+int door_hook_call_reverdicts_cold(const char *op, const char *payload, size_t plen) {
+    if (door_hook_op_reverdicts_cold(op)) return 1;
+    if (!op || !payload || strcmp(op, "hooks.dispatch_event") != 0) return 0;
+    buf_t event = {0}, tool = {0};
+    int hit = 0;
+    if (buf_init(&event, 16) && buf_init(&tool, 16) &&
+        door_hook_event_name(payload, plen, &event) && strcmp(event.data, "PreToolUse") == 0 &&
+        door_json_top_string(payload, plen, "tool_name", &tool)) {
+        for (size_t i = 0; i < sizeof door_dispatch_event_reverdict_tools / sizeof *door_dispatch_event_reverdict_tools; i++) {
+            if (strcmp(tool.data, door_dispatch_event_reverdict_tools[i]) == 0) { hit = 1; break; }
+        }
+    }
+    free(event.data);
+    free(tool.data);
+    return hit;
+}
+
 int door_json_top_string(const char *json, size_t len, const char *want, buf_t *out) {
     size_t want_len = strlen(want);
     cursor_t c = { json, json + len };

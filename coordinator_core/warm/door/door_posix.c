@@ -1572,7 +1572,7 @@ static int emit_post_delivery_failure(const char *detail, int argc, char **argv,
         return emit_hook_irreversible_unchecked(detail);
     }
     if (g_precheck_armed && emit_precheck_if_matched()) return 0;
-    if (g_door_hook_mode && door_hook_op_reverdicts_cold(g_hook_op)) {
+    if (g_door_hook_mode && door_hook_call_reverdicts_cold(g_hook_op, g_hook_payload, g_hook_payload_len)) {
         int budget = remaining_ms(g_call_started_ms, DOOR_HOOK_LIVE_READ_MS);
         if (budget > 0) {
             door_log_fail_open("re-verdict cold after a delivered call with no usable answer");

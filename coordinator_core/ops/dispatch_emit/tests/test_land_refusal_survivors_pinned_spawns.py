@@ -39,6 +39,7 @@ _PINS = {
     "secret-in-diff": _TESTS + "test_landing_secrets.py",
     "lost-definition": _TESTS + "test_landing_refusal_kinds.py",
     "unreviewed": _TESTS + "test_halt_refire_non_refire_refusals.py",
+    "source-only-binding": _TESTS + "test_terminal_commit_source_only.py",
     "halted-run": _TESTS + "test_halted_record_commit.py",
     "head-moved": _TESTS + "test_terminal_commit_deadline_bound.py",
     "branch-mismatch": _TESTS + "test_terminal_commit.py",

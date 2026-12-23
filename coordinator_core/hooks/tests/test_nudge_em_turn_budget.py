@@ -67,6 +67,12 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(ers, "session_route_phase", lambda *a, **k: e.phase)
     monkeypatch.delenv("COORDINATOR_HOOK_NUDGE_EM_TURN_BUDGET_DISABLED", raising=False)
     monkeypatch.setattr(gws, "general_work_root", lambda: None)
+    plugin = tmp_path / "plugin"
+    (plugin / "snippets").mkdir(parents=True)
+    for name in ("new-project", "repo-setup"):
+        (plugin / "skills" / name).mkdir(parents=True)
+        (plugin / "skills" / name / "SKILL.md").write_text("---\nengine-role: none\n---\n", encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin))
     return e
 
 

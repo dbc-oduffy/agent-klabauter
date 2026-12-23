@@ -431,11 +431,12 @@ _RECORD_CACHE_MAX = 4096
 def _read_signed(key: str, sig: tuple, fetched: Optional[dict] = None) -> Optional[dict]:
     """The record at `key` whose stat signature is `sig`: the cached read while `sig` is unchanged, else
     `fetched[key]` (a `_read_batch` result) or one bounded read, cached. None when the file is unreadable.
+    Trap: a full cache clears mid-batch, so a key that was a hit when the batch was chosen is read here.
     The returned dict is shared; copy before mutating."""
     hit = _RECORD_CACHE.get(key)
     if hit is not None and hit[0] == sig:
         return hit[1]
-    record = fetched.get(key) if fetched is not None else _read(Path(key))
+    record = fetched[key] if fetched is not None and key in fetched else _read(Path(key))
     if record is None:
         _RECORD_CACHE.pop(key, None)
         return None
@@ -459,6 +460,27 @@ def read_cached(path: Optional[Path]) -> Optional[dict]:
         return None
     record = _read_signed(key, (st.st_mtime_ns, st.st_size))
     return None if record is None else dict(record)
+
+
+def _read_cached_many(paths: list) -> list:
+    """`[read_cached(p) for p in paths]`, with every file the record cache lacks read in one `_read_batch`."""
+    signed: list = []
+    for path in paths:
+        try:
+            st = os.stat(path)
+        except (OSError, TypeError):
+            signed.append((str(path), None))
+        else:
+            signed.append((str(path), (st.st_mtime_ns, st.st_size)))
+    misses = [key for key, sig in signed if sig is not None and (_RECORD_CACHE.get(key) or (None,))[0] != sig]
+    fetched = {**dict.fromkeys(misses), **_read_batch(misses)} if misses else {}
+    out: list = []
+    for key, sig in signed:
+        if sig is None:
+            _RECORD_CACHE.pop(key, None)
+        record = _read_signed(key, sig, fetched) if sig is not None else None
+        out.append(None if record is None else dict(record))
+    return out
 
 
 def _scan_signed(directory: Path, *, strict: bool = False) -> tuple[list[tuple[str, tuple, dict]], bool]:
@@ -485,7 +507,7 @@ def _scan_signed(directory: Path, *, strict: bool = False) -> tuple[list[tuple[s
                     continue
                 signed.append((entry, (st.st_mtime_ns, st.st_size)))
             misses = [e.path for e, sig in signed if (_RECORD_CACHE.get(e.path) or (None,))[0] != sig]
-            fetched = _read_batch(misses) if misses else {}
+            fetched = {**dict.fromkeys(misses), **_read_batch(misses)} if misses else {}
             for entry, sig in signed:
                 record = _read_signed(entry.path, sig, fetched)
                 if record is not None:
@@ -1567,11 +1589,12 @@ def _pointed_records(repo_root: Path, home: Path, claimed: bool, session_id: Opt
     pointers = run_pointers.held(repo_root, ("claimed",) if claimed else ("live",), lister=_pointer_lister)
     new: list[dict] = []
     legacy: list[dict] = []
-    for pointer in sorted(pointers, key=lambda p: f"{p['run_id']}.json"):
-        if session_id is not None and pointer.get("session_id") != session_id:
-            continue
-        run_id = pointer["run_id"]
-        record = read_cached(_record_path(repo_root, run_id, claimed=claimed, home=home))
+    run_ids = [
+        p["run_id"] for p in sorted(pointers, key=lambda p: f"{p['run_id']}.json")
+        if session_id is None or p.get("session_id") == session_id
+    ]
+    records = _read_cached_many([_record_path(repo_root, r, claimed=claimed, home=home) for r in run_ids])
+    for run_id, record in zip(run_ids, records):
         if record is not None:
             new.append(record)
         elif (str(repo_root), claimed, run_id) in _LEGACY_ONLY:

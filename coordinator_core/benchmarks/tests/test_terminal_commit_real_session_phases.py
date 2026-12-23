@@ -10,7 +10,6 @@ from coordinator_core.ops.dispatch_emit import process_artifact_policy, terminal
 pytestmark = pytest.mark.complete
 
 _PRE_COMMIT_LEGS = (
-    "locate_run_dir",
     "contested_by_live_peers",
     "_checkin_bytes",
     "_pre_commit_gates",

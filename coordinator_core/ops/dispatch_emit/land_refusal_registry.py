@@ -156,6 +156,8 @@ _CLASSES: dict = {
                                        note="also a provenance kind"),
     "halted-run": _harm("refusal", MALFORMED_REQUEST, _TCI,
                         "a halted run belongs to dispatch.land_run; also a provenance kind"),
+    "source-only-binding": _harm("refusal", HEAD_INTEGRITY, _TCI,
+                                 "a source-only record, script, stage or own image does not hold"),
     "held-landed-overlap": _bug("refusal", _TCI, _q("held-landed-overlap")),
     "peer-claim": _bug("refusal", _TCI, _q("peer-claim")),
     "declared-write-missing": _bug("refusal", _TCI, "3c236b-1", "a declared write absent from disk"),

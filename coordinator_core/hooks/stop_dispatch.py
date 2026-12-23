@@ -428,7 +428,8 @@ def _research_drafting_stop_handler(params: dict, repo_root=None) -> dict:
     assistant text drafts a research or plan sequence (a research/plan mention plus a
     numbered or bulleted run of steps), and no engine-ask or research run fired this turn.
     Once per turn via the shared sentinel; reads only the transcript tail.
-    Never denies; silent on a chained or subagent Stop and on any failure."""
+    Never denies; silent on a chained or subagent Stop, under an `engine-role: none` skill,
+    and on any failure."""
     try:
         from coordinator_core.hooks import nudge_em_research_scoping as scoping
         from coordinator_core.hooks._payload import field
@@ -450,6 +451,11 @@ def _research_drafting_stop_handler(params: dict, repo_root=None) -> dict:
         if reads < scoping.READ_THRESHOLD and not _drafts_research_sequence(
             _last_assistant_text(transcript)
         ):
+            return no_advisory()
+        from coordinator_core.hooks._repo_root_walk import repo_root as _repo_root
+        from coordinator_core.session.skill_engine_role import engine_free_in_force
+
+        if payload.get("cwd") and engine_free_in_force(_repo_root(payload), sid, transcript):
             return no_advisory()
         sentinel = scoping._sentinel_path(sid)
         if scoping._already_signalled(sentinel, key):

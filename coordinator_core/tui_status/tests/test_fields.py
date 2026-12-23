@@ -221,9 +221,27 @@ def test_format_line_observed_values_and_middle() -> None:
     assert format_line("me", 0, 0.0).endswith("▱▱▱▱▱ 0% ctx · ~$0.00")
 
 
-def test_format_line_partial_marks_cost_only_when_observed() -> None:
-    assert format_line("me", None, 2, partial=True).endswith("~$2.00+ [coverage incomplete]")
-    assert "incomplete" not in format_line("me", None, None, partial=True)
+def test_format_line_partial_cost_carries_no_mark() -> None:
+    assert format_line("me", None, 2.55, partial=True) == "me · unknown · ~$2.55"
+    assert "+" not in format_line("me", None, None, partial=True)
+
+
+def test_format_line_cost_note_follows_the_cost_and_needs_an_observed_cost() -> None:
+    note = "(no price: opus-9)"
+    assert format_line("me", None, 2.71, cost_note=note) == "me · unknown · ~$2.71 (no price: opus-9)"
+    assert format_line("me", None, 2.71, partial=True, cost_note=note).endswith("~$2.71 (no price: opus-9)")
+    assert format_line("me", None, None, cost_note=note) == "me · unknown · unknown"
+
+
+def test_format_line_sheds_the_cost_note_after_gauge_cells_and_before_telemetry() -> None:
+    note = "(no price: opus-9)"
+    line = lambda columns: format_line("me", 40, 2.71, partial=True, cost_note=note, columns=columns,
+                                       ascii_context=True, middle=("repo",))
+    full = "me · ## 40% ctx · ~$2.71 (no price: opus-9)"
+    assert line(200) == f"{full} · repo"
+    assert line(len(full)) == full
+    assert line(len(full) - 1) == "me · 40% ctx · ~$2.71 (no price: opus-9)"
+    assert line(len("me · 40% ctx · ~$2.71 (no price: opus-9)") - 1) == "me · 40% ctx · ~$2.71"
 
 
 def test_format_line_has_no_remaining_label_option() -> None:

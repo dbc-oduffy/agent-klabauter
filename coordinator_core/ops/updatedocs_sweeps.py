@@ -7,6 +7,9 @@ docs/README Wikis table from docs/wiki). They left
 `updatedocs.gates` so that op stays a read-only verdict battery; this op is the
 mutating half and returns the same `{gates, rollup}` shape.
 
+A dry run writes nothing: each sweep takes `dry_run` and words its result as pending.
+A caller-substituted CLI is never run in a dry run, since it may ignore the flag.
+
 Repo-root resolution: keyed "common_dir" in coordinator_core/op_scopes.py, so the
 injected `repo_root` is the git COMMON DIR, not a worktree. The handler derives the
 worktree via `main_worktree_root()` exactly as `updatedocs.gates` does.
@@ -22,7 +25,7 @@ import io
 import re
 import subprocess
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from coordinator_core.ipc import register_op
 from coordinator_core.ops.fleet._common import main_worktree_root
@@ -32,7 +35,6 @@ from coordinator_core.ops.updatedocs_gates import (
     GateResult,
     GateVerdict,
     Severity,
-    _GateFn,
     _resolve_cli,
     _run,
     _run_in_process,
@@ -56,7 +58,13 @@ _YAML_QUEUE_FAMILIES = (
 )
 
 
-def _gate_queue_prune_sweep(repo_root: Path, settings_home: Path, overrides: dict) -> GateResult:
+_WOULD_PRUNE_RE = re.compile(r"^would prune (\d+) line\(s\) from (.+)$", re.MULTILINE)
+_YAML_SELECTED_RE = re.compile(r"(\d+) closed (?:bug|improvement)\(s\) selected for prune")
+
+
+def _gate_queue_prune_sweep(
+    repo_root: Path, settings_home: Path, overrides: dict, *, dry_run: bool = False
+) -> GateResult:
     bin_dir = settings_home / "bin"
     override_cli = overrides.get("prune_cli")
     prune_cli = Path(override_cli) if override_cli else None
@@ -64,6 +72,8 @@ def _gate_queue_prune_sweep(repo_root: Path, settings_home: Path, overrides: dic
 
     overall_fail = False
     total_pruned = 0
+    pending_entries = 0
+    unknown: list[str] = []
     lines: list[str] = []
 
     failures: list[str] = []
@@ -89,7 +99,9 @@ def _gate_queue_prune_sweep(repo_root: Path, settings_home: Path, overrides: dic
     }
 
     if existing_queues:
-        if override_cli:
+        if override_cli and dry_run:
+            unknown.append(f"prune_cli override not run in a dry run: {', '.join(existing_queues)}")
+        elif override_cli:
             # A caller-substituted CLI (overrides["prune_cli"]) is not
             # guaranteed to accept multiple positionals the way our own
             # prune-resolved-queue-entries.py now does — keep the original
@@ -111,9 +123,15 @@ def _gate_queue_prune_sweep(repo_root: Path, settings_home: Path, overrides: dic
             from coordinator_core.cli_entry import run_op_main
 
             paths = [str(repo_root / q) for q in existing_queues]
+            argv = ["--dry-run", *paths] if dry_run else paths
             proc = _run_in_process(
-                lambda: run_op_main("coordinator_core.ops.prune_resolved_queue_entries", paths, cwd=str(repo_root))
+                lambda: run_op_main("coordinator_core.ops.prune_resolved_queue_entries", argv, cwd=str(repo_root))
             )
+            if dry_run:
+                queue_by_path = {str(repo_root / q): q for q in existing_queues}
+                for count, path in _WOULD_PRUNE_RE.findall(proc.stdout or ""):
+                    total_pruned += int(count)
+                    lines.append(f"would prune {count} lines from {queue_by_path.get(path, path)}")
             if proc.returncode != 0:
                 overall_fail = True
                 stderr_lines = [ln for ln in (proc.stderr or "").splitlines() if ln.strip()]
@@ -146,7 +164,16 @@ def _gate_queue_prune_sweep(repo_root: Path, settings_home: Path, overrides: dic
             continue
         # A nonzero exit (partial-archive failure) must not collapse into CLEAN:
         # fold it into overall_fail like the legacy markdown leg above.
-        yaml_proc = _run(cli_path, ["--repo-root", str(repo_root)])
+        cli_args = ["--repo-root", str(repo_root)]
+        yaml_proc = _run(cli_path, [*cli_args, "--dry-run"] if dry_run else cli_args)
+        if dry_run and yaml_proc is not None and yaml_proc.returncode == 0:
+            stdout = yaml_proc.stdout or ""
+            selected = _YAML_SELECTED_RE.search(stdout)
+            if selected:
+                pending_entries += int(selected.group(1))
+                lines.append(f"would archive {selected.group(1)} closed entries from {family_dir}")
+            elif "nothing to prune" not in stdout:
+                unknown.append(f"{family_dir}: the prune CLI did not report what is pending")
         if yaml_proc is None or yaml_proc.returncode != 0:
             overall_fail = True
             exit_desc = "could not be spawned" if yaml_proc is None else f"exit {yaml_proc.returncode}"
@@ -172,6 +199,27 @@ def _gate_queue_prune_sweep(repo_root: Path, settings_home: Path, overrides: dic
             Severity.BLOCKING,
             detail={"lines": lines, "failures": failures},
         )
+    if dry_run and (total_pruned or pending_entries):
+        notes = "".join(f"; {note}" for note in unknown)
+        return GateResult(
+            "11i-queue-prune-sweep",
+            GateVerdict.FINDING,
+            f"dry run: would prune {total_pruned} resolved-state line(s) and archive "
+            f"{pending_entries} closed queue entries; nothing changed{notes}",
+            Severity.INFORMATIONAL,
+            detail={
+                "lines": lines + unknown,
+                "would_prune": total_pruned,
+                "would_archive": pending_entries,
+            },
+        )
+    if unknown:
+        return GateResult(
+            "11i-queue-prune-sweep",
+            GateVerdict.UNAVAILABLE,
+            "dry run: cannot tell what is pending: " + "; ".join(unknown),
+            detail={"lines": lines + unknown},
+        )
     if total_pruned:
         return GateResult(
             "11i-queue-prune-sweep",
@@ -184,11 +232,12 @@ def _gate_queue_prune_sweep(repo_root: Path, settings_home: Path, overrides: dic
         return GateResult(
             "11i-queue-prune-sweep",
             GateVerdict.FINDING,
-            "; ".join(skipped),
+            ("dry run: " if dry_run else "") + "; ".join(skipped),
             Severity.INFORMATIONAL,
             detail={"lines": lines, "skipped": skipped},
         )
-    return GateResult("11i-queue-prune-sweep", GateVerdict.CLEAN, "queue prune clean (no resolved bloat found)")
+    clean = "dry run: nothing to prune" if dry_run else "queue prune clean (no resolved bloat found)"
+    return GateResult("11i-queue-prune-sweep", GateVerdict.CLEAN, clean)
 
 
 # ---------------------------------------------------------------------------
@@ -200,7 +249,18 @@ def _gate_queue_prune_sweep(repo_root: Path, settings_home: Path, overrides: dic
 _REAPED_RE = re.compile(r"reaped\s+(\d+)|(\d+)\s+stale subagent-share sidecar\(s\) reaped", re.IGNORECASE)
 
 
-def _gate_reap_stale_sidecars(repo_root: Path, settings_home: Path, overrides: dict) -> GateResult:
+_WOULD_REAP_RE = re.compile(r"(\d+)\s+stale subagent-share sidecar\(s\) would be reaped")
+
+
+def _gate_reap_stale_sidecars(
+    repo_root: Path, settings_home: Path, overrides: dict, *, dry_run: bool = False
+) -> GateResult:
+    if overrides.get("cli") and dry_run:
+        return GateResult(
+            "11j-reap-stale-sidecars",
+            GateVerdict.UNAVAILABLE,
+            "dry run: cli override not run, so what is pending is unknown",
+        )
     if overrides.get("cli"):
         cli = Path(overrides["cli"])
         if not cli.exists():
@@ -214,7 +274,7 @@ def _gate_reap_stale_sidecars(repo_root: Path, settings_home: Path, overrides: d
 
         out, err = io.StringIO(), io.StringIO()
         try:
-            code = reap_stale_sidecars(str(repo_root), session_live, out=out, err=err)
+            code = reap_stale_sidecars(str(repo_root), session_live, dry_run=dry_run, out=out, err=err)
         except Exception as exc:  # noqa: BLE001 — a crashed reap is a failed gate, not a crashed op
             code = 1
             err.write(f"{type(exc).__name__}: {exc}\n")
@@ -227,6 +287,18 @@ def _gate_reap_stale_sidecars(repo_root: Path, settings_home: Path, overrides: d
             Severity.BLOCKING,
             detail={"stderr": proc.stderr[-_DETAIL_TAIL_CHARS:]},
         )
+    if dry_run:
+        pending = _WOULD_REAP_RE.search(proc.stdout or "")
+        if pending:
+            count = int(pending.group(1))
+            return GateResult(
+                "11j-reap-stale-sidecars",
+                GateVerdict.FINDING,
+                f"dry run: would reap {count} stale sidecar(s); nothing changed",
+                Severity.INFORMATIONAL,
+                detail={"would_reap": count},
+            )
+        return GateResult("11j-reap-stale-sidecars", GateVerdict.CLEAN, "dry run: no stale sidecar to reap")
     reaped_match = _REAPED_RE.search(proc.stdout or "")
     reaped = int(reaped_match.group(1) or reaped_match.group(2)) if reaped_match else 0
     if reaped:
@@ -245,26 +317,33 @@ def _gate_reap_stale_sidecars(repo_root: Path, settings_home: Path, overrides: d
 # ---------------------------------------------------------------------------
 
 
-def _gate_readme_wikis_table(repo_root: Path, settings_home: Path, overrides: dict) -> GateResult:
+def _gate_readme_wikis_table(
+    repo_root: Path, settings_home: Path, overrides: dict, *, dry_run: bool = False
+) -> GateResult:
     from coordinator_core.updatedocs._common import UpdatedocsTargetMissing
     from coordinator_core.updatedocs.readme_wikis import sync_readme_wikis
 
     try:
-        result = sync_readme_wikis(repo_root)
+        result = sync_readme_wikis(repo_root, dry_run=dry_run)
     except UpdatedocsTargetMissing as exc:
         return GateResult("11k-readme-wikis-table", GateVerdict.UNAVAILABLE, str(exc))
+    prefix = "dry run: " if dry_run else ""
     if result.changed:
+        verb = "would rewrite" if dry_run else "rewrote"
         return GateResult(
             "11k-readme-wikis-table",
             GateVerdict.FINDING,
-            f"rewrote docs/README.md Wikis table ({result.rows} rows, +{result.added} added, -{result.dropped} dropped)",
+            f"{prefix}{verb} docs/README.md Wikis table "
+            f"({result.rows} rows, +{result.added} added, -{result.dropped} dropped)",
             Severity.INFORMATIONAL,
             detail={"rows": result.rows, "added": result.added, "dropped": result.dropped},
         )
-    return GateResult("11k-readme-wikis-table", GateVerdict.CLEAN, "docs/README.md Wikis table already derived")
+    return GateResult(
+        "11k-readme-wikis-table", GateVerdict.CLEAN, f"{prefix}docs/README.md Wikis table already derived"
+    )
 
 
-_SWEEPS: dict[str, _GateFn] = {
+_SWEEPS: dict[str, Callable[..., GateResult]] = {
     "11i-queue-prune-sweep": _gate_queue_prune_sweep,
     "11j-reap-stale-sidecars": _gate_reap_stale_sidecars,
     "11k-readme-wikis-table": _gate_readme_wikis_table,
@@ -273,16 +352,33 @@ _SWEEPS: dict[str, _GateFn] = {
 
 @register_op("updatedocs.sweeps")
 def _updatedocs_sweeps(params: dict, repo_root: Optional[Path] = None) -> dict:
-    """JSON-RPC "updatedocs.sweeps" handler — applies the queue prune and the
-    sidecar reap and returns {"gates": [...], "rollup": {...}}.
+    """JSON-RPC "updatedocs.sweeps" handler — applies the queue prune, the sidecar
+    reap and the README Wikis table and returns {"gates": [...], "rollup": {...}}.
 
     Params (all optional):
         repo_root      (str) — worktree root; default: the injected common dir
                          translated through main_worktree_root(), else cwd.
         settings_home  (str) — override for $COORDINATOR_SETTINGS_HOME resolution.
+        gates          (list[str]) — named sweeps to run, in the order given;
+                         default: all. An unknown id, an empty list or a non-list
+                         is a ValueError before any sweep runs.
+        dry_run        (bool) — default false. True writes, deletes and commits
+                         nothing; a pending or clean summary starts "dry run:"
+                         and the reply carries "dry_run": true.
         overrides      (dict[str, dict]) — per-sweep keyword overrides keyed by
                          sweep id, for test/diagnostic use.
     """
+    requested = params.get("gates")
+    if requested is None:
+        requested = list(_SWEEPS)
+    if not isinstance(requested, list) or not requested:
+        raise ValueError(
+            f"updatedocs.sweeps: gates must be a non-empty list of sweep ids — known: {sorted(_SWEEPS)}"
+        )
+    unknown = [g for g in requested if not isinstance(g, str) or g not in _SWEEPS]
+    if unknown:
+        raise ValueError(f"updatedocs.sweeps: unknown gate id(s) {unknown} — known: {sorted(_SWEEPS)}")
+    dry_run = bool(params.get("dry_run"))
     explicit = params.get("repo_root")
     if explicit:
         root = Path(explicit)
@@ -292,8 +388,14 @@ def _updatedocs_sweeps(params: dict, repo_root: Optional[Path] = None) -> dict:
         root = Path.cwd()
     settings_home = _settings_home(params.get("settings_home"))
     overrides_by_gate: dict[str, dict] = params.get("overrides") or {}
-    results = [fn(root, settings_home, overrides_by_gate.get(sweep_id, {})) for sweep_id, fn in _SWEEPS.items()]
-    return {
+    results = [
+        _SWEEPS[sweep_id](root, settings_home, overrides_by_gate.get(sweep_id, {}), dry_run=dry_run)
+        for sweep_id in dict.fromkeys(requested)
+    ]
+    reply = {
         "gates": [r.to_dict() for r in results],
         "rollup": rollup(results),
     }
+    if dry_run:
+        reply["dry_run"] = True
+    return reply

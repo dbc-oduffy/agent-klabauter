@@ -226,7 +226,12 @@ def _command_opening(name: str) -> str:
 @pytest.mark.parametrize("skill", ["consolidate-git", "merging-to-main"])
 @pytest.mark.parametrize("via", ["skill", "command"])
 @pytest.mark.parametrize("name", ["Read", "Bash"])
-def test_ceremony_window_never_nags_across_repeated_calls(door, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], skill, via, name) -> None:
+def test_ceremony_window_never_nags_across_repeated_calls(door, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], skill, via, name) -> None:
+    plugin = tmp_path / "plugin"
+    (plugin / "snippets").mkdir(parents=True)
+    (plugin / "skills" / skill).mkdir(parents=True)
+    (plugin / "skills" / skill / "SKILL.md").write_text("---\nengine-role: none\n---\n", encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin))
     if via == "command":
         door.lines[0] = _command_opening(skill)
     else:

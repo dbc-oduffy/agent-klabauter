@@ -49,11 +49,14 @@ def chain_kin(
     except (OSError, ValueError, KeyError, TypeError):
         tokens = {}
 
+    # trap: only another run's record is held for the call; `run_id`'s own can be rebound within it.
     def sizings_of(rid: str) -> set[str]:
         try:
-            rec = rl.read_run(record_dir(root, rid)) or {}
+            rd = record_dir(root, rid)
+            rec = rl.read_run(rd) if rid == run_id else call_io_scope.memo("chain-kin-run", str(rd), lambda: rl.read_run(rd))
         except ValueError:
-            rec = {}
+            rec = None
+        rec = rec or {}
         rels = [rec.get("sizing_rel") or tokens.get(rid), *(rec.get(rl.EARLIER_SIZINGS_FIELD) or ())]
         return {str(r).replace("\\", "/") for r in rels if r and isinstance(r, (str, Path))}
 

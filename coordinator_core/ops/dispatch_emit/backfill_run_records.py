@@ -128,9 +128,27 @@ def _terminal(root: Path, run_id: str) -> bool:
     return bool(run_terminality._handler({"run_dir": rel}, repo_root=root).get("terminal"))
 
 
+def _holds_floor(root: Path, run_id: str, started: float) -> bool:
+    """False for an indexed run that can no longer write: terminal, holding no claim
+    (`live_run_index.run_holds_no_claim`), or started before `halted_withheld_index.stale_horizon` with no
+    file touched since. Trap: one dead index entry otherwise holds every younger run's records back for good."""
+    from coordinator_core.ops.dispatch_emit import halted_withheld_index, live_run_index
+
+    if _terminal(root, run_id) or live_run_index.run_holds_no_claim(root, run_id):
+        return False
+    cutoff = halted_withheld_index.stale_horizon()[0] / 1_000_000_000
+    if started >= cutoff:
+        return True
+    newest, cut = _newest_mtime(root, run_id)
+    return cut or newest >= cutoff
+
+
 def _floor(root: Path, starts: dict) -> float:
-    """The oldest live run's start; `inf` when no non-terminal indexed run has a known start."""
-    stamps = [s for rid, s in starts.items() if isinstance(s, (int, float)) and not isinstance(s, bool) and not _terminal(root, rid)]
+    """The oldest live run's start; `inf` when no indexed run with a known start still holds it (`_holds_floor`)."""
+    stamps = [
+        s for rid, s in starts.items()
+        if isinstance(s, (int, float)) and not isinstance(s, bool) and _holds_floor(root, rid, s)
+    ]
     return min(stamps) if stamps else float("inf")
 
 

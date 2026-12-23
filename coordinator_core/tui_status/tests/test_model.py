@@ -33,6 +33,19 @@ def test_empty_optional_fields_are_dropped_and_unknown_stays_unknown():
     assert line == "unknown · unknown · wf idle"
 
 
+def test_cost_note_renders_after_the_cost_for_every_family():
+    status = dataclasses.replace(REFERENCE, partial=True, cost_note="(no price: opus-9)")
+    for family in FAMILIES:
+        assert "~$1.50 (no price: opus-9)" in render(status, family=family).split(" · ")
+
+
+def test_partial_cost_carries_no_mark_for_every_family():
+    status = dataclasses.replace(REFERENCE, usd=2.55, partial=True)
+    assert len(FAMILIES) == 6
+    for family in FAMILIES:
+        assert "~$2.55" in render(status, family=family).split(" · ")
+
+
 def test_effort_suffix_on_the_model_is_stripped_and_fills_a_missing_effort():
     line = render(StatusModel(model="Gemini 4 Carbon (Medium)", effort="medium"), family="agy")
     assert line == "Gemini 4 Carbon · medium · unknown · unknown · wf idle"

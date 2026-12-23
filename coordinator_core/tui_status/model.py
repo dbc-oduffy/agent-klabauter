@@ -47,6 +47,7 @@ class StatusModel:
     extras: tuple[str, ...] = ()
     holds_uhura: bool = False
     group_em: bool = False
+    cost_note: str | None = None
 
     def __post_init__(self) -> None:
         if self.context_basis not in fields.CONTEXT_BASES:
@@ -94,7 +95,7 @@ def render(status: StatusModel, *, family: str, columns: int | None = None, rese
     parts, gauge = fields.format_parts(
         status.name, status.context_pct, status.usd, status.partial, tuple(part for part in status.extras if part),
         basis=status.context_basis, run=status.run, columns=budget, run_slot=True,
-        lead_optional=(status.model, status.effort), idle=IDLE_TOKEN)
+        lead_optional=(status.model, status.effort), idle=IDLE_TOKEN, cost_note=status.cost_note)
     if not styled:
         return SEPARATOR.join(parts)
     parts = list(parts) or [""]

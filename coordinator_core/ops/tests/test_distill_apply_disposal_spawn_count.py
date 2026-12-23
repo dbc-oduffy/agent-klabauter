@@ -35,12 +35,20 @@ def _run(n: int, tmp_path: Path, monkeypatch, fail_log_add: bool) -> list[tuple[
         {"parent": p.name, "child": c.name, "successor_ref": "x", "provenance_comment": "y"}
         for p, c in zip(parents, tracked)
     ]
-    monkeypatch.setattr(mod._log_append, "append_rows", lambda p, rows: p.write_text("r"))
+    plan = mod._log_append.AppendPlan(
+        writes=[(log_path, None, b"r"), (tmp_path / "shard.md", None, b"r")], results=[]
+    )
+    monkeypatch.setattr(mod._log_append, "plan_append", lambda p, rows: plan)
+    monkeypatch.setattr(
+        mod._log_append, "write_append", lambda pl: [p.write_bytes(new) for p, _, new in pl.writes]
+    )
     asyncio.run(
         mod._delete_tracked_and_append_log(
             tmp_path, tracked, log_path, [{"k": "v"}], "s", denorm_writes=denorm
         )
     )
+    log_adds = [c for c in calls if c[0] == "add" and str(log_path) in c]
+    assert len(log_adds) == 1 and str(tmp_path / "shard.md") in log_adds[0]
     return calls
 
 

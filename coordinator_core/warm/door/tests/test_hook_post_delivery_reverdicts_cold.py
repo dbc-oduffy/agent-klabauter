@@ -167,14 +167,17 @@ if os.name == "nt":
             return _ClosingServer(pipe_name_for(root), b"")
         return ReplyingServer(pipe_name_for(root), reply)
 
-    def _run_door(built_door, root: Path, runtime_base: Path, mode: str, command: str, repo: Path):
+    def _run_door(built_door, root: Path, runtime_base: Path, mode: str, command: str, repo: Path, *flags: str):
+        """The finished door process; its `request` is the frame the engine was sent."""
         door = built_door(root)
         server = _stub_engine(root, runtime_base, mode)
         try:
-            return subprocess.run(
-                [str(door), _OP], input=_payload(command, repo), capture_output=True,
+            proc = subprocess.run(
+                [str(door), *flags, _OP], input=_payload(command, repo), capture_output=True,
                 env=_hook_env(root), cwd=str(repo), timeout=60, **no_console_creationflags(),
             )
+            proc.request = server.request
+            return proc
         finally:
             server.close()
 
@@ -206,6 +209,7 @@ else:
         def __init__(self, sock_path: Path, reply: bytes) -> None:
             self._path = sock_path
             self._reply = reply
+            self.request = b""
             self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             self._sock.bind(str(sock_path))
             self._sock.listen(1)
@@ -215,12 +219,11 @@ else:
         def _serve(self) -> None:
             try:
                 conn, _ = self._sock.accept()
-                seen = b""
-                while b"\n" not in seen:
+                while b"\n" not in self.request:
                     chunk = conn.recv(65536)
                     if not chunk:
                         return
-                    seen += chunk
+                    self.request += chunk
                 if self._reply:
                     conn.sendall(self._reply)
                 conn.close()
@@ -235,16 +238,19 @@ else:
                 pass
             self._path.unlink(missing_ok=True)
 
-    def _run_door(built_door, root: Path, runtime_base: Path, mode: str, command: str, repo: Path):
+    def _run_door(built_door, root: Path, runtime_base: Path, mode: str, command: str, repo: Path, *flags: str):
+        """The finished door process; its `request` is the frame the engine was sent."""
         sock = _socket_path_for(runtime_base, root)
         _make_socket_dir(sock)
         server = _StubServer(sock, b"" if mode == "closes-after-request" else _WORKER_DIED.encode())
         try:
-            return subprocess.run(
-                [str(built_door(root)), _OP], input=_payload(command, repo), capture_output=True,
+            proc = subprocess.run(
+                [str(built_door(root)), *flags, _OP], input=_payload(command, repo), capture_output=True,
                 env=_hook_env(root, COORDINATOR_WARM_RUNTIME_BASE=str(runtime_base)),
                 cwd=str(repo), timeout=60, **no_console_creationflags(),
             )
+            proc.request = server.request
+            return proc
         finally:
             server.close()
 

@@ -69,11 +69,11 @@ def test_supplied_set_spawns_no_check_ignore_and_commit_lands(repo, spawns) -> N
     assert _verbs(spawns) == set()
 
 
-def test_without_the_param_check_ignore_still_runs(repo, spawns) -> None:
-    _w(repo / "new.txt")
-    out = _call(repo, paths=["new.txt"], message="add new")
-    assert out["committed"] is True
-    assert "check-ignore" in _verbs(spawns)
+def test_without_the_param_an_ignored_path_is_still_detected_and_refused(repo, spawns) -> None:
+    _w(repo / "secret.env")
+    out = _call(repo, paths=["secret.env"], message="add secret")
+    assert out["committed"] is False
+    assert "gitignored and untracked" in out["error"]
 
 
 def test_supplied_ignored_path_is_refused_like_a_detected_one(repo, spawns) -> None:

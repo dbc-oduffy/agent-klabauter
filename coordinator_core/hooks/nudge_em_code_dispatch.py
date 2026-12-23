@@ -558,7 +558,8 @@ def _judge_edit(payload: dict) -> dict | None:
         from coordinator_core.hooks._em_write_budget import advised_deny_envelope
 
         latched = advised_deny_envelope(
-            _repo_root(payload), _resolve_session_id_op(payload), paths, _host(payload)
+            _repo_root(payload), _resolve_session_id_op(payload), paths, _host(payload),
+            payload.get("transcript_path"),
         )
         if latched is not None:
             return latched

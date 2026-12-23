@@ -210,6 +210,15 @@ def _pm_requested_direct_agents(params: Mapping, repo_root) -> bool:
     return any(not _NEGATED_BEFORE_RE.search(text[: m.start()]) for m in _PM_DIRECT_RE.finditer(text))
 
 
+def _engine_free(params: Mapping, repo_root) -> bool:
+    """True when an `engine-role: none` skill is in force for the current PM turn."""
+    from coordinator_core.hooks._repo_root_walk import repo_root as _repo_root
+    from coordinator_core.session.skill_engine_role import engine_free_in_force
+
+    root = _repo_root(dict(params)) if params.get("cwd") else repo_root
+    return engine_free_in_force(root, params.get("session_id"), params.get("transcript_path"))
+
+
 def _evaluate(
     params: Mapping, env: Optional[Mapping[str, str]], repo_root
 ) -> dict:
@@ -231,7 +240,7 @@ def _evaluate(
     elif _agent_suppressed(tool_input):
         return no_advisory()
 
-    if _pm_requested_direct_agents(params, repo_root):
+    if _pm_requested_direct_agents(params, repo_root) or _engine_free(params, repo_root):
         return no_advisory()
 
     session_id = params.get("session_id")

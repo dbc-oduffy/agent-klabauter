@@ -142,6 +142,17 @@ def _role_targets(engine_root: Path) -> dict[str, str]:
     }
 
 
+def _script_elements(argv: list[str]) -> list[str]:
+    """The `.py` elements of a python command line that can name the script it runs.
+
+    Trap: a multiprocessing fork server and every worker it forks run `-c` code and carry the server's
+    own script path as an argument; counted, a roll ends the new server's workers as the old server."""
+    entry = _python_entry_args(argv)
+    if entry:
+        argv = entry[:1]
+    return [a for a in argv if a.lower().endswith(".py")]
+
+
 def find_pair_processes(engine_root: Path, *, psutil_module=None) -> list[PairProcess]:
     """Python processes whose argv holds this root's supervisor.py, front_door.py or server.py.
 
@@ -165,9 +176,7 @@ def find_pair_processes(engine_root: Path, *, psutil_module=None) -> list[PairPr
             pid = proc.info["pid"]
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
-        # Only a script element can name a role target; realpath on every argv element
-        # of every python process is wasted filesystem work on the hot path.
-        normed = {_norm(a) for a in argv if a.lower().endswith(".py")}
+        normed = {_norm(a) for a in _script_elements(argv)}
         for role, target in targets.items():
             if target in normed:
                 found.append(PairProcess(pid=pid, role=role, cmdline=" ".join(argv)))
@@ -197,9 +206,7 @@ def find_servers_under_other_roots(engine_root: Path, *, psutil_module=None) -> 
             pid = proc.info["pid"]
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
-        for a in argv:
-            if not a.lower().endswith(".py"):
-                continue
+        for a in _script_elements(argv):
             segs = os.path.normpath(a).replace("\\", "/").split("/")
             if tuple(segs[-3:]) == tail:
                 root = os.path.normpath(a)

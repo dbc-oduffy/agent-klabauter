@@ -179,7 +179,8 @@ def run_legs(targets: Sequence[str], cwd: str, pytest_fn: Callable, remaining: C
     held to `cap_s / len(legs)`, so an over-long leg cannot starve the rest. Either way a leg that hits its
     deadline is recorded `timed_out` and the others still run.
 
-    `info`: `slow` (over-cap files the plan excluded), `legs` (count run) and `batches` (per leg: index,
+    `info`: `slow` (over-cap files the plan excluded), `legs` (count run), `missing` (requested ids that match no
+    collected test) and `batches` (per leg: index,
     targets, rc, passed, failed, timed_out). One leg returns pytest's own output untouched. When any leg
     timed out, `LegTimeout` is raised with `credit` for everything that finished, `batches` included."""
     durations = load_durations(cwd)
@@ -218,12 +219,15 @@ def run_legs(targets: Sequence[str], cwd: str, pytest_fn: Callable, remaining: C
         all_done: list[dict] = []
         spent: dict[str, float] = {}
         any_collected = False
+        missing: list[str] = []
         batches: list[dict] = []
         unrun: list[str] = []
         flying: list[dict] = []
         first_timeout: subprocess.TimeoutExpired | None = None
         for n, (rc, _lines, exc) in enumerate(results):
-            t = _tally_events(read_events(paths[n]), time.time())
+            events = read_events(paths[n])
+            t = _tally_events(events, time.time())
+            missing += [i for e in events if e.get("k") == "missing" for i in e.get("ids", [])]
             any_collected = any_collected or t["collected"]
             all_done.extend(t["done"])
             spent.update(t["spent"])
@@ -246,7 +250,7 @@ def run_legs(targets: Sequence[str], cwd: str, pytest_fn: Callable, remaining: C
                       "batches": batches}
         raise err from first_timeout
     _record(cwd, durations, spent, None)
-    info = {"slow": slow, "legs": len(legs), "batches": batches}
+    info = {"slow": slow, "legs": len(legs), "batches": batches, "missing": missing}
     outs = [(rc, lines) for rc, lines, _ in results]
     if not outs:
         return 5, [], info

@@ -685,6 +685,14 @@ def booted_warm_engine(
         elif proc is not None and proc.poll() is None:
             proc.terminate()
         close_clone_job(job)
+        # A door call under `engine_env` can start a second, detached server for the clone; it is no descendant,
+        # so the reap below leaves it running with its files deleted.
+        try:
+            from coordinator_core.warm import pair_stop
+
+            pair_stop.stop_warm_pair(root)
+        except Exception:  # noqa: BLE001 -- a survivor is then named by `rmtree_or_raise`
+            pass
         reaped = reap_processes_under(tmp_parent)
         shutil.rmtree(breadcrumb.svc_dir(engine_root=root), ignore_errors=True)
         rmtree_or_raise(tmp_parent, label=label, reaped=reaped)

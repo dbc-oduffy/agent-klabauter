@@ -70,7 +70,7 @@ def render_native_title(value: dict, columns: int) -> str:
     if run not in parts:
         run = None
     context = None if status.context_pct is None else f"{status.context_pct:.0f}% {CONTEXT_BASES[status.context_basis]}"
-    cost = None if status.usd is None else f"~${status.usd:.2f}" + ("+" if status.partial else "")
+    cost = None if status.usd is None else f"~${status.usd:.2f}" + (PARTIAL_MARK if status.partial else "")
     shown = tuple(part for part in parts if part not in identity)
     if run is None:
         shown = tuple(part for part in shown if not part.startswith("wf "))
@@ -100,17 +100,15 @@ def _native_title(status: StatusModel, columns: int) -> str:
     estimate = f"~${status.usd:.2f}"
     cost = estimate + (PARTIAL_MARK if status.partial else "")
     compact = SEPARATOR.join((*identity, context, cost))
-    narrow = SEPARATOR.join((*identity, context, f"{estimate}+")) if status.partial else compact
-    if _columns(narrow) > columns:
+    if _columns(compact) > columns:
         return title
     if run:
-        for line in (compact, narrow):
-            with_run = SEPARATOR.join((line, run))
-            if _columns(with_run) <= columns:
-                return with_run
+        with_run = SEPARATOR.join((compact, run))
+        if _columns(with_run) <= columns:
+            return with_run
     if shows_run or shows_identity:
         return title
-    return compact if _columns(compact) <= columns else narrow
+    return compact
 
 
 def render_line(status: StatusModel, columns: int | None = None, reserve: int = 0) -> str:

@@ -148,7 +148,7 @@ def attribute(
     without a launch mark has no link to any tree and is left to the TTL.
 
     TRAP: binding a lease to whatever heavy process is newest pinned a typecheck lease on an
-    unrelated long-running python script, and the one-typecheck rule then named that script.
+    unrelated long-running python script, and the lease then named that script.
     """
     entries = _entries(directory or leases_dir())
     held = {(r.holder_pid, r.holder_ctime) for _, r in entries if r is not None and not _is_unattributed(r)}

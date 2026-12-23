@@ -1,9 +1,7 @@
 """Run A (live) edits `f` and run B edits `g` in one file; B's test needs A's `f`; run C leaves unrelated dirt.
 B's verdict test tree must carry A's on-disk hunks, and a red that passes on the live tree is `overlay_only`.
 
-Red tree: the test-leg mirror (the declared overlay -> `cov.own_delta` -> `cov.run_in_export`) holds
-the path at HEAD plus B's own hunks (`cov.own_hunk_overrides` over the write-print attribution); review.reverify's
-`_foreign_only_red` and the land retest take the same `own_delta` overrides."""
+The test leg runs in the live worktree (`cov.clean_export` yields it), so A's hunk is there to import."""
 
 from __future__ import annotations
 
@@ -121,7 +119,8 @@ def test_the_live_worktree_is_green_for_b_s_test(world):
 def test_verdict_tree_carries_live_sibling_hunks(world):
     paths, overrides, ran = _probe_b_test(world)
 
-    carried = overrides.get(SHARED, (world / SHARED).read_bytes()).decode("utf-8")
+    with cov.clean_export(world, RUN_B, [*paths, TEST_B], overrides=overrides) as tree:
+        carried = (tree / SHARED).read_text(encoding="utf-8")
     assert SHARED in paths
     assert "f-new" in carried, f"SIBLING-HUNK-DROP in the verdict tree: live run A's hunk is absent ({overrides=})"
     assert "g-new" in carried

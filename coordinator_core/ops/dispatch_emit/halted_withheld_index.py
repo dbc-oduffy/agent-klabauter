@@ -654,9 +654,21 @@ def _checkpoint(root: Path, name: str) -> None:
     atomic_write_bytes(_dir(root) / CURSOR_FILE, name.encode("utf-8"))
 
 
+def _holds_withheld(marker: Optional[dict]) -> bool:
+    """A marker whose withheld paths stay attributed to its run: `halted`, or `superseded` by a refire
+    (`halted_run.mark_superseded_by_refire` keeps the entry until a successor lands)."""
+    if marker is None:
+        return False
+    if marker.get("status") == STATUS_HALTED:
+        return True
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    return marker.get("status") == halted_run.STATUS_SUPERSEDED and halted_run._refire_evidence(marker) is not None
+
+
 def rebuild(repo_root: Path, budget_secs: Optional[float] = None) -> None:
     """One-time backfill of the index for runs that halted before it was written at halt time: index every
-    fresh `halted` marker under `state/warp` that carries withheld paths or a staged footprint (paths,
+    fresh marker under `state/warp` that `_holds_withheld` admits and that carries withheld paths or a staged footprint (paths,
     sizing_rel, prints from `withheld-prints.json`, declared from `manifest.json`, `at_ns` the marker's
     mtime), then write the sentinel and drop the cursor.
 
@@ -699,7 +711,7 @@ def rebuild(repo_root: Path, budget_secs: Optional[float] = None) -> None:
         record_dir = os.path.join(warp, name)
         marker, at_ns = _read_marker(record_dir)
         reads += 1
-        if marker is not None and marker.get("status") == STATUS_HALTED and not (stamp is None and 0 < at_ns < cutoff_ns):
+        if _holds_withheld(marker) and not (stamp is None and 0 < at_ns < cutoff_ns):
             withheld = _withheld_of(marker)
             declared = _manifest_declared(record_dir)
             if withheld or declared:

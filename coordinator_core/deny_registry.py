@@ -395,7 +395,7 @@ LANDING_REFUSAL_CLASS: Dict[str, str] = {
         "halt-on-run-owned-merge", "head-moved", "import-closure", "kept-blob-stale",
         "land-ref-behind-upstream", "landing-tree-differs-from-measured", "lost-definition", "new-red", "own-hunk-head-moved",
         "post-commit-path-unlanded", "registry-incomplete", "run-token", "run-token-adopted", "run-token-claim-denied", "run-token-in-flight",
-        "shared-path-sibling-held", "verify-overlay-red", "verify-overlay-unverified",
+        "shared-path-sibling-held", "source-only-binding", "verify-overlay-red", "verify-overlay-unverified",
     )},
     **{reason: MALFORMED_REQUEST for reason in (
         "both-markers", "close-job-plan-mismatch", "credited-chunk-uncommitted",

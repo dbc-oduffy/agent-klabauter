@@ -101,7 +101,7 @@ PROBE = {
 def test_probe_payload_prices_lifetime_tokens_partial_and_reads_live_tokens_against_the_checkpointer_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     peers(tmp_path, monkeypatch, [{"vendor": "agy", "target": "c1", "name": "agy-one"}])
     assert agy.line(PROBE) == (
-        "agy-one · Gemini 3.8 Flash · medium · ▱▱▱▱▱ 3% ctx · ~$0.01+ [coverage incomplete] · wf idle")
+        "agy-one · Gemini 3.8 Flash · medium · ▱▱▱▱▱ 3% ctx · ~$0.01 · wf idle")
 
 
 def test_gauge_reads_live_tokens_against_the_threshold_not_cumulative_used_percentage() -> None:
@@ -228,12 +228,12 @@ def test_to_model_carries_native_facts_and_reference_round_trips(tmp_path: Path,
 def test_wide_named_payload_consolidates_onto_two_lines_when_single_line_overflows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     name = "agy-agent-klabauter-fa1523c15d-on-machine-b"
     peers(tmp_path, monkeypatch, [{"vendor": "agy", "target": "c1", "name": name}])
-    monkeypatch.setenv("COLUMNS", "120")
+    monkeypatch.setenv("COLUMNS", "100")
     shown = agy.line(PROBE)
     lines = shown.splitlines()
     assert len(lines) == 2
     assert lines[0] == f"{name} · Gemini 3.8 Flash · medium"
-    assert lines[1] == "▱▱▱▱▱ 3% ctx · ~$0.01+ [coverage incomplete] · wf idle"
+    assert lines[1] == "▱▱▱▱▱ 3% ctx · ~$0.01 · wf idle"
 
 
 def _transcript(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rows: list, conv: str = CONV) -> None:

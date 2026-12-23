@@ -31,6 +31,7 @@ from coordinator_core.hooks.doc_data_extensions import _DOC_DATA_EXTENSIONS
 from coordinator_core.machine_profile import apply_guard_level
 from coordinator_core.session import general_work_scope, record_homes
 from coordinator_core.session.engine_route_state import session_sizing_state as _session_sizing_state
+from coordinator_core.session.skill_engine_role import engine_free_in_force
 from coordinator_core.warp_fire import fire_command, staged_pending, staged_step
 
 _EXT_EXECUTOR_MAP: dict[str, str] = {
@@ -827,7 +828,7 @@ def prose_edit_nag(payload: dict, session_id: str, file_path: str) -> dict | Non
         if os.path.splitext(file_path)[1].lower() not in _PROSE_EXTENSIONS or is_coordination_artifact(file_path):
             return None
         root = _post_fire_root(payload)
-        if not root:
+        if not root or engine_free_in_force(root, session_id, payload.get("transcript_path")):
             return None
         if _reset_streak_for_engine_evidence(root, session_id):
             return None
@@ -893,6 +894,26 @@ def _live_run_advisory(rel: str, live: dict[str, frozenset[str] | None]) -> dict
         "so the hand write is allowed. A gap in a fired run still goes through workflow.revise or a follow-up engine_ask.submit.")
 
 
+_GAP_ROUTE = "A gap in a fired run goes through workflow.revise or a follow-up engine_ask.submit."
+
+
+def _declared_route(holders: list[str]) -> str:
+    return f"Its engine run is live and declares this path ({', '.join(holders)}); the hand write is refused."
+
+
+def _refusal(session_id: str, root: str, file_path: str, route: str) -> dict | None:
+    text = f"Judged write: {_judged_target(root, file_path)}. {route} {_GAP_ROUTE}"
+    return apply_guard_level("nudge-em-code-dispatch", deny("PreToolUse", text), session_id=session_id)
+
+
+def _declared_path_refusal(payload: dict, session_id: str, file_path: str, root: str) -> dict | None:
+    """The one refusal that stands under an engine-free skill: a live run of the session declares the path."""
+    touched = unfired_sizings(payload, session_id)[0]
+    live = _live_runs_of(root, session_id, touched) if touched else {}
+    holders = _declaring_runs(_judged_target(root, file_path), live) if live else []
+    return _refusal(session_id, root, file_path, _declared_route(holders)) if holders else None
+
+
 def hand_write_deny(payload: dict, session_id: str, file_path: str, host: str | None = None) -> dict | None:
     """The deny or context-only advisory for a main-EM hand write, or None when admitted (contract on
     `_judge_hand_write`), judged under one `warp_live.listing_scope` so session-wide lookups run once."""
@@ -908,6 +929,7 @@ def _judge_hand_write(payload: dict, session_id: str, file_path: str, host: str 
     a subagent or inside-engine worker payload, a doc/data/bootstrap/out-of-repo/scratch/tmp path,
     a live reconcile conflict manifest path, a `.coordinator-local` or `state/cross-repo` path, authorized terminal
     engine-failure recovery, or a recorded PM turn that directed hand work (the caller then keeps the write inside the XS lane).
+    Under an engine-free skill only a path a live run of the session declares is refused.
     Fail-open: any error answers None."""
     try:
         from coordinator_core.session.engine_route_state import is_non_em_worker_payload
@@ -923,6 +945,8 @@ def _judge_hand_write(payload: dict, session_id: str, file_path: str, host: str 
             return None
         if _em_post_fire.hand_work_admitted(root, session_id, payload.get("cwd")):
             return None
+        if engine_free_in_force(root, session_id, payload.get("transcript_path")):
+            return _declared_path_refusal(payload, session_id, file_path, root)
         halted = False
         sized = _session_sizing_state(payload, session_id)[0]
         if not sized:
@@ -945,15 +969,14 @@ def _judge_hand_write(payload: dict, session_id: str, file_path: str, host: str 
                 holders = _declaring_runs(rel, live) if live else []
                 if not holders:
                     return _live_run_advisory(rel, live)
-                route = f"Its engine run is live and declares this path ({', '.join(holders)}); the hand write is refused."
+                route = _declared_route(holders)
         else:
             route = route_unfired_deny(host, session_id)
-        text = f"Judged write: {_judged_target(root, file_path)}. {route} A gap in a fired run goes through workflow.revise or a follow-up engine_ask.submit."
         if halted:
             from coordinator_core._hook_envelope import context_only
 
-            return context_only("PreToolUse", text)
-        return apply_guard_level("nudge-em-code-dispatch", deny("PreToolUse", text), session_id=session_id)
+            return context_only("PreToolUse", f"Judged write: {_judged_target(root, file_path)}. {route} {_GAP_ROUTE}")
+        return _refusal(session_id, root, file_path, route)
     except Exception:
         import logging
 
@@ -1036,9 +1059,10 @@ def _latch(xlb, root, session_id: str, unmeasured_path: str | None = None) -> No
 
 def arm_advised(root, session_id) -> None:
     """Latches the session's lane after an engine-ask advisory was emitted; a lane-less session gets
-    an open XS lane at HEAD to carry the flag. Never raises, never changes the verdict."""
+    an open XS lane at HEAD to carry the flag. Does nothing when the turn-state flag says an engine-free
+    skill is in force. Never raises, never changes the verdict."""
     try:
-        if not root or not session_id:
+        if not root or not session_id or engine_free_in_force(root, session_id):
             return
         from coordinator_core.git import git_state
         from coordinator_core.session import xs_lane_budget as xlb
@@ -1052,9 +1076,12 @@ def arm_advised(root, session_id) -> None:
         pass
 
 
-def advised_deny_envelope(root, session_id, paths: tuple = (), host: str | None = None) -> dict | None:
-    """The PreToolUse deny when the lane is advised, engine-ask has not fired, and (given `paths`)
-    one is a product path under `root`; else None. Passes through `apply_guard_level`."""
+def advised_deny_envelope(
+    root, session_id, paths: tuple = (), host: str | None = None, transcript_path: object = None
+) -> dict | None:
+    """The PreToolUse deny when the lane is advised, engine-ask has not fired, no engine-free skill is in
+    force, and (given `paths`) one is a product path under `root`; else None. `transcript_path` lets a
+    Skill-tool load count. Passes through `apply_guard_level`."""
     try:
         if not root or not session_id:
             return None
@@ -1063,7 +1090,7 @@ def advised_deny_envelope(root, session_id, paths: tuple = (), host: str | None 
         rec = xlb.read_lane(root, session_id)
         if rec is None or rec.get("corrupt") or not xlb.is_advised(rec):
             return None
-        if _em_post_fire.fired(session_id, root):
+        if _em_post_fire.fired(session_id, root) or engine_free_in_force(root, session_id, transcript_path):
             return None
         if paths and all(recovery_checkout_assigned(p, {"cwd": root}, session_id) for p in paths):
             return None
@@ -1129,6 +1156,8 @@ def _budget_core(
     root = _repo_root(payload)
     if root is None or not session_id or _outside_session_repo(payload, file_path):
         return False, None
+    if engine_free_in_force(root, session_id, payload.get("transcript_path")):
+        return True, None
     host = _host(payload)
     opened_here = False
     try:

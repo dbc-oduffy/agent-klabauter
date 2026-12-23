@@ -86,7 +86,7 @@ EVENT_TABLE: Tuple[EventRow, ...] = (
         "Read|Grep|Glob|Bash|PowerShell|Workflow|Write|Edit|MultiEdit|NotebookEdit",
         "hooks.em_presubmit_advisory",
     ),
-    _advise_row("PreToolUse", "Read|Grep|Bash|Workflow", "hooks.em_submit_injection"),
+    _advise_row("PreToolUse", "Read|Grep|Bash|Workflow|Skill", "hooks.em_submit_injection"),
     _advise_row(
         "PreToolUse",
         f"WebSearch|WebFetch|Workflow|{_RAG_TOOLS}|mcp__example_retrieval_repo__.*",

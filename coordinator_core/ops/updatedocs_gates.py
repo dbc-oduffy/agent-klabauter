@@ -112,6 +112,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from coordinator_core._settings_home import default_settings_home
+from coordinator_core.distill.log_store import CANONICAL_LOG_RELPATH, read_log_text
 from coordinator_core.external_tool_budget import bound_for
 from coordinator_core.frontmatter.schema_validate import _lint_is_sidecar_file
 from coordinator_core.git.run import run_git
@@ -652,7 +653,7 @@ def _last_distillation_days_ago(log_path: Path, repo_root: Optional[Path] = None
     ``run_date`` (a run that harvests nothing appends no header but still promotes)."""
     from coordinator_core.run_watermark import committed_run_date
 
-    text = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
+    text = read_log_text(log_path, errors="replace") or ""
     dates = _RUN_HEADER_RE.findall(text) + _LEGACY_ROW_DATE_RE.findall(text)
     wm_date = committed_run_date(repo_root, "distill") if repo_root is not None else None
     if wm_date:
@@ -672,7 +673,7 @@ def _gate_distill_threshold(repo_root: Path, _settings: Path, overrides: dict) -
     from coordinator_core.distill.harvest_debt import DistillationLogMissingError, DistillationLogUnparseableError
     from coordinator_core.ops.distill_scope import scannable_count
 
-    log_path = Path(overrides["log_path"]) if overrides.get("log_path") else repo_root / "state" / "distillation-log.md"
+    log_path = Path(overrides["log_path"]) if overrides.get("log_path") else repo_root / CANONICAL_LOG_RELPATH
     try:
         # The count is what distill.scope still owes past the run watermark: an absent log is its empty baseline; an unparseable one it refuses, so this gate cannot count.
         total = scannable_count(
@@ -811,12 +812,15 @@ def _gate_plugin_wiki(_repo_root: Path, settings_home: Path, overrides: dict) ->
 # ---------------------------------------------------------------------------
 
 _UNRESOLVED_RE = re.compile(r"(\d+)\s+unresolved", re.IGNORECASE)
+_ANCHOR_TOTAL_RE = re.compile(r"\btotal=(\d+)|\b(\d+)\s+total\b", re.IGNORECASE)
+_ANCHOR_NONE_TESTED_RE = re.compile(r"^summary:.*\bok=0\b.*\bdead=0\b", re.MULTILINE)
 
 
 def _gate_skill_anchor_links(_repo_root: Path, settings_home: Path, overrides: dict) -> GateResult:
     """Never collapse exit 1 into exit 2 — "found dead anchors" and "could not
     check" are different verdicts (the incident this whole op exists to
-    prevent from recurring)."""
+    prevent from recurring). CLEAN needs a readable, nonzero checked total: an
+    installed checker may exit 0 having checked nothing."""
     cli = Path(overrides["cli"]) if overrides.get("cli") else _resolve_cli(settings_home / "bin", "verify-skill-anchor-links")
     if not cli.exists():
         return GateResult("11h-skill-anchor-links", GateVerdict.UNAVAILABLE, f"CLI not found at {cli}")
@@ -848,6 +852,16 @@ def _gate_skill_anchor_links(_repo_root: Path, settings_home: Path, overrides: d
             detail={"stderr": proc.stderr[-_DETAIL_TAIL_CHARS:]},
         )
 
+    totals = _ANCHOR_TOTAL_RE.findall(stdout)
+    total = int(totals[-1][0] or totals[-1][1]) if totals else None
+    if total == 0:
+        return GateResult(
+            "11h-skill-anchor-links",
+            GateVerdict.UNAVAILABLE,
+            "nothing was checked: verify-skill-anchor-links reported total=0",
+            detail={"stdout": stdout[-_DETAIL_TAIL_CHARS:]},
+        )
+
     unresolved_match = _UNRESOLVED_RE.search(stdout)
     # Same regex-brittleness concern as
     # 11g's _VALIDATED_RE (see that gate's canary comment). Unlike 11g, there
@@ -872,6 +886,20 @@ def _gate_skill_anchor_links(_repo_root: Path, settings_home: Path, overrides: d
             GateVerdict.FINDING,
             f"anchor links clean of dead citations but {unresolved} unresolved (non-fatal, must still be surfaced)",
             Severity.INFORMATIONAL,
+            detail={"stdout": stdout[-_DETAIL_TAIL_CHARS:]},
+        )
+    if total is None:
+        return GateResult(
+            "11h-skill-anchor-links",
+            GateVerdict.UNAVAILABLE,
+            "verify-skill-anchor-links printed no readable total — cannot tell whether anything was checked",
+            detail={"stdout": stdout[-_DETAIL_TAIL_CHARS:]},
+        )
+    if _ANCHOR_NONE_TESTED_RE.search(stdout):
+        return GateResult(
+            "11h-skill-anchor-links",
+            GateVerdict.UNAVAILABLE,
+            "nothing was checked: verify-skill-anchor-links reported ok=0 dead=0",
             detail={"stdout": stdout[-_DETAIL_TAIL_CHARS:]},
         )
     return GateResult("11h-skill-anchor-links", GateVerdict.CLEAN, "super-skill anchor links clean", detail={"stdout": stdout[-_DETAIL_TAIL_CHARS:]})

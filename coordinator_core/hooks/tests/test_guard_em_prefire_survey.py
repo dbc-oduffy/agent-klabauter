@@ -431,7 +431,12 @@ def _command_user(name: str) -> str:
 
 @pytest.mark.parametrize("skill", ["consolidate-git", "merging-to-main", "distill", "update-docs"])
 @pytest.mark.parametrize("via", ["skill", "command"])
-def test_pm_ceremony_never_nags_across_repeated_calls(env, skill, via) -> None:
+def test_pm_ceremony_never_nags_across_repeated_calls(env, skill, via, tmp_path, monkeypatch) -> None:
+    declared = tmp_path / "plugin" / "skills" / skill
+    declared.mkdir(parents=True)
+    (tmp_path / "plugin" / "snippets").mkdir()  # the plugin-root probe
+    (declared / "SKILL.md").write_text("---\nengine-role: none\n---\n", encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(tmp_path / "plugin"))
     env.write(_command_user(skill) if via == "command" else user())
     env.survey(8)
     if via == "skill":

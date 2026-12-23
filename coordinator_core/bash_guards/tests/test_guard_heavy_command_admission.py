@@ -1102,7 +1102,7 @@ class TestRunawayWorkerAdvisory:
         assert _log_lines(tmp_path) == []
 
 
-class TestOneTypecheckPerSession:
+class TestTypechecksShareTheBox:
     def test_a_running_python_script_is_never_named_as_the_typecheck(self, host, tmp_path, monkeypatch):
         sourcer = ProcRow(pid=310, ppid=TOOL.pid, ctime=25, name="python3")
         host.rows = [CLAUDE, TOOL, CALLER, sourcer]
@@ -1114,7 +1114,7 @@ class TestOneTypecheckPerSession:
         holders = {json.loads(p.read_text(encoding="utf-8"))["holder_pid"] for p in _lease_files(tmp_path)}
         assert sourcer.pid not in holders
 
-    def test_a_running_typecheck_is_seen_before_any_later_admission_binds_it(self, host, tmp_path, monkeypatch):
+    def test_a_running_typecheck_is_bound_and_a_second_one_is_admitted(self, host, tmp_path, monkeypatch):
         host.rows = [CLAUDE, TOOL, CALLER]
         alive = {(CLAUDE.pid, CLAUDE.ctime), (TOOL.pid, TOOL.ctime)}
         monkeypatch.setattr(guard, "_primitives", lambda: _Prims(host.rows, alive_set=alive))
@@ -1122,10 +1122,11 @@ class TestOneTypecheckPerSession:
         tsc = ProcRow(pid=300, ppid=TOOL.pid, ctime=CALLER.ctime + 1, name="node.exe")
         host.rows = [CLAUDE, TOOL, CALLER, tsc]
         alive.add((tsc.pid, tsc.ctime))
-        text = _reason(_enveloped(guard.check)(_payload("tsc --noEmit")))
-        assert "already runs a typecheck" in text and "300" in text
+        assert _enveloped(guard.check)(_payload("tsc --noEmit")) is None
+        holders = {json.loads(p.read_text(encoding="utf-8"))["holder_pid"] for p in _lease_files(tmp_path)}
+        assert tsc.pid in holders
 
-    def test_a_second_typecheck_while_one_runs_is_denied(self, host, tmp_path, monkeypatch):
+    def test_a_second_typecheck_is_refused_only_below_the_ram_floor(self, host, tmp_path, monkeypatch):
         tsc = ProcRow(pid=300, ppid=TOOL.pid, ctime=30, name="node.exe")
         host.rows = [CLAUDE, TOOL, CALLER, tsc]
         leases.write_lease(
@@ -1135,8 +1136,9 @@ class TestOneTypecheckPerSession:
         monkeypatch.setattr(
             guard, "_primitives", lambda: _Prims(host.rows, alive_set={(CLAUDE.pid, CLAUDE.ctime), (TOOL.pid, TOOL.ctime), (tsc.pid, tsc.ctime)})
         )
-        text = _reason(_enveloped(guard.check)(_payload("tsc --noEmit")))
-        assert "already runs a typecheck" in text and "300" in text
+        assert _enveloped(guard.check)(_payload("tsc --noEmit")) is None
+        host.avail = 1
+        assert "ram-floor" in _reason(_enveloped(guard.check)(_payload("tsc --noEmit")))
 
     def test_a_build_beside_a_running_typecheck_is_not_denied_for_it(self, host, tmp_path, monkeypatch):
         tsc = ProcRow(pid=300, ppid=TOOL.pid, ctime=30, name="node.exe")
@@ -1286,10 +1288,9 @@ class TestExecutorCarveOut:
         out = _enveloped(guard.check)(_payload("tsc --noEmit", agent_id="deadbeef0123", agent_type="general-purpose"))
         assert out is not None and "identity" in _reason(out)
 
-    def test_an_executor_tsc_is_still_bounded_by_one_typecheck_per_session(self, host, monkeypatch):
-        monkeypatch.setattr(guard, "_second_typecheck", lambda anchor, primitives: [4242])
-        out = _enveloped(guard.check)(_payload("tsc --noEmit", **self.EXEC))
-        assert out is not None and "already runs a typecheck" in _reason(out)
+    def test_an_executor_tsc_is_still_bounded_by_the_ram_floor(self, host):
+        host.avail = 1
+        assert "ram-floor" in _reason(_enveloped(guard.check)(_payload("tsc --noEmit", **self.EXEC)))
 
     def test_any_subagent_may_run_a_capped_file_scoped_vitest(self, host):
         host.config = dict(host.config, **{KEY_VITEST_MAX_WORKERS: "4"})
@@ -1352,10 +1353,10 @@ class TestVerifierCarveOut:
         assert admitted["kind"] == guard.ADMITTED_VERIFIER and admitted["workflow_run"] == "wf_test"
         assert denied["kind"] == "identity" and denied["workflow_run"] == "wf_test"
 
-    def test_the_session_cap_still_bounds_a_verifier(self, host, monkeypatch):
-        monkeypatch.setattr(guard, "_second_typecheck", lambda anchor, primitives: [4242])
+    def test_the_ram_floor_still_bounds_a_verifier(self, host):
+        host.avail = 1
         out = _enveloped(guard.check)(_payload("tsc --noEmit", agent_id="deadbeef0123", agent_type="coordinator:test-runner"))
-        assert out is not None and "already runs a typecheck" in _reason(out)
+        assert "ram-floor" in _reason(out)
 
 
 class TestOrphanAttribution:
@@ -1394,12 +1395,12 @@ class TestOrphanAttribution:
         self._open("build", 20)
         assert _enveloped(guard.check)(_payload("pnpm build")) is None
 
-    def test_a_claimed_orphan_typecheck_holds_the_one_typecheck_rule(self, host, monkeypatch):
+    def test_a_second_typecheck_beside_a_claimed_orphan_is_admitted(self, host, monkeypatch):
         host.rows = [CLAUDE, TOOL, CALLER] + self._orphan(500, 22)
         self._live(monkeypatch, host)
         self._open("typecheck", 20)
-        out = _enveloped(guard.check)(_payload("tsc --noEmit"))
-        assert out is not None and "already runs a typecheck" in _reason(out)
+        assert _enveloped(guard.check)(_payload("tsc --noEmit")) is None
+        assert 500 in {r.holder_pid for r in leases.live_leases()}
 
     def test_release_verb_frees_the_sessions_lease_and_a_later_typecheck_is_admitted(self, host, monkeypatch):
         host.rows = [CLAUDE, TOOL, CALLER] + self._orphan(500, 22)

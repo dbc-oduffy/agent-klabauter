@@ -7,9 +7,9 @@ Negative-spec:
   - No full-transcript walk: a pending delta over `em_turn_count.READ_CAP` jumps the offset to the
     tail and marks the record `partial` (counts are then a floor).
   - A subagent record (`isSidechain`) is never counted, and never opens or disarms a window.
-  - The `Skill` disarm is a closed literal tuple of skill-mandated procedures (pickup, handoff,
-    review, close-out, lesson emit, ceremonies); a prefix match on `coordinator:` is refused, so a
-    skill outside the tuple (e.g. `plan`) leaves the window armed.
+  - A window is disarmed by a `Skill` load from the closed `DISARM_SKILLS` tuple, or by loading or
+    naming at window open a skill declaring `engine-role: none`; a prefix match on `coordinator:`
+    is refused, so any other skill (e.g. `plan`) leaves the window armed.
   - A lifecycle verb counts toward no budget only as an invocation (`lifecycle_op`); a mention counts.
 """
 
@@ -26,6 +26,7 @@ from coordinator_core import warp_fire
 from coordinator_core._settings_home import LEGACY_SETTINGS_DIR_NAME, SETTINGS_DIR_NAME
 from coordinator_core.session import record_homes
 from coordinator_core.session.em_turn_count import READ_CAP, save_state
+from coordinator_core.session.skill_engine_role import is_engine_free_skill, is_harness_block, prompt_invokes_engine_free_skill
 
 # Repo-relative, forward-slash form: compared against `_rel()` output, never a filesystem path.
 _REL_WARP = record_homes.home_dir("", "warp").replace(os.sep, "/")
@@ -34,9 +35,8 @@ _REL_SIZINGS = record_homes.home_dir("", "sizings").replace(os.sep, "/")
 COUNTED_TOOLS = ("Read", "Grep", "Glob", "Bash")
 OPENING_TEXT_CAP = 8 * 1024
 
-# Skill-directed git ceremonies: also disarm when the PM's slash command is only a command-name record.
-CEREMONY_SKILLS = ("consolidate-git", "merging-to-main", "distill", "update-docs")
-# Pickup, handoff, review, close-out and lesson-emit class skills of DoE coordinator/skills, plus the ceremonies; exact names only.
+# Pickup, handoff, review, close-out and lesson-emit class skills of DoE coordinator/skills; exact names only.
+# A skill declaring `engine-role: none` disarms too, through `skill_engine_role`.
 DISARM_SKILLS = (
     "pickup",
     "handoff",
@@ -47,10 +47,6 @@ DISARM_SKILLS = (
     "workstream-complete",
     "finishing-a-development-branch",
     "learn-lessons",
-) + CEREMONY_SKILLS
-_CEREMONY_OPEN_RE = re.compile(
-    r"\A\s*(?:<command-message>[^<]*</command-message>\s*)?<command-name>/?(?:coordinator:)?(?:%s)</command-name>"
-    % "|".join(re.escape(s) for s in CEREMONY_SKILLS)
 )
 
 EXEMPT_PATH_SEGMENTS = ("/state/warp/", "/.coordinator-local/", "/cross-repo/inbox/")
@@ -771,7 +767,14 @@ def _skill_disarms(inp: object) -> bool:
     if not isinstance(name, str):
         return False
     bare = name[len("coordinator:"):] if name.startswith("coordinator:") else name
-    return bare in DISARM_SKILLS
+    return bare in DISARM_SKILLS or is_engine_free_skill(name)
+
+
+def _opening_disarms(rec: dict, opening: str) -> bool:
+    """True when the PM record opening a window invokes an engine-free skill; harness blocks never do."""
+    if rec.get("isCompactSummary") is True or is_harness_block(opening):
+        return False
+    return prompt_invokes_engine_free_skill(opening)
 
 
 def _add(ids: list, tid: object) -> None:
@@ -838,7 +841,7 @@ def advance(
                         pre=[],
                         all=[],
                         fired=False,
-                        disarmed=_CEREMONY_OPEN_RE.match(opening) is not None,
+                        disarmed=_opening_disarms(rec, opening),
                         revised=False,
                         test_used=False,
                         asm=[],

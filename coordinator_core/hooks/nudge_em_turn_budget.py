@@ -113,29 +113,29 @@ def _window_flag(transcript, start: int, end: int, flag: bool, cap: int) -> bool
     return flag
 
 
-_SKILL_FLOW_SKILLS = ("new-project", "repo-setup")
 _SKILL_FLOW_OPS = ("new-project-scaffold", "new_project_scaffold", "repo.setup", "repo_setup")
-_SKILL_FLOW_NEEDLES = tuple(s.encode() for s in _SKILL_FLOW_SKILLS + _SKILL_FLOW_OPS)
+_SKILL_FLOW_NEEDLES = (b'"Skill"',) + tuple(s.encode() for s in _SKILL_FLOW_OPS)
 
 
 def _skill_flow_block(block) -> bool:
-    """A tool_use block that opens the new-project / repo-setup skill or runs its scaffold op."""
+    """A tool_use block that loads a skill declaring `engine-role: none` or runs a scaffold op."""
     if not isinstance(block, dict) or block.get("type") != "tool_use":
         return False
     inp = block.get("input")
     if not isinstance(inp, dict):
         return False
     if block.get("name") == "Skill":
-        skill = str(inp.get("skill") or "").rsplit(":", 1)[-1].lstrip("/")
-        return skill in _SKILL_FLOW_SKILLS
+        from coordinator_core.session.skill_engine_role import is_engine_free_skill
+
+        return is_engine_free_skill(inp.get("skill"))
     cmd = inp.get("command")
     return isinstance(cmd, str) and any(op in cmd for op in _SKILL_FLOW_OPS)
 
 
 def _window_skill_flow(transcript, start: int, end: int, flag: bool, cap: int) -> bool:
-    """The "session is inside a new-project / repo-setup skill flow" flag after bytes [start, end):
-    set when an assistant record in the delta invokes the skill or its scaffold op. Sticky for the
-    session, since the flow's inline steps span many turns."""
+    """The "session is inside an engine-free skill flow" flag after bytes [start, end): set when an
+    assistant record in the delta loads such a skill or runs a scaffold op. Sticky for the session,
+    since the flow's inline steps span many turns."""
     if flag or end <= start or end - start > cap:
         return flag
     try:
@@ -168,6 +168,13 @@ def _in_general_work_root(payload: dict) -> bool:
         return bool(general_work_scope.in_general_work_session(field(payload, "cwd")))
     except Exception:
         return False
+
+
+def _engine_free_turn(root: str, sid: str, transcript: str) -> bool:
+    """True when an engine-free skill is in force for the current PM turn."""
+    from coordinator_core.session.skill_engine_role import engine_free_in_force
+
+    return engine_free_in_force(root, sid, transcript)
 
 
 def _is_live_gem(sid: str, root: str) -> bool:
@@ -229,6 +236,7 @@ def _advisory(params: dict) -> str:
                 and not state["reason_named"]
                 and not state["skill_flow"]
                 and not _in_general_work_root(payload)
+                and not _engine_free_turn(root, sid, transcript)
             ):
                 state["pre_fire_signalled"] = True
                 from coordinator_core.hooks._em_write_budget import arm_advised

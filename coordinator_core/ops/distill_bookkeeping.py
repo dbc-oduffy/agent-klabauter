@@ -39,15 +39,19 @@ def _positive_int(params: dict, key: str, default: int) -> int:
 
 
 async def _derive_harvest_sha(worktree: Path) -> Optional[str]:
-    from coordinator_core.ops.distill_apply_disposal import (  # noqa: PLC0415
+    from coordinator_core.distill.log_store import (  # noqa: PLC0415
         CANONICAL_LOG_RELPATH,
+        SHARD_DIR_RELPATH,
+    )
+    from coordinator_core.ops.distill_apply_disposal import (  # noqa: PLC0415
         WIKI_TREE_PREFIX,
         _run_git,
     )
     from coordinator_core.ops.fleet._common import _make_git_env  # noqa: PLC0415
 
     rc, out, _err = await _run_git(
-        "log", "-1", "--format=%H", "--", CANONICAL_LOG_RELPATH, WIKI_TREE_PREFIX.rstrip("/"),
+        "log", "-1", "--format=%H", "--",
+        CANONICAL_LOG_RELPATH, SHARD_DIR_RELPATH, WIKI_TREE_PREFIX.rstrip("/"),
         cwd=worktree, env=_make_git_env(),
     )
     sha = out.decode("utf-8", errors="replace").strip()

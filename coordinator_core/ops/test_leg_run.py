@@ -1468,6 +1468,7 @@ def _cwd_phase(targets: list[str], cwd: str, left, all_reds: dict, shown: dict,
     stderr, stdout = "\n".join(e for e, _ in _RAW if e), "".join(o for _, o in _RAW)
     if batch is not None:
         batch.setdefault("slow", []).extend(info["slow"])
+        batch.setdefault("missing", []).extend(info.get("missing", ()))
     found = _reds(lines)
     kept, non = _split_not_a_test(list(found))
     red_non.extend(non)
@@ -1505,7 +1506,11 @@ def _rooted_phase(targets: list[str], run_cwd: str, left, all_reds: dict, shown:
         g_reds: dict[str, str] = {}
         g_shown: dict[str, str] = {}
         g_non: list[str] = []
-        rc, lines, kept, stderr, stdout = _cwd_phase(rel_targets, str(rootdir), left, g_reds, g_shown, g_non, batch)
+        g_batch: dict = {}
+        rc, lines, kept, stderr, stdout = _cwd_phase(rel_targets, str(rootdir), left, g_reds, g_shown, g_non, g_batch)
+        if batch is not None:
+            batch.setdefault("slow", []).extend(g_batch.get("slow", []))
+            batch.setdefault("missing", []).extend(prefix + n for n in g_batch.get("missing", ()))
         all_reds.update({prefix + n: v for n, v in g_reds.items()})
         shown.update({prefix + n: v for n, v in g_shown.items()})
         red_non.extend(prefix + n for n in g_non)
@@ -2071,15 +2076,49 @@ def _run_selected(targets: list[str], *, base_sha: Optional[str], head_sha: Opti
         result[RESELECTED_KEY] = reselect
         return _scrub_synthetic(result)
     result = _run_retrying(handed, budget_s=budget_s, **kwargs)
+    gone = _requested_gone(result, Path(cwd))
+    if gone:
+        result[NOT_FOUND_KEY] = gone
     left = budget_s - (time.monotonic() - started)
     if (reselect and left > 0 and not measured and not measured_tree and not result.get("over_budget")
             and not result.get("tests_run") and not result.get("failing")):
         second = _run_retrying(declared, budget_s=left, **kwargs)
         second[RESELECTED_KEY] = reselect
+        if gone:
+            second[NOT_FOUND_KEY] = gone
         second["elapsed_s"] = round(time.monotonic() - started, 3)
         second["budget_s"] = budget_s
         return _scrub_synthetic(second)
     return _scrub_synthetic(result)
+
+
+#: Requested node ids that match no test in the tree: removed, renamed, or in a file that is gone.
+NOT_FOUND_KEY = "not_found_targets"
+
+
+def _requested_gone(result: dict, root: Path) -> list[str]:
+    """`NOT_FOUND_KEY` ids of `result` plus its `missing_targets` that are Python node ids of a file the live `root`
+    lacks too: a tested tree without a file `root` holds says nothing about its tests."""
+    return list(dict.fromkeys([*result.get(NOT_FOUND_KEY, ()), *(
+        t for t in result.get("missing_targets", ())
+        if "::" in t and _file_part(t).endswith(".py") and not (root / _file_part(t)).exists())]))
+
+
+def _fold_not_found(result: dict, *, measured: bool, touched: Sequence[str]) -> bool:
+    """Name every requested id that no longer exists in `failing`, so a removed or renamed red never reads as
+    fixed. True when it added one. A `measured` leg only records them: its targets come from the plan, where a
+    renamed test is no failure. An over-budget leg is not graded."""
+    gone = [n for n in result.get(NOT_FOUND_KEY, ()) if n not in (result.get("failing") or ())]
+    if not gone or measured or touched or result.get("over_budget"):
+        return False
+    result["failing"] = [*(result.get("failing") or ()), *gone]
+    result["failing_detail"] = [*(result.get("failing_detail") or ()),
+                                *({"node_id": n, "message": f"ERROR: not found: {n}"} for n in gone)]
+    if result.get("status_after") != "indeterminate":
+        result["status_after"] = "fail"
+    if result.get("status") == "pass":
+        result["status"] = "fail"
+    return True
 
 
 def _run_retrying(targets: list[str], *, base_sha: Optional[str], head_sha: Optional[str],
@@ -2644,6 +2683,8 @@ def _run_leg(targets: list[str], *, base_sha: Optional[str], head_sha: Optional[
                     result[ltt.IMPORTER_OVERRUN_KEY] = True
                     result[ltt.TRIPWIRES_NOT_RUN_KEY] = _files(reds2)
         result["not_a_test"].extend(n for n in dict.fromkeys(red_non) if n not in result["not_a_test"])
+        if batch.get("missing"):
+            result[NOT_FOUND_KEY] = list(dict.fromkeys(batch["missing"]))
         result["failing"] = list(reds)
         result["failing_detail"] = [{"node_id": n, "message": shown.get(n) or all_reds[n].strip()} for n in reds]
         if rc == 0 or (red_non and not reds and rc == 1):
@@ -3112,6 +3153,7 @@ def _main(argv: list[str]) -> int:
     held = test_result_reuse.lookup(root, reuse_run, reuse_key, base_sha=args.base_sha)
     if held is not None:
         result = {**held, "reused": True}
+        _fold_not_found(result, measured=args.measured, touched=args.touched)
         out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(result) + "\n", encoding="utf-8")
@@ -3123,6 +3165,7 @@ def _main(argv: list[str]) -> int:
                  removed=removed, exact_run=exact_run if exact_pin is not None else None)
     if exact_skipped:
         result["not_run"] = [*(result.get("not_run") or []), *_exact_skip_entries(exact_skipped)]
+    folded = _fold_not_found(result, measured=args.measured or args.measured_tree, touched=args.touched)
     if derived:
         result["derived_targets"] = targets
     if git_head_refusal is not None:
@@ -3150,7 +3193,8 @@ def _main(argv: list[str]) -> int:
             result = stamp_green_leg(result, root, targets)
         result.setdefault(TESTS_RAN_AT_KEY, datetime.now(timezone.utc).isoformat())
     own_tree_current = args.measured or mirror_at is None or mirror_at == head_at_start
-    if not result.get("over_budget") and not result.get(EXPORT_FAILED_KEY) and own_tree_current:
+    # A folded verdict answers only a leg that asked for those ids: never replayed to a measured one.
+    if not folded and not result.get("over_budget") and not result.get(EXPORT_FAILED_KEY) and own_tree_current:
         test_result_reuse.record(root, reuse_run, reuse_key, result, base_sha=args.base_sha)
     body = json.dumps(result)
     out = Path(args.out)

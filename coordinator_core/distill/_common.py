@@ -70,6 +70,9 @@ DISPOSITIONS = frozenset({"DISTILLED", "PROMOTE", "EPHEMERAL", "SKIP", "PRESERVE
 
 _RUN_HEADER_RE = re.compile(r"^##\s+Run\s+(?P<run_id>\S+)\s*$")
 
+NO_RUN_MARKER = "<!-- rows below belong to no run -->"
+"""Line `log_store.read_log_text` puts ahead of a shard that has rows before its first run header."""
+
 # ASCII "->" only — never a unicode arrow (→ U+2192). The row shape is:
 #   - <path> -> <disposition>, <fate> (run: <run-id>)
 #
@@ -112,8 +115,8 @@ def parse_distillation_log(text: str) -> list[DistillLogRow]:
     whose disposition is not in DISPOSITIONS is skipped (not raised) — this parser is a
     read-only scan, not a validator; validation is a consumer concern.
 
-    Rows encountered before any ``## Run`` header are skipped (no enclosing run_id to
-    attach).
+    Rows encountered before any ``## Run`` header, or after a ``NO_RUN_MARKER`` line and before
+    the next header, are skipped (no enclosing run_id to attach).
     """
     rows: list[DistillLogRow] = []
     current_run_id: str | None = None
@@ -122,6 +125,8 @@ def parse_distillation_log(text: str) -> list[DistillLogRow]:
         if header_match:
             current_run_id = header_match.group("run_id")
             continue
+        if line == NO_RUN_MARKER:
+            current_run_id = None
         if current_run_id is None:
             continue
         row_match = _ROW_RE.match(line)

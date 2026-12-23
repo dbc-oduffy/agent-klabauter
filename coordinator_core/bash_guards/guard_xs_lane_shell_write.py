@@ -994,7 +994,9 @@ def _check(
                     _log(session_id, base)
                     first = _advisory(hand_verdict)
                 continue
-        envelope = advised_deny_envelope(root, session_id, (target.abs_path,))
+        envelope = advised_deny_envelope(
+            root, session_id, (target.abs_path,), transcript_path=payload.get("transcript_path")
+        )
         if envelope is None:
             projected = None
             if target.body is not None:

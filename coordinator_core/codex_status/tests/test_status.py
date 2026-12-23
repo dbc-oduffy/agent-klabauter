@@ -83,7 +83,8 @@ def test_workflow_canonical_usage_and_unpriced_models_remain_visible():
     ingest(state, record, {})
     value = summary(state)
     assert value["unpriced_events"] == 1
-    assert "coverage incomplete" in render(value)
+    line = render(value)
+    assert "~$0.00" in line.split(" · ") and "coverage incomplete" not in line
 
 
 def test_partial_json_lines_and_bounded_progress(tmp_path):
@@ -558,8 +559,8 @@ def test_concurrent_asks_stay_distinct_with_the_model_on_the_line_at_80_and_120(
 
 
 @pytest.mark.parametrize(("alias", "context_pct", "usd", "context", "cost", "holder"), [
-    ("agent-klabauter-codex-machine-a-186", 26.56, 22.2259, "27% win", "~$22.23+", False),
-    ("player-preview-codex-machine-a-188", 28.47, 3.3332, "28% win", "~$3.33+", True),
+    ("agent-klabauter-codex-machine-a-186", 26.56, 22.2259, "27% win", "~$22.23", False),
+    ("player-preview-codex-machine-a-188", 28.47, 3.3332, "28% win", "~$3.33", True),
 ])
 def test_native_label_keeps_recorded_identity_and_partial_usage(alias, context_pct, usd, context, cost, holder):
     value = {"alias": alias, "model": "gpt-6.2-sol", "effort": "medium",
@@ -570,7 +571,7 @@ def test_native_label_keeps_recorded_identity_and_partial_usage(alias, context_p
     assert render(value, label=True, columns=NATIVE_TITLE_COLUMNS) == (
         f"{alias} · gpt-6.2-sol · medium · {context} · {cost}"
     )
-    assert f"{cost} [coverage incomplete] · wf idle" in render(value)
+    assert f"{cost} · wf idle" in render(value)
     absent = render({**value, "context_percent": None, "priced_events": 0},
                     label=True, columns=NATIVE_TITLE_COLUMNS)
     assert "unknown · unknown" in absent and "~$" not in absent
@@ -945,9 +946,9 @@ def test_native_title_drops_context_before_a_long_name_model_or_effort():
              "context_percent": 14, "context_percent_basis": "window", "usd": 37.82,
              "priced_events": 1, "backlog_complete": True, "coverage": {"subagents": False}}
     title = status_title(value)
-    assert title == f"{alias} · gpt-6.3-astra · high · ~$37.82+" and len(title) <= NATIVE_TITLE_COLUMNS
+    assert title == f"{alias} · gpt-6.3-astra · high · ~$37.82" and len(title) <= NATIVE_TITLE_COLUMNS
     short = status_title({**value, "alias": "codex-238"})
-    assert short.startswith("codex-238 · gpt-6.3-astra · high · 14% win · ~$37.82+")
+    assert short == "codex-238 · gpt-6.3-astra · high · ▰▱▱▱▱ 14% win · ~$37.82 · wf idle"
 
 
 def _astra_env(tmp_path, monkeypatch):

@@ -4490,6 +4490,28 @@ def _seed_signature(root: Path, run_id: str) -> str:
     return digest.hexdigest()
 
 
+def _carried_writes(root: Path, run_id: str) -> list:
+    """Paths the halted or superseded, unlanded `resumed_from` predecessors of `run_id` wrote whose worktree bytes
+    still differ from HEAD (a deletion included): their edits are this run's to verify and commit."""
+    from coordinator_core.ops.dispatch_emit.hunk_provenance import carried_predecessors, chain_recorded_own_delta
+
+    carried = carried_predecessors(root, run_id) if run_id else []
+    if not carried:
+        return []
+    paths = [p for pred in carried for p in (*_printed_writes(root, pred), *_own_write_set(root, pred))]
+    paths = [p for p in dict.fromkeys([*paths, *chain_recorded_own_delta(root, run_id)]) if p and not p.startswith("scratch/")]
+    heads = _head_sources(root, paths)
+    out: list = []
+    for rel in paths:
+        try:
+            work: Optional[bytes] = (root / rel).read_bytes()
+        except FileNotFoundError:
+            work = None
+        if work != heads.get(rel):
+            out.append(rel)
+    return out
+
+
 def seed_own_delta_index(root: Path, run_id: str) -> "own_delta_index.Index":
     """Fold the run's own-delta sources once into its seed document (`own_delta_index.write_seed`) and return the
     index read back. Each source is read as the former per-call fold read it (manifest, adopted draft, own written,
@@ -4542,6 +4564,7 @@ def seed_own_delta_index(root: Path, run_id: str) -> "own_delta_index.Index":
     add("adopted", "adopted-draft", read("adopted draft", lambda: _adopted_draft_paths(root, run_id)))
     add("written", "own-written", read("own written", lambda: _own_written(root, run_id)))
     add("written", "write-prints", read("write prints", printed))
+    add("written", "halted-predecessors", read("halted predecessors' writes", lambda: _carried_writes(root, run_id)))
     add("recorded", "chain", list(recorded), {review_edits.norm(p): v[0] for p, v in recorded.items()})
     add("snapshot", "snapshot", read("snapshot", lambda: _snapshot_scope(root, run_id)))
     sig = _seed_signature(root, run_id)

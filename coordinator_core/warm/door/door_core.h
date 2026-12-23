@@ -355,6 +355,11 @@ int door_invocation_is_replay_safe(
  * Returns 1 for a listed op; 0 on NULL. Exact `strcmp`. */
 int door_hook_op_reverdicts_cold(const char *op);
 
+/* Returns 1 when this delivered hook call may be re-run cold for a verdict: a listed op, or
+ * `hooks.dispatch_event` carrying a PreToolUse shell or file-write payload. Every other event and
+ * tool is 0: PostToolUse and Stop record, and a second Workflow question could mint a second run. */
+int door_hook_call_reverdicts_cold(const char *op, const char *payload, size_t plen);
+
 
 int door_hook_event_name(const char *json, size_t len, buf_t *out);
 

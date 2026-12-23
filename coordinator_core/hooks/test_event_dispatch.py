@@ -240,7 +240,7 @@ def test_matcher_resolution_is_a_full_match_and_empty_matches_all():
         "hooks.preuse_bash_bulk_cpu_priority",
     )
     assert ed.ops_for("PreToolUse", "BashX") == ()
-    assert ed.ops_for("PreToolUse", "Skill") == ("hooks.preuse_skill_dispatch",)
+    assert ed.ops_for("PreToolUse", "Skill") == ("hooks.em_submit_injection", "hooks.preuse_skill_dispatch")
     assert ed.ops_for("Stop", None) == ed.ops_for("Stop", "anything")
     assert ed.ops_for("SessionStart", "Bash") == ()
 

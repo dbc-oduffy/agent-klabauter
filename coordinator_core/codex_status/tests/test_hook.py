@@ -245,7 +245,7 @@ def _sol_rollout(path: Path, model: str) -> None:
     path.write_text("".join(json.dumps(row) + "\n" for row in rows))
 
 
-def test_gpt_62_sol_cached_input_prices_through_the_hook_with_plus_while_coverage_is_incomplete(
+def test_gpt_62_sol_cached_input_prices_through_the_hook_while_coverage_is_incomplete(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.codex_status.render import render
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
@@ -260,7 +260,7 @@ def test_gpt_62_sol_cached_input_prices_through_the_hook_with_plus_while_coverag
     alias, model, effort, context, cost, *_ = title.split(" · ")
     assert (alias, model, effort) == ("actual-route", "gpt-6.2-sol", "low")
     assert context.split()[-2:] == ["0%", "win"]
-    assert cost in ("~$0.00+", f"~$0.00{PARTIAL_MARK}")
+    assert cost == "~$0.00"
     assert "$" in value["text"] and value["text"] == render(value)
     assert value["coverage"] == {"subagents": False, "workflows": False}
 
@@ -304,7 +304,7 @@ def test_stop_publishes_observed_model_effort_and_partial_usage(
     badge = f"{hook.COMPASS} " if holder else ""
     identity = f"{badge}{alias} · gpt-6.2-sol · medium"
     observed_context = f"{context:.0f}% win"
-    partial_cost = f"~${usd:.2f}+"
+    partial_cost = f"~${usd:.2f}"
     workflow = "wf ask-123abc C3"
     wide = _columns(f"{identity} · {observed_context} · {partial_cost} · {workflow}")
     monkeypatch.setattr(hook, "NATIVE_TITLE_COLUMNS", wide if show_workflow else wide - 1)
@@ -315,9 +315,10 @@ def test_stop_publishes_observed_model_effort_and_partial_usage(
     assert calls[-2] == ("preserve", (SID, task))
     assert calls[-1] == ("thread/name/set", {"threadId": SID, "name": title})
     assert title.startswith(f"{identity} · ")
-    assert observed_context in title
-    assert partial_cost in title
-    assert (workflow in title) == show_workflow
+    # One column short of everything: context goes first, the workflow label stays.
+    assert (observed_context in title) == show_workflow
+    assert partial_cost in title.split(" · ")
+    assert workflow in title
     assert _columns(title) <= hook.NATIVE_TITLE_COLUMNS
     receipt = json.loads((settings / "state" / "codex-status" / f"{SID}.last-refresh.json").read_text())
     assert (receipt["event"], receipt["updated"], receipt["title"]) == ("Stop", True, title)
@@ -335,13 +336,11 @@ def test_native_title_keeps_telemetry_when_workflow_label_does_not_fit(monkeypat
         "workflow": {"run_id": "ask-20261214T011932-123abc", "stage": "C3"},
     }
     required = f"{hook.COMPASS} player-preview-codex-machine-a-188 · gpt-6.2-sol · medium · 28% win · ~$3.33"
-    if partial:
-        required += "+"
     with_label = f"{required} · wf ask-123abc C3"
     monkeypatch.setattr(hook, "NATIVE_TITLE_COLUMNS", _columns(with_label) - 1)
     # A shared render that still shows the workflow label keeps it and gives up context instead.
     shortened = f"{required.replace(' · 28% win', '')} · wf ask-123abc C3"
-    assert hook.status_title(snapshot) == (required if partial else shortened)
+    assert hook.status_title(snapshot) == shortened
 
     monkeypatch.setattr(hook, "NATIVE_TITLE_COLUMNS", _columns(with_label))
     assert hook.status_title(snapshot) == with_label
@@ -472,7 +471,7 @@ def test_current_session_workflow_is_shown_with_alias_and_coverage_mark(tmp_path
     run = {"run_id": "ask-20261203T232242-f5e729", "stage": "review", "terminal_outcome": None, "fire_id": "f", "exit_code": None}
     monkeypatch.setattr(hook, "current_workflow", lambda sid: run if sid == SID else None)
     title = _handled_title(tmp_path, monkeypatch, coverage={"subagents": False, "workflows": True})
-    assert title.startswith("actual-route · ") and " · ~$1.23+" in title
+    assert title.startswith("actual-route · ") and "~$1.23" in title.split(" · ")
     assert title.endswith(" · wf ask-f5e729 review")
     monkeypatch.setattr(hook, "current_workflow", lambda sid: {**run, "terminal_outcome": "failed", "exit_code": 1})
     assert " · wf ask-f5e729 failed exit 1" in _handled_title(tmp_path, monkeypatch)

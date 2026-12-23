@@ -68,6 +68,7 @@ from pathlib import Path
 from shutil import which
 
 from coordinator_core.distill._common import is_sidecar_filename
+from coordinator_core.distill.log_store import CANONICAL_LOG_RELPATH, read_log_text
 
 _ARROW_RE = r"(?:->|→)"
 _HARVEST_ROW_RE = re.compile(
@@ -151,12 +152,13 @@ def main(argv: list[str]) -> int:
 
     root_path = Path(root)
     specs_dir = root_path / "archive" / "specs"
-    distill_log = root_path / "state" / "distillation-log.md"
+    distill_log = root_path / CANONICAL_LOG_RELPATH
 
     if not specs_dir.is_dir():
         return 0
 
-    if not distill_log.is_file():
+    log_text = read_log_text(distill_log, errors="replace")
+    if log_text is None:
         print(
             f"check-harvest-debt: canonical log absent at {distill_log} — cannot "
             "compute harvest debt. Run /distill at least once to create it, or "
@@ -165,7 +167,6 @@ def main(argv: list[str]) -> int:
         )
         return 1
 
-    log_text = distill_log.read_text(encoding="utf-8", errors="replace")
     harvested_basenames, logged_harvest_rows = _harvested_basenames_and_logged_count(
         log_text
     )

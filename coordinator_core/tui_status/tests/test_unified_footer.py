@@ -28,7 +28,7 @@ def test_visible_and_copy_projections_keep_their_own_identity_at_narrow_width():
     run = _run(terminal_outcome="failed", exit_code=2)
     assert footer(run, compact=True) == "wf failed exit 2"
     visible = format_line("grok-myrepo-2", 54, 3.25, partial=True, run=run, columns=60)
-    assert visible == "grok-myrepo-2 · 54% ctx · ~$3.25+ [coverage incomplete]"
+    assert visible == "grok-myrepo-2 · ▰▰▰▱▱ 54% ctx · ~$3.25 · wf failed exit 2"
     assert format_line("grok-myrepo-2", 54, 3.25, run=run, columns=80).endswith(" · wf failed exit 2")
     assert footer(run) == f"wf {RUN_ID} failed exit 2"
     assert footer(vars(run), compact=True) == "wf failed exit 2"

@@ -48,11 +48,11 @@ paid that spawn cost before registering this script, so delegating to it adds
 no new cost class. With no inner command configured, there is no spawn at
 all.
 
-THE COST FIELD. The last segment is `~$N.NN`, the session's whole-history estimate from
-`coordinator_core.usage.session_cost`: a per-file offset-plus-running-sum cache, so a render parses
-only appended bytes and never re-sums. Its tree scan is the one earned directory scan: throttled
-to once per `_RESCAN_AFTER_SEC` and byte-budgeted, never per message. A trailing `+` marks a
-lower bound while backlog remains; any failure omits the segment.
+THE COST FIELD. `~$N.NN` is the session's whole-history estimate from
+`coordinator_core.usage.session_cost`: a per-file offset-plus-token-count cache, so a render parses
+only appended bytes. Its tree scan is the one earned directory scan: throttled to once per
+`_RESCAN_AFTER_SEC` and byte-budgeted, never per message. A note after the figure names any model
+with no price; an unfinished count carries no extra mark. Any failure omits only the cost.
 
 Sidecars are not pruned here — a directory scan per assistant message costs more
 than the stale files do. They are swept with the rest of session scratch. A
@@ -116,30 +116,43 @@ def _cost_path(session_id: str) -> Path:
     return _settings_home() / "state" / "session-cost" / f"{_safe_stem(session_id)}.json"
 
 
-def _session_cost_segment(payload: dict, session_id: str, *, styled: bool = True) -> str | None:
-    """The dimmed `~$N.NN` whole-session cost, or None. Any failure omits the segment."""
+_NO_COST: tuple[float | None, bool, str | None] = (None, False, None)
+
+
+def _session_cost(payload: dict, session_id: str) -> tuple[float | None, bool, str | None]:
+    """The whole-session cost as `(usd, partial, cost_note)`; `usd` is None when there is no
+    cost to show, including on any failure. `partial` means the count is unfinished."""
     transcript = payload.get("transcript_path")
     if not session_id or not isinstance(transcript, str) or not transcript:
-        return None
+        return _NO_COST
     cost_path = _cost_path(session_id)
     try:
         # Fast path: a complete cache inside its rescan window, whose recorded main-transcript
         # size equals the transcript's current size (one stat), renders as-is; importing the
         # engine (lib + cc_invoke, ~15ms) on every redraw would blow the field's 10ms budget.
+        # A record without `cost_note` predates the current cache format and goes to the engine.
         rec = json.loads(cost_path.read_text(encoding="utf-8"))
         if (rec.get("complete") and rec.get("files") and time.time() < rec.get("fresh_until", 0)
                 and Path(transcript).stat().st_size == rec["main_size"]):
-            text = f"~${max(0.0, rec['usd_total']):.2f}"
-            return _colorize(None, text) if styled else text
+            return max(0.0, float(rec["usd_total"])), False, rec["cost_note"]
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
     try:
         cost = _engine_module("coordinator_core.usage.session_cost")
-        text = cost.render(cost.advance(
-            transcript, cost_path, now=time.time(), byte_budget=cost.BYTE_BUDGET))
+        result = cost.advance(transcript, cost_path, now=time.time(), byte_budget=cost.BYTE_BUDGET)
+        if not result["files"]:
+            return _NO_COST
+        return float(result["usd"]), not result["complete"], result.get("cost_note")
     except Exception:  # noqa: BLE001 -- the cost field must never blank the line
+        return _NO_COST
+
+
+def _cost_text(usd: float | None, cost_note: str | None) -> str | None:
+    """The dimmed cost segment for the line drawn without the fields module, or None.
+    The text is `session_cost.render`'s, built here: a cache hit imports no engine module."""
+    if usd is None:
         return None
-    return _colorize(None, text) if text and styled else text
+    return _colorize(None, f"~${usd:.2f}" + (f" {cost_note}" if cost_note else ""))
 
 
 def _session_registry_dir(*args, **kwargs):
@@ -1038,26 +1051,31 @@ def main(argv: list[str] | None = None) -> int:
     label_color = _colorize_scarlet if holds_uhura else _colorize_gold if standing else None
     if fields is not None:
         total = os.environ.get(_GAUGE_ENV, "").strip().lower() == "total"
-        cost = _session_cost_segment(payload, session_id, styled=False)
-        amount = re.match(r"~\$(\d+(?:\.\d+)?)", cost) if cost else None
-        usd = float(amount.group(1)) if amount else None
+        usd, partial, cost_note = _session_cost(payload, session_id)
         extras = tuple(s for s in (model, effort, folder) if s)
         sep = " · "
         badges = [badge for badge in (receiver, standing) if badge]
         columns = fields.terminal_columns()
         status_model = _model_module()
         if status_model is not None:
+            # An engine older than this file has a StatusModel with no `cost_note` field.
+            fields_of_model = getattr(status_model.StatusModel, "__dataclass_fields__", {})
+            noted = {"cost_note": cost_note} if "cost_note" in fields_of_model else {}
             status = status_model.StatusModel(
                 name=label, context_pct=pct, context_basis="window" if total else "compaction", usd=usd,
-                partial=bool(cost and cost.endswith("+")), run=_session_run(session_id),
+                partial=partial, run=_session_run(session_id),
                 model=model, effort=effort, extras=(folder,) if folder else (),
-                holds_uhura=holds_uhura, group_em=standing is not None)
+                holds_uhura=holds_uhura, group_em=standing is not None, **noted)
             sys.stdout.write(render_line(status, columns) + "\n")
             return 0
         if columns is not None:
             columns -= len(badges) * 5
-        line = fields.format_line(label, pct, usd, partial=bool(cost and cost.endswith("+")),
-                                  middle=extras, basis="window" if total else "compaction", columns=columns)
+        # An engine older than this file has a format_line with no `cost_note` keyword.
+        keywords = getattr(fields.format_line, "__kwdefaults__", None) or {}
+        noted = {"cost_note": cost_note} if "cost_note" in keywords else {}
+        line = fields.format_line(label, pct, usd, partial=partial,
+                                  middle=extras, basis="window" if total else "compaction", columns=columns,
+                                  **noted)
         parts = line.split(sep)
         if label and label_color:
             parts[0] = label_color(parts[0])
@@ -1072,7 +1090,8 @@ def main(argv: list[str] | None = None) -> int:
         label = label_color(label)
     segments = [s for s in (receiver, standing, label, model, effort) if s]
     segments.append(_colorize(pct, _gauge_text(pct)))
-    cost = _session_cost_segment(payload, session_id)
+    usd, _, cost_note = _session_cost(payload, session_id)
+    cost = _cost_text(usd, cost_note)
     if cost:
         segments.append(cost)
     sys.stdout.write(_colorize(None, " · ").join(segments) + "\n")

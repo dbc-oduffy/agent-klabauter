@@ -13,7 +13,7 @@ import pytest
 
 pytestmark = pytest.mark.complete
 
-from coordinator_core.ops.dispatch_emit import co_tenant_owner, halted_run, live_run_index, run_token, stage_wait
+from coordinator_core.ops.dispatch_emit import co_tenant_owner, halted_run, halted_withheld_index, live_run_index, run_token, stage_wait
 
 def _day(days_ago: int) -> str:
     """A run-id date stamp `days_ago` days back: a halted run's index entry goes stale past `halted_withheld_index.stale_after_days`."""
@@ -265,7 +265,13 @@ def _halt_as(repo: Path, run_id: str, status: str, sizing: str = SIZING) -> None
 
 
 def test_superseded_marker_without_landed_successor_is_attributed_never_the_owner(repo) -> None:
-    _halt_as(repo, OWNER, "superseded")
+    _halt_as(repo, OWNER, "halted")
+    assert halted_run.mark_superseded_by_refire(
+        repo / "state" / "warp" / OWNER, prior_engine=None, engine=None, at="2026-11-24T00:00:00Z",
+    )
+    for entry_file in (repo / halted_withheld_index.INDEX_DIR).glob("*.json"):
+        entry_file.unlink()
+    halted_withheld_index.rebuild(repo)
     assert co_tenant_owner.owner_of(repo, PEER, exclude_run_id=WAITER) == {"run_id": None, "state": None}
     assert co_tenant_owner.peer_hunk_runs(repo, PEER, exclude_run_id=WAITER) == (OWNER,)
     out = co_tenant_owner.resolve(repo, WAITER, _exc())

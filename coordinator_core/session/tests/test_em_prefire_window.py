@@ -9,6 +9,16 @@ from pathlib import Path
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _plugin_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    plugin = tmp_path / "plugin"
+    (plugin / "snippets").mkdir(parents=True)
+    for name in ("consolidate-git", "merging-to-main", "distill", "update-docs"):
+        (plugin / "skills" / name).mkdir(parents=True)
+        (plugin / "skills" / name / "SKILL.md").write_text("---\nengine-role: none\n---\n", encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin))
+
+
 def _line(rec: dict) -> str:
     return json.dumps(rec, separators=(",", ":")) + "\n"
 
@@ -152,7 +162,7 @@ def test_ceremony_skills_disarm_as_skill_use_and_as_command_record(tmp_path: Pat
         assert st["disarmed"], skill
 
 
-def test_command_record_disarm_is_limited_to_ceremonies_at_window_open(tmp_path: Path) -> None:
+def test_window_opens_disarmed_only_when_it_invokes_an_engine_free_skill(tmp_path: Path) -> None:
     for text in (
         "do the thing",
         "<command-name>/plan</command-name>",
@@ -160,9 +170,10 @@ def test_command_record_disarm_is_limited_to_ceremonies_at_window_open(tmp_path:
         "<command-name>/consolidate-gitx</command-name>",
         "<command-name>/distillx</command-name>",
         "<command-name>/update-docs-now</command-name>",
-        "please run <command-name>/consolidate-git</command-name> for me",
+        "<task-notification>ran /consolidate-git</task-notification>",
     ):
         assert not run(tmp_path, [user(text)])["disarmed"], text
+    assert run(tmp_path, [user("please run /consolidate-git for me")])["disarmed"]
     st = run(tmp_path, [_cmd("merging-to-main"), user("ordinary ask")])
     assert not st["disarmed"]
 

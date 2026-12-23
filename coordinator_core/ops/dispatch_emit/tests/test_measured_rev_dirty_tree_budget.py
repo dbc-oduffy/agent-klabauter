@@ -201,9 +201,8 @@ def test_rebuild_admits_a_superseded_marker_with_withheld_paths(tmp_path):
     for entry_file in (tmp_path / idx.INDEX_DIR).glob("*.json"):
         entry_file.unlink()
     idx.rebuild(tmp_path)
-    idx.forget_fresh()
-    entry = idx.fresh_entry(tmp_path, rdir.name)
-    assert entry is not None and entry.paths == ("src/a.py",)
+    entry = idx.entries(tmp_path).get(rdir.name)
+    assert entry is not None and tuple(entry.paths) == ("src/a.py",)
 
 
 def test_root_of_answers_a_run_dir_layout_and_refuses_any_other(tmp_path):

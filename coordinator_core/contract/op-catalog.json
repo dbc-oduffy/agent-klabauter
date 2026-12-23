@@ -2418,7 +2418,7 @@
       "timeout_s": 30.0
     },
     {
-      "description": "JSON-RPC \"dispatch.commit_merge\": one merge-tree, one private-index build, one pre-move sync, one CAS update-ref.\n\n``dispatch.commit_merge``: commits an already-resolved two-parent merge without touching unrelated shared-index state.\n\nParams: ``{theirs_ref, resolved_dir, conflicted: [repo-relative path], message, expected_head, merge_base?}``.\n``merge_base`` (a commit) overrides git's computed base: re-doing a merge whose earlier commit already\nlists ``theirs`` as a parent (an \"ours\" carry that dropped its files) has ``theirs`` as the computed\nbase, so without the override git finds nothing to merge.\nThe merge tree is computed by ``merge-tree --write-tree`` and completed in a private index with the\nbytes found under ``resolved_dir`` for each conflicted path; the commit has parents ``[HEAD, theirs]``.\nThe shared index and worktree are synced to the new commit BEFORE ``update-ref`` moves HEAD (a CAS on\n``expected_head``), so a sync failure leaves HEAD where it was and the synced paths restored.\nA path theirs changed whose worktree differs from HEAD is folded: ``sync_landed_paths`` 3-way merges\nours=worktree, base=old HEAD, theirs=new commit into the worktree before ``update-ref``, then the\nindex entry moves to the new commit. A path that cannot be folded, or whose index entry already\ndiffers from HEAD, refuses ``dirty-target`` with no index or worktree change.\nReply (ok): ``{ok, commit, parents, synced: {checked_out, removed, folded}}``.\nReply (refused): ``{ok: false, refused, detail}``, ``refused`` one of ``bad-params``, ``head-moved``,\n``conflict-set-changed`` (detail ``{new, gone}``), ``resolved-missing``, ``conflict-marker``,\n``dirty-target`` (detail ``{unfoldable, staged, hunks}``; ``hunks[path]`` lists ``{base_lines, run, head}``\nfor a path whose worktree edit collides with theirs, empty for other unfoldable paths), ``unexpected-staged``, ``sync-failed``; HEAD never\nmoves on a refusal and the folded worktree bytes are restored; a folded path a peer edited since is\nleft as is and the refusal ``detail`` becomes ``{cause, restore_skipped}``.\nThe git spawn count is a per-call constant (path lists are chunked at 200), not a function of path count.\nNo test step, no hooks: the reflog line is written explicitly.",
+      "description": "JSON-RPC \"dispatch.commit_merge\": one merge-tree, one private-index build, one pre-move sync, one CAS update-ref.\n\n``dispatch.commit_merge``: commits an already-resolved two-parent merge without touching unrelated shared-index state.\n\nParams: ``{theirs_ref, resolved_dir, conflicted: [repo-relative path], message, expected_head, merge_base?}``.\n``merge_base`` (a commit) overrides git's computed base: re-doing a merge whose earlier commit already\nlists ``theirs`` as a parent (an \"ours\" carry that dropped its files) has ``theirs`` as the computed\nbase, so without the override git finds nothing to merge.\nThe merge tree is computed by ``merge-tree --write-tree`` and completed in a private index with the\nbytes found under ``resolved_dir`` for each conflicted path; the commit has parents ``[HEAD, theirs]``.\nThe shared index and worktree are synced to the new commit BEFORE ``update-ref`` moves HEAD (a CAS on\n``expected_head``), so a sync failure leaves HEAD where it was and the synced paths restored.\nA path theirs changed whose worktree differs from HEAD is folded: ``sync_landed_paths`` 3-way merges\nours=worktree, base=old HEAD, theirs=new commit into the worktree before ``update-ref``, then the\nindex entry moves to the new commit. A path that cannot be folded, or whose index entry already\ndiffers from HEAD, refuses ``dirty-target`` with no index or worktree change.\nRun records are the exception (``run_record_merge.resolve_set``: cross-box records and the plan a winning\nhalt names). A conflict set larger than ``conflicted`` by resolvable records alone is resolved by the engine.\nA dirty ``halted.json``, and any staged or unfoldable record, is resolved from its worktree bytes against\nthe new commit's bytes, written to worktree and index, and listed in ``synced.folded``. A staged record\nwhose index differs from its worktree still refuses ``dirty-target``.\nA dirty plan that cannot be folded, and that the engine settled in this merge or a halt record committed in the\nnew commit names, keeps the worktree hunks that overlap no landed hunk (unstaged) and takes the landed text\nwhere they overlap; its whole worktree bytes are the losing blob. Any other dirty plan refuses ``dirty-target``.\nA losing blob of worktree bytes is referenced by no commit, so ``git gc`` prunes it once it ages out.\nReply (ok): ``{ok, commit, parents, synced: {checked_out, removed, folded}}``, plus\n``run_records_resolved: [{path, losing_blob}]`` when the engine resolved any path.\nReply (refused): ``{ok: false, refused, detail}``, ``refused`` one of ``bad-params``, ``head-moved``,\n``conflict-set-changed`` (detail ``{new, gone}``), ``resolved-missing``, ``conflict-marker``,\n``dirty-target`` (detail ``{unfoldable, staged, hunks}``; ``hunks[path]`` lists ``{base_lines, run, head}``\nfor a path whose worktree edit collides with theirs, empty for other unfoldable paths), ``unexpected-staged``, ``sync-failed``; HEAD never\nmoves on a refusal and the folded worktree bytes are restored; a folded path a peer edited since is\nleft as is and the refusal ``detail`` becomes ``{cause, restore_skipped}``.\nThe git spawn count is a per-call constant (path lists are chunked at 200), not a function of path count.\nNo test step, no hooks: the reflog line is written explicitly.",
       "module": "coordinator_core.ops.dispatch_emit.merge_commit",
       "name": "dispatch.commit_merge",
       "op_class": "mutating",
@@ -4727,7 +4727,7 @@
       "timeout_s": 30.0
     },
     {
-      "description": "coordinator_core.hooks.event_dispatch — contract for `hooks.dispatch_event`: one op frame per\ntool-call event, replacing one cold process per matching hook registration.\n\n`EVENT_TABLE` rows are (event, matcher regex, ordered hook ops, advisory flag, leg class). It is\nseeded from the existing per-family aggregators, which stay registered and are the bodies a row\ncalls; no leg is re-folded here. `merge_envelopes` is the one merge rule, production's\n`_inproc_dispatch._absorb`/`_compose`: contexts and systemMessages join with one newline and keep\ntheir own stamps, the last `updatedInput` wins, and a deny ends the chain keeping what was gathered.\n\n`dispatch_event` runs every matching op in-process, in table order, under one\n`_preuse_phases.run_phased` frame, stops at the first deny, and merges the envelopes. Stdlib plus\nthe dependency-free envelope leaf at import; the op machinery loads lazily inside the chain.",
+      "description": "coordinator_core.hooks.event_dispatch — contract for `hooks.dispatch_event`: one op frame per\ntool-call event, replacing one cold process per matching hook registration.\n\n`EVENT_TABLE` rows are (event, matcher regex, ordered hook ops, advisory flag, leg class), one\nper plugin registration an op serves, in the plugin manifest's order. A per-family aggregator stays\nregistered and is the body its row calls; no leg is re-folded here. `merge_envelopes` is the one merge rule, production's\n`_inproc_dispatch._absorb`/`_compose`: contexts and systemMessages join with one newline and keep\ntheir own stamps, the last `updatedInput` wins, and a deny ends the chain keeping what was gathered.\n\n`dispatch_event` runs every matching op in-process, in table order, under one\n`_preuse_phases.run_phased` frame, stops at the first deny, and merges the envelopes. Stdlib plus\nthe dependency-free envelope leaf at import; the op machinery loads lazily inside the chain.",
       "module": "coordinator_core.hooks.event_dispatch",
       "name": "hooks.dispatch_event",
       "op_class": "mutating",
@@ -4735,6 +4735,28 @@
         "type": "object"
       },
       "summary": "coordinator_core.hooks.event_dispatch — contract for `hooks.dispatch_event`: one op frame per",
+      "timeout_s": 30.0
+    },
+    {
+      "description": "hooks.em_engine_nag: UserPromptSubmit advisory telling an interactive EM to use the engine.\n\nPort of the coordinator plugin's `em-engine-nag.py`. Writes, under `<session hub>/<session_id>/`,\n`em-turn-state.json` (every accepted prompt) and `em-engine-nag-barked.txt` (once per session).\nThe marker path matches the script's so the two copies suppress each other while both are live.",
+      "module": "coordinator_core.hooks.em_engine_nag",
+      "name": "hooks.em_engine_nag",
+      "op_class": "mutating",
+      "params_schema": {
+        "type": "object"
+      },
+      "summary": "hooks.em_engine_nag: UserPromptSubmit advisory telling an interactive EM to use the engine.",
+      "timeout_s": 30.0
+    },
+    {
+      "description": "hooks.em_presubmit_advisory: count EM probes made before the turn reaches the engine.\n\nPort of the coordinator plugin's `em-presubmit-advisory.py` and the parts of `_em_turn_state.py` it\ncalls. Telemetry only: always silent. Under `<session hub>/<session_id>/` it reads\n`em-turn-state.json` and writes `em-presubmit-probes.jsonl` and `em-turn-submitted-<turn_id>`;\nit also records the hub in `<temp>/coordinator-em-probe-hubs-<uid>/<session_id>` for the count CLI.\nA call made while the engine is down is not counted.",
+      "module": "coordinator_core.hooks.em_presubmit_advisory",
+      "name": "hooks.em_presubmit_advisory",
+      "op_class": "mutating",
+      "params_schema": {
+        "type": "object"
+      },
+      "summary": "hooks.em_presubmit_advisory: count EM probes made before the turn reaches the engine.",
       "timeout_s": 30.0
     },
     {
@@ -4837,6 +4859,17 @@
       "timeout_s": 30.0
     },
     {
+      "description": "hooks.guard_corpus_first: point a lookup at the repo's declared corpus before the web.\n\nPort of the coordinator plugin's `guard-corpus-first.py` and the `_corpus_first.py` declaration\nreader (contract: the plugin's `coordinator/contract/corpus-first-declaration.md`). Guidance only,\nnever a denial. Silent unless the repo holding the payload cwd has `.claude/corpus-first.json`.\n\nState: reads the session record `<settings home>/state/corpus-first-ledger.jsonl` (and its `.old`\nrotation); rows are {v, ts, session_id, tool, query, declared_band, empty}. Appends one\n{ts, guard_id, event, deny_text, cwd} line to `<repo>/.coordinator-local/hook-friction.jsonl`.",
+      "module": "coordinator_core.hooks.guard_corpus_first",
+      "name": "hooks.guard_corpus_first",
+      "op_class": "mutating",
+      "params_schema": {
+        "type": "object"
+      },
+      "summary": "hooks.guard_corpus_first: point a lookup at the repo's declared corpus before the web.",
+      "timeout_s": 30.0
+    },
+    {
       "description": "PreToolUse(Write|Edit|MultiEdit) op: advise on new changelog-shaped\ndoctrine prose, deny new changelog-shaped config debt.",
       "module": "coordinator_core.hooks.guard_doctrine_changelog_prose",
       "name": "hooks.guard_doctrine_changelog_prose",
@@ -4889,6 +4922,17 @@
         "type": "object"
       },
       "summary": "Advisory (never a hard deny) for a vendor stage call whose prompt lacks the WORKER ROLE preamble.",
+      "timeout_s": 30.0
+    },
+    {
+      "description": "hooks.guard_git_merge_dirty_tree: advise when a merge or merge --abort overlaps uncommitted paths.\n\nPort of the coordinator plugin's `guard-git-merge-dirty-tree.py`. Advisory only, never a\npermissionDecision. No git call is made unless the command parses as `git merge <...>` or\n`git merge --abort`; every call runs in the payload cwd (or the directory the command moves to).\nWrites nothing.",
+      "module": "coordinator_core.hooks.guard_git_merge_dirty_tree",
+      "name": "hooks.guard_git_merge_dirty_tree",
+      "op_class": "mutating",
+      "params_schema": {
+        "type": "object"
+      },
+      "summary": "hooks.guard_git_merge_dirty_tree: advise when a merge or merge --abort overlaps uncommitted paths.",
       "timeout_s": 30.0
     },
     {
@@ -5310,7 +5354,7 @@
       "timeout_s": 30.0
     },
     {
-      "description": "coordinator_core.hooks.postuse_subagent_compaction_warning —\nPostToolUse warm-engine op.\n\nPort of: coordinator-content-repo coordinator/hooks/scripts/postuse-subagent-compaction-warning.py.\nWarns a subagent (payload carries `agent_id`) once per band when its transcript-tail\ncontext size nears the auto-compaction threshold. Advisory only: any failure returns\nno advisory.\n\nDivergence from DoE: the compaction threshold inputs\n(CLAUDE_CODE_AUTO_COMPACT_WINDOW, CLAUDE_AUTOCOMPACT_PCT_OVERRIDE) are read from\n`payload[\"env\"]`, then the `env` block of `<claude_home>/settings.json`\n(`claude_home` = `payload[\"env\"][\"CLAUDE_HOME\"]`, else `~/.claude`). `os.environ`\nis never read: the engine's process env belongs to no session.\n\nThe marker path is identical to DoE's on purpose: while both copies are live, a\nwarning from either suppresses the other.\n\nNo module-level mutable state.",
+      "description": "coordinator_core.hooks.postuse_subagent_compaction_warning —\nPostToolUse warm-engine op.\n\nPort of: coordinator-content-repo coordinator/hooks/scripts/postuse-subagent-compaction-warning.py.\nWarns a subagent (payload carries `agent_id`) once per band when its own transcript-tail\ncontext size nears the auto-compaction threshold, and appends an `ok` row to the WebSearch\nspend ledger on every WebSearch call. Any failure returns no advisory. The answer is\nunstamped, matching the script's.\n\nDivergence from DoE: the compaction threshold inputs\n(CLAUDE_CODE_AUTO_COMPACT_WINDOW, CLAUDE_AUTOCOMPACT_PCT_OVERRIDE) are read from\n`payload[\"env\"]`, then the `env` block of the user settings.json\n(`payload[\"env\"][\"CLAUDE_CONFIG_DIR\"]`, else `<CLAUDE_HOME>/.claude`, else `~/.claude`).\n`os.environ` is never read for them: the engine's process env belongs to no session.\nThe executor context ceiling message is engine-only.\n\nThe marker path is identical to DoE's on purpose: while both copies are live, a\nwarning from either suppresses the other.\n\nNo module-level mutable state.",
       "module": "coordinator_core.hooks.postuse_subagent_compaction_warning",
       "name": "hooks.postuse_subagent_compaction_warning",
       "op_class": "mutating",
@@ -5384,6 +5428,17 @@
         "type": "object"
       },
       "summary": "PreToolUse(Monitor) guidance for threshold watches and timer-only waits (the timer branch has no DoE-script counterpart).",
+      "timeout_s": 30.0
+    },
+    {
+      "description": "updatedInput with the capped command for an uncapped script launch; empty for any other call.\n\ncoordinator_core.hooks.preuse_python_thread_caps -- add missing BLAS thread caps to a `python x.py` launch.\n\nPort of the rewrite half of coordinator-content-repo `coordinator/hooks/scripts/guard-runaway-spawn.py` (`inspect`).\nIt never denies: wherever the script refuses a command, this op answers nothing and the script denies it.",
+      "module": "coordinator_core.hooks.preuse_python_thread_caps",
+      "name": "hooks.preuse_python_thread_caps",
+      "op_class": "mutating",
+      "params_schema": {
+        "type": "object"
+      },
+      "summary": "updatedInput with the capped command for an uncapped script launch; empty for any other call.",
       "timeout_s": 30.0
     },
     {
@@ -5464,6 +5519,17 @@
       "timeout_s": 30.0
     },
     {
+      "description": "PostToolUse / PostToolUseFailure on `mcp__project-rag__*`: gap banner when a lookup gives no data.\n\nPort of the DoE plugin's `*_abort_banner` hook script and its two ledger leaves. A failed or empty\nretrieval call gets one advisory; every call is recorded in the rag-call ledger. Never blocks.\n\nSession facts (CLAUDE_CONFIG_DIR, CLAUDE_HOME, COORDINATOR_SETTINGS_HOME) come from the payload's\n`env`, never os.environ: the engine's environment belongs to no session.",
+      "module": "coordinator_core.hooks.postuse_rag_abort_banner",
+      "name": "hooks.example_retrieval_repo_abort_banner",
+      "op_class": "mutating",
+      "params_schema": {
+        "type": "object"
+      },
+      "summary": "PostToolUse / PostToolUseFailure on `mcp__project-rag__*`: gap banner when a lookup gives no data.",
+      "timeout_s": 30.0
+    },
+    {
       "description": "coordinator_core.hooks.example_retrieval_repo_detect — SessionStart banner: generic\nexample_retrieval_repo freshness (Port of: example-retrieval-repo-detect.sh, DoE d39ab164,\n2026-07-16 / example-retrieval-repo-detect.ps1, W4b bash-to-python-migration cohort).\n\nEmits one of four banner shapes as a single string (empty string == silent\nexit, no stdout):\n  fresh         — graph.db mtime >= HEAD commit time\n  STALE (N)     — N commits behind HEAD (escalates to a wrapped\n                  <system-reminder> block when N > 50 or age > 7 days)\n  UNINITIALIZED — marker present but no graph.db, or graph.db predates all\n                  git history\n  SKIP          — fail-open message when a required probe (stat/git) itself\n                  fails\n  \"\"            — kill-switch set, example-game-repo context detected, or no index\n                  marker found walking up from cwd (see find_example_retrieval_repo_dir)\n\nDisposition: PORT (the Staff Engineer adjudication item, W4b §2.8). Both `.ps1` and `.sh`\noracles implement IDENTICAL logic — a bounded upward directory walk for two\nmarker files, a single file-mtime stat, and two `git` subprocess calls. There\nis no pwsh-only primitive (no registry read, no WMI query) anywhere in the\noracle pair, so this ports cleanly; nothing here falls back to stays-bash.\n\nKill-switch: env COORDINATOR_HOOK_PROJECT_RAG_DETECT_DISABLED=1 disables.\n\nExampleGameRepo dedupe: `.example-game-repo/` or `Saved/ExampleGameRepoProjectRag` found walking up\nfrom cwd => silent exit; the example-game-repo-specific hook owns that banner.\n\n`hooks.example_retrieval_repo_detect` serves the SessionStart entry: the banner, the\nfreshness-verdict line, the \"not connected\" line, then the tier-1 nudge. Its only\nside effect is the detached refresh that `rag_freshness.freshness_precondition`\nqueues for a stale or absent index (advisory, fail-open). An index under the\nsettings home counts as indexed.\n\nSpec backlink: C:/coordinator-content-repo/scratch/subagent-sandbox/bash-to-python-migration/W4a-sessionstart-recipe.md § 2.8",
       "module": "coordinator_core.hooks.example_retrieval_repo_detect",
       "name": "hooks.example_retrieval_repo_detect",
@@ -5538,6 +5604,17 @@
         "type": "object"
       },
       "summary": "coordinator_core.hooks.session_start_cloud_focus -- SessionStart(startup)",
+      "timeout_s": 30.0
+    },
+    {
+      "description": "hooks.session_start_codex_windowsapps_heal: SessionStart run of the Codex WindowsApps path heal.\n\nPort of the coordinator plugin's `session-start-codex-windowsapps-heal.py`. Always silent; the heal\ndoes nothing off Windows and rewrites only the Codex host configs it declares itself.",
+      "module": "coordinator_core.hooks.session_start_codex_windowsapps_heal",
+      "name": "hooks.session_start_codex_windowsapps_heal",
+      "op_class": "mutating",
+      "params_schema": {
+        "type": "object"
+      },
+      "summary": "hooks.session_start_codex_windowsapps_heal: SessionStart run of the Codex WindowsApps path heal.",
       "timeout_s": 30.0
     },
     {
@@ -8985,14 +9062,14 @@
       "timeout_s": 30.0
     },
     {
-      "description": "JSON-RPC \"updatedocs.sweeps\" handler — applies the queue prune and the\nsidecar reap and returns {\"gates\": [...], \"rollup\": {...}}.\n\nParams (all optional):\n    repo_root      (str) — worktree root; default: the injected common dir\n                     translated through main_worktree_root(), else cwd.\n    settings_home  (str) — override for $COORDINATOR_SETTINGS_HOME resolution.\n    overrides      (dict[str, dict]) — per-sweep keyword overrides keyed by\n                     sweep id, for test/diagnostic use.",
+      "description": "JSON-RPC \"updatedocs.sweeps\" handler — applies the queue prune, the sidecar\nreap and the README Wikis table and returns {\"gates\": [...], \"rollup\": {...}}.\n\nParams (all optional):\n    repo_root      (str) — worktree root; default: the injected common dir\n                     translated through main_worktree_root(), else cwd.\n    settings_home  (str) — override for $COORDINATOR_SETTINGS_HOME resolution.\n    gates          (list[str]) — named sweeps to run, in the order given;\n                     default: all. An unknown id, an empty list or a non-list\n                     is a ValueError before any sweep runs.\n    dry_run        (bool) — default false. True writes, deletes and commits\n                     nothing; a pending or clean summary starts \"dry run:\"\n                     and the reply carries \"dry_run\": true.\n    overrides      (dict[str, dict]) — per-sweep keyword overrides keyed by\n                     sweep id, for test/diagnostic use.",
       "module": "coordinator_core.ops.updatedocs_sweeps",
       "name": "updatedocs.sweeps",
       "op_class": "mutating",
       "params_schema": {
         "type": "object"
       },
-      "summary": "JSON-RPC \"updatedocs.sweeps\" handler — applies the queue prune and the",
+      "summary": "JSON-RPC \"updatedocs.sweeps\" handler — applies the queue prune, the sidecar",
       "timeout_s": 30.0
     },
     {

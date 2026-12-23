@@ -139,6 +139,22 @@ def test_an_orphan_written_after_a_live_run_started_waits(repo) -> None:
     assert f"{RECORD_DIR_ROOT}/{ORPHAN_AFTER_LIVE}/prompts/p.md" in _untracked(repo)
 
 
+@pytest.mark.parametrize("days, holds", [(30, False), (1, True)])
+def test_an_indexed_run_untouched_past_the_stale_horizon_holds_no_floor(repo, monkeypatch, days, holds) -> None:
+    then = time.time() - days * 86_400
+    monkeypatch.setattr(brr, "_live_starts", lambda r: {LIVE: then})
+    for p in (repo / RECORD_DIR_ROOT / LIVE).rglob("*"):
+        os.utime(p, (then, then))
+
+    assert (brr._floor(repo, {LIVE: then}) == then) is holds
+
+
+def test_an_old_indexed_run_with_a_fresh_file_still_holds_the_floor(repo) -> None:
+    then = time.time() - 30 * 86_400
+
+    assert brr._floor(repo, {LIVE: then}) == then
+
+
 def test_an_orphan_older_than_every_live_run_is_committed(repo) -> None:
     old = time.time() - 7200
     orphan = repo / RECORD_DIR_ROOT / ORPHAN_AFTER_LIVE

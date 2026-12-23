@@ -517,6 +517,7 @@ def test_resume_with_an_invalid_effort_reaches_codex_as_given(tmp_path):
         assert forwarded == args
 
 
+@pytest.mark.skipif(os.name != "nt", reason="builds real paths while os.name says nt")
 @pytest.mark.parametrize("failure", ["link", "missing-home"])
 def test_windows_resume_fallbacks_never_put_an_effort_on_the_command_line(monkeypatch, tmp_path, capsys, failure):
     _record_session(tmp_path, "recorded")

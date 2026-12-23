@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core.ops.distill_bookkeeping import _handler
+from coordinator_core.ops.distill_bookkeeping import _derive_harvest_sha, _handler
 from coordinator_core.win_portability import no_console_creationflags
 
 # Spawns real git processes; runs at cadence gates, not per-commit.
@@ -168,6 +168,16 @@ def test_plan_cap_bounds_plans_archived_per_call(tmp_path: Path, monkeypatch: py
 
     assert len(out["steps"]["spec_archive"]["acted"]) == 1
     assert [p for p in (_DONE_PLAN, second) if (tmp_path / p).exists()] != []
+
+
+def test_derived_harvest_sha_finds_a_shard_only_commit(tmp_path: Path) -> None:
+    _fixture_repo(tmp_path)
+    shard = "state/distillation-log/2026-11.md"
+    _write(tmp_path, shard, "## Run s\n- seed -> SKIP, seed (run: s)\n")
+    _git("add", "--", shard, cwd=tmp_path)
+    _git("commit", "-q", "-m", "shard harvest", cwd=tmp_path)
+
+    assert _run(_derive_harvest_sha(tmp_path)) == _git("rev-parse", "HEAD", cwd=tmp_path)
 
 
 def test_run_id_and_repo_root_are_required(tmp_path: Path) -> None:

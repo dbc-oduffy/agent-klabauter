@@ -50,8 +50,17 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.distill import log_append, log_store
 from coordinator_core.distill._common import parse_distillation_log
-from coordinator_core.distill.log_append import append_row, append_rows, render_row
+from coordinator_core.distill.log_append import (
+    append_row,
+    append_rows,
+    plan_append,
+    render_row,
+    undo_append,
+    write_append,
+)
+from coordinator_core.ops.state_commit_policy import STATE_BLOB_MAX_BYTES
 
 # Spawns a real external process; runs at cadence gates, not per-commit.
 # Spawn ratchet: coordinator_core/tests/test_no_new_spawning_tests.py
@@ -317,6 +326,205 @@ def test_append_rows_empty_batch_raises(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# Size-bounded shards
+# ---------------------------------------------------------------------------
+
+_LIMIT = STATE_BLOB_MAX_BYTES
+
+
+@pytest.fixture
+def month(monkeypatch):
+    clock = {"month": "2026-12"}
+    monkeypatch.setattr(log_append, "_current_month", lambda: clock["month"])
+    return clock
+
+
+def _mk(path: str, run_id: str = "run-1", fate: str = "fate") -> dict[str, str]:
+    return {"path": path, "disposition": "SKIP", "fate": fate, "run_id": run_id}
+
+
+def _filler(size: int, run_id: str = "run-0") -> bytes:
+    head = f"## Run {run_id}\n".encode()
+    return head + b"x" * (size - len(head) - 1) + b"\n"
+
+
+def _snapshot(root: Path) -> dict[str, bytes]:
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def _added_bytes(row: dict[str, str]) -> int:
+    text = render_row(row["path"], row["disposition"], row["fate"], row["run_id"])
+    return len(f"\n## Run {row['run_id']}\n{text}\n".encode("utf-8"))
+
+
+@pytest.mark.parametrize("over", [0, 1])
+def test_old_file_takes_the_row_only_while_the_result_fits(tmp_path, month, over):
+    log_path = tmp_path / "distillation-log.md"
+    row = _mk("archive/é.md")
+    original = _filler(_LIMIT - _added_bytes(row) + over)
+    log_path.write_bytes(original)
+
+    [result] = append_rows(log_path, [row])
+
+    if over:
+        assert log_path.read_bytes() == original
+        assert result.log_file == tmp_path / "distillation-log" / "2026-12.md"
+    else:
+        assert result.log_file == log_path
+        assert log_path.stat().st_size == _LIMIT
+        assert not (tmp_path / "distillation-log").exists()
+
+
+def test_oversize_old_file_is_left_alone_and_shard_gets_its_own_header(tmp_path, month):
+    log_path = tmp_path / "distillation-log.md"
+    original = _filler(_LIMIT + 1000, "run-1")
+    log_path.write_bytes(original)
+
+    result = append_row(log_path, "archive/a.md", "SKIP", "fate", "run-1")
+
+    assert log_path.read_bytes() == original
+    assert result.header_opened is True
+    rows = parse_distillation_log(result.log_file.read_text(encoding="utf-8"))
+    assert [(r.run_id, r.path) for r in rows] == [("run-1", "archive/a.md")]
+
+
+def test_old_file_is_never_written_once_a_shard_exists(tmp_path, month):
+    log_path = tmp_path / "distillation-log.md"
+    (tmp_path / "distillation-log").mkdir()
+    (tmp_path / "distillation-log" / "2026-11.md").write_bytes(_filler(100))
+
+    result = append_row(log_path, "archive/a.md", "SKIP", "fate", "run-1")
+
+    assert not log_path.exists()
+    assert result.log_file.name == "2026-12.md"
+
+
+def test_month_rollover_and_newest_numbered_shard(tmp_path, month):
+    log_path = tmp_path / "distillation-log.md"
+    directory = tmp_path / "distillation-log"
+    directory.mkdir()
+    (directory / "2026-12.md").write_bytes(_filler(_LIMIT - 10))
+    (directory / "2026-12-02.md").write_bytes(_filler(100))
+
+    assert append_row(log_path, "a.md", "SKIP", "f", "r").log_file.name == "2026-12-02.md"
+    month["month"] = "2027-01"
+    assert append_row(log_path, "b.md", "SKIP", "f", "r").log_file.name == "2027-01.md"
+
+
+def test_batch_over_the_limit_splits_in_order(tmp_path, month):
+    log_path = tmp_path / "distillation-log.md"
+    rows = [_mk(f"p{i}.md", f"run-{i % 3}", "y" * 1000) for i in range(600)]
+
+    plan = plan_append(log_path, rows)
+    assert not list(tmp_path.iterdir())
+    write_append(plan)
+
+    names = [p.name for p, _, _ in plan.writes]
+    assert names == ["2026-12.md", "2026-12-02.md", "2026-12-03.md"]
+    assert all(p.stat().st_size <= _LIMIT for p, _, _ in plan.writes)
+    assert not log_path.exists()
+    parsed = parse_distillation_log(log_store.read_log_text(log_path))
+    assert sorted(r.path for r in parsed) == sorted(r["path"] for r in rows)
+    for path, _, _ in plan.writes:
+        in_file = [r.log_file for r in plan.results if r.log_file == path]
+        assert len(in_file) == len(parse_distillation_log(path.read_text(encoding="utf-8")))
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [_mk("big.md", fate="z" * (_LIMIT + 1)), _mk("nul.md", fate="a\x00b")],
+    ids=["unfittable", "nul"],
+)
+def test_refused_row_writes_nothing(tmp_path, month, bad):
+    log_path = tmp_path / "distillation-log.md"
+    log_path.write_bytes(_filler(100))
+    before = _snapshot(tmp_path)
+
+    with pytest.raises(ValueError):
+        append_rows(log_path, [_mk("ok.md"), bad])
+
+    assert _snapshot(tmp_path) == before
+
+
+def test_failure_on_second_replacement_restores_the_first(tmp_path, month, monkeypatch):
+    log_path = tmp_path / "distillation-log.md"
+    directory = tmp_path / "distillation-log"
+    directory.mkdir()
+    (directory / "2026-12.md").write_bytes(_filler(_LIMIT - 200))
+    before = _snapshot(tmp_path)
+    plan = plan_append(log_path, [_mk("a.md"), _mk("b.md", fate="y" * 500)])
+    assert len(plan.writes) == 2
+
+    real = log_append.atomic_write_bytes
+
+    def failing(target, data):
+        if Path(target).name == "2026-12-02.md":
+            raise OSError("disk full")
+        real(target, data)
+
+    monkeypatch.setattr(log_append, "atomic_write_bytes", failing)
+    with pytest.raises(OSError, match="disk full"):
+        write_append(plan)
+
+    assert _snapshot(tmp_path) == before
+
+
+def test_undo_restores_prior_bytes_and_removes_new_files(tmp_path, month):
+    log_path = tmp_path / "distillation-log.md"
+    directory = tmp_path / "distillation-log"
+    directory.mkdir()
+    (directory / "2026-12.md").write_bytes(_filler(_LIMIT - 200))
+    before = _snapshot(tmp_path)
+
+    plan = plan_append(log_path, [_mk("a.md"), _mk("b.md", fate="y" * 500)])
+    write_append(plan)
+    assert _snapshot(tmp_path) != before
+    undo_append(plan)
+
+    assert _snapshot(tmp_path) == before
+
+
+def test_shard_of_a_later_month_takes_the_row(tmp_path, month):
+    directory = tmp_path / "distillation-log"
+    directory.mkdir()
+    (directory / "2027-01.md").write_bytes(_filler(100))
+
+    result = append_row(tmp_path / "distillation-log.md", "a.md", "SKIP", "f", "r")
+
+    assert result.log_file.name == "2027-01.md"
+
+
+def test_oversize_log_without_a_suffix_is_refused(tmp_path, month):
+    log_path = tmp_path / "distillation-log"
+    log_path.write_bytes(_filler(_LIMIT + 1))
+    before = _snapshot(tmp_path)
+
+    with pytest.raises(ValueError, match="no suffix"):
+        append_rows(log_path, [_mk("a.md")])
+
+    assert _snapshot(tmp_path) == before
+
+
+def test_undo_attempts_every_file_and_then_raises(tmp_path, monkeypatch):
+    first, second = tmp_path / "first.md", tmp_path / "second.md"
+    first.write_bytes(b"new")
+    second.write_bytes(b"new")
+    plan = log_append.AppendPlan(writes=[(first, b"old", b"new"), (second, b"old", b"new")], results=[])
+    real = log_append.atomic_write_bytes
+
+    def failing(target, data):
+        if Path(target) == second:
+            raise OSError("disk full")
+        real(target, data)
+
+    monkeypatch.setattr(log_append, "atomic_write_bytes", failing)
+    with pytest.raises(OSError, match="disk full"):
+        undo_append(plan)
+
+    assert first.read_bytes() == b"old"
+
+
+# ---------------------------------------------------------------------------
 # CLI (bin/distill-log-append.py)
 # ---------------------------------------------------------------------------
 
@@ -331,6 +539,16 @@ def _run_cli(args: list[str], stdin_text: str | None = None) -> subprocess.Compl
         text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode bits")
+def test_new_log_file_is_world_readable_and_an_existing_mode_is_kept(tmp_path):
+    fresh = tmp_path / "fresh.md"
+    log_append.append_row(fresh, "a.md", "SKIP", "gone", "r1")
+    assert fresh.stat().st_mode & 0o777 == 0o644
+    fresh.chmod(0o600)
+    log_append.append_row(fresh, "b.md", "SKIP", "gone", "r1")
+    assert fresh.stat().st_mode & 0o777 == 0o600
 
 
 def test_cli_batch_file_happy_path(tmp_path):
@@ -405,6 +623,34 @@ def test_cli_batch_mutually_exclusive_with_single_row_flags(tmp_path):
     )
     assert proc.returncode == 2  # argparse usage error
     assert not log_path.exists()
+
+
+def test_cli_oversize_old_file_writes_shard_and_reports_it(tmp_path):
+    log_path = tmp_path / "distillation-log.md"
+    original = _filler(_LIMIT + 1)
+    log_path.write_bytes(original)
+
+    proc = _run_cli(
+        ["--log-path", str(log_path), "--batch", "-", "--run-id", "run-1"],
+        stdin_text=json.dumps({"path": "a.md", "disposition": "SKIP", "fate": "f"}) + "\n",
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    [written] = json.loads(proc.stdout)["written_paths"]
+    assert Path(written).parent == tmp_path / "distillation-log"
+    assert log_path.read_bytes() == original
+
+
+def test_cli_unfittable_row_exits_1_and_creates_nothing(tmp_path):
+    log_path = tmp_path / "distillation-log.md"
+    proc = _run_cli(
+        ["--log-path", str(log_path), "--batch", "-"],
+        stdin_text=json.dumps(_mk("a.md", fate="z" * (_LIMIT + 1))) + "\n",
+    )
+
+    assert proc.returncode == 1
+    assert "error" in json.loads(proc.stdout)
+    assert not list(tmp_path.iterdir())
 
 
 def test_cli_single_row_shape_unchanged(tmp_path):

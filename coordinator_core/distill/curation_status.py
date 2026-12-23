@@ -68,6 +68,7 @@ from coordinator_core.distill.harvest_debt import (
     HARVESTED_DISPOSITIONS,
     compute_harvest_debt,
 )
+from coordinator_core.distill.log_store import CANONICAL_LOG_RELPATH, read_log_text
 from coordinator_core.distill.ripe_filter import scan_spec_dir
 from coordinator_core.frontmatter.primitives import read_fm_field, split_frontmatter
 
@@ -206,7 +207,7 @@ def compute_curation_status(
     repo_root = Path(repo_root)
     plans_dir = plans_dir if plans_dir is not None else repo_root / "docs" / "plans"
     specs_dir = specs_dir if specs_dir is not None else repo_root / "archive" / "specs"
-    log_path = log_path if log_path is not None else repo_root / "state" / "distillation-log.md"
+    log_path = log_path if log_path is not None else repo_root / CANONICAL_LOG_RELPATH
     queue_dir = queue_dir if queue_dir is not None else repo_root / "state" / "improvement-queue"
 
     blocked_index = _open_queue_surface_index(queue_dir)
@@ -269,8 +270,9 @@ def compute_curation_status(
 
     # --- docs/plans cohort: ripe is meaningful here; never prunable ---
     harvested_exact: set[str] = set()
-    if log_path.exists():
-        harvested_exact = _harvested_paths_exact(log_path.read_text(encoding="utf-8"))
+    log_text = read_log_text(log_path)
+    if log_text is not None:
+        harvested_exact = _harvested_paths_exact(log_text)
     if plans_dir.is_dir():
         ripe_result = scan_spec_dir(plans_dir)
         ripe_set = set(ripe_result.harvest)

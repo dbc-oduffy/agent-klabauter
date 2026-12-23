@@ -47,6 +47,7 @@ from typing import Optional
 from coordinator_core.distill import manifest_schema
 from coordinator_core.distill._common import parse_distillation_log
 from coordinator_core.distill.curation_status import compute_curation_status
+from coordinator_core.distill.log_store import CANONICAL_LOG_RELPATH, read_log_text
 from coordinator_core.ipc import register_op
 from coordinator_core.locked_write import locked_rmw
 from coordinator_core.ops.fleet._common import main_worktree_root
@@ -55,7 +56,7 @@ CURATION_STATUS_REL_PATH = "state/ceremony/curation-status.json"
 """The single fixed emit target (DR-228 § D6-i) — not run-scoped, since this is a
 point-in-time derived snapshot recomputed fresh on every call, not a per-run artifact."""
 
-DISTILLATION_LOG_REL_PATH = "state/distillation-log.md"
+DISTILLATION_LOG_REL_PATH = CANONICAL_LOG_RELPATH
 """The canonical distillation-log path (same default `compute_curation_status` itself
 resolves to) — the freshness source of truth for `last_run_id`/`last_run_age_seconds`
 (2026-07-23 the Staff Engineer post-execution review § 3; see `_last_distill_run`)."""
@@ -126,11 +127,11 @@ def _last_distill_run(worktree_root: Path) -> tuple[Optional[str], Optional[_dt.
     not, and a consumer must be able to tell those apart.
     """
     log_path = worktree_root / DISTILLATION_LOG_REL_PATH
-    if not log_path.is_file():
-        return None, None
     try:
-        text = log_path.read_text(encoding="utf-8")
+        text = read_log_text(log_path)
     except OSError:
+        return None, None
+    if text is None:
         return None, None
     rows = parse_distillation_log(text)
     if not rows:

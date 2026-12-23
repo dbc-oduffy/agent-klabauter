@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import json
 import subprocess
 from pathlib import Path
@@ -10,6 +11,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose, ask_gate, kept_work, reply_sidecar, terminal_commit
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
+from coordinator_core.ops.dispatch_emit.tests._node_support import GATE_SLOT
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, parse_marker, render_marker
 from coordinator_core.ops.dispatch_emit.emit import _dispatch_report_path
@@ -106,6 +108,7 @@ def _manifest(root: Path, reply: dict):
 
 def _script(monkeypatch, arm: str) -> str:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: arm)
+    monkeypatch.setattr(ask_compose, "compose_time_gate_reply", lambda *a, **k: {GATE_SLOT: True})
     return compose_ask_script(
         repo_root="REPO",
         prompt=None,
@@ -143,9 +146,10 @@ def test_a_commit_halt_keeps_the_finished_row_and_the_refire_dispatches_no_agent
     assert not report.with_name("C2.prior.md").exists()
 
     script = _script(monkeypatch, "s")
-    loop = script[script.index("else _rows[r.id] = _runRow(r.id") :]
-    thunk = loop[: loop.index("{ title: r.id")]
-    assert "async () => r.kept_from ? _keptRun(r) :" in thunk
+    compact = re.sub(r"\s+", "", script)
+    loop = compact[compact.index("else_rows[r.id]=_runRow(r.id") :]
+    thunk = loop[: loop.index("{title:r.id")]
+    assert "async()=>r.kept_from?_keptRun(r):" in thunk
 
     request = parse_marker((repo / manifest["marker_path"]).read_text(encoding="utf-8"))
     chunk = next(c for c in request.chunks if c.id == "C2")
@@ -216,11 +220,10 @@ def test_a_refusal_halt_resumes_ready_once_the_premise_target_is_fixed(repo, mon
     assert out["halt"] is None and out["resume_ready"] is True, out
     assert "manifest_handle" in out
     script = _script(monkeypatch, "m_plus")
-    ready_line = next(
-        ln
-        for ln in script.splitlines()
-        if "_gate.resume_ready" in ln and "&& _gate.resume_plan !== _staleResumePlan) " in ln and "{ _planRel = _gate.resume_plan; }" in ln
-    )
+    ready_line = re.search(
+        r"if\s*\(\(_gate\.resume_ready[^{}]*&&\s*_gate\.resume_plan\s*!==\s*_staleResumePlan\)\s*\{\s*_planRel\s*=\s*_gate\.resume_plan;\s*\}",
+        script,
+    ).group(0)
     assert "agent(" not in ready_line and "planBlitz(" not in ready_line
     assert "label: 'plan" not in ready_line and "reblitz" not in ready_line
 

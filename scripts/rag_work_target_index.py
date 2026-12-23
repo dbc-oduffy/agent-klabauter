@@ -9,8 +9,9 @@ KEYS defaults to the session focus variable (`cloud_setup.SESSION_FOCUS_ENV`), w
 read here because a session runs this with its own environment. Each key resolves to a
 mounted checkout by the fleet `repos.<name>` convention.
 
-Per target: register the root with example-retrieval-repo, land the repo's published index bundle,
-and run the structural (Layer 1) pass only when no bundle lands. Boot's own bundle pull
+Per target: register the root with example-retrieval-repo and land the repo's published index bundle.
+The structural (Layer 1) pass runs only when example-retrieval-repo reports that no usable bundle exists;
+any other pull failure is reported as failed, never answered with a local reindex. Boot's own bundle pull
 runs before the egress proxy authenticates GitHub (private repos answer 403/404 there),
 so this post-boot pull is the one that normally succeeds.
 Both verbs sit behind example-retrieval-repo's `write` profile, which a cloud boot does not install,
@@ -124,23 +125,54 @@ BUNDLE_PULL_RETRY_S = 30.0
 _PULL_NO_BUNDLE = 3
 
 
+#: `land.verdict` values after which an index stands under the root, whole or with a layer kept back.
+_INDEX_IN_PLACE = frozenset(
+    {"landed", "local_index_present", "local_index_newer", "local_index_diverged", "vectors_filled"}
+)
+#: The local index changed while the pull ran: it still stands, and a new pull is owed.
+_PULL_RACED = "retry_source_changed"
+
+
+def _land_verdict(output: str) -> str | None:
+    """`land.verdict` of the last `pull-repo-bundle --json` report in `output`, else None."""
+    for line in reversed(output.splitlines()):
+        if line.startswith("{"):
+            try:
+                land = json.loads(line).get("land")
+            except ValueError:
+                continue
+            if isinstance(land, dict):
+                return land.get("verdict")
+    return None
+
+
 def pull_bundle(cli: str, root: str, log, *, sleep=time.sleep) -> int:
     """Land `root`'s published index bundle; 0 when an index is in place after it.
 
-    Retries only a generic failure (exit 1: network/auth), never a precondition refusal
-    or an absent bundle.
+    Retries a generic failure (exit 1: network/auth) and a pull that lost a race with a
+    local index write, never a precondition refusal or an absent bundle. Exit 2 is both argparse's usage error and a pull that kept a
+    layer back, so the report's verdict decides it.
     """
     owner_repo = cloud_setup._github_owner_repo(Path(root))
     if not owner_repo:
         return _PULL_NO_BUNDLE
     argv = [sys.executable, cli, "pull-repo-bundle", "--project-root", root,
-            "--repo", owner_repo, "--no-scratch"]
+            "--repo", owner_repo, "--json"]
     rc = 1
     for attempt in range(BUNDLE_PULL_ATTEMPTS):
         if attempt:
             sleep(BUNDLE_PULL_RETRY_S)
+        start = os.path.getsize(LOG_PATH) if LOG_PATH.exists() else 0
         rc = _run(argv, log)
-        if rc != 1:
+        raced = False
+        if rc in (0, 2) and LOG_PATH.exists():
+            with open(LOG_PATH, "rb") as written:
+                written.seek(start)
+                verdict = _land_verdict(written.read().decode("utf-8", "replace"))
+            raced = verdict == _PULL_RACED
+            if raced or verdict in _INDEX_IN_PLACE:
+                rc = 0
+        if rc != 1 and not raced:
             break
     return rc
 
@@ -187,7 +219,7 @@ def run(keys: list[str], rag_root: str, known: dict[str, str] | None = None) -> 
             write_status(status)
             started = time.monotonic()
             rc = _run(
-                [sys.executable, "-m", "pip", "install", "-q", "-e", f"{rag_root}[write]",
+                [sys.executable, "-m", "pip", "install", "-q", "--use-pep517", "-e", f"{rag_root}[write]",
                  "-c", str(Path(rag_root) / "project_rag_scripts" / "constraints.txt"),
                  "--extra-index-url", "https://download.pytorch.org/whl/cpu"],
                 log,
@@ -207,12 +239,15 @@ def run(keys: list[str], rag_root: str, known: dict[str, str] | None = None) -> 
             entry["kind"] = detect_kind(rag_root, entry["root"])
             base = [sys.executable, cli, "index", "--project-root", entry["root"], "--kind", entry["kind"]]
             rc = _run([*base, "--register-only"], log)
-            if rc == 0 and pull_bundle(cli, entry["root"], log) == 0:
+            if rc == 0:
                 entry["source"] = "bundle"
-            elif rc == 0:
-                entry["source"] = "scratch"
-                rc = _run([*base, "--require-uproject", "false", "--non-interactive",
-                           f"--producers={LITE_PRODUCERS}"], log)
+                rc = pull_bundle(cli, entry["root"], log)
+                if rc == _PULL_NO_BUNDLE:
+                    entry["source"] = "scratch"
+                    rc = _run([*base, "--require-uproject", "false", "--non-interactive",
+                               f"--producers={LITE_PRODUCERS}"], log)
+                elif rc != 0:
+                    entry["reason"] = f"pull-repo-bundle exited {rc}; not reindexing locally, see log"
             entry.update(state="ready" if rc == 0 else "failed", rc=rc,
                          elapsed_s=round(time.monotonic() - started, 1))
             write_status(status)

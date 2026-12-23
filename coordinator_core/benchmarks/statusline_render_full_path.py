@@ -4,7 +4,7 @@
     python -m coordinator_core.benchmarks.statusline_render_full_path <dir> --mode MODE [--setup-only]
 
 `--prepare` builds a fixture session under <dir> (main transcript, one subagent
-transcript, one workflow agent transcript, ~6.6 MB, over the byte budget) and
+transcript, one workflow agent transcript, sized over the byte budget) and
 converges a cache for it. It is not measured. `--mode` re-creates the cache state
 the mode needs, then runs the statusline with a payload on stdin; `--setup-only`
 stops before the render, so the render's cost is `full - setup-only`.
@@ -13,7 +13,7 @@ Modes:
   baseline   payload without transcript_path: the line with no cost field.
   throttled  converged cache, scanned_at = now: a render reads only the cache file.
   append     converged cache past the throttle, one row appended: a rescan plus a tail parse.
-  backlog    no cache: one render absorbs a byte budget of the fixture and prints `+`.
+  backlog    no cache: one render absorbs a byte budget of the fixture and leaves the cache incomplete.
   real-cold / real-throttled / real-rescan   the same states against a real session
              given by --transcript (prepare with --transcript converges it first).
 
@@ -39,8 +39,9 @@ from coordinator_core.benchmarks import declare_benchmark_origin
 SESSION_ID = "2b6c1f5e-4d7a-4e1b-9c3a-5f8d2e7a9b10"
 MODES = ("baseline", "throttled", "append", "backlog", "real-cold", "real-throttled", "real-rescan")
 _PAD = "x" * 1700
+_RESCAN_AFTER_SEC = 10.0  # session_cost's rescan window
 _STATUSLINE = Path(__file__).resolve().parents[2] / "coordinator" / "bin" / "statusline.py"
-_FIELD = re.compile(r"~\$\d+\.\d\d\+?")
+_FIELD = re.compile(r"~\$\d+\.\d\d")
 
 
 def _row(i: int, model: str) -> str:
@@ -82,14 +83,19 @@ def _cost_module():
 
 def _prepare(workdir: Path, transcript: Path | None) -> None:
     os.environ["COORDINATOR_SETTINGS_HOME"] = str(workdir / "settings")
+    cost = _cost_module()
+    if cost._RESCAN_AFTER_SEC != _RESCAN_AFTER_SEC:
+        raise SystemExit("_RESCAN_AFTER_SEC differs from session_cost's")
     if transcript is None:
         main, session_dir = _session_paths(workdir)
-        _write_rows(main, 2000, "claude-opus-5-5")
-        _write_rows(session_dir / "subagents" / "agent-aaa.jsonl", 800, "claude-sonnet-5-5")
-        _write_rows(session_dir / "subagents" / "workflows" / "wf_x" / "agent-bbb.jsonl", 500, "claude-haiku-5-5")
+        # 6.6 MB per unit of scale, so backlog mode always exceeds one byte budget.
+        scale = -(-cost.BYTE_BUDGET // (4 * 1024 * 1024))
+        _write_rows(main, 2000 * scale, "claude-opus-5-5")
+        _write_rows(session_dir / "subagents" / "agent-aaa.jsonl", 800 * scale, "claude-sonnet-5-5")
+        _write_rows(session_dir / "subagents" / "workflows" / "wf_x" / "agent-bbb.jsonl", 500 * scale,
+                    "claude-haiku-5-5")
         transcript = main
     sizes = {}
-    cost = _cost_module()
     cache_path = _cache_path(workdir, transcript.stem)
     cache_path.unlink(missing_ok=True)
     result = cost.advance(str(transcript), cache_path, now=time.time(), byte_budget=1 << 62)
@@ -130,6 +136,8 @@ def _stage(workdir: Path, mode: str) -> tuple[str | None, str]:
         return str(transcript), session_id
     primed = json.loads((workdir / "primed.json").read_text(encoding="utf-8"))
     primed["scanned_at"] = time.time() if mode in ("throttled", "real-throttled") else 0.0
+    # Not read from session_cost: importing it here would pre-pay the render's own import.
+    primed["fresh_until"] = primed["scanned_at"] + _RESCAN_AFTER_SEC
     cache_path.write_text(json.dumps(primed), encoding="utf-8")
     if mode == "append":
         if not fixture_owned:
@@ -137,6 +145,26 @@ def _stage(workdir: Path, mode: str) -> tuple[str | None, str]:
         with open(transcript, "a", encoding="utf-8", newline="\n") as handle:
             handle.write(_row(10**6, "claude-opus-5-5"))
     return str(transcript), session_id
+
+
+def _bind_cost_module(statusline_globals: dict) -> None:
+    """Make the render's session_cost the measured tree's.
+
+    This driver has already bound coordinator_core from its own tree, so statusline's
+    engine resolution refuses it. The resolution still runs, so its cost is counted.
+    """
+    resolve = statusline_globals["_engine_module"]
+
+    def engine_module(dotted: str) -> object:
+        if dotted != "coordinator_core.usage.session_cost":
+            return resolve(dotted)
+        try:
+            resolve(dotted)
+        except Exception:  # noqa: BLE001 -- the refusal this shim exists for
+            pass
+        return _cost_module()
+
+    statusline_globals["_engine_module"] = engine_module
 
 
 def _render(workdir: Path, transcript_path: str | None, session_id: str) -> str:
@@ -152,6 +180,7 @@ def _render(workdir: Path, transcript_path: str | None, session_id: str) -> str:
     sys.stdout = captured = io.StringIO()
     try:
         namespace = runpy.run_path(str(_STATUSLINE), run_name="statusline_under_measurement")
+        _bind_cost_module(namespace["main"].__globals__)
         rc = namespace["main"]([])
     finally:
         sys.stdin, sys.stdout = stdin, stdout
@@ -185,8 +214,10 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"baseline carries a cost field: {line!r}")
     if args.mode != "baseline" and not has_field:
         raise SystemExit(f"{args.mode}: no ~$N.NN field in {line!r}")
-    if args.mode in ("backlog", "real-cold") and not re.search(r"~\$\d+\.\d\d\+", line):
-        raise SystemExit(f"{args.mode}: expected a `+` backlog marker in {line!r}")
+    if args.mode in ("backlog", "real-cold"):
+        record = json.loads(_cache_path(workdir, session_id).read_text(encoding="utf-8"))
+        if record["complete"]:
+            raise SystemExit(f"{args.mode}: the render left no backlog: {line!r}")
     return 0
 
 

@@ -1174,12 +1174,13 @@
     "verdict": null
   },
   {
-    "detail": "coordinator_core/ops/distill_apply_disposal.py declares MUTATES = ['state/handoffs/**/*.md', 'docs/wiki/**/*.md']; MUTATES_APPEND = ['state/distillation-log.md'] (append-only ledger or surgical edit) (no staleness contract)",
+    "detail": "coordinator_core/ops/distill_apply_disposal.py declares MUTATES = ['state/handoffs/**/*.md', 'docs/wiki/**/*.md', 'state/distillation-log/*.md']; MUTATES_APPEND = ['state/distillation-log.md'] (append-only ledger or surgical edit) (no staleness contract)",
     "generator": "coordinator_core/ops/distill_apply_disposal.py",
     "mutates": [
       "state/distillation-log.md",
       "state/handoffs/**/*.md",
-      "docs/wiki/**/*.md"
+      "docs/wiki/**/*.md",
+      "state/distillation-log/*.md"
     ],
     "pairs": [],
     "verdict": "MUTATES_DECLARED"

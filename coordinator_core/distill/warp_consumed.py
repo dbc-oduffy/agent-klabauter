@@ -14,13 +14,13 @@ from pathlib import Path
 from typing import Iterable, Literal
 
 from coordinator_core.distill._common import DistillLogRow, parse_distillation_log
+from coordinator_core.distill.log_store import CANONICAL_LOG_RELPATH, read_log_text
 from coordinator_core.ops.dispatch_emit.ask_contract import RUN_OUTCOME_FILE
 from coordinator_core.ops.state_commit_policy import PERMANENT_RUN_FILES
 from coordinator_core.session.record_homes import home_dir, home_rel
 
 RunClass = Literal["consumed", "not-terminal", "not-consumed"]
 
-CANONICAL_LOG_RELPATH = "state/distillation-log.md"
 CONSUMING_DISPOSITIONS = frozenset({"DISTILLED", "PROMOTE", "EPHEMERAL"})
 _ENDED_STATES = frozenset({"landed", "closed", "abandoned"})
 _HELD_MARKERS = ("kept.json", "withheld-own-delta.json")
@@ -43,14 +43,12 @@ def consumed_run_names(log_rows: Iterable[DistillLogRow]) -> set[str]:
 
 
 def read_log_rows(repo_root: str | Path) -> list[DistillLogRow] | None:
-    """Canonical-log rows; [] when the log does not exist; None when it exists but is unreadable."""
+    """Canonical-log rows, shards included; [] when no log file exists; None when any is unreadable."""
     try:
-        text = (Path(repo_root) / CANONICAL_LOG_RELPATH).read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return []
+        text = read_log_text(Path(repo_root) / CANONICAL_LOG_RELPATH)
     except (OSError, UnicodeDecodeError):
         return None
-    return parse_distillation_log(text)
+    return [] if text is None else parse_distillation_log(text)
 
 
 def distill_read_runs(repo_root: str | Path) -> set[str] | None:

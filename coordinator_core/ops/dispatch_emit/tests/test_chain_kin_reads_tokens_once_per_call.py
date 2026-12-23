@@ -5,7 +5,7 @@ few-hundred-path joint land overrun its 30s warm budget."""
 from pathlib import Path
 
 from coordinator_core.git.call_io_scope import call_io_scope
-from coordinator_core.ops.dispatch_emit import run_lineage, run_token
+from coordinator_core.ops.dispatch_emit import requirements_ledger, run_lineage, run_token
 
 
 def _counting(monkeypatch):
@@ -35,3 +35,21 @@ def test_a_caller_supplied_token_list_is_used_and_not_cached(monkeypatch, tmp_pa
         assert reads == []
         run_lineage.chain_kin(tmp_path, "warp-x-20261202T000000-aaaaaa", ["warp-y-20261202T000000-bbbbbb"])
     assert len(reads) == 1
+
+
+def test_a_peer_s_record_is_read_once_per_scope_and_the_run_s_own_every_time(monkeypatch, tmp_path):
+    me, peer = "warp-x-20261202T000000-aaaaaa", "warp-y-20261202T000000-bbbbbb"
+    _counting(monkeypatch)
+    sizing = {me: "state/sizings/a.yaml", peer: "state/sizings/b.yaml"}
+    reads = []
+
+    def read_run(rd):
+        reads.append(rd.name)
+        return {"sizing_rel": sizing[rd.name]}
+
+    monkeypatch.setattr(requirements_ledger, "read_run", read_run)
+    with call_io_scope():
+        assert run_lineage.chain_kin(tmp_path, me, [peer]) == set()
+        sizing[me] = "state/sizings/b.yaml"  # the run is rebound within the call
+        assert run_lineage.chain_kin(tmp_path, me, [peer]) == {peer}
+    assert reads.count(peer) == 1 and reads.count(me) >= 2

@@ -112,7 +112,14 @@ def _on_prompt(payload: dict, root: str, sid: str) -> dict:
     from coordinator_core.session import engine_route_state as ers
 
     prompt = field(payload, "prompt")
-    if not prompt.strip() or prompt.lstrip().startswith(("/", "<")) or "WORKER ROLE" in prompt:
+    if not prompt.strip() or "WORKER ROLE" in prompt:
+        return no_advisory()
+    from coordinator_core.session import skill_engine_role as ser
+
+    if not ser.is_harness_block(prompt) and ser.prompt_invokes_engine_free_skill(prompt):
+        _marker_path(root, sid).unlink(missing_ok=True)
+        return no_advisory()
+    if prompt.lstrip().startswith(("/", "<")):
         return no_advisory()
     role = _env_value(payload, _ROLE)
     if role and role != "em":
@@ -128,7 +135,13 @@ def _on_prompt(payload: dict, root: str, sid: str) -> dict:
 
 
 def _on_tool(payload: dict, root: str, sid: str) -> dict:
+    from coordinator_core.session import skill_engine_role as ser
+
     tool = field(payload, "tool_name")
+    if tool == "Skill":
+        if ser.is_engine_free_skill(_tool_input(payload).get("skill")):
+            _marker_path(root, sid).unlink(missing_ok=True)
+        return no_advisory()
     if tool != "Workflow" and tool not in _PROBE_TOOLS:
         return no_advisory()
     path = _marker_path(root, sid)
@@ -149,6 +162,10 @@ def _on_tool(payload: dict, root: str, sid: str) -> dict:
             marker["submitted"] = True
             _write_marker(path, marker)
             return no_advisory()
+    # A Skill load the op never saw shows only in the transcript.
+    if ser.engine_free_in_force(root, sid, field(payload, "transcript_path") or None):
+        path.unlink(missing_ok=True)
+        return no_advisory()
     from coordinator_core.hooks import _em_post_fire as epf
 
     text = "Pre-submit probe: submit first. " + submit_call_literal(str(marker.get("prompt") or ""))

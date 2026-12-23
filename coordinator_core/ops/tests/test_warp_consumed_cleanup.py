@@ -192,6 +192,52 @@ def test_unreadable_log_deletes_nothing(tmp_path: Path) -> None:
     assert (tmp_path / "state/warp/ask-untracked").is_dir()
 
 
+def _commit_shard(root: Path, name: str, rows: list[tuple[str, str]]) -> str:
+    """Commit a shard holding `rows`; returns the shard-only commit's sha."""
+    rel = f"state/distillation-log/{name}"
+    (root / rel).parent.mkdir(exist_ok=True)
+    (root / rel).write_text(_log(rows), encoding="utf-8")
+    _git("add", "--", rel, cwd=root)
+    _git("commit", "-q", "-m", name, cwd=root)
+    return _git("rev-parse", "HEAD", cwd=root)
+
+
+def test_runs_named_across_the_old_file_and_two_shards_are_all_removed(tmp_path: Path) -> None:
+    _build(tmp_path, [("state/warp/ask-consumed/", "DISTILLED")])
+    _commit_shard(tmp_path, "2026-01.md", [("state/warp/ask-unlogged/", "EPHEMERAL")])
+    sha = _commit_shard(tmp_path, "2026-02.md", [("state/warp/ask-untracked/", "PROMOTE")])
+
+    out = _run(wcc.cleanup_consumed_runs(tmp_path, dry_run=False, harvest_committed_sha=sha))
+
+    assert out["removable"] == ["ask-consumed", "ask-unlogged", "ask-untracked"]
+    assert out["failed"] == []
+    for run in out["removable"]:
+        assert not (tmp_path / "state/warp" / run).exists()
+
+
+def test_run_preserved_only_in_a_shard_is_kept(tmp_path: Path) -> None:
+    _build(tmp_path, [])
+    _commit_shard(tmp_path, "2026-01.md", [("state/warp/ask-preserved/", "PRESERVE")])
+
+    out = _run(wcc.cleanup_consumed_runs(tmp_path, dry_run=True))
+
+    assert {"run": "ask-preserved", "reason": "preserved"} in out["kept"]
+    assert out["removable"] == []
+
+
+def test_undecodable_shard_deletes_nothing(tmp_path: Path) -> None:
+    harvest = _build(tmp_path, _ROWS)
+    (tmp_path / "state/distillation-log").mkdir()
+    (tmp_path / "state/distillation-log/2026-01.md").write_bytes(b"\xff\xfe")
+
+    out = _run(wcc.cleanup_consumed_runs(tmp_path, dry_run=False, harvest_committed_sha=harvest))
+
+    assert out["blocked"] and "unreadable" in out["blocked"]
+    assert out["removable"] == []
+    assert (tmp_path / "state/warp/ask-consumed").is_dir()
+    assert (tmp_path / "state/warp/ask-untracked").is_dir()
+
+
 def test_unreadable_index_deletes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     harvest = _build(tmp_path, _ROWS)
     import coordinator_core.ops.cruft_sweep as cs

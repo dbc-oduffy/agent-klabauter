@@ -319,3 +319,121 @@ def test_reap_gate_default_route_crash_is_a_blocking_finding_not_clean(tmp_path,
     assert result.verdict == udg.GateVerdict.FINDING
     assert result.severity == udg.Severity.BLOCKING
     assert "liveness exploded" in result.detail["stderr"]
+
+
+# ---------------------------------------------------------------------------
+# gates filter and dry_run
+# ---------------------------------------------------------------------------
+
+
+def _pending_fixture(tmp_path: Path, monkeypatch) -> tuple[Path, Path]:
+    """A repo with work waiting in all three sweeps, and a settings home whose
+    YAML prune CLI deletes its entry unless given --dry-run."""
+    repo = tmp_path / "repo"
+    _wikis_fixture(repo)
+    share = repo / ".coordinator-local" / "subagent-share" / "dead-session"
+    share.mkdir(parents=True)
+    old = share / "old.md"
+    old.write_text("---\nstatus: complete\n---\n", encoding="utf-8")
+    ancient = time.time() - 40 * 86400
+    os.utime(old, (ancient, ancient))
+    family = repo / "state" / "improvement-queue"
+    family.mkdir(parents=True)
+    (family / "closed.yaml").write_text("status: closed\n", encoding="utf-8")
+    (repo / "state" / "bug-backlog.md").write_text("## Open\n- a\n## Resolved\n- done\n", encoding="utf-8")
+    bin_dir = tmp_path / "settings" / "bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "prune-closed-improvements.py").write_text(
+        "import pathlib, sys\n"
+        "root = pathlib.Path(sys.argv[sys.argv.index('--repo-root') + 1])\n"
+        "if '--dry-run' not in sys.argv:\n"
+        "    (root / 'state' / 'improvement-queue' / 'closed.yaml').unlink()\n"
+        "print('1 closed improvement(s) selected for prune')\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("coordinator_core.session.liveness.session_live", lambda sid, cwd=None: False)
+    return repo, tmp_path / "settings"
+
+
+def _tree(root: Path) -> dict[str, bytes | None]:
+    return {
+        p.relative_to(root).as_posix(): p.read_bytes() if p.is_file() else None
+        for p in sorted(root.rglob("*"))
+    }
+
+
+def test_dry_run_writes_nothing_and_a_real_run_then_does_the_work(tmp_path, monkeypatch):
+    repo, settings = _pending_fixture(tmp_path, monkeypatch)
+    params = {"repo_root": str(repo), "settings_home": str(settings)}
+    before = _tree(repo)
+
+    with monkeypatch.context() as m:
+        m.setattr("coordinator_core.sidecar_reap.tracked_paths", lambda root, rels, **kw: set(rels))
+        m.setattr("coordinator_core.sidecar_reap.run_git", _no_spawn)
+        dry = uds._updatedocs_sweeps({**params, "dry_run": True})
+
+    assert _tree(repo) == before
+    assert dry["dry_run"] is True
+    assert [g["verdict"] for g in dry["gates"]] == ["finding"] * 3
+    assert all(g["summary"].startswith("dry run: would ") for g in dry["gates"])
+    assert dry["gates"][0]["detail"]["would_prune"] == 2
+    assert dry["gates"][0]["detail"]["would_archive"] == 1
+
+    real = uds._updatedocs_sweeps(params)
+
+    assert "dry_run" not in real
+    assert not (repo / "state" / "improvement-queue" / "closed.yaml").exists()
+    assert not (repo / ".coordinator-local" / "subagent-share" / "dead-session" / "old.md").exists()
+    assert "done" not in (repo / "state" / "bug-backlog.md").read_text(encoding="utf-8")
+    assert "alpha.md" in (repo / "docs" / "README.md").read_text(encoding="utf-8")
+
+
+def test_dry_run_never_runs_a_substituted_cli_and_never_reports_clean(tmp_path, monkeypatch):
+    repo, settings = _pending_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(uds, "_run", _no_spawn)
+    (repo / "state" / "improvement-queue" / "closed.yaml").unlink()
+    (repo / "state" / "improvement-queue").rmdir()
+
+    queue = uds._gate_queue_prune_sweep(repo, settings, {"prune_cli": "x.py"}, dry_run=True)
+    reap = uds._gate_reap_stale_sidecars(repo, settings, {"cli": "x.py"}, dry_run=True)
+
+    assert queue.verdict is udg.GateVerdict.UNAVAILABLE
+    assert reap.verdict is udg.GateVerdict.UNAVAILABLE
+
+
+def test_dry_run_yaml_cli_that_reports_no_count_is_unavailable(tmp_path):
+    (tmp_path / "state" / "improvement-queue").mkdir(parents=True)
+    (tmp_path / "bin").mkdir()
+    _write_fake_cli(tmp_path / "bin" / "prune-closed-improvements.py", 0, stdout="skipping (non-blocking)\n")
+
+    result = uds._gate_queue_prune_sweep(tmp_path, tmp_path, {}, dry_run=True)
+
+    assert result.verdict is udg.GateVerdict.UNAVAILABLE
+
+
+def test_gates_runs_only_the_named_sweeps(tmp_path, monkeypatch):
+    repo, settings = _pending_fixture(tmp_path, monkeypatch)
+    before = _tree(repo)
+
+    out = uds._updatedocs_sweeps(
+        {"repo_root": str(repo), "settings_home": str(settings), "gates": ["11k-readme-wikis-table"]}
+    )
+
+    assert [g["gate_id"] for g in out["gates"]] == ["11k-readme-wikis-table"]
+    assert out["rollup"]["gate_count"] == 1
+    changed = {k for k, v in _tree(repo).items() if before.get(k) != v}
+    assert changed == {"docs/README.md"}
+
+
+@pytest.mark.parametrize(
+    "gates", [["11k-readme-wikis-table", "no-such-sweep"], [], "11k-readme-wikis-table"]
+)
+def test_gates_refused_before_any_sweep_runs(tmp_path, monkeypatch, gates):
+    for sweep_id in list(uds._SWEEPS):
+        monkeypatch.setitem(uds._SWEEPS, sweep_id, _no_spawn)
+
+    with pytest.raises(ValueError, match="11k-readme-wikis-table") as excinfo:
+        uds._updatedocs_sweeps({"repo_root": str(tmp_path), "gates": gates})
+
+    if isinstance(gates, list) and "no-such-sweep" in gates:
+        assert "no-such-sweep" in str(excinfo.value)

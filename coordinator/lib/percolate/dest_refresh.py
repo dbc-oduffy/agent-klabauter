@@ -958,6 +958,25 @@ def live_engine_refusal(repo_root: Path) -> Optional[str]:
     )
 
 
+def _roll_hold_refusal(repo_root: Path) -> Optional[str]:
+    """The reason a set engine-roll hold keeps `repo_root` where it is, or None: no hold, or not an engine checkout.
+
+    TRAP: asked beside `live_engine_refusal`, which lets an engine checkout move while no engine runs from it."""
+    try:
+        from coordinator_core.warm.engine_root import is_engine_root
+
+        if not is_engine_root(repo_root):
+            return None
+        from coordinator_core.warm.engine_converge import _roll_hold_reason
+
+        held = _roll_hold_reason()
+    except Exception as exc:  # noqa: BLE001 -- fail closed: an unreadable hold reads as set
+        held = "unreadable ({0})".format(exc)
+    if held is None:
+        return None
+    return "{0} is held where it is; hold set: {1}".format(repo_root, held)
+
+
 def _put_back(repo_root: Path, saved: "dict[str, Optional[bytes]]") -> None:
     """Atomically rewrite each saved path to its original bytes; best effort, never raises."""
     for rel, data in saved.items():
@@ -982,6 +1001,7 @@ def fast_forward_consumer(
 
     INVARIANT: a dirty or diverged checkout is reported, never merged; ahead-only is
     ok and left alone. After a fast-forward `behind` reads 0. Never raises.
+    A set engine-roll hold stops an engine checkout, whether or not an engine runs from it.
     `ignore_dirty` (repo-relative, forward-slash) names paths whose modification is not
     dirt; when they are the only dirt and the clone is strictly behind they are restored
     to HEAD so the ff cannot refuse on them.
@@ -1043,6 +1063,9 @@ def fast_forward_consumer(
                 repo_root, branch, upstream, ahead, behind))
         if not behind:
             return result(True)
+        held = _roll_hold_refusal(repo_root)
+        if held is not None:
+            return result(False, held)
         refusal = live_engine_refusal(repo_root)
         if refusal is not None:
             return replace(result(False, refusal), deferred_to_roll=True)

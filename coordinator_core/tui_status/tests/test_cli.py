@@ -278,4 +278,6 @@ def test_door_stays_under_the_process_time_and_spawn_budget(host, payload, tmp_p
                                      env=env, cwd=str(ROOT))
     assert result["rc"] == 0, result
     assert result["process_time_ms"] < 500, result
-    assert result["procs_per_call"] <= 1, result
+    # Windows counts the console host beside each interpreter, so the budget is "nothing beyond a bare one".
+    bare = batched_process_time_ms([sys.executable, "-c", "pass"], k=5, env=env, cwd=str(ROOT))
+    assert result["procs_per_call"] <= bare["procs_per_call"], (result, bare)

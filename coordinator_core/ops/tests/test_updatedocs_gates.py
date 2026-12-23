@@ -182,6 +182,23 @@ def test_skill_anchor_links_exit0_clean(tmp_path: Path) -> None:
     assert result.verdict == udg.GateVerdict.CLEAN
 
 
+@pytest.mark.parametrize(
+    "stdout,verdict",
+    [
+        ("summary: total=40 ok=38 qualified=2 dead=0 unresolved=0 historical=0\n", udg.GateVerdict.CLEAN),
+        ("summary: total=0 ok=0 qualified=0 dead=0 unresolved=0 historical=0\n", udg.GateVerdict.UNAVAILABLE),
+        ("clean (0 total, 0 qualified, 0 unresolved)\n", udg.GateVerdict.UNAVAILABLE),
+        ("summary: total=3 ok=0 qualified=3 dead=0 unresolved=0 historical=0\n", udg.GateVerdict.UNAVAILABLE),
+        ("", udg.GateVerdict.UNAVAILABLE),
+    ],
+)
+def test_skill_anchor_links_clean_needs_a_nonzero_total(tmp_path: Path, stdout, verdict) -> None:
+    cli = tmp_path / "verify-skill-anchor-links"
+    _write_fake_cli(cli, 0, stdout=stdout)
+    result = udg._gate_skill_anchor_links(tmp_path, tmp_path, {"cli": str(cli)})
+    assert result.verdict == verdict
+
+
 # ---------------------------------------------------------------------------
 # (e) rollup() — pure function over the verdict array
 # ---------------------------------------------------------------------------

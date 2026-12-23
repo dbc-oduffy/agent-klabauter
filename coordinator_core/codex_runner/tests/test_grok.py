@@ -210,7 +210,8 @@ def test_credential_context_keys_forwarded_per_platform_and_never_api_keys():
     assert not any(k in grok._build_env({"PATH": "/p"}, windows=True) for k in CREDENTIAL_CONTEXT_ENV)
 
 
-def test_env_allowlist():
+def test_env_allowlist(monkeypatch):
+    monkeypatch.setenv("GROK_HOME", "/g")  # caller-forwarded: a child takes the caller's value, never the base's
     src = {"PATH": "/p", "HOME": "/h", "XAI_API_KEY": "k", "GROK_HOME": "/g", "SYSTEMROOT": "S"}
     assert {k:v for k,v in grok._build_env(src, windows=False).items() if not k.startswith("COORDINATOR_")} == {"PATH": "/p", "HOME": "/h", "GROK_HOME": "/g"}
     assert grok._build_env(src, windows=True)["SYSTEMROOT"] == "S"

@@ -21,7 +21,7 @@ _ANSWER_BUDGET_SECS = 0.5
 _HEAL_WAIT_SECS = 60.0
 
 
-def _light_init(stderr_dir=None, stall_dir=None, forward_queue=None, prewarm_emit=False) -> None:
+def _light_init(*_args) -> None:
     time.sleep(_INIT_SECS)
 
 

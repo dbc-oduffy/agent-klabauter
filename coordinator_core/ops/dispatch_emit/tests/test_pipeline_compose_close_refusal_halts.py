@@ -299,7 +299,9 @@ def test_returned_refusal_adds_evidence_to_an_already_recorded_halt(tmp_path):
     evidence = {"leg": "research-close", "exit_code": None, "committed": False, "reply": None}
     result = {"halted_by": {"halted": "close_refused", **evidence}, "halt_commit": {"committed": True}}
     assert returned_halt.land_returned_halt(rd, result, launched_at=marker.stat().st_mtime) is None
-    assert json.loads(marker.read_text(encoding="utf-8")) == {**before, **evidence}
+    after = json.loads(marker.read_text(encoding="utf-8"))
+    assert after.pop("halted_at") >= before.pop("halted_at")
+    assert after == {**before, **evidence}
 
 
 @pytest.mark.parametrize(("outer", "leg"), [("fan", "chain-emit"), ("fan", "emit")])

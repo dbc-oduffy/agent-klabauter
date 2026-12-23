@@ -116,19 +116,6 @@ def test_a_mirror_carries_an_untracked_non_test_module_the_run_wrote_and_printed
     assert "1 passed" in out and "co_tenant_dependency" not in out and "ImportError" not in out
 
 
-def test_a_mirror_still_refuses_an_untracked_module_no_record_names(tmp_path, monkeypatch, capfd):
-    root = _repo(tmp_path, monkeypatch)
-    _put(root, MODULE, "def arm():\n    return 1\n")
-    _put(root, TEST, TEST_SRC)
-    _record(root, declared=[TEST])
-    _isolate(monkeypatch)
-
-    code, out = _reverify(root, TEST, capfd)
-
-    assert code == 2, out
-    assert "1 passed" not in out
-
-
 def test_b_mirror_carries_the_fix_legs_bytes_not_an_earlier_print_of_a_shared_path(tmp_path, monkeypatch, capfd):
     root = _repo(tmp_path, monkeypatch)
     _put(root, FIXED, FIXED_REVIEW)

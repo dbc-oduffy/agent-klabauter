@@ -91,7 +91,7 @@ def world(tmp_path, monkeypatch):
     _put(root, OWN, b"A = 2\n")
     _put(root, SHARED, SHARED_OWN)
     run_write_prints.record(root, RUN, [OWN, SHARED])
-    _put(root, CODE_B, b"B = 1\n_CACHE = {}\n")
+    _put(root, CODE_B, b"B = 1\n_CACHE = {1: 1}\n")
     _put(root, TEST_B, TEST_B_DIRTY)
     _put(root, SHARED, SHARED_BOTH)
 
@@ -143,7 +143,7 @@ def test_a_red_in_a_file_the_run_never_wrote_that_fails_at_head_plus_foreign_onl
 
 def test_a_foreign_hunk_red_in_a_file_the_run_wrote_that_persists_at_head_plus_foreign_only_is_foreign_red(world):
     root, _head = world
-    own_blob = cov.own_hunk_overrides(root, RUN, [SHARED])[SHARED].decode("utf-8")
+    own_blob = rr._written_print(root, RUN, SHARED).decode("utf-8")
     assert "test_run_added" in own_blob and "test_foreign_cache" not in own_blob
 
     out = _reverify(world, [FOREIGN_HUNK_NODE])

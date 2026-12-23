@@ -178,6 +178,7 @@ gap found and named during C15 execution, 2026-08-18.
 from __future__ import annotations
 
 import concurrent.futures
+import contextlib
 import errno
 import faulthandler
 import inspect
@@ -198,8 +199,10 @@ from typing import Any, Callable, Mapping, NamedTuple, Optional
 
 from coordinator_core import _engine_landing
 from coordinator_core import ipc as _ipc
+from coordinator_core._hook_envelope import payload_of
 from coordinator_core.ask_spool import drain as _ask_spool_drain
 from coordinator_core import tenant_priority
+from coordinator_core.op_scopes import WORKTREE_SCOPED_OPS
 from coordinator_core.ipc import (
     INTERNAL_ERROR,
     INVALID_REQUEST,
@@ -1243,6 +1246,7 @@ def _run_dispatch(
     caller: Optional[CallerContext] = None,
     isolated: bool = False,
     dispatch_key: Optional[str] = None,
+    capture_prints: bool = True,
 ) -> dict:
     """Invoke the existing engine core for one already-parsed JSON-RPC
     request -- the SOLE process-level dispatch chokepoint
@@ -1384,7 +1388,10 @@ def _run_dispatch(
             warm_served=True,
             isolated=isolated,
         ):
-            with contextlib.redirect_stdout(_handler_stdout), contextlib.redirect_stderr(_handler_stderr):
+            with contextlib.ExitStack() as prints:
+                if capture_prints:  # process-wide: only for a call nothing here overlaps
+                    prints.enter_context(contextlib.redirect_stdout(_handler_stdout))
+                    prints.enter_context(contextlib.redirect_stderr(_handler_stderr))
                 _late = LateCompletion(
                     sink=(lambda env: _stamp_dispatch_outcome(dispatch_key, env))
                     if dispatch_key is not None
@@ -3539,6 +3546,10 @@ def _max_retired_workers() -> int:
 #: replacement pool's first frames meet booted workers, not a cold `_worker_process_init`.
 _HEAL_PREWARM_WORKERS = 2
 
+#: Start method of every worker pool. TRAP: POSIX Python 3.14 defaults to `forkserver`, whose one server
+#: process parents the workers of every pool, so its death breaks all of them at once.
+_POOL_START_METHOD = "spawn"
+
 #: Guard-pool workers started at engine boot: one per request of a three-run-start burst plus its refire.
 _BOOT_PREWARM_GUARD_WORKERS = 4
 
@@ -4194,6 +4205,89 @@ def _record_pool_timeout(msg: dict, t_start: float, diagnosis: dict) -> None:
         pass
 
 
+def _release_loss_hold(future: Any, dispatch_key: Optional[str]) -> None:
+    """The connection thread stops waiting on a held `future`: the callback stamps as usual again,
+    and a loss it already skipped is stamped here."""
+    if not getattr(future, "_loss_held", False):
+        return
+    future._loss_held = False
+    if future.done() and not future.cancelled() and isinstance(future.exception(), BrokenProcessPool):
+        _ack_store.stamp(dispatch_key, dispatch_ack.OUTCOME_WORKER_LOST)
+
+
+def _hook_payload(msg: Mapping) -> Mapping:
+    """The hook payload of a frame: a `hooks.*` frame's own params, or the JSON an `invoke.from_argv`
+    frame carries in `params.stdin`. Empty when there is none."""
+    params = msg.get("params")
+    if msg.get("method") == "invoke.from_argv":
+        stdin = params.get("stdin") if isinstance(params, Mapping) else None
+        if not isinstance(stdin, str):
+            return {}
+        try:
+            params = json.loads(stdin)
+        except ValueError:
+            return {}
+    return payload_of(params)
+
+
+def _question_as_hook_op(msg: Mapping, caller: Optional[CallerContext]) -> Optional[dict]:
+    """The guard op an `invoke.from_argv` hook frame asks, as a direct frame; `msg` itself when it already
+    is one. None when hook-run does more than dispatch the op, or when the question can mint a run and
+    must not be left running behind a cold one, so only a cold run can answer it.
+
+    TRAP: serving `invoke.from_argv` in this process swaps its cwd, environment and std streams, which
+    loses the verdicts of overlapping questions and is inherited by a worker started meanwhile."""
+    if _hook_payload(msg).get("tool_name") == "Workflow":
+        return None
+    if msg.get("method") != "invoke.from_argv":
+        return dict(msg)
+    params = msg["params"]
+    argv = params.get("argv")
+    if params.get("entrypoint") != "hook-run" or not isinstance(argv, list) or not argv:
+        return None
+    op = argv[-1] if argv in ([argv[-1]], ["--stdin-hook", argv[-1]]) else None  # both doors strip the flag
+    if not _is_hook_prefixed(op) or op in WORKTREE_SCOPED_OPS:
+        return None
+    event = {"cwd": params.get("cwd"), **json.loads(params["stdin"])}
+    if not isinstance(event.get("env"), dict):
+        home = {k: os.environ[k] for k in ("HOME", "USERPROFILE") if k in os.environ}
+        event["env"] = {**home, **(caller.env if caller is not None and caller.env else {})}
+    payload = hook_http.payload_from_event(event, hook_http.FORWARDED_ENV_NAMES)
+    return {"jsonrpc": "2.0", "id": msg.get("id"), "method": op, "params": {"payload": payload}}
+
+
+#: Longest a question may wait for a place and run in this process; it leaves the door time for a cold run. One answer takes
+#: about 40 ms, 24 at once under 300 ms.
+_ANSWER_HERE_SECS = 2.0
+
+#: Questions running in this process at once, those left behind after `_ANSWER_HERE_SECS` included, so
+#: a wedged guard cannot pile up threads here. One more waits for a place, then goes cold.
+_ANSWERS_HERE = threading.BoundedSemaphore(24)
+
+
+def _ask_cold(msg: Mapping, why: str, dispatch_key: Optional[str]) -> dict:
+    """The refusal on which the door and `warm.client` run the call in the caller's own process."""
+    if dispatch_key is not None:
+        _ack_store.stamp(dispatch_key, dispatch_ack.OUTCOME_NOT_DISPATCHED)
+    return {
+        "jsonrpc": "2.0",
+        "id": msg.get("id"),
+        "error": {"code": _ENTRYPOINT_NOT_WARM_LOADABLE_ERROR, "message": f"{msg.get('method')}: {why}; runs cold"},
+    }
+
+
+def _is_reaskable_guard(msg: Mapping, eff: Any, started: bool) -> bool:
+    """True when a frame whose worker was lost is safe to ask again: a hook op answering a PreToolUse
+    question. A started Workflow question is not, because it can mint a run. Parses the payload, so it
+    is asked only once a worker is lost."""
+    if not _is_hook_prefixed(eff):
+        return False
+    payload = _hook_payload(msg)
+    if payload.get("hook_event_name") != "PreToolUse":
+        return False
+    return not (started and payload.get("tool_name") == "Workflow")
+
+
 def _stamp_pool_future_outcome(dispatch_key: str, future: "concurrent.futures.Future") -> None:
     """`_pool_dispatch`'s done-callback stamp leg (contract § 3). Fires once
     the pool future actually resolves -- normal return, a raised
@@ -4213,7 +4307,8 @@ def _stamp_pool_future_outcome(dispatch_key: str, future: "concurrent.futures.Fu
     except Exception:  # noqa: BLE001 -- stamping must never raise on the caller's behalf
         exc = None
     if isinstance(exc, BrokenProcessPool):
-        _ack_store.stamp(dispatch_key, dispatch_ack.OUTCOME_WORKER_LOST)
+        if not getattr(future, "_loss_held", False):
+            _ack_store.stamp(dispatch_key, dispatch_ack.OUTCOME_WORKER_LOST)
         return
     if exc is not None:
         return
@@ -4669,6 +4764,28 @@ def _dead_worker_diagnosis(broken_pool, stderr_dir, stall_dir=None) -> dict:
     except Exception as exc:  # noqa: BLE001 -- a failing post-mortem must not mask the envelope
         diagnosis["postmortem_error"] = repr(exc)
     return diagnosis
+
+
+def _postmortem_lost_pool(ctx: Any, broken: Any) -> dict:
+    """Diagnose the dead worker of `broken`, mark its acks and shut the pool down. Joins workers for
+    up to `_WORKER_EXIT_SETTLE_SECS`."""
+    diagnosis = _dead_worker_diagnosis(
+        broken, getattr(ctx, "_worker_stderr_dir", None), getattr(ctx, "_stall_dir", None)
+    )
+    dead_pid = diagnosis.get("worker_pid")
+    if isinstance(dead_pid, int):
+        _ack_store.mark_worker_dead(dead_pid)
+    if broken is not None:
+        try:
+            broken.shutdown(wait=False)
+        except Exception:
+            pass
+    return diagnosis
+
+
+def _start_postmortem(ctx: Any, broken: Any) -> None:
+    """`_postmortem_lost_pool` off the request path: its joins must not spend the caller's budget."""
+    threading.Thread(target=_postmortem_lost_pool, args=(ctx, broken), name="warm-pool-postmortem", daemon=True).start()
 
 
 def _pool_broken_indeterminate_envelope(msg: dict, diagnosis: Optional[dict] = None) -> dict:
@@ -7231,7 +7348,7 @@ class _ServerContext:
                     old_stop = self.__dict__.get("_telemetry_drain_stop")
                     if old_stop is not None:
                         old_stop.set()
-                    mp_context = multiprocessing.get_context()
+                    mp_context = multiprocessing.get_context(_POOL_START_METHOD)
                     forward_queue = mp_context.Queue(maxsize=_FORWARD_QUEUE_MAX)
                     self._telemetry_drain_stop = _start_telemetry_drain(forward_queue)
                     self._dispatch_pool = concurrent.futures.ProcessPoolExecutor(
@@ -7258,7 +7375,7 @@ class _ServerContext:
         pool keeps its telemetry drain until the swap (`_recycle_wedged_guard_pool`)."""
         self._ensure_dispatch_pool()
         stderr_dir = self._worker_stderr_dir
-        mp_context = multiprocessing.get_context()
+        mp_context = multiprocessing.get_context(_POOL_START_METHOD)
         live_stop = self.__dict__.get("_guard_telemetry_drain_stop")
         live_queue = self.__dict__.get("_guard_forward_queue")
         if standby and live_queue is not None and live_stop is not None and not live_stop.is_set():
@@ -7297,7 +7414,7 @@ class _ServerContext:
         # Seeds `_worker_stderr_dir`/`_stall_dir`/`_claim_dir`, which only the dispatch-pool build sets; it
         # builds the dispatch pool but never holds one of its slots.
         self._ensure_dispatch_pool()
-        mp_context = multiprocessing.get_context()
+        mp_context = multiprocessing.get_context(_POOL_START_METHOD)
         forward_queue = mp_context.Queue(maxsize=_FORWARD_QUEUE_MAX)
         live_stop = self.__dict__.get("_long_op_telemetry_drain_stop")
         if live_stop is not None:
@@ -7383,6 +7500,43 @@ class _ServerContext:
         ).start()
         return done
 
+    def _guard_pool_healing(self) -> bool:
+        healing = self.__dict__.get("_pool_healing", {}).get(_LANE_GUARD)
+        return healing is not None and not healing.is_set()
+
+    def _answer_question_here(self, msg: dict, caller: Optional[CallerContext], dispatch_key: Optional[str]) -> dict:
+        """Answer a PreToolUse question in this process and stamp its key with that answer. Several may
+        run at once, so nothing here may touch process-wide state."""
+        question = _question_as_hook_op(msg, caller)
+        answer = None
+        deadline = time.monotonic() + _ANSWER_HERE_SECS
+        if question is not None and _ANSWERS_HERE.acquire(timeout=_ANSWER_HERE_SECS):
+            replies: queue.Queue = queue.Queue()
+
+            def _ask() -> None:
+                try:
+                    replies.put(_run_dispatch(question, caller=caller, isolated=False, capture_prints=False))
+                finally:
+                    _ANSWERS_HERE.release()
+
+            try:
+                threading.Thread(target=_ask, name="warm-guard-answer", daemon=True).start()
+            except RuntimeError:  # no thread to be had: the cold run decides
+                _ANSWERS_HERE.release()
+            else:
+                try:
+                    answer = replies.get(timeout=max(0.0, deadline - time.monotonic()))
+                except queue.Empty:
+                    pass  # a wedged guard, or one that raised: the cold run decides
+        if answer is None or ("error" in answer and answer["error"].get("code") != SETTINGS_HOME_MISMATCH_ERROR):
+            return _ask_cold(msg, "the guard's worker was lost and this process could not answer", dispatch_key)
+        elif "error" not in answer and question["method"] != msg.get("method"):
+            stdout = json.dumps(answer.get("result", {})) + "\n"
+            answer = {**answer, "result": {"stdout": stdout, "stderr": "", "exit_code": 0}}
+        if dispatch_key is not None:
+            _stamp_dispatch_outcome(dispatch_key, answer)
+        return answer
+
     def _prewarm_pool(self, lane: Any, guard_workers: int = _HEAL_PREWARM_WORKERS) -> "list[concurrent.futures.Future]":
         """Build the lane's pool if absent and start its first workers; the futures resolve once each
         worker has finished `_worker_process_init`."""
@@ -7438,6 +7592,8 @@ class _ServerContext:
                 continue
         concurrent.futures.wait(pending, timeout=_HEAL_PREWARM_WAIT_SECS)
         self._kick_spool_drain_at_warm()
+        # A guard question whose worker is lost runs in this process; its imports must not be paid then.
+        _import_hook_chain()
 
     def _kick_spool_drain_at_warm(self) -> None:
         """Once, when the worker pools finish warming: drain the ask spool of each recoverable repo, so an ask
@@ -8451,6 +8607,14 @@ class _ServerContext:
                 _record_pool_intent(
                     getattr(self, "_claim_dir", None), dispatch_key, _eff, _op_repo_root(msg), msg, caller
                 )
+            if _guard_class and self._guard_pool_healing() and _is_reaskable_guard(msg, _eff, False):
+                # A replacement worker still starting can outlast the hook budget, and the timeout
+                # envelope lets the command through.
+                try:
+                    return self._answer_question_here(msg, caller, dispatch_key)
+                finally:
+                    self._drop_guard_reservation(_reservation)
+                    _release_slot()
             _phase[0] = "submit"
             _t_submit = time.time()
             _stamp = time.monotonic()
@@ -8470,15 +8634,27 @@ class _ServerContext:
             try:
                 try:
                     future = pool.submit(_pool_dispatch_worker, *_submit_args)
-                except RuntimeError:
-                    # A concurrent recycle shut `pool` down after this request picked it: nothing
-                    # ran, so submit once to the live replacement instead of answering -32603.
-                    pool = (
-                        self._ensure_long_op_pool()
-                        if _long_class
-                        else self._ensure_guard_pool() if _guard_class else self._ensure_dispatch_pool()
-                    )
-                    future = pool.submit(_pool_dispatch_worker, *_submit_args)
+                except RuntimeError as exc:
+                    # A concurrent recycle shut `pool` down, or a worker of it died, before this request
+                    # reached it: nothing ran, so submit once to the live replacement, for any op.
+                    if isinstance(exc, BrokenProcessPool):
+                        if _is_reaskable_guard(msg, _eff, False):
+                            raise  # answered below in this process, not behind a cold worker start
+                        if self._drop_pool(pool):
+                            self._heal_lost_pool(pool, _lane)
+                            _start_postmortem(self, pool)
+                    try:
+                        pool = (
+                            self._ensure_long_op_pool()
+                            if _long_class
+                            else self._ensure_guard_pool() if _guard_class else self._ensure_dispatch_pool()
+                        )
+                        future = pool.submit(_pool_dispatch_worker, *_submit_args)
+                    except BrokenProcessPool:
+                        raise
+                    except Exception:
+                        raise exc  # no replacement could take it: answered as what the first submit met
+                    _wait_left = max(0.0, _wait_left - (time.monotonic() - _stamp))
             except BaseException:
                 self._drop_guard_reservation(_reservation)
                 _release_slot()
@@ -8500,6 +8676,9 @@ class _ServerContext:
             self._pool_outstanding.enter()
             future.add_done_callback(lambda _f: self._pool_outstanding.exit())
             if dispatch_key is not None:
+                # While this thread waits, a hook frame's worker loss is its to stamp: the first terminal
+                # stamp wins, so a `worker-lost` from the callback would drop the second ask's result.
+                future._loss_held = _is_hook_prefixed(_eff)
                 future.add_done_callback(lambda _f: _stamp_pool_future_async(dispatch_key, _f))
                 if claim is not None:
                     _ack_store.bind_worker(dispatch_key, _worker_locator(claim, pool))
@@ -8513,6 +8692,7 @@ class _ServerContext:
                 # whole pool and fails every neighbour, and a process blocked on a dead drive
                 # survives terminate() anyway. New ops on this drive are refused at admission.
                 _release_slot()
+                _release_loss_hold(future, dispatch_key)
                 withdrawn = _withdraw_unstarted(future, claim)
                 future.add_done_callback(lambda _f: _offload_fs(_release_claim, claim))
                 if dispatch_key is not None:
@@ -8533,6 +8713,7 @@ class _ServerContext:
                 # The caller's budget is spent: the slot frees before any filesystem step below, so
                 # a blocked claim create or kill write never holds it.
                 _release_slot()
+                _release_loss_hold(future, dispatch_key)
                 if _guard_class:
                     # A guard op is claimless, so nothing below kills its worker; the worker is
                     # tracked as overdue.
@@ -8673,22 +8854,23 @@ class _ServerContext:
             # overdue-worker kill) must not drop the successor.
             recycled = self._take_recycled(future)
             if recycled is not None:
+                _release_loss_hold(future, dispatch_key)
                 return _with_reconcile_route(
                     _pool_recycled_envelope(msg, recycled, getattr(self, "_stall_dir", None)), dispatch_key
                 )
             broken = pool
             healed = self._heal_lost_pool(broken, _lane) if self._drop_pool(pool) else None
-            diagnosis = _dead_worker_diagnosis(
-                broken, getattr(self, "_worker_stderr_dir", None), getattr(self, "_stall_dir", None)
-            )
-            dead_pid = diagnosis.get("worker_pid")
-            if isinstance(dead_pid, int):
-                _ack_store.mark_worker_dead(dead_pid)
-            if broken is not None:
-                try:
-                    broken.shutdown(wait=False)
-                except Exception:
-                    pass
+
+            # The door lets a command through on the indeterminate envelope, so a PreToolUse question
+            # never gets it, whatever its op's class.
+            if _is_reaskable_guard(msg, _eff, future is not None):
+                _start_postmortem(self, broken)
+                if future is not None:
+                    # It may be what ended the worker; run in this process it would end the engine.
+                    return _ask_cold(msg, "the worker died answering it", dispatch_key)
+                return self._answer_question_here(msg, caller, dispatch_key)
+            _release_loss_hold(future, dispatch_key)
+            diagnosis = _postmortem_lost_pool(self, broken)
 
             # A dead worker's `future.result()` raises BrokenProcessPool for
             # its OWN future too, not only for later submissions -- a worker
@@ -8715,6 +8897,8 @@ class _ServerContext:
             # A worker death with no side effect to double (COMPUTE_ONLY, no dispatch key) retries
             # once on the prewarmed replacement before the GIL-bound in-process run below, which
             # under a burst of queued frames stalls every door past its read deadline.
+            if healed is None:
+                healed = self._heal_lost_pool(broken, _lane)  # another request already dropped `broken`
             if (
                 healed is not None
                 and dispatch_key is None
@@ -8725,6 +8909,9 @@ class _ServerContext:
             if _long_class:
                 # trap: the in-process fallback below would run the pytest subprocess on the accept thread.
                 return _with_reconcile_route(_pool_broken_indeterminate_envelope(msg, diagnosis), dispatch_key)
+            if healed is not None:
+                # Nothing it did needs undoing, and in this process it would overlap guard answers.
+                return _ask_cold(msg, "its worker was lost and no replacement was ready", dispatch_key)
             # `isolated=False`, explicitly: this fallback runs the op IN
             # THIS process, on this connection's own accept-thread -- the
             # exact threaded, unisolated shape the spike measured 8/8

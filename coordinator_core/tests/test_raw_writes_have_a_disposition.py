@@ -705,7 +705,6 @@ _DISPOSITIONS: Dict[str, Tuple[str, str]] = {
     'coordinator_core/daily_branch.py': ('git-internal', 'appends coordinator.dayBranch to the git common-dir config file'),
     'coordinator_core/diagnostics/contained_run.py': ('in-repo-non-state', 'raw-write site(s), no state/-component signal: _write_spawn_script'),
     'coordinator_core/distill/_common.py': ('outside-repo', 'raw-write site(s) near tempdir/home/settings-home construct: active_reference_guard_many'),
-    'coordinator_core/distill/log_append.py': ('in-repo-non-state', 'raw-write site(s), no state/-component signal: append_row, append_rows'),
     'coordinator_core/distill/log_normalize.py': ('in-repo-non-state', 'raw-write site(s), no state/-component signal: normalize_arrow_dialects_log, normalize_log'),
     'coordinator_core/distill/scan_digest.py': ('in-repo-non-state', 'raw-write site(s) confined to the distill run dir digest/ (mkstemp + os.replace), no state/-component signal: write_digests'),
     'coordinator_core/engine_root_census.py': ('in-repo-non-state', 'raw-write site(s), no state/-component signal: <module-level>, record_fallback_read'),

@@ -3404,9 +3404,8 @@ def land_example_retrieval_repo_repo_bundle(report: Report) -> None:
     and before `arm_retrieval_connect_helper` bakes in the daemon-start argv.
     Ordering pinned by `scripts/tests/test_cloud_setup_step_order.py`.
 
-    Advisory, never fatal: a failed pull leaves the daemon to build its own
-    index from scratch post-boot (slower, not broken), and this step's own
-    docstring's caller (the memo) says so explicitly. Each repo's verdict is
+    Advisory, never fatal: a failed pull is retried after boot by
+    `rag_work_target_index.py`, which reindexes only when no bundle exists. Each repo's verdict is
     recorded individually; one failure does not stop the loop or fail the step.
 
     Also sets `PROJECT_RAG_FOCUS_REPO` in the settings.json env block this
@@ -3426,8 +3425,9 @@ def land_example_retrieval_repo_repo_bundle(report: Report) -> None:
         return
     rag_root = report.rag_roots.get(RETRIEVAL_REPO_SLUG)
     install = report.rag_install
-    if not rag_root or install is None or install.get("exit_code") != 0:
-        print("[cloud_setup] repo bundle pull: skipped — retrieval install did not succeed.")
+    # invariant: the pull is a CLI run, so an installer that failed on its daemon boot must not skip it
+    if not rag_root or install is None or install.get("exit_code") is None:
+        print("[cloud_setup] repo bundle pull: skipped — retrieval install did not run to an end.")
         return
     cli = Path(rag_root) / f"{RETRIEVAL_MODULE_PREFIX}_cli.py"
     if not cli.is_file():
@@ -3515,8 +3515,8 @@ def start_work_target_indexing(report: Report) -> None:
     holds boot. The initial readiness file is written here, synchronously, so a
     session that reads it before the worker's first write still finds a verdict.
     """
-    if retrieval_half_skipped(report) or not report.rag_install or report.rag_install.get("exit_code") != 0:
-        report.rag_work_targets = {"skipped": "retrieval install did not succeed"}
+    if retrieval_half_skipped(report) or not report.rag_install or report.rag_install.get("exit_code") is None:
+        report.rag_work_targets = {"skipped": "retrieval install did not run to an end"}
         return
     script = work_target_script(report)
     if script is None:

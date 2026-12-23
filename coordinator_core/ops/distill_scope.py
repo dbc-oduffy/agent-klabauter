@@ -96,6 +96,7 @@ from coordinator_core.distill import _common as _distill_common
 from coordinator_core.distill import guide_index as _guide_index
 from coordinator_core.contract import run_budget as _run_budget
 from coordinator_core.distill import harvest_debt as _harvest_debt
+from coordinator_core.distill import log_store as _log_store
 from coordinator_core.distill import manifest_schema as _schema
 from coordinator_core.distill import ripe_filter as _ripe_filter
 from coordinator_core.distill import scan_digest as _scan_digest
@@ -803,14 +804,14 @@ class _ScopeCache:
 
     def log_facts(self, log_full_path: Path) -> dict[str, Any]:
         """What the harvest-debt computation needs from the distillation log, cached by the
-        log's (mtime_ns, size). An absent log is a fresh repo: zero harvested rows, nothing
+        signature of every log file. An absent log is a fresh repo: zero harvested rows, nothing
         written or cached. An unparseable log raises what ``compute_harvest_debt`` raises."""
-        if not log_full_path.exists():
+        key = _log_store.log_signature(log_full_path)
+        if not key:
             return {"canonical": [], "legacy": [], "unparseable": False}
-        key = _stat_key(log_full_path)
         cur = self.log
-        if key is None or cur.get("key") != list(key) or not all(k in cur for k in ("canonical", "legacy", "unparseable")):
-            log_text = log_full_path.read_text()
+        if cur.get("key") != key or not all(k in cur for k in ("canonical", "legacy", "unparseable")):
+            log_text = _log_store.read_log_text(log_full_path) or ""
             canonical = [
                 row.path for row in parse_distillation_log(log_text) if row.disposition in _harvest_debt.HARVESTED_DISPOSITIONS
             ]
@@ -822,7 +823,7 @@ class _ScopeCache:
                     if name not in legacy:
                         legacy.append(name)
             cur = {
-                "key": list(key) if key is not None else None,
+                "key": key,
                 "canonical": canonical,
                 "legacy": legacy,
                 "unparseable": _harvest_debt._has_content_beyond_run_headers(log_text)
@@ -1033,9 +1034,7 @@ def _warp_runs_to_offer(worktree_root: Path, log_path: str) -> set[str]:
     from coordinator_core.ops.warp_consumed_cleanup import _is_parked
 
     try:
-        text = (worktree_root / log_path).read_text(encoding="utf-8")
-    except FileNotFoundError:
-        text = ""
+        text = _log_store.read_log_text(worktree_root / log_path) or ""
     except (OSError, UnicodeDecodeError):
         return set()
     rows = [r for r in parse_distillation_log(text) if r.disposition in CONSUMING_DISPOSITIONS]
@@ -1512,7 +1511,7 @@ def scannable_count(
     plans_dir: str = "docs/plans",
     handoffs_dir: str = "archive/handoffs",
     memos_dir: str | None = None,
-    log_path: str = "state/distillation-log.md",
+    log_path: str = _log_store.CANONICAL_LOG_RELPATH,
     cohort_specs: list[CohortSpec] | None = None,
     cap: int | None = None,
     owed_since_watermark: bool = False,
@@ -1644,7 +1643,7 @@ def compute_scope(
     plans_dir: str = "docs/plans",
     handoffs_dir: str = "archive/handoffs",
     memos_dir: str | None = None,
-    log_path: str = "state/distillation-log.md",
+    log_path: str = _log_store.CANONICAL_LOG_RELPATH,
     wiki_dirs: list[str] | None = None,
     batch_size: int = DEFAULT_BATCH_MAX_FILES,
     cohort_specs: list[CohortSpec] | None = None,

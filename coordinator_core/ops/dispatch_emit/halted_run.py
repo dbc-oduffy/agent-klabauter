@@ -618,7 +618,65 @@ def _judge_unclaimed_reason(record_dir: Path, payload: dict) -> dict:
     return out
 
 
-def _write(record_dir: Path, payload: dict, *, mirror: bool = True) -> Path:
+def _same_halt(held_raw: bytes, payload: dict, computed_command: bool, *, ignore: tuple = ()) -> bool:
+    """True when the marker bytes `held_raw` state the halt in `payload`, `halted_at` and `test_leg.current_head`
+    aside, `resume_command` too when the writer computed it, and the fields in `ignore`."""
+    if payload.get("status") != STATUS_HALTED:
+        return False
+    try:
+        held = json.loads(held_raw.decode("utf-8"))
+        new = json.loads(json.dumps(payload))
+    except ValueError:
+        return False
+    if not isinstance(held, dict):
+        return False
+    for marker in (held, new):
+        for field in (HALTED_AT_FIELD, *ignore):
+            marker.pop(field, None)
+        if computed_command:
+            marker.pop(HALT_RESUME_COMMAND_FIELD, None)
+        if isinstance(marker.get("test_leg"), dict):
+            marker["test_leg"].pop("current_head", None)
+    return held == new
+
+
+#: One halt landing writes the marker twice: without `run_artifacts`, then with them again. Marker path -> `(bytes the
+#: first write put down, bytes it replaced)`, so the second write can put an unchanged record back.
+_ARTIFACTS_DROPPED: dict = {}
+_ARTIFACTS_DROPPED_CAP = 64
+
+
+def _marker_bytes(target: Path, payload: dict, computed_command: bool) -> Optional[bytes]:
+    """The bytes `target` must hold for `payload`, or None when it already states this halt.
+
+    `halted_at`, `test_leg.current_head` and a computed `resume_command` follow the call and the tip, so rewriting for
+    them alone would make a rerun of a landed halt commit again. A command a caller set is a change."""
+    key = os.fspath(target)
+    dropped = _ARTIFACTS_DROPPED.pop(key, None)
+    try:
+        held = target.read_bytes()
+    except OSError:
+        held = None
+    if held is not None:
+        if _same_halt(held, payload, computed_command):
+            return None
+        if dropped is not None and dropped[0] == held and _same_halt(dropped[1], payload, computed_command):
+            return dropped[1]
+    # Set fresh, never kept: callers write `{**marker, ...}`, and a carried stamp would rank a rewrite as older.
+    stamped = {**payload, HALTED_AT_FIELD: datetime.now(timezone.utc).isoformat(timespec="microseconds")}
+    out = (json.dumps(stamped, indent=2) + "\n").encode("utf-8")
+    if (
+        held is not None
+        and HALT_RUN_ARTIFACTS_FIELD not in payload
+        and _same_halt(held, payload, computed_command, ignore=(HALT_RUN_ARTIFACTS_FIELD,))
+    ):
+        if len(_ARTIFACTS_DROPPED) >= _ARTIFACTS_DROPPED_CAP:
+            _ARTIFACTS_DROPPED.clear()
+        _ARTIFACTS_DROPPED[key] = (out, held)
+    return out
+
+
+def _write(record_dir: Path, payload: dict, *, mirror: bool = True, computed_command: bool = False) -> Path:
     """Write `halted.json`; a `halted` payload with withheld paths is mirrored to the index unless `mirror=False`.
     A halted payload's REGISTER-ROWS-UNCLAIMED reason is judged against the current staged manifest first."""
     target = record_dir / HALTED_FILE
@@ -633,9 +691,10 @@ def _write(record_dir: Path, payload: dict, *, mirror: bool = True) -> Path:
         edits = _fixture_edits(record_dir, leg)
         if edits:
             payload = {**payload, HALT_FIXTURE_EDITS_FIELD: edits}
-    # Set fresh, never kept: callers write `{**marker, ...}`, and a carried stamp would rank a rewrite as older.
-    payload = {**payload, HALTED_AT_FIELD: datetime.now(timezone.utc).isoformat(timespec="microseconds")}
-    atomic_write_bytes(target, (json.dumps(payload, indent=2) + "\n").encode("utf-8"))
+    marker_bytes = _marker_bytes(target, payload, computed_command)
+    if marker_bytes is not None:
+        payload = json.loads(marker_bytes)
+        atomic_write_bytes(target, marker_bytes)
     call_io_scope.invalidate(path=target)
     from coordinator_core.ops.dispatch_emit import halted_withheld_index
 
@@ -1500,7 +1559,7 @@ def write_halt_marker(
         payload.update(nested_refusal_fields(prior))
     if extra:
         payload.update({k: v for k, v in extra.items() if k not in payload})
-    target = _write(Path(record_dir), payload)
+    target = _write(Path(record_dir), payload, computed_command=True)
     if prior.get("status") != STATUS_HALTED or is_new_halt(prior, halted, fire_id):
         _clear_resume_stamp(Path(record_dir))
     if splits and splits != prior.get(HALT_LIVE_BREAKAGE_FIELD) and (_alert_sender_set() or own_repo(root)):

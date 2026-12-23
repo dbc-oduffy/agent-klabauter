@@ -73,7 +73,10 @@ history/lessons that cite "Rule N"):
            orphaned sublines until the next non-subline. Prevents
            synthetic-subline corruption.
 
-Usage: prune-resolved-queue-entries.sh <queue-file> [<queue-file> ...]
+Usage: prune-resolved-queue-entries.sh [--dry-run] <queue-file> [<queue-file> ...]
+
+``--dry-run`` writes nothing: each file with resolved lines prints
+``would prune N line(s) from <path>`` on stdout, with the same exit codes.
 
 Multiple queue-file positionals are pruned independently, in one process —
 each gets its own allowlist/exists/parse handling and its own stderr
@@ -314,7 +317,7 @@ def _atomic_replace(path: str, new_lines: list[str]) -> None:
         raise
 
 
-def _prune_one(input_path: str) -> int:
+def _prune_one(input_path: str, dry_run: bool = False) -> int:
     basename = os.path.basename(input_path)
 
     if basename not in _ALLOWED_BASENAMES:
@@ -335,19 +338,26 @@ def _prune_one(input_path: str) -> int:
         lines = fh.readlines()
 
     pruned = prune_lines(lines, apply_rule1)
-    _atomic_replace(input_path, pruned)
+    if dry_run:
+        count = len(lines) - len(pruned)
+        if count:
+            print(f"would prune {count} line(s) from {input_path}")
+    else:
+        _atomic_replace(input_path, pruned)
 
     return 0
 
 
 def main(argv: list[str]) -> int:
-    if not argv:
-        print(f"Usage: {_PROG} <queue-file> [<queue-file> ...]", file=sys.stderr)
+    dry_run = "--dry-run" in argv
+    paths = [arg for arg in argv if arg != "--dry-run"]
+    if not paths:
+        print(f"Usage: {_PROG} [--dry-run] <queue-file> [<queue-file> ...]", file=sys.stderr)
         return 1
 
     overall_rc = 0
-    for input_path in argv:
-        if _prune_one(input_path) != 0:
+    for input_path in paths:
+        if _prune_one(input_path, dry_run) != 0:
             overall_rc = 1
 
     return overall_rc

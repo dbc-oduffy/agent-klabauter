@@ -75,9 +75,10 @@ is a bespoke sibling that mirrors rm_and_commit's mechanics EXACTLY (private
 `git rm` — NEVER `git rm -f` — per tracked survivor, one `git commit`
 over the exact pathspec, `git checkout HEAD -- <paths>` reversal on commit
 failure, non-fatal-but-logged main-index resync) but additionally
-`git add`s the canonical-log file (already re-written on disk via
-`log_append.append_rows`'s own all-or-nothing validate-then-write) into the
-SAME private index and the SAME commit pathspec. Tracked/untracked
+`git add`s every log file the append wrote (`log_append.plan_append` /
+`write_append`: the old file or monthly shards) into the
+SAME private index and the SAME commit pathspec; a failed stage or commit
+restores those files with `undo_append`, never `git checkout`. Tracked/untracked
 classification reuses `coordinator_core.ops.fleet._findings_reap._is_tracked`
 (the same `git ls-files --error-unmatch` tri-state helper DR-218's reap ops
 already use) rather than re-deriving it.
@@ -136,6 +137,11 @@ from coordinator_core.git.git_state import head_sha as _read_head_sha
 from coordinator_core.dag import _parse_inline_list, _read_meta, handoff_edges, resolve_target
 from coordinator_core.distill import log_append as _log_append
 from coordinator_core.distill import manifest_schema as _schema
+from coordinator_core.distill.log_store import (
+    CANONICAL_LOG_RELPATH,
+    is_log_path,
+    read_log_text,
+)
 from coordinator_core.frontmatter.primitives import (
     FrontmatterSplit,
     read_fm_field,
@@ -246,11 +252,6 @@ _LOG = logging.getLogger(__name__)
 #: acknowledgment channel; there is no second stamp or override param.
 MASS_THROTTLE_ACK_MARKER: str = "mass-throttle-ack"
 
-#: The canonical-log target (forward-slash, worktree-root-relative — Windows
-#: needle discipline) drain-ordering's containment check looks for in the
-#: harvest commit's touched-paths set.
-CANONICAL_LOG_RELPATH: str = "state/distillation-log.md"
-
 # Generator-provenance: deletes/rewrites a data-dependent set of tracked
 # handoff files (whichever candidates the disposal manifest names), appends
 # rows to state/distillation-log.md, and rewrites surviving parents'
@@ -258,11 +259,12 @@ CANONICAL_LOG_RELPATH: str = "state/distillation-log.md"
 #
 # `state/distillation-log.md` is `MUTATES_APPEND`, not a `GENERATES` entry: this
 # module appends rows to it (`_delete_tracked_and_append_log` ->
-# `log_append.append_rows`), it does not emit the file, and its head is a
-# `# Columns:` comment, not a stamp field. Do not add `GENERATES = []` (the
+# `log_append.write_append`), it does not emit the file, and its head is a
+# `# Columns:` comment, not a stamp field. Its shards are declared under `MUTATES`
+# because `MUTATES_APPEND` takes no wildcard. Do not add `GENERATES = []` (the
 # module writes).
 MUTATES_APPEND = ["state/distillation-log.md"]
-MUTATES = ["state/handoffs/**/*.md", "docs/wiki/**/*.md"]
+MUTATES = ["state/handoffs/**/*.md", "docs/wiki/**/*.md", "state/distillation-log/*.md"]
 
 #: Wiki-tree path prefix (forward-slash) — the OTHER acceptable containment
 #: target for drain-ordering (a harvest commit may touch wiki guides instead
@@ -389,13 +391,13 @@ async def verify_drain_ordering(
             "(git show failed) — containment cannot be verified."
         )
     touched = {line.strip() for line in out.decode("utf-8", errors="replace").splitlines() if line.strip()}
-    contains_log = CANONICAL_LOG_RELPATH in touched
+    contains_log = any(is_log_path(p) for p in touched)
     contains_wiki = any(p.startswith(WIKI_TREE_PREFIX) for p in touched)
     if not (contains_log or contains_wiki):
         raise ApplyDisposalError(
             f"distill.apply_disposal refuses: harvest_committed_sha "
             f"{harvest_committed_sha!r} is a valid ancestor of HEAD but its "
-            f"commit touches neither {CANONICAL_LOG_RELPATH!r} nor "
+            f"commit touches neither {CANONICAL_LOG_RELPATH!r} (or a shard beside it) nor "
             f"{WIKI_TREE_PREFIX!r} — a caller cannot satisfy the "
             "drain-ordering gate with an arbitrary ancestor unrelated to the "
             "harvest (DR-228 § D2b(vii))."
@@ -838,6 +840,18 @@ async def _write_denormalizations(
 # ---------------------------------------------------------------------------
 
 
+def _undo_log_append(plan: _log_append.AppendPlan | None) -> bool:
+    """Restore every log file `plan` wrote; True when one could not be restored."""
+    if plan is None:
+        return False
+    try:
+        _log_append.undo_append(plan)
+    except OSError as exc:
+        _LOG.error("distill.apply_disposal: log undo failed: %s", exc)
+        return True
+    return False
+
+
 async def _delete_tracked_and_append_log(
     worktree_root: Path,
     tracked_paths: list[Path],
@@ -1033,21 +1047,28 @@ async def _delete_tracked_and_append_log(
             else:
                 staged_denorm.append(path)
 
-        log_existed_before = log_path.exists()
-        pre_append_content: bytes | None = (
-            log_path.read_bytes() if log_existed_before else None
-        )
-
-        log_touched = False
+        append_plan: _log_append.AppendPlan | None = None
+        log_written: list[Path] = []
         if log_rows:
-            _log_append.append_rows(log_path, log_rows)
-            log_touched = True
-            rc, _out, err = await _run_git(
-                "add", "--", str(log_path), cwd=worktree_root, env=base_env
-            )
-            if rc != 0:
-                err_msg = err.decode(errors="replace").strip()
-                _LOG.error("distill.apply_disposal: git add log_path failed: %s", err_msg)
+            err_msg = ""
+            try:
+                append_plan = _log_append.plan_append(log_path, log_rows)
+                _log_append.write_append(append_plan)
+            except (OSError, ValueError) as exc:
+                # write_append restores what it replaced; a failed restore raises in place
+                # of the write error.
+                append_plan = None
+                err_msg = str(exc)
+                _LOG.error("distill.apply_disposal: log append failed: %s", err_msg)
+            else:
+                log_written = [path for path, _prior, _new in append_plan.writes]
+                rc, _out, err = await _run_git(
+                    "add", "--", *[str(p) for p in log_written], cwd=worktree_root, env=base_env
+                )
+                if rc != 0:
+                    err_msg = err.decode(errors="replace").strip() or "git-add-failed"
+                    _LOG.error("distill.apply_disposal: git add of the log failed: %s", err_msg)
+            if err_msg:
                 # Reverse everything reaped/staged so far (nothing committed yet).
                 revert_failed_ids: set[str] = set()
                 revert_targets = reaped + staged_denorm
@@ -1077,22 +1098,10 @@ async def _delete_tracked_and_append_log(
                             "log-stage failure: %s",
                             p, revert_err.decode(errors="replace").strip(),
                         )
-                # Reverse log_path's own on-disk mutation too — append_rows
-                # wrote it directly to the working tree (not through the
-                # isolated temp index), so a failed `git add` leaves it
-                # dangling with this run's rows and no landed delete unless
-                # it is restored here explicitly (do not assume log_path is
-                # already tracked — restore from captured pre-append state
-                # either way).
+                # The log was written to the working tree, not the private index:
+                # undo restores it, tracked or not.
                 restore_watermark()
-                if log_existed_before:
-                    log_path.write_bytes(pre_append_content)
-                else:
-                    try:
-                        log_path.unlink()
-                    except OSError:
-                        # rollback of a log we never created is a no-op
-                        pass
+                undo_failed = _undo_log_append(append_plan)
                 # denorm_written here is untracked-parent-only (no git
                 # operation backs those writes, so nothing above reverted
                 # them) — they remain genuinely landed even though this
@@ -1104,17 +1113,17 @@ async def _delete_tracked_and_append_log(
                             f"log-stage-failed: {err_msg}"
                             + (
                                 " (revert-also-failed: working tree left inconsistent)"
-                                if rel_id(p, worktree_root) in revert_failed_ids
+                                if rel_id(p, worktree_root) in revert_failed_ids or undo_failed
                                 else ""
                             )
                         ),
                     }
-                    for p in reaped + staged_denorm
+                    # With no tracked path to blame, the log itself carries the failure.
+                    for p in (reaped + staged_denorm or [log_path])
                 ] + failed
 
-        commit_paths = [str(p) for p in reaped] + [str(p) for p in staged_denorm]
-        if log_touched:
-            commit_paths.append(str(log_path))
+        checkout_paths = [str(p) for p in reaped] + [str(p) for p in staged_denorm]
+        commit_paths = checkout_paths + [str(p) for p in log_written]
 
         wm_staged: list[Path] = []
         if watermark is not None:
@@ -1152,19 +1161,22 @@ async def _delete_tracked_and_append_log(
             main_env_restore = _make_git_env()
             revert_failed_paths: set[str] = set()
             restore_watermark()
+            # Log files are undone from their prior bytes, never checked out: a new shard is
+            # absent from HEAD, and checkout would drop rows an earlier append left uncommitted.
+            undo_failed = _undo_log_append(append_plan)
             # One batched checkout; per-path only when the batch fails (git aborts the whole
-            # checkout on one unmatched pathspec, e.g. a log file absent from HEAD), so a
-            # healthy revert costs one spawn for any N. Amplification gate shape 3d.
+            # checkout on one unmatched pathspec), so a healthy revert costs one spawn for
+            # any N. Amplification gate shape 3d.
             batch_rc, _batch_out, _batch_err = (
                 await _run_git(
-                    "checkout", "HEAD", "--", *commit_paths,
+                    "checkout", "HEAD", "--", *checkout_paths,
                     cwd=worktree_root, env=main_env_restore,
                 )
-                if commit_paths
+                if checkout_paths
                 else (0, b"", b"")
             )
             if batch_rc != 0:
-                for p_str in commit_paths:
+                for p_str in checkout_paths:
                     revert_rc, _revert_out, revert_err = await _run_git(
                         "checkout", "HEAD", "--", p_str, cwd=worktree_root, env=main_env_restore
                     )
@@ -1182,12 +1194,12 @@ async def _delete_tracked_and_append_log(
                         f"commit-failed: {err_msg}"
                         + (
                             " (revert-also-failed: working tree left inconsistent)"
-                            if str(p) in revert_failed_paths
+                            if str(p) in revert_failed_paths or undo_failed
                             else ""
                         )
                     ),
                 }
-                for p in reaped + staged_denorm
+                for p in (reaped + staged_denorm or log_written)
             ]
             # staged_denorm (tracked-parent) entries never landed — their
             # denorm_written contribution (deferred until commit success, see
@@ -1259,8 +1271,7 @@ async def _delete_tracked_and_append_log(
         if reaped:
             resync_argv += ["--remove"] + [str(p) for p in reaped]
         resync_add_paths: list[Path] = list(staged_denorm) + wm_staged
-        if log_touched:
-            resync_add_paths.append(log_path)
+        resync_add_paths.extend(log_written)
         if resync_add_paths:
             resync_argv += ["--add"] + [str(p) for p in resync_add_paths]
 
@@ -1414,6 +1425,30 @@ async def apply_disposal_manifest(
                 "reason": "tracked-status-indeterminate: git ls-files rc!=0/1",
             })
 
+    log_path = worktree_root / CANONICAL_LOG_RELPATH
+
+    def disposal_log_rows(rows: list[dict[str, Any]]) -> list[dict[str, str]]:
+        return [
+            {
+                "path": row["path"],
+                "disposition": "EPHEMERAL",
+                "fate": f"disposed ({row['artifact_class']})",
+                "run_id": manifest["run_id"],
+            }
+            for row in sorted(rows, key=lambda r: r["path"])
+        ]
+
+    # Prove the log can take every row, and that all of it reads, before anything is deleted.
+    if tracked_rows or untracked_rows:
+        try:
+            read_log_text(log_path)
+            _log_append.plan_append(log_path, disposal_log_rows(tracked_rows + untracked_rows))
+        except (OSError, ValueError) as exc:
+            raise ApplyDisposalError(
+                f"distill.apply_disposal refuses: the distillation log cannot take this run's "
+                f"rows ({exc}); nothing deleted."
+            ) from exc
+
     # Untracked deletes happen next, ahead of the tracked commit — same
     # ordering DR-228 § D5 already accepts (no git history to preserve, no
     # commit to fold into). Crucially, this also FINALIZES which untracked
@@ -1443,18 +1478,7 @@ async def apply_disposal_manifest(
         except OSError as exc:
             failed.append({"path": row["path"], "reason": f"unlink-failed: {exc}"})
 
-    log_path = worktree_root / CANONICAL_LOG_RELPATH
-    log_rows: list[dict[str, str]] = [
-        {
-            "path": row["path"],
-            "disposition": "EPHEMERAL",
-            "fate": f"disposed ({row['artifact_class']})",
-            "run_id": manifest["run_id"],
-        }
-        for row in sorted(
-            tracked_rows + confirmed_untracked_rows, key=lambda r: r["path"]
-        )
-    ]
+    log_rows = disposal_log_rows(tracked_rows + confirmed_untracked_rows)
 
     # Lineage denormalization (module docstring § Lineage denormalization):
     # `plan.denorm_writes` is the full pre-delete plan. Only the entries

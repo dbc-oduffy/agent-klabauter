@@ -51,7 +51,7 @@ def test_opus_fast_doubles(pt):
 def test_cache_multipliers(pt):
     assert pt.estimate_usd(
         "claude-opus-5-5", {"cache_read_input_tokens": 1_000_000}, None
-    ) == pytest.approx(0.4)
+    ) == pytest.approx(0.2)
     assert pt.estimate_usd(
         "claude-opus-5-5", {"cache_creation_input_tokens": 1_000_000}, None
     ) == pytest.approx(5.0)
@@ -79,7 +79,10 @@ def test_dated_suffix_normalised(pt):
 
 
 def test_unknown_model_is_none_not_zero(pt):
-    assert pt.estimate_usd("claude-sonnet-4-6", {"input_tokens": 5}, None) is None
+    for unknown in ("claude-mystery-9", "claude-opus-5-7", "claude-opus-5-5-fast", "claude-opus-5[2m]"):
+        assert pt.model_family(unknown) is None
+        assert pt.estimate_usd(unknown, {"input_tokens": 5}, None) is None
+        assert pt.tier_threshold(unknown) is None
     assert pt.estimate_usd("", {"input_tokens": 5}, None) is None
     assert pt.model_family(None) is None
 
@@ -121,6 +124,92 @@ def test_json_matches_python_table(pt):
             assert tier["cache_creation"] == approx(p["tier_input"] * pt.CACHE_WRITE_MULT)
         else:
             assert tier is None
+        if "cache_write_1h_mult" in p:
+            assert m["cache_creation_1h"] == approx(p["input"] * p["cache_write_1h_mult"])
+            if tier is not None:
+                assert tier["cache_creation_1h"] == approx(p["tier_input"] * p["cache_write_1h_mult"])
+            assert m["provenance"] == pt.RATE_PROVENANCE[key]
+        else:
+            assert "cache_creation_1h" not in m
+
+
+# model id, input, output, cache read, 5-minute write, 1-hour write, fast multiplier (USD per 1M)
+_CLAUDE_RATES = [
+    ("claude-opus-5-6", 4, 20, 0.2, 5, 8, 2),
+    ("claude-opus-5-5", 4, 20, 0.2, 5, 8, 2),
+    ("claude-opus-5", 5, 25, 0.5, 6.25, 10, 2),
+    ("claude-opus-4-8", 5, 25, 0.5, 6.25, 10, 1),
+    ("claude-opus-4-7", 5, 25, 0.5, 6.25, 10, 1),
+    ("claude-opus-4-6", 5, 25, 0.5, 6.25, 10, 1),
+    ("claude-opus-4-5", 5, 25, 0.5, 6.25, 10, 1),
+    ("claude-sonnet-5-6", 2, 10, 0.1, 2.5, 4, 1),
+    ("claude-sonnet-5-5", 2, 10, 0.1, 2.5, 4, 1),
+    ("claude-sonnet-5", 2, 10, 0.2, 2.5, 4, 1),
+    ("claude-sonnet-4-6", 3, 15, 0.3, 3.75, 6, 1),
+    ("claude-haiku-4-5", 1, 5, 0.1, 1.25, 2, 1),
+    ("claude-fable-5-2", 8, 40, 0.2, 10, 16, 2),
+    ("claude-mythos-5-2", 8, 40, 0.2, 10, 16, 2),
+    ("claude-fable-5-1", 10, 50, 0.25, 12.5, 20, 1),
+    ("claude-mythos-5-1", 10, 50, 0.25, 12.5, 20, 1),
+    ("claude-fable-5", 10, 50, 1.0, 12.5, 20, 1),
+    ("claude-mythos-5", 10, 50, 1.0, 12.5, 20, 1),
+]
+# The tiered row: prompt size, then the same five rates.
+_HAIKU_55_RATES = [(100_000, 0.10, 0.50, 0.01, 0.125, 0.2), (100_001, 0.50, 2.50, 0.05, 0.625, 1.0)]
+
+
+def _write(total, hour):
+    return {"cache_creation_input_tokens": total, "cache_creation": {"ephemeral_1h_input_tokens": hour}}
+
+
+@pytest.mark.parametrize("model,inp,out,read,w5m,w1h,fast", _CLAUDE_RATES)
+def test_claude_row_prices_every_component(pt, model, inp, out, read, w5m, w1h, fast):
+    million = 1_000_000
+    for usage, rate in (
+        ({"input_tokens": million}, inp),
+        ({"output_tokens": million}, out),
+        ({"cache_read_input_tokens": million}, read),
+        ({"cache_creation_input_tokens": million}, w5m),
+        (_write(million, million), w1h),
+    ):
+        assert pt.estimate_usd(model, usage) == pytest.approx(rate)
+        assert pt.estimate_usd(model, usage, "fast") == pytest.approx(rate * fast)
+    for suffix in ("", "[1m]", "-20260101", "-20260101[1m]"):
+        assert pt.model_family(model + suffix) == model
+    assert pt.tier_threshold(model) is None
+
+
+@pytest.mark.parametrize("prompt,inp,out,read,w5m,w1h", _HAIKU_55_RATES)
+def test_haiku_55_row_prices_every_component_on_both_sides_of_the_tier(pt, prompt, inp, out, read, w5m, w1h):
+    assert pt.tier_threshold("claude-haiku-5-5") == 100_000
+    usage = dict(_write(3000, 2000), input_tokens=prompt - 4000, cache_read_input_tokens=1000, output_tokens=500)
+    assert pt.estimate_usd("claude-haiku-5-5", usage) == pytest.approx(
+        ((prompt - 4000) * inp + 500 * out + 1000 * read + 1000 * w5m + 2000 * w1h) / 1e6)
+
+
+def test_every_claude_row_is_covered(pt):
+    covered = {row[0] for row in _CLAUDE_RATES} | {"claude-haiku-5-5"}
+    assert covered == {key for key in pt.PRICES if key.startswith("claude-")}
+
+
+@pytest.mark.parametrize("split", [None, "x", {}, {"ephemeral_1h_input_tokens": "9"},
+                                   {"ephemeral_1h_input_tokens": True}, {"ephemeral_1h_input_tokens": -5}])
+def test_missing_or_malformed_write_split_is_all_five_minute(pt, split):
+    usage = {"cache_creation_input_tokens": 1_000_000, "cache_creation": split}
+    assert pt.estimate_usd("claude-opus-5-6", usage) == pytest.approx(5.0)
+
+
+def test_write_split_above_the_total_is_clamped(pt):
+    assert pt.estimate_usd("claude-opus-5-6", _write(1_000_000, 3_000_000)) == pytest.approx(8.0)
+
+
+def test_price_tokens_prices_a_group_with_the_given_tier_flag(pt):
+    tokens = {"input": 1_000_000, "cache_write": 1_000_000, "write_1h": 500_000}
+    assert pt.price_tokens("claude-haiku-5-5", tokens, over_tier=False, speed=None) == pytest.approx(
+        0.1 + 0.0625 + 0.1)
+    assert pt.price_tokens("claude-haiku-5-5", tokens, over_tier=True, speed=None) == pytest.approx(
+        0.5 + 0.3125 + 0.5)
+    assert pt.price_tokens("claude-opus-5-7", tokens, over_tier=False, speed=None) is None
 
 
 def test_gemini_flash_prices_at_list_and_has_provenance(pt):

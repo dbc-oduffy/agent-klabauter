@@ -782,6 +782,75 @@ def live_engine(origin_and_clone, tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     return origin, clone
 
 
+@pytest.fixture()
+def roll_hold(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    from coordinator_core.warm import engine_roll
+
+    hold = tmp_path / "engine-roll-hold.json"
+    monkeypatch.setattr(engine_roll, "hold_path", lambda: hold)
+    hold.write_text('{"reason": "waits for the index rebuild"}', encoding="utf-8")
+    return hold
+
+
+@pytest.fixture()
+def idle_engine(live_engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    """An engine checkout no engine runs from: no breadcrumb, and this interpreter runs elsewhere."""
+    from coordinator_core.warm import engine_root as er
+
+    monkeypatch.setattr(er, "current_engine_clone", lambda: tmp_path / "elsewhere")
+    return live_engine
+
+
+def test_a_set_roll_hold_keeps_an_idle_engine_checkout_where_it_is(idle_engine, roll_hold: Path) -> None:
+    origin, clone = idle_engine
+    _peer_lands(origin, "peer")
+    before = _git(clone, "rev-parse", "HEAD")
+    held = fast_forward_consumer(clone)
+    assert not held.ok and not held.fast_forwarded and not held.deferred_to_roll and held.behind == 1
+    assert "hold set: waits for the index rebuild" in held.reason
+    assert _git(clone, "rev-parse", "HEAD") == before and not (clone / "peer").exists()
+    roll_hold.unlink()
+    moved = fast_forward_consumer(clone)
+    assert moved.ok and moved.fast_forwarded and (clone / "peer").exists()
+
+
+def test_a_set_roll_hold_wins_over_a_publish_handover(live_engine, roll_hold: Path) -> None:
+    from coordinator_core.warm import breadcrumb
+
+    origin, clone = live_engine
+    _peer_lands(origin, "peer")
+    with breadcrumb.hold_publish_marker(clone, holder="test"):
+        result = fast_forward_consumer(clone, own_hold=True)
+    assert not result.ok and "hold set" in result.reason and not (clone / "peer").exists()
+
+
+def test_an_unreadable_roll_hold_reads_as_set(idle_engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.warm import engine_roll
+
+    def unreadable():
+        raise RuntimeError("no settings home")
+
+    monkeypatch.setattr(engine_roll, "hold_path", unreadable)
+    origin, clone = idle_engine
+    _peer_lands(origin, "peer")
+    result = fast_forward_consumer(clone)
+    assert not result.ok and "no settings home" in result.reason and not (clone / "peer").exists()
+
+
+def test_a_set_roll_hold_leaves_other_checkouts_free(origin_and_clone, roll_hold: Path) -> None:
+    origin, clone = origin_and_clone
+    _peer_lands(origin, "peer")
+    assert fast_forward_consumer(clone).fast_forwarded
+
+
+def test_the_publish_refresh_does_not_ask_for_the_roll_hold(idle_engine, roll_hold: Path) -> None:
+    origin, clone = idle_engine
+    _peer_lands(origin, "peer")
+    out, err = _capture()
+    moved = fast_forward_dest(fetch_dest_upstream(clone, out=out, err=err), out=out, err=err)
+    assert moved.ok and moved.fast_forwarded and (clone / "peer").exists()
+
+
 def test_live_engine_root_is_not_fast_forwarded(live_engine) -> None:
     origin, clone = live_engine
     _peer_lands(origin, "peer")

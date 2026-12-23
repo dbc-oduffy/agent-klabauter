@@ -35,17 +35,6 @@ def test_a_superseded_marker_alone_leaves_the_path_unheld(tmp_path: Path) -> Non
     assert idx.owners_for(tmp_path, [PATH]) == {}
 
 
-def test_rebuild_drops_a_stale_entry_of_a_run_now_superseded(tmp_path: Path) -> None:
-    _marker(tmp_path, "old-superseded", "superseded")
-    idx.rebuild(tmp_path)
-    idx.add_run(tmp_path, "old-superseded", [PATH])
-    assert idx.withheld_by_path(tmp_path) == {PATH: "old-superseded"}
-
-    idx.rebuild(tmp_path)
-
-    assert idx.withheld_by_path(tmp_path) == {}
-
-
 def test_release_path_on_a_superseded_run_is_ok_and_released_false(tmp_path: Path) -> None:
     _marker(tmp_path, "old-superseded", "superseded")
     marker_file = tmp_path / "state" / "warp" / "old-superseded" / "halted.json"

@@ -728,7 +728,7 @@ def _compact_line(tmp_path: Path, monkeypatch, sid: str, *, name="vibe-ab-1", co
     return vsc.status_line(sid, tmp_path, resolve_owner=lambda s: None, compact=True)
 
 
-def test_compact_line_carries_name_context_spend_and_partial_mark(tmp_path: Path, monkeypatch):
+def test_compact_line_carries_name_context_and_spend_with_no_partial_mark(tmp_path: Path, monkeypatch):
     sid = "947d8f79-0000-0000-0000-0000000000e1"
     _make_session(tmp_path, sid, model="m1")
     _journal(tmp_path, sid, _call("a", inp=290_000, cached=0, out=10_000))
@@ -736,15 +736,16 @@ def test_compact_line_carries_name_context_spend_and_partial_mark(tmp_path: Path
     _catalog(tmp_path, _cat_model("m1", 400_000))
     line = _compact_line(tmp_path, monkeypatch, sid)
     assert line.startswith("vibe-ab-1 · ") and "75% ctx" in line and "ctx left" not in line and "~$" in line and "idle" in line
-    assert "[coverage incomplete]" not in line
+    assert "[coverage incomplete]" not in line and not re.search(r"~\$\d+\.\d\d\+", line)
 
 
-def test_compact_line_marks_partial_spend(tmp_path: Path, monkeypatch):
+def test_compact_line_partial_spend_carries_no_mark(tmp_path: Path, monkeypatch):
     sid = "947d8f79-0000-0000-0000-0000000000e2"
     _make_session(tmp_path, sid, model="m1")
     _journal(tmp_path, sid, _call("a"), _call("b", model="other"))
     _prices(tmp_path, PRICED)
-    assert "+ [coverage incomplete]" in _compact_line(tmp_path, monkeypatch, sid)
+    line = _compact_line(tmp_path, monkeypatch, sid)
+    assert re.search(r"~\$\d+\.\d\d(?![\d+])", line) and "coverage incomplete" not in line
 
 
 def test_compact_line_with_no_context_budget_prints_unknown_not_zero(tmp_path: Path, monkeypatch):

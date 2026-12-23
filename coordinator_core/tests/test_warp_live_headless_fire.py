@@ -10,7 +10,9 @@ import pytest
 
 from coordinator_core import launch_records, warp_live
 from coordinator_core.ops.dispatch_emit import run_token
+from coordinator_core.ops.workflow_fire import fire
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.warm import owner_liveness
 
 SIZING = "state/sizings/mine.yaml"
 SCRIPT = "scratch/warp/x.mjs"
@@ -50,11 +52,14 @@ def placeholder_run(repo, sessions):
     return next(r for r in run_token.live_records(repo) if r["run_id"] == "r1")
 
 
-def _fire(repo, *, state, pid, run_id="r1"):
+def _fire(repo, *, state, pid, run_id="r1", birth_offset=0.0):
+    """A fire record as a launch writes it: `pid_birth` names the driver; without it the pid proves nothing."""
+    birth = fire._pid_birth(pid)
     registry = hub_for_common(repo / ".git") / "workflow-fires"
     registry.mkdir(parents=True, exist_ok=True)
     (registry / "f1.json").write_text(
-        json.dumps({"fire_id": "f1", "run_id": run_id, "state": state, "pid": pid}), encoding="utf-8"
+        json.dumps({"fire_id": "f1", "run_id": run_id, "state": state, "pid": pid,
+                    "pid_birth": None if birth is None else birth + birth_offset}), encoding="utf-8"
     )
 
 
@@ -73,6 +78,12 @@ def test_without_a_fire_the_runner_stays_unproven(repo, placeholder_run):
 
 def test_a_fire_whose_driver_is_dead_proves_nothing(repo, placeholder_run):
     _fire(repo, state="running", pid=DEAD_PID)
+    assert warp_live.runner_unproven(repo, "r1", now=_late(placeholder_run)) is True
+
+
+def test_a_fire_whose_pid_now_names_another_process_proves_nothing(repo, placeholder_run, monkeypatch):
+    monkeypatch.setattr(owner_liveness, "_live_descendant", lambda pid: False)
+    _fire(repo, state="running", pid=os.getpid(), birth_offset=-100.0)
     assert warp_live.runner_unproven(repo, "r1", now=_late(placeholder_run)) is True
 
 

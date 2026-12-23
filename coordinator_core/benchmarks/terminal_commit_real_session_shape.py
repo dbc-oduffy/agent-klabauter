@@ -191,6 +191,40 @@ def _child_cpu_secs() -> float:
     return secs
 
 
+COUNT_KEYS = ("_checkin_bytes", "Path.read_text", "own_artifact_paths", "unproduced_hunks")
+
+
+def install_call_counts(counts: dict) -> Callable[[], None]:
+    """Count calls of each `COUNT_KEYS` function into `counts`; returns the restore."""
+    from coordinator_core.git import commit as git_commit
+    from coordinator_core.ops.dispatch_emit import hunk_provenance, run_artifact_ownership
+
+    owners = (git_commit, Path, run_artifact_ownership, hunk_provenance)
+    restores: list[tuple[object, str, object]] = []
+    for owner, key in zip(owners, COUNT_KEYS):
+        attr = key.rsplit(".", 1)[-1]
+        original = getattr(owner, attr)
+        counts[key] = 0
+
+        def counted(*a, _original=original, _key=key, **k):
+            counts[_key] += 1
+            return _original(*a, **k)
+
+        setattr(owner, attr, functools.wraps(original)(counted))
+        restores.append((owner, attr, original))
+
+    def restore() -> None:
+        for owner, attr, original in reversed(restores):
+            setattr(owner, attr, original)
+
+    return restore
+
+
+def format_counts(counts: dict, landed: int) -> str:
+    """One line of `key=calls` for every `COUNT_KEYS` entry, over `landed` paths."""
+    return f"calls over {landed} landed paths: " + " ".join(f"{k}={counts.get(k, 0)}" for k in COUNT_KEYS)
+
+
 class PhaseTimer:
     """Exclusive per-leg process time and spawn counts for one in-process call.
 
@@ -340,8 +374,9 @@ def format_table(timer: PhaseTimer, stat: dict) -> str:
     return "\n".join(lines)
 
 
-def run_phases(repo: Path, params: dict) -> tuple[dict, PhaseTimer, dict]:
-    """The default `terminal_commit._handler` call under `PhaseTimer`; returns (reply, timer, stat)."""
+def run_phases(repo: Path, params: dict, counts: dict | None = None) -> tuple[dict, PhaseTimer, dict]:
+    """The default `terminal_commit._handler` call under `PhaseTimer`; returns (reply, timer, stat).
+    A `counts` dict receives the `COUNT_KEYS` call counts."""
     from coordinator_core import ipc
 
     request = repo / "pkg"
@@ -349,12 +384,15 @@ def run_phases(repo: Path, params: dict) -> tuple[dict, PhaseTimer, dict]:
     stat = index_stat_match(repo, rels)
     timer = PhaseTimer()
     restore = install_phase_probes(timer)
+    restore_counts = install_call_counts(counts) if counts is not None else None
     token = ipc._op_cpu_secs_var.set([])
     try:
         with timer.measuring():
             out = land(repo, params)
     finally:
         ipc._op_cpu_secs_var.reset(token)
+        if restore_counts is not None:
+            restore_counts()
         restore()
     return out, timer, stat
 

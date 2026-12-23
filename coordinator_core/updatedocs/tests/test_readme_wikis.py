@@ -77,6 +77,37 @@ def test_sync_is_idempotent_and_clears_the_drift_gate(tmp_path):
     assert wikis.missing == [] and wikis.dead == []
 
 
+@pytest.mark.parametrize("eol", [b"\n", b"\r\n"])
+def test_sync_rewrites_only_the_wikis_table_byte_for_byte(tmp_path, eol):
+    _write(tmp_path / "docs" / "wiki" / "a.md", "# A\n")
+    head = b"## Wikis and Guides\n\nbefore\n\n| Other | Table |\n|---|---|\n| 1 | 2 |\n\nbetween\n\n"
+    tail = b"\nafter\n\n| Third | T |\n|---|---|\n\n## Plans\n\nkeep\n"
+    old = b"| Wiki entry | Topic |\n|---|---|\n| [`dead.md`](wiki/dead.md) | gone |\n"
+    new = b"| Wiki entry | Topic |\n|---|---|\n| [`a.md`](wiki/a.md) | A |\n"
+    readme = tmp_path / "docs" / "README.md"
+    readme.write_bytes((head + old + tail).replace(b"\n", eol))
+
+    dry = sync_readme_wikis(tmp_path, dry_run=True)
+    assert readme.read_bytes() == (head + old + tail).replace(b"\n", eol)
+
+    result = sync_readme_wikis(tmp_path)
+
+    assert result == dry
+    assert (result.rows, result.added, result.dropped) == (1, 1, 1)
+    assert readme.read_bytes() == (head + new + tail).replace(b"\n", eol)
+    assert sync_readme_wikis(tmp_path).changed is False
+
+
+def test_section_with_only_another_table_gains_the_wikis_table():
+    text = "## Wikis and Guides\n\n| Other | T |\n|---|---|\n\n## Plans\n"
+    table = ["| Wiki entry | Topic |", "|---|---|"]
+
+    out = splice_wikis_table(text, table)
+
+    assert out == "## Wikis and Guides\n\n| Wiki entry | Topic |\n|---|---|\n\n| Other | T |\n|---|---|\n\n## Plans\n"
+    assert splice_wikis_table(out, table) == out
+
+
 def test_section_without_a_table_gets_one_after_the_heading():
     out = splice_wikis_table("## Wikis and Guides\n\nprose\n\n## Plans\n", ["| h |", "|---|"])
     assert out == "## Wikis and Guides\n\n| h |\n|---|\n\nprose\n\n## Plans\n"

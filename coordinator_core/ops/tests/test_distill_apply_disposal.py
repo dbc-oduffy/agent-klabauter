@@ -67,6 +67,7 @@ import asyncio
 import json
 import shutil
 import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -1721,3 +1722,178 @@ def test_apply_with_no_consumed_warp_run_changes_no_warp_path(
     cleanup = _dispatch_apply(tmp_path, harvest, "2026-07-23-10h00")["result"]["warp_cleanup"]
 
     assert cleanup["removed_paths"] == [] and cleanup["removed_tracked"] == []
+
+
+# ---------------------------------------------------------------------------
+# Monthly log shards
+# ---------------------------------------------------------------------------
+
+_CANDIDATE = "archive/handoffs/eligible.md"
+_OLD_LOG = "state/distillation-log.md"
+
+
+def _shard_rel() -> str:
+    return f"state/distillation-log/{datetime.now(timezone.utc):%Y-%m}.md"
+
+
+def _grow_old_log(root: Path) -> None:
+    """Commit the old log at over the state blob limit, so new rows go to a shard."""
+    log = root / _OLD_LOG
+    log.write_text("## Run big\n" + "- seed -> EPHEMERAL, seed (run: big)\n" * 8000, encoding="utf-8")
+    _git("add", "--", _OLD_LOG, cwd=root)
+    _git("commit", "-q", "-m", "grow log", cwd=root)
+
+
+def _fail_commit(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops import distill_apply_disposal as mod
+
+    real_run_git = mod._run_git
+
+    async def failing_commit(*args, **kwargs):
+        if "commit" in args:
+            return 1, b"", b"boom"
+        return await real_run_git(*args, **kwargs)
+
+    monkeypatch.setattr(mod, "_run_git", failing_commit)
+
+
+def _apply(root: Path, harvest: str):
+    stamped = _stamped(_manifest([_eligible_row(_CANDIDATE)]))
+    return _run(apply_disposal_manifest(root, stamped, harvest_committed_sha=harvest))
+
+
+def test_verify_drain_ordering_passes_shard_only_harvest_commit(tmp_path: Path) -> None:
+    _init_repo_with_commits(tmp_path)
+    shard = tmp_path / _shard_rel()
+    shard.parent.mkdir(parents=True)
+    shard.write_text("## Run s\n- a -> SKIP, f (run: s)\n", encoding="utf-8")
+    _git("add", "--", _shard_rel(), cwd=tmp_path)
+    _git("commit", "-q", "-m", "shard harvest", cwd=tmp_path)
+    sha = _git("rev-parse", "HEAD", cwd=tmp_path)
+
+    assert _run(verify_drain_ordering(tmp_path, sha)) == [_shard_rel()]
+
+
+@_requires_rg
+def test_apply_writes_a_new_shard_and_commits_it(tmp_path: Path) -> None:
+    shas = _init_repo_with_commits(tmp_path)
+    _grow_old_log(tmp_path)
+    old = (tmp_path / _OLD_LOG).read_bytes()
+
+    result = _apply(tmp_path, shas["harvest"])
+
+    assert result.failed == [] and result.deleted_tracked == [_CANDIDATE]
+    assert (tmp_path / _OLD_LOG).read_bytes() == old
+    assert f"{_CANDIDATE} -> EPHEMERAL" in (tmp_path / _shard_rel()).read_text(encoding="utf-8")
+    assert _shard_rel() in _git("show", "--name-only", "--format=", "HEAD", cwd=tmp_path).splitlines()
+    assert _git("status", "--porcelain", cwd=tmp_path) == ""
+
+
+@_requires_rg
+def test_failed_commit_removes_a_new_shard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    shas = _init_repo_with_commits(tmp_path)
+    _grow_old_log(tmp_path)
+    old = (tmp_path / _OLD_LOG).read_bytes()
+    _fail_commit(monkeypatch)
+
+    result = _apply(tmp_path, shas["harvest"])
+
+    assert result.deleted_tracked == []
+    assert any("commit-failed" in f["reason"] for f in result.failed)
+    assert (tmp_path / _CANDIDATE).exists()
+    assert (tmp_path / _OLD_LOG).read_bytes() == old
+    assert not (tmp_path / _shard_rel()).exists()
+    assert _git("status", "--porcelain", cwd=tmp_path) == ""
+
+
+@_requires_rg
+def test_failed_commit_keeps_uncommitted_shard_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    shas = _init_repo_with_commits(tmp_path)
+    shard = tmp_path / _shard_rel()
+    shard.parent.mkdir(parents=True)
+    shard.write_text("## Run s\n- a -> SKIP, f (run: s)\n", encoding="utf-8")
+    _git("add", "--", _shard_rel(), cwd=tmp_path)
+    _git("commit", "-q", "-m", "shard", cwd=tmp_path)
+    shard.write_bytes(shard.read_bytes() + b"- b -> SKIP, f (run: s)\n")
+    prior = shard.read_bytes()
+    _fail_commit(monkeypatch)
+
+    _apply(tmp_path, shas["harvest"])
+
+    assert shard.read_bytes() == prior
+    assert (tmp_path / _CANDIDATE).exists()
+
+
+@_requires_rg
+def test_log_write_failure_after_git_rm_restores_the_candidates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shas = _init_repo_with_commits(tmp_path)
+
+    def failing_write(plan) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(_log_append, "write_append", failing_write)
+
+    result = _apply(tmp_path, shas["harvest"])
+
+    assert result.deleted_tracked == []
+    assert any("log-stage-failed: disk full" in f["reason"] for f in result.failed)
+    assert (tmp_path / _CANDIDATE).exists()
+    assert _git("status", "--porcelain", cwd=tmp_path) == ""
+
+
+@_requires_rg
+def test_log_write_failure_with_only_untracked_rows_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shas = _init_repo_with_commits(tmp_path)
+    untracked = tmp_path / "archive" / "handoffs" / "untracked.md"
+    untracked.write_text(
+        "---\nshipped_in: 68b27420\nstatus: consumed\ndeployment_state: shipped\n"
+        "realized_by: inline\ndistill_fate: ephemeral\n---\nbody\n",
+        encoding="utf-8",
+    )
+
+    def failing_write(plan) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(_log_append, "write_append", failing_write)
+    stamped = _stamped(_manifest([_eligible_row("archive/handoffs/untracked.md")]))
+
+    result = _run(apply_disposal_manifest(tmp_path, stamped, harvest_committed_sha=shas["harvest"]))
+
+    assert any("log-stage-failed: disk full" in f["reason"] for f in result.failed)
+
+
+@_requires_rg
+@pytest.mark.parametrize("fault", ["unfittable-row", "undecodable-newest-shard", "undecodable-older-shard"])
+def test_a_log_that_cannot_take_the_rows_deletes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    from coordinator_core.ops import state_commit_policy
+
+    shas = _init_repo_with_commits(tmp_path)
+    untracked = tmp_path / "archive" / "handoffs" / "untracked.md"
+    untracked.write_text(
+        "---\nshipped_in: 68b27420\nstatus: consumed\ndeployment_state: shipped\n"
+        "realized_by: inline\ndistill_fate: ephemeral\n---\nbody\n",
+        encoding="utf-8",
+    )
+    if fault == "unfittable-row":
+        monkeypatch.setattr(state_commit_policy, "STATE_BLOB_MAX_BYTES", 20)
+    else:
+        name = _shard_rel() if fault == "undecodable-newest-shard" else "state/distillation-log/2000-01.md"
+        shard = tmp_path / name
+        shard.parent.mkdir(parents=True)
+        shard.write_bytes(b"\xff\xfe")
+    old = (tmp_path / _OLD_LOG).read_bytes()
+    stamped = _stamped(
+        _manifest([_eligible_row(_CANDIDATE), _eligible_row("archive/handoffs/untracked.md")])
+    )
+
+    with pytest.raises(ApplyDisposalError, match="nothing deleted"):
+        _run(apply_disposal_manifest(tmp_path, stamped, harvest_committed_sha=shas["harvest"]))
+
+    assert (tmp_path / _CANDIDATE).exists() and untracked.exists()
+    assert (tmp_path / _OLD_LOG).read_bytes() == old

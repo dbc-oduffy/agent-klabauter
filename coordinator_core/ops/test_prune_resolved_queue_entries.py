@@ -439,7 +439,7 @@ def test_usage_error_wrong_arg_count(capsys: pytest.CaptureFixture[str]) -> None
     rc = main([])
     assert rc == 1
     captured = capsys.readouterr()
-    assert "Usage: prune-resolved-queue-entries.sh <queue-file>" in captured.err
+    assert "Usage: prune-resolved-queue-entries.sh [--dry-run] <queue-file>" in captured.err
 
     rc = main(["a", "b"])
     assert rc == 1
@@ -517,6 +517,17 @@ def test_atomic_replace_does_not_use_tmpdir_env(tmp_path: Path, monkeypatch: pyt
     rc, out = _run(tmp_path, "bug-backlog.md", "## Open\n- alpha\n")
     assert rc == 0
     assert out == "## Open\n- alpha\n"
+
+
+def test_dry_run_reports_the_count_and_writes_nothing(tmp_path: Path, capsys) -> None:
+    p = tmp_path / "bug-backlog.md"
+    p.write_bytes(b"## Open\n- a\n## Resolved\n- done\n")
+
+    assert main(["--dry-run", str(p)]) == 0
+
+    assert p.read_bytes() == b"## Open\n- a\n## Resolved\n- done\n"
+    assert capsys.readouterr().out == f"would prune 2 line(s) from {p}\n"
+    assert main(["--dry-run"]) == 1
 
 
 def test_no_orphan_tempfiles_left_behind(tmp_path: Path) -> None:

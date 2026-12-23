@@ -70,12 +70,18 @@ def evaluate(
 
 def _prefire_nag_due(params: dict) -> bool:
     """True for an unfired EM main-thread Agent spawn on every `NAG_EVERY`-th spawn of its session
-    (the first included); counts only unfired spawns, in-process."""
+    (the first included); counts only unfired spawns, in-process. False, uncounted, while an
+    `engine-role: none` skill is in force."""
     from coordinator_core.hooks import _em_post_fire
 
     if not _em_post_fire.prefire_active(params):
         return False
     sid = params.get("session_id") or ""
+    from coordinator_core.hooks._repo_root_walk import repo_root as _repo_root
+    from coordinator_core.session.skill_engine_role import engine_free_in_force
+
+    if engine_free_in_force(_repo_root(params), sid, params.get("transcript_path")):
+        return False
     count = _PREFIRE_SPAWNS.get(sid, 0)
     _PREFIRE_SPAWNS[sid] = count + 1
     return count % NAG_EVERY == 0

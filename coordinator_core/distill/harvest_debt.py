@@ -46,6 +46,7 @@ from coordinator_core.distill._common import (
     is_sidecar_filename,
     parse_distillation_log,
 )
+from coordinator_core.distill.log_store import read_log_text
 
 HARVESTED_DISPOSITIONS = frozenset(
     {
@@ -305,7 +306,7 @@ def compute_harvest_debt(specs_dir: Path, log_path: Path) -> HarvestDebtResult:
     HARVESTED_DISPOSITIONS (canonical DISTILLED/PROMOTE rows and action-table
     harvested/deleted rows both count — see HARVESTED_DISPOSITIONS).
 
-    FAIL LOUD contract: if `log_path` does not exist, raises
+    FAIL LOUD contract: if no log file exists (neither `log_path` nor a shard), raises
     DistillationLogMissingError — an absent log is NEVER treated as "harvest
     everything" (comm -23 against an empty harvested-set would silently do
     exactly that, which is the hazard this guards against).
@@ -323,14 +324,14 @@ def compute_harvest_debt(specs_dir: Path, log_path: Path) -> HarvestDebtResult:
         list plus counts and a warn flag for "debt dwarfs the logged harvested
         set."
     """
-    if not log_path.exists():
+    log_text = read_log_text(log_path)
+    if log_text is None:
         raise DistillationLogMissingError(
             f"canonical distillation log not found at {log_path} — refusing to "
             "compute harvest-debt against an absent log (an absent log is NOT "
             "'nothing harvested yet'; it is an unknown state and must fail loud)"
         )
 
-    log_text = log_path.read_text()
     if _has_content_beyond_run_headers(log_text) and not _has_any_parseable_row(log_text):
         raise DistillationLogUnparseableError(
             f"distillation log at {log_path} has content but zero rows "

@@ -621,11 +621,23 @@ def _red_at_foreign_only(repo_root: Path, live: Dict[str, str], overrides: Dict[
     return set()
 
 
+def _foreign_authored(repo_root: Path, rel: str, overrides: Dict[str, bytes], name: str) -> bool:
+    """True when the foreign-only bytes of ``rel`` define test ``name`` and HEAD does not define it identically."""
+    from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+
+    if not _defines_test(overrides[rel], name):
+        return False
+    theirs = _test_defs(overrides[rel])
+    base = _test_defs(cov._head_sources(repo_root, [rel])[rel] or b"")
+    return theirs is not None and base is not None and theirs[0].get(name) != base[0].get(name)
+
+
 def _foreign_only_red(
     repo_root: Path, run_id: str, ids: List[str], footprint: Set[str],
 ) -> Tuple[Dict[str, List[str]], Dict[str, List[str]]]:
-    """``({node: [test file]}, {node: [holding run ids]})`` for the ``ids`` still red at HEAD plus the foreign
-    hunks alone. invariant: with no ``run_id``, readable manifest or owned set nothing is classed, since the
+    """``({node: [test file]}, {node: [holding run ids]})`` for the red ``ids`` whose test a foreign hunk added or
+    changed. trap: the leg runs in the live tree, own hunks included, so a test whose definition HEAD already
+    holds unchanged is never classed: the run's own delta may be what reddens it. invariant: with no ``run_id``, readable manifest or owned set nothing is classed, since the
     run's own red test would pass as foreign."""
     if not run_id or not ids:
         return {}, {}
@@ -638,7 +650,7 @@ def _foreign_only_red(
     overrides = _foreign_only_overrides(repo_root, run_id, files, wrote)
     live = {
         n: _node_file(n) for n in ids
-        if _node_file(n) in overrides and _defines_test(overrides[_node_file(n)], _test_name(n))
+        if _node_file(n) in overrides and _foreign_authored(repo_root, _node_file(n), overrides, _test_name(n))
     }
     red = sorted(_red_at_foreign_only(repo_root, live, overrides)) if live else []
     runs: Dict[str, List[str]] = {}

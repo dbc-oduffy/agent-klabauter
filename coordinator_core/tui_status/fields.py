@@ -14,7 +14,7 @@ from coordinator_core.agent_pipe.contract import peers_path
 
 UNKNOWN = "unknown"
 SEPARATOR = " · "
-PARTIAL_MARK = "+ [coverage incomplete]"  # appended to the cost with no separator: "~$1.00+ [coverage incomplete]"
+PARTIAL_MARK = ""  # empty: the leading `~` already marks every cost as an estimate, unfinished counts included
 
 
 def _registered_alias(vendor: str, wanted: set[str]) -> str | None:
@@ -129,17 +129,20 @@ def format_parts(name: str | None, context_pct: float | None, usd: float | None,
                  ascii_context: bool = False, basis: str = "compaction",
                  run: object | None = None, columns: int | None = None, run_slot: bool = False,
                  lead_optional: tuple[str, ...] = (), idle: str | None = None,
+                 cost_note: str | None = None,
                  ) -> tuple[tuple[str, ...], int | None]:
     """The footer's parts and the index of the context part (None when shed).
 
     Wide order is `name · *lead_optional · context · cost · workflow · *middle`; `idle` fills the workflow
     slot when `run` is None. Under a width budget the parts shed lowest first: `middle`, the workflow's tail
-    and long id, `lead_optional` last-first, the workflow, the gauge cells, the partial mark, telemetry.
+    and long id, `lead_optional` last-first, the workflow, the gauge cells, the cost note, telemetry.
+    `cost_note` follows an observed cost after a space and is ignored when `usd` is None.
     """
     identity = (name,) if name else ()
     estimate = UNKNOWN if usd is None else f"~${usd:.2f}"
     partial = usd is not None and partial
-    cost = estimate + (PARTIAL_MARK if partial else "")
+    short_cost = estimate + (PARTIAL_MARK if partial else "")
+    cost = f"{short_cost} {cost_note}" if cost_note and usd is not None else short_cost
     if basis not in CONTEXT_BASES:
         raise ValueError(f"basis must be one of {sorted(CONTEXT_BASES)}, not {basis!r}")
     plain_context = UNKNOWN if context_pct is None else f"{context_pct:.0f}% {CONTEXT_BASES[basis]}"
@@ -178,7 +181,6 @@ def format_parts(name: str | None, context_pct: float | None, usd: float | None,
             if _columns(SEPARATOR.join(assemble(tuple(leads), flow, (*tail, part))[0])) <= columns:
                 tail.append(part)
         return assemble(tuple(leads), flow, tuple(tail))
-    short_cost = estimate + ("+" if partial else "")
     for shrunk in ((plain_context, cost), (plain_context, short_cost), (plain_context,), (short_cost,)):
         if _columns(SEPARATOR.join((*identity, *shrunk))) <= columns:
             return (*identity, *shrunk), (len(identity) if shrunk[0] == plain_context else None)
@@ -189,7 +191,8 @@ def format_line(name: str | None, context_pct: float | None, usd: float | None,
                 partial: bool = False, middle: tuple[str, ...] = (), *,
                 ascii_context: bool = False, basis: str = "compaction",
                 run: object | None = None, columns: int | None = None, run_slot: bool = False,
-                lead_optional: tuple[str, ...] = (), idle: str | None = None) -> str:
+                lead_optional: tuple[str, ...] = (), idle: str | None = None,
+                cost_note: str | None = None) -> str:
     """Render the visible footer, with the whole name and telemetry ahead of optional fields.
 
     `context_pct` is the percent used, filling the gauge toward 100. `basis` names what 100 means:
@@ -203,7 +206,8 @@ def format_line(name: str | None, context_pct: float | None, usd: float | None,
     and gauge cells before dropping telemetry (see `format_parts`).
     """
     parts, _ = format_parts(name, context_pct, usd, partial, middle, ascii_context=ascii_context, basis=basis,
-                            run=run, columns=columns, run_slot=run_slot, lead_optional=lead_optional, idle=idle)
+                            run=run, columns=columns, run_slot=run_slot, lead_optional=lead_optional, idle=idle,
+                            cost_note=cost_note)
     return SEPARATOR.join(parts)
 
 

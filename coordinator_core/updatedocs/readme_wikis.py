@@ -5,8 +5,9 @@ Purpose: render the section's `| Wiki entry | Topic |` table from the `*.md` fil
 `docs/wiki` (Topic = `readme_index._extract_title`: frontmatter title, else first
 heading, else stem) and splice it into the README, leaving every other line alone.
 
-Negative spec: only the contiguous table block under the "Wikis and Guides" heading is
-rewritten; prose before or after it, and every other section, is preserved byte for byte.
+Negative spec: only the Wikis table (the unbroken block of table lines headed
+`| Wiki entry | Topic |`) under the "Wikis and Guides" heading is rewritten; prose, other
+tables, line endings and every other section are preserved byte for byte.
 Rows are sorted by filename so a second run is a no-op. Never constructs a `GateResult`;
 the sweep layer (`coordinator_core.ops.updatedocs_sweeps`) maps the result to a verdict.
 """
@@ -21,7 +22,6 @@ from coordinator_core.updatedocs._common import UpdatedocsTargetMissing
 from coordinator_core.updatedocs.readme_index import (
     _SECTION_HEADING_RE,
     _extract_title,
-    _section_bodies,
 )
 
 SECTION_NAME = "Wikis and Guides"
@@ -53,33 +53,65 @@ def _row_targets(lines: list[str]) -> set[str]:
     return {ln.split("](wiki/", 1)[1].split(")", 1)[0] for ln in lines if "](wiki/" in ln}
 
 
-def splice_wikis_table(readme_text: str, table_lines: list[str]) -> str | None:
-    """`readme_text` with the Wikis section's table block replaced by `table_lines`.
-
-    A section with no table gets one inserted after its heading. Returns None when the
-    README has no "Wikis and Guides" heading.
-    """
+def _section_span(readme_text: str) -> tuple[int, int] | None:
     headings = list(_SECTION_HEADING_RE.finditer(readme_text))
     for index, match in enumerate(headings):
-        if match.group(1) != SECTION_NAME:
-            continue
-        start = match.end()
-        end = headings[index + 1].start() if index + 1 < len(headings) else len(readme_text)
-        body_lines = readme_text[start:end].split("\n")
-        table_idx = [i for i, ln in enumerate(body_lines) if ln.startswith("|")]
-        if table_idx:
-            first, last = table_idx[0], table_idx[-1]
-            body_lines[first : last + 1] = table_lines
-        else:
-            at = 1 if body_lines[0] == "" else 0
-            body_lines[at:at] = [*table_lines, ""]
-        return readme_text[:start] + "\n".join(body_lines) + readme_text[end:]
+        if match.group(1) == SECTION_NAME:
+            end = headings[index + 1].start() if index + 1 < len(headings) else len(readme_text)
+            return match.end(), end
     return None
 
 
-def sync_readme_wikis(repo_root: Path) -> WikisSyncResult:
+def _cells(line: str) -> list[str]:
+    return [cell.strip().lower() for cell in line.strip().strip("|").split("|")]
+
+
+def _wikis_block(body_lines: list[str]) -> tuple[int, int] | None:
+    """Half-open line range of the first table block headed like `_TABLE_HEADER`."""
+    wanted = _cells(_TABLE_HEADER[0])
+    index = 0
+    while index < len(body_lines):
+        if not body_lines[index].startswith("|"):
+            index += 1
+            continue
+        stop = index
+        while stop < len(body_lines) and body_lines[stop].startswith("|"):
+            stop += 1
+        if _cells(body_lines[index]) == wanted:
+            return index, stop
+        index = stop
+    return None
+
+
+def splice_wikis_table(readme_text: str, table_lines: list[str]) -> str | None:
+    """`readme_text` with the Wikis table of the Wikis section replaced by `table_lines`.
+
+    A section with no Wikis table gets one inserted after its heading; any other table
+    stays. New lines take the README's line ending. Returns None when the README has no
+    "Wikis and Guides" heading.
+    """
+    span = _section_span(readme_text)
+    if span is None:
+        return None
+    start, end = span
+    body_lines = readme_text[start:end].split("\n")
+    block = _wikis_block(body_lines)
+    if block:
+        first, stop = block
+        eol = "\r" if body_lines[first].endswith("\r") else ""
+        last_eol = "\r" if body_lines[stop - 1].endswith("\r") else ""
+        body_lines[first:stop] = [ln + eol for ln in table_lines[:-1]] + [table_lines[-1] + last_eol]
+    else:
+        eol = "\r" if "\r\n" in readme_text else ""
+        at = 1 if body_lines[0] in ("", "\r") else 0
+        body_lines[at:at] = [ln + eol for ln in [*table_lines, ""]]
+    return readme_text[:start] + "\n".join(body_lines) + readme_text[end:]
+
+
+def sync_readme_wikis(repo_root: Path, *, dry_run: bool = False) -> WikisSyncResult:
     """Rewrite the Wikis table of `<repo_root>/docs/README.md` from `docs/wiki`.
 
+    With `dry_run`, writes nothing; the result describes what a real run would do.
     Raises `UpdatedocsTargetMissing` when `docs/README.md`, `docs/wiki` or the section
     heading is absent; nothing is written in that case.
     """
@@ -95,15 +127,19 @@ def sync_readme_wikis(repo_root: Path) -> WikisSyncResult:
         table = render_wikis_table(wiki_dir)
     except OSError:
         raise UpdatedocsTargetMissing(wiki_dir) from None
-    original = readme_path.read_text(encoding="utf-8", errors="replace")
+    with readme_path.open("r", encoding="utf-8", errors="surrogateescape", newline="") as fh:
+        original = fh.read()
     updated = splice_wikis_table(original, table)
     if updated is None:
         raise UpdatedocsTargetMissing(readme_path)
 
-    old_targets = _row_targets(_section_bodies(original).get(SECTION_NAME, "").split("\n"))
+    start, end = _section_span(original)
+    old_lines = original[start:end].split("\n")
+    block = _wikis_block(old_lines)
+    old_targets = _row_targets(old_lines[block[0] : block[1]]) if block else set()
     new_targets = _row_targets(table)
-    if updated != original:
-        with readme_path.open("w", encoding="utf-8", newline="") as fh:
+    if updated != original and not dry_run:
+        with readme_path.open("w", encoding="utf-8", errors="surrogateescape", newline="") as fh:
             fh.write(updated)
     return WikisSyncResult(
         changed=updated != original,

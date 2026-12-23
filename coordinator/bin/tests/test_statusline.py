@@ -242,29 +242,96 @@ def test_cost_segment_absent_not_zero_when_session_is_unreadable(tmp_path):
     assert "~$" not in line and "Opus 5" in line
 
 
-def test_cost_segment_marks_backlog_with_plus():
+def _usage_row(mid: str, model: str, pad: int = 0) -> str:
+    return json.dumps({"requestId": f"r-{mid}", "message": {
+        "id": mid, "model": model, "pad": "x" * pad,
+        "usage": {"input_tokens": 1_000_000, "output_tokens": 1_000_000}}}) + "\n"
+
+
+def _cost_line(tmp_path, monkeypatch, *rows: str) -> str:
+    monkeypatch.setenv("COLUMNS", "200")
+    transcript = tmp_path / "proj" / "sess1.jsonl"
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text("".join(rows), encoding="utf-8")
+    done = _run(_cost_payload(transcript), tmp_path / "home", engine_root=str(_SCRIPT.parents[2]))
+    assert done.returncode == 0, done.stderr
+    return done.stdout.decode("utf-8").strip()
+
+
+def test_an_opus_5_6_session_shows_its_list_price_total(tmp_path, monkeypatch):
+    parts = _cost_line(tmp_path, monkeypatch, _usage_row("m1", "claude-opus-5-6")).split(" · ")
+    assert "~$24.00" in parts
+
+
+def test_an_unknown_model_is_named_on_the_line(tmp_path, monkeypatch):
+    line = _cost_line(tmp_path, monkeypatch, _usage_row("m1", "claude-opus-5-6"),
+                      _usage_row("m2", "claude-opus-9"))
+    assert "~$24.00 (no price: opus-9)" in line.split(" · ")
+
+
+def test_an_unfinished_count_shows_a_bare_figure(tmp_path, monkeypatch):
+    rows = [_usage_row(f"m{i}", "claude-opus-5-6", pad=1_200_000) for i in range(4)]
+    line = _cost_line(tmp_path, monkeypatch, *rows)
+    cache = json.loads((tmp_path / "home" / "state" / "session-cost" / "sess1.json").read_text())
+    assert cache["complete"] is False
+    assert "~$48.00" in line.split(" · ")
+    assert "+" not in line and "[" not in line
+
+
+def test_a_status_model_without_cost_note_still_renders(tmp_path, monkeypatch, capsys):
+    import dataclasses
+    import io
+    import types
+
     statusline = _load_statusline()
-    cost = statusline._engine_module("coordinator_core.usage.session_cost")
-    assert cost.render({"usd": 1.234, "complete": False, "unpriced_tokens": 0, "files": 1}) == "~$1.23+"
+    old = dataclasses.make_dataclass("StatusModel", [
+        (name, object, dataclasses.field(default=None)) for name in (
+            "name", "context_pct", "context_basis", "usd", "partial", "run", "model", "effort",
+            "extras", "holds_uhura", "group_em")])
+    stub = types.SimpleNamespace(StatusModel=old, render=lambda status, **_: f"old ~${status.usd:.2f}")
+    monkeypatch.setattr(statusline, "_model_module", lambda: stub)
+    monkeypatch.setattr(statusline, "_session_cost", lambda payload, sid: (2.0, False, "(no price: a)"))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "no-claude-config"))
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(_payload()), encoding="utf-8"))
+    assert statusline.main([]) == 0
+    assert capsys.readouterr().out == "old ~$2.00\n"
+
+
+def test_the_cost_note_shows_without_the_model_module(tmp_path, monkeypatch, capsys):
+    import io
+
+    statusline = _load_statusline()
+    monkeypatch.setattr(statusline, "_model_module", lambda: None)
+    monkeypatch.setattr(statusline, "_session_cost", lambda payload, sid: (2.0, False, "(no price: a)"))
+    monkeypatch.setenv("COLUMNS", "200")
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "no-claude-config"))
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(_payload()), encoding="utf-8"))
+    assert statusline.main([]) == 0
+    assert "~$2.00 (no price: a)" in capsys.readouterr().out
 
 
 def test_a_raising_session_cost_still_yields_the_rest_of_the_line(tmp_path, monkeypatch):
     statusline = _load_statusline()
     monkeypatch.setattr(statusline, "_engine_module", lambda dotted: (_ for _ in ()).throw(ImportError(dotted)))
     payload = {"transcript_path": str(tmp_path / "s.jsonl")}
-    assert statusline._session_cost_segment(payload, "s") is None
+    assert statusline._session_cost(payload, "s") == (None, False, None)
 
 
-def _fast_path_fixture(tmp_path, monkeypatch, *, grow):
+def _fast_path_fixture(tmp_path, monkeypatch, *, grow, noted=True):
     import json
     import time
     statusline = _load_statusline()
     transcript = tmp_path / "sess1.jsonl"
     transcript.write_bytes(b"x\n")
     cache = tmp_path / "cost.json"
-    cache.write_text(json.dumps({
+    record = {
         "complete": True, "usd_total": 1.5, "fresh_until": time.time() + 60, "main_size": 2,
-        "files": {"sess1.jsonl": {"offset": 2, "size": 2}}}), encoding="utf-8")
+        "files": {"sess1.jsonl": {"offset": 2, "size": 2}}}
+    if noted:
+        record["cost_note"] = "(no price: opus-9)"
+    cache.write_text(json.dumps(record), encoding="utf-8")
     monkeypatch.setattr(statusline, "_cost_path", lambda sid: cache)
     imported = []
 
@@ -280,13 +347,14 @@ def _fast_path_fixture(tmp_path, monkeypatch, *, grow):
 
 def test_an_unchanged_transcript_renders_from_the_fast_path(tmp_path, monkeypatch):
     statusline, payload, imported = _fast_path_fixture(tmp_path, monkeypatch, grow=False)
-    assert "~$1.50" in statusline._session_cost_segment(payload, "s")
+    assert statusline._session_cost(payload, "s") == (1.5, False, "(no price: opus-9)")
     assert imported == []
 
 
-def test_a_grown_transcript_falls_through_to_the_engine(tmp_path, monkeypatch):
-    statusline, payload, imported = _fast_path_fixture(tmp_path, monkeypatch, grow=True)
-    statusline._session_cost_segment(payload, "s")
+@pytest.mark.parametrize("grow, noted", [(True, True), (False, False)], ids=["grown", "no-cost-note-key"])
+def test_a_stale_or_old_format_record_falls_through_to_the_engine(tmp_path, monkeypatch, grow, noted):
+    statusline, payload, imported = _fast_path_fixture(tmp_path, monkeypatch, grow=grow, noted=noted)
+    statusline._session_cost(payload, "s")
     assert imported == ["coordinator_core.usage.session_cost"]
 
 
@@ -305,8 +373,28 @@ def _load_statusline():
     return module
 
 
+@pytest.mark.parametrize("note", [None, "(no price: opus-9)"])
+def test_the_fallback_cost_text_matches_the_engine_without_importing_it(monkeypatch, note):
+    from coordinator_core.usage import session_cost
+
+    statusline = _load_statusline()
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setattr(statusline, "_engine_module", lambda dotted: pytest.fail(f"imported {dotted}"))
+    expected = session_cost.render({"usd": 1.5, "files": 1, "cost_note": note})
+    assert statusline._cost_text(1.5, note) == statusline._colorize(None, expected)
+    assert statusline._cost_text(None, note) is None
+
+
+def test_the_cost_cli_and_the_line_name_the_same_cache_file(tmp_path, monkeypatch):
+    from coordinator_core.usage import session_cost
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    statusline = _load_statusline()
+    assert session_cost._cache_path_for(tmp_path / "ab-1_c.d.jsonl") == statusline._cost_path("ab-1_c.d")
+
+
 @pytest.mark.parametrize("command", [
-    "mystatus | head -1", "a && b", "a; b", "a > out.txt", "echo `id`",
+    "mystatus | head -1","a && b", "a; b", "a > out.txt", "echo `id`",
 ])
 def test_a_command_needing_a_shell_is_not_delegated(command):
     statusline = _load_statusline()

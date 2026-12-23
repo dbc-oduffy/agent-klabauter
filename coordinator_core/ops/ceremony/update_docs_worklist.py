@@ -37,6 +37,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from coordinator_core.distill.log_store import CANONICAL_LOG_RELPATH, log_signature, read_log_text
 from coordinator_core.distill.prompt_tier import split_to_tier
 from coordinator_core.frontmatter.baton_class import kind_values_for_canonical
 from coordinator_core.frontmatter.primitives import read_fm_field, split_frontmatter
@@ -322,20 +323,21 @@ def _scan_dir(
 
 def _harvested_paths(root: Path, cache: dict) -> set[str]:
     """Paths the distillation log records as harvested, re-parsed only when the
-    log's (mtime_ns, size) change."""
-    log = root / "state" / "distillation-log.md"
+    log's `log_signature` changes."""
+    log = root / CANONICAL_LOG_RELPATH
     try:
-        st = log.stat()
+        sig = log_signature(log)
     except OSError:
         return set()
-    sig = [st.st_mtime_ns, st.st_size]
+    if not sig:
+        return set()
     if cache.get("log_sig") == sig:
         return set(cache.get("harvested", []))
     from coordinator_core.distill._common import parse_distillation_log
     from coordinator_core.distill.harvest_debt import HARVESTED_DISPOSITIONS
 
     try:
-        rows = parse_distillation_log(log.read_text(encoding="utf-8"))
+        rows = parse_distillation_log(read_log_text(log) or "")
     except OSError:
         return set()
     harvested = sorted({Path(r.path).as_posix() for r in rows if r.disposition in HARVESTED_DISPOSITIONS})

@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import copy
+import json
+import sys
 
 import pytest
 import yaml
@@ -38,6 +40,7 @@ def _fixture(tmp_path, monkeypatch, ruling_run, *, source_anchor=None, ask_text=
         rr.RULING_SOURCE: "pm",
         rr.RULING_QUOTE: "R1 is out of scope",
         rr.RULING_REF: f"workflow.revise:{ruling_run}:out_of_scope",
+        rr.RULING_ON: "2026-10-16",
     }
     sizing.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     plan = repo / driver.ASK_PLAN_REL
@@ -51,9 +54,24 @@ def _fixture(tmp_path, monkeypatch, ruling_run, *, source_anchor=None, ask_text=
     monkeypatch.setenv("COORDINATOR_SESSION_ID", driver.SESSION_ID)
     monkeypatch.setattr(land_run, "_launch_close_job", lambda *a, **k: True)
     monkeypatch.setattr(
-        claims, "list_claims_by_session_checked", lambda sid, cwd=None, classes=None: ([("handoff", "b.md")], [])
+        claims, "list_claims_by_session_checked", lambda sid, cwd=None, classes=None: ([("handoff-claims", "b.md")], [])
     )
     monkeypatch.setattr(close_background, "_launch_close_review", lambda ctx: True)
+    return repo, script
+
+
+def _closing_fixture(tmp_path, monkeypatch, ruling_run) -> tuple[Path, str]:
+    """``_fixture`` plus what a full close needs: a claimed baton this run delivers and a recorded falsifier."""
+    repo, script = _fixture(tmp_path, monkeypatch, ruling_run, source_anchor="plan-row:C3")
+    baton = repo / driver.BATON_REL
+    baton.write_text(baton.read_text(encoding="utf-8").replace(driver.PLAN_DLV, driver.ASK_DLV), encoding="utf-8")
+    driver._git(repo, "commit", "-q", "-m", "claimed baton delivers this run", "--", driver.BATON_REL)
+    record = repo / "state" / "warp" / driver.ASK_RUN
+    record.mkdir(parents=True, exist_ok=True)
+    (record / "falsifier.json").write_text(json.dumps({
+        "run_id": driver.ASK_RUN, "kind": "criterion", "authored_by": "t", "expected_when_true": "exit 0",
+        "how": f"`{Path(sys.executable).as_posix()} -c pass`",
+    }), encoding="utf-8")
     return repo, script
 
 
@@ -83,12 +101,12 @@ def _assert_closed(repo, out) -> None:
 
 @pytest.mark.parametrize("ruling_run", [OTHER_RUN, driver.ASK_RUN], ids=["re-fire-other-run", "same-run"])
 def test_all_ruled_out_register_with_empty_verdict_closes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ruling_run) -> None:
-    repo, script = _fixture(tmp_path, monkeypatch, ruling_run, source_anchor="plan-row:C3")
+    repo, script = _closing_fixture(tmp_path, monkeypatch, ruling_run)
     _assert_closed(repo, _drive(repo, script, {"items": []}))
 
 
 def test_verdict_judging_the_ruled_out_row_met_still_closes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    repo, script = _fixture(tmp_path, monkeypatch, OTHER_RUN, source_anchor="plan-row:C3")
+    repo, script = _closing_fixture(tmp_path, monkeypatch, OTHER_RUN)
     _assert_closed(repo, _drive(repo, script, {"items": [{"id": "R1", "status": "met"}]}))
 
 @pytest.mark.parametrize("reason", [
