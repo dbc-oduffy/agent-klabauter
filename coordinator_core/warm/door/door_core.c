@@ -2451,10 +2451,10 @@ static int di_command_is_irreversible(const char *cmd, size_t len) {
     return di_walk(cmd, len, 0, di_shape_segment, 0);
 }
 
-/* NATIVE GUARD LEG -- deny cases of three state-free Python guards, run when no
+/* NATIVE GUARD LEG -- deny cases of four Python guards, run when no
  * warm verdict is reachable. Each matcher mirrors one guard's deny predicate:
  * `bash_guards/block_empty_source_push.py`, `block_worktree_creation.py`,
- * `guard_uncapped_pytest_plugin.py`. Not a row of the shape table above: that
+ * `guard_uncapped_pytest_plugin.py`, and the protected targets of `_dc_rm.py`. Not a row of the shape table above: that
  * table denies whole verbs on a cold timeout (its `git push` row over-denies an
  * unheld push); these rows deny only what the Python guard denies.
  * block-held-push and every partial or superset guard stay out. Trap: a Python
@@ -2803,6 +2803,1291 @@ static int dg_pytest_deny(char **tok, size_t n, int mode, int depth) {
     return 0;
 }
 
+/* RECURSIVE DELETE OF A PROTECTED DIRECTORY -- C twin of `protected_rm_target.py :: native_refusal`,
+ * whose walker the engine's `destructive-rm` guard runs too. Claims DR-402's exclusion: losing a drive
+ * root, home, the settings home or a repository is unrecoverable, so the door judges those targets
+ * itself. A verdict on the named target, never on the missing answer: any other recursive delete, and
+ * a target that cannot be read, keeps the not-checked note.
+ * Invariant: refuses nothing the engine's guard allows; test_protected_delete_native_verdict.py runs
+ * one table through both. Not di_walk: comments, `(cd x)` scope and Windows backslashes must read as
+ * the engine reads them. No spawn, no directory listing. */
+#define PR_MAX_COMMAND 65536
+#define PR_MAX_DEPTH 4
+#define PR_PATH 2048
+#define PR_BRACES 64
+#define PR_MAX_BYTES (64u << 20)
+
+#define PR_POINTER_BYTES 1500
+#define PR_REGISTRY_BYTES (1u << 20)
+
+#ifdef _WIN32
+__declspec(dllimport) unsigned long __stdcall GetFileAttributesW(const wchar_t *path);
+__declspec(dllimport) unsigned int __stdcall GetDriveTypeW(const wchar_t *root);
+__declspec(dllimport) unsigned long __stdcall GetEnvironmentVariableW(const wchar_t *name, wchar_t *value, unsigned long cap);
+__declspec(dllimport) int __stdcall MultiByteToWideChar(unsigned int page, unsigned long flags, const char *s, int n,
+                                                        wchar_t *out, int cap);
+__declspec(dllimport) int __stdcall WideCharToMultiByte(unsigned int page, unsigned long flags, const wchar_t *s, int n,
+                                                        char *out, int cap, const char *fallback, int *used);
+__declspec(dllimport) void *__stdcall FindFirstFileW(const wchar_t *path, void *entry);
+__declspec(dllimport) int __stdcall FindClose(void *find);
+#define PR_UTF8 65001u
+#endif
+
+typedef struct pr_block { struct pr_block *next; } pr_block_t;
+typedef struct { const char **w; size_t n; } pr_words_t;
+typedef struct {
+    pr_block_t *blocks;
+    size_t used;
+    int failed;
+    const char *cwd;
+    char *home[2], *guard_home;
+    char *reason;
+    size_t rcap;
+    /* Asked once per command, so a long operand list costs no memory or lookup per operand; "" when unset. */
+    char settings[PR_PATH], home_key[2][PR_PATH], settings_key[PR_PATH], temp_key[3][PR_PATH], held_key[PR_PATH];
+    pr_words_t reads[PR_MAX_DEPTH + 2]; /* sorted `_guard_reads` of each text around the removal */
+    size_t nreads;
+    pr_words_t roots;   /* `_scratch_roots` */
+    int roots_known;    /* 0 not read, 1 read, -1 in doubt */
+} pr_ctx_t;
+
+static char *pr_alloc(pr_ctx_t *x, size_t n) {
+    pr_block_t *b = x->used + n > PR_MAX_BYTES ? NULL : (pr_block_t *)malloc(sizeof *b + n + 1);
+    if (!b) { x->failed = 1; return NULL; }
+    x->used += n;
+    b->next = x->blocks;
+    x->blocks = b;
+    ((char *)(b + 1))[0] = '\0';
+    return (char *)(b + 1);
+}
+
+static char *pr_dup(pr_ctx_t *x, const char *s, size_t n) {
+    char *d = pr_alloc(x, n);
+    if (d) { memcpy(d, s, n); d[n] = '\0'; }
+    return d;
+}
+
+/* Frees what was allocated after `mark`. */
+static void pr_release(pr_ctx_t *x, pr_block_t *mark, size_t used) {
+    while (x->blocks != mark) { pr_block_t *n = x->blocks->next; free(x->blocks); x->blocks = n; }
+    x->used = used;
+}
+
+static void pr_push(pr_ctx_t *x, pr_words_t *v, const char *s) {
+    if (!s) { x->failed = 1; return; }
+    if (v->n == 0 || (v->n >= 4 && (v->n & (v->n - 1)) == 0)) {
+        const char **g = (const char **)pr_alloc(x, (v->n ? 2 * v->n : 4) * sizeof *g);
+        if (!g) return;
+        if (v->n) memcpy(g, v->w, v->n * sizeof *g);
+        v->w = g;
+    }
+    v->w[v->n++] = s;
+}
+
+static int pr_alpha(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+static int pr_word(char c) { return pr_alpha(c) || (c >= '0' && c <= '9') || c == '_'; }
+static int pr_sep(char c) { return c == '/' || c == '\\'; }
+static int pr_starts(const char *s, const char *p) { return strncmp(s, p, strlen(p)) == 0; }
+static int pr_starts_ci(const char *s, const char *p) {
+    size_t n = strlen(p);
+    return strlen(s) >= n && dg_ieq(s, p, n);
+}
+static void pr_lower(char *s) { for (; *s; s++) if (*s >= 'A' && *s <= 'Z') *s = (char)(*s + 32); }
+
+/* `_quoted_segments`: words of each segment. 0 when a quote never closed and escapes were read. */
+static int pr_segments(pr_ctx_t *x, const char *cmd, int escapes, pr_words_t **out, size_t *nseg) {
+    size_t n = strlen(cmd), s = 0, w = 0, cap = 2;
+    for (size_t i = 0; i < n; i++) cap += strchr("\n;&|()", cmd[i]) != NULL;
+    char *buf = pr_alloc(x, 2 * n + 2), *word = NULL, quote = 0;
+    pr_words_t *segs = (pr_words_t *)(void *)pr_alloc(x, cap * sizeof *segs);
+    *out = segs;
+    if (!buf || !segs) return 1;
+    memset(&segs[0], 0, sizeof segs[0]);
+    for (size_t i = 0; i < n; i++) {
+        char c = cmd[i], nxt = cmd[i + 1], prev = i ? cmd[i - 1] : 0;
+        char third = nxt ? cmd[i + 2] : 0;
+#define PR_OPEN() do { if (!word) word = buf + w; } while (0)
+        if (quote) {
+            if (c == quote) quote = 0;
+            else if (escapes && quote == '"' && c == '\\' && nxt == '"' && prev != ':') { buf[w++] = nxt; i++; }
+            else buf[w++] = c;
+        } else if (c == '"' || c == '\'') { quote = c; PR_OPEN(); }
+        else if (c == '\\' && nxt == ' ' && prev != ':' && prev != ' ' && prev && third && third != '-') {
+            PR_OPEN(); buf[w++] = ' '; i++;
+        } else if (c == '\\' && nxt && strchr("\"';", nxt) && prev != ':') { PR_OPEN(); buf[w++] = nxt; i++; }
+        else if (c == '#' && !word) { while (i + 1 < n && cmd[i + 1] != '\n') i++; }
+        else if (strchr(" \t\r\n;&|()", c)) {
+            if (word) { buf[w++] = '\0'; pr_push(x, &segs[s], word); word = NULL; }
+            if (strchr("\n;&|()", c)) {
+                if (segs[s].n || c == '(' || c == ')') {
+                    if (segs[s].n && ++s >= cap) { x->failed = 1; return 1; }
+                    memset(&segs[s], 0, sizeof segs[s]);
+                    if (c == '(' || c == ')') pr_push(x, &segs[s], c == '(' ? "(" : ")");
+                }
+            }
+        } else { PR_OPEN(); buf[w++] = c; }
+#undef PR_OPEN
+        if (x->failed) return 1;
+    }
+    if (quote && escapes) return 0;
+    if (word) { buf[w] = '\0'; pr_push(x, &segs[s], word); }
+    *nseg = s + 1;
+    return 1;
+}
+
+static const char *const pr_prefixes[] = {
+    "sudo", "command", "builtin", "time", "timeout", "exec", "nice", "nohup", "env", "busybox", "xargs", "doas",
+    "setsid", "ionice", "stdbuf", "then", "do", "else", "if", "while", "{", "!", NULL };
+static const char *const pr_shells[] = { "bash", "sh", "zsh", "dash", "ksh", NULL };
+static const char *const pr_ps_hosts[] = { "powershell", "pwsh", NULL };
+static const char *const pr_cd[] = { "cd", "chdir", "pushd", "set-location", "sl", "push-location", NULL };
+static const char *const pr_switch_verbs[] = { "rd", "rmdir", "del", "erase", NULL };
+
+static int pr_prefix_takes(const char *prefix, const char *flag) {
+    static const char *const rows[][2] = {
+        { "sudo", " -u -g -h -p -C " }, { "doas", " -u -C " }, { "env", " -u -C " }, { "nice", " -n " },
+        { "ionice", " -c -n " }, { "stdbuf", " -i -o -e " }, { "timeout", " -s -k " },
+        { "xargs", " -n -I -L -P -d -s -a -E " } };
+    char want[5];
+    if (strlen(flag) != 2) return 0;
+    snprintf(want, sizeof want, " %s ", flag);
+    for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++)
+        if (di_eq(rows[i][0], prefix)) return strstr(rows[i][1], want) != NULL;
+    return 0;
+}
+
+/* `^//?[letter](:\w+)?$`; `letter` receives it lower-cased. */
+static int pr_cmd_switch(const char *t, char *letter) {
+    if (*t++ != '/') return 0;
+    if (*t == '/') t++;
+    if (!pr_alpha(*t)) return 0;
+    *letter = (char)(*t | 32);
+    if (*++t == ':') { if (!pr_word(*++t)) return 0; while (pr_word(*t)) t++; }
+    return *t == '\0';
+}
+
+static const char *pr_join(pr_ctx_t *x, const char *const *w, size_t n) {
+    size_t len = 0, at = 0;
+    for (size_t i = 0; i < n; i++) len += strlen(w[i]) + 1;
+    char *d = pr_alloc(x, len);
+    for (size_t i = 0; d && i < n; i++) {
+        size_t l = strlen(w[i]);
+        if (i) d[at++] = ' ';
+        memcpy(d + at, w[i], l);
+        at += l;
+        d[at] = '\0';
+    }
+    return d;
+}
+
+/* `_verb_and_args`. */
+static const char *pr_verb(pr_ctx_t *x, pr_words_t in, pr_words_t *args) {
+    for (int depth = 0; depth < 8; depth++) {
+        const char *wrapped = "";
+        size_t i = 0;
+        int again = 0;
+        for (; i < in.n && !again; i++) {
+            const char *p = in.w[i];
+            while (*p && strchr("({`\\!", *p)) p++;
+            char *w = pr_dup(x, p, strlen(p));
+            if (!w) return "";
+            size_t k = 0;
+            for (const char *q = w; *q; q++) if (*q != '`') w[k++] = *q;
+            w[k] = '\0';
+            const char *base = w;
+            for (const char *q = w; *q; q++) if (pr_sep(*q)) base = q + 1;
+            char *name = pr_dup(x, base, strlen(base));
+            if (!name) return "";
+            pr_lower(name);
+            size_t nl = strlen(name);
+            if (nl >= 4 && di_eq(name + nl - 4, ".exe")) name[nl - 4] = '\0';
+            if (!*w || dg_in(name, pr_prefixes)) { wrapped = *name ? name : "{"; continue; }
+            if (di_is_assignment(w) || (*wrapped && (w[0] == '-' || dg_is_duration(w)))) {
+                if (pr_prefix_takes(wrapped, w)) i++;
+                continue;
+            }
+            args->w = in.w + i + 1;
+            args->n = in.n - i - 1;
+            if (!di_eq(name, "cmd") && !di_eq(name, "eval")) return name;
+            if (di_eq(name, "cmd")) {
+                char letter = 0;
+                size_t lead = 0;
+                while (lead < args->n && pr_cmd_switch(args->w[lead], &letter) && letter != 'c' && letter != 'k') lead++;
+                if (lead == args->n || !pr_cmd_switch(args->w[lead], &letter) || strchr(args->w[lead], ':')) return name;
+                args->w += lead + 1;
+                args->n -= lead + 1;
+            }
+            in = *args;
+            if (di_eq(name, "eval") || (in.n == 1 && strchr(in.w[0], ' '))) {
+                pr_words_t *segs = NULL;
+                const char *text = pr_join(x, in.w, in.n);
+                size_t ns = 0;
+                if (!text) return "";
+                if (!pr_segments(x, text, 1, &segs, &ns)) pr_segments(x, text, 0, &segs, &ns);
+                if (x->failed) return "";
+                /* trap: the twin takes the text before the first separator, here the first non-empty one. */
+                size_t lead = strspn(text, " \t\r");
+                if (text[lead] && strchr("\n;&|()", text[lead])) return "";
+                in = segs[0];
+            }
+            again = 1;
+        }
+        if (!again) break;
+    }
+    args->w = NULL;
+    args->n = 0;
+    return "";
+}
+
+/* `_CONTENTS_GLOB_RE`. */
+static int pr_glob_all(const char *s, size_t n) {
+    static const char *const lits[] = { ".*", "*.*", ".[!.]*", ".[^.]*", ".??*", "..?*", "{*,.*}", "{.*,*}", NULL };
+    size_t i = 0;
+    if (n && s[n - 1] == '\n') n--;
+    while (i < n && s[i] == '*') i++;
+    if (n && i == n) return 1;
+    for (const char *const *l = lits; *l; l++) if (strlen(*l) == n && memcmp(*l, s, n) == 0) return 1;
+    return 0;
+}
+
+static int pr_narrows(const char *param, const char *value) {
+    size_t n = strlen(value);
+    while (n && value[n - 1] == ',') n--;
+    return (di_eq(param, "-include") || di_eq(param, "-filter")) && !pr_glob_all(value, n);
+}
+
+static void pr_split(pr_ctx_t *x, const char *s, pr_words_t *out) {
+    for (;;) {
+        const char *c = strchr(s, ',');
+        pr_push(x, out, pr_dup(x, s, c ? (size_t)(c - s) : strlen(s)));
+        if (!c || x->failed) return;
+        s = c + 1;
+    }
+}
+
+/* `_brace_alternatives`; past the bound the word is dropped, never judged half-expanded. */
+static void pr_braces(pr_ctx_t *x, const char *word, pr_words_t *out, int depth) {
+    const char *open = NULL, *close = NULL;
+    for (const char *p = word; *p && !close; p++) {
+        if (*p != '{') continue;
+        size_t k = strcspn(p + 1, "{}");
+        if (p[1 + k] == '}' && memchr(p + 1, ',', k)) { open = p; close = p + 1 + k; }
+    }
+    if (!close) { pr_push(x, out, word); return; }
+    if (depth > 8 || out->n > PR_BRACES) return;
+    for (const char *a = open + 1; a <= close && !x->failed;) {
+        size_t k = strcspn(a, ",}");
+        const char *part[3];
+        part[0] = pr_dup(x, word, (size_t)(open - word));
+        part[1] = pr_dup(x, a, k);
+        part[2] = close + 1;
+        size_t l0 = (size_t)(open - word), l2 = strlen(part[2]);
+        char *d = pr_alloc(x, l0 + k + l2);
+        if (!d || !part[0] || !part[1]) return;
+        memcpy(d, part[0], l0);
+        memcpy(d + l0, part[1], k);
+        memcpy(d + l0 + k, part[2], l2 + 1);
+        pr_braces(x, d, out, depth + 1);
+        a += k + 1;
+    }
+}
+
+/* `_recursive_operands`: 1 and `out` when the removal is recursive. */
+static int pr_operands(pr_ctx_t *x, const char *verb, pr_words_t args, pr_words_t *out) {
+    static const char *const valued[] = { "-exclude", "-include", "-filter", "-erroraction", NULL };
+    static const char *const paths[] = { "-path", "-literalpath", "-pspath", "-lp", NULL };
+    int recursive = 0, literal = 0, skip = 0, narrowed = 0, is_rm = di_eq(verb, "rm"), ps = !is_rm;
+    int switches = dg_in(verb, pr_switch_verbs);
+    const char *param = "";
+    pr_words_t raw = { NULL, 0 };
+    for (size_t i = 0; i < args.n && !x->failed; i++) {
+        const char *t = args.w[i], *r = t;
+        if (skip) { skip = 0; narrowed |= pr_narrows(param, t); continue; }
+        while (*r >= '0' && *r <= '9') r++;
+        if (*r == '<' || *r == '>') { char e = t[strlen(t) - 1]; skip = e == '<' || e == '>'; continue; }
+        if (!literal && di_eq(t, "--")) { literal = 1; continue; }
+        if (!literal && switches && t[0] == '/') {
+            /* `^(//?[sqfa](:\w*)?)+$` */
+            const char *p = t;
+            int s = 0;
+            while (*p == '/') {
+                p++;
+                if (*p == '/') p++;
+                char l = (char)(*p | 32);
+                if (!*p || !strchr("sqfa", l)) { p = "x"; break; }
+                if (l == 's') s = 1;
+                if (*++p == ':') for (p++; pr_word(*p); p++) {}
+            }
+            if (*p == '\0') { recursive |= s; continue; }
+        }
+        if (literal || t[0] != '-') { pr_push(x, &raw, t); continue; }
+        const char *colon = strchr(t, ':'), *value = colon ? colon + 1 : "";
+        char *name = pr_dup(x, t, colon ? (size_t)(colon - t) : strlen(t));
+        if (!name) return 0;
+        pr_lower(name);
+        size_t nl = strlen(name);
+        if (di_eq_ci(value, "$false")) continue;
+        if (di_eq(name, "-wi") || (nl > 2 && pr_starts("-whatif", name))) return 0;
+        int cluster = is_rm && t[1] && strspn(t + 1, "rRfivdI") == strlen(t + 1);
+        if (!cluster && t[1] != '-') ps = 1;
+        if ((t[1] != '-' && nl > 1 && pr_starts("recurse", name + 1)) || di_eq(t, "--recursive") ||
+            (cluster && strpbrk(t, "rR"))) recursive = 1;
+        if (colon && nl > 1) {
+            int is_path = 0;
+            for (const char *const *p = paths; *p; p++) is_path |= pr_starts(*p, name);
+            if (is_path) { pr_split(x, value, &raw); continue; }
+        }
+        param = "";
+        if (!cluster && nl > 2)
+            for (const char *const *p = valued; *p && !*param; p++) if (pr_starts(*p, name)) param = *p;
+        if (colon) narrowed |= pr_narrows(param, value);
+        skip = *param && !colon;
+    }
+    for (size_t i = 0; i < raw.n && !x->failed; i++) {
+        pr_words_t some = { NULL, 0 };
+        if (ps) pr_split(x, raw.w[i], &some);
+        else pr_braces(x, raw.w[i], &some, 0);
+        for (size_t k = 0; k < some.n; k++) {
+            const char *o = some.w[k];
+            size_t e = strlen(o), b;
+            while (e && pr_sep(o[e - 1])) e--;
+            for (b = e; b && !pr_sep(o[b - 1]); b--) {}
+            if (!narrowed || !pr_glob_all(o + b, e - b)) pr_push(x, out, o);
+        }
+    }
+    return recursive && !x->failed;
+}
+
+/* `_nested_command`. */
+static const char *pr_nested(pr_ctx_t *x, const char *verb, pr_words_t args) {
+    int shell = dg_in(verb, pr_shells), skip = 0;
+    for (size_t i = 0; i < args.n; i++) {
+        const char *t = args.w[i];
+        size_t l = strlen(t);
+        if (skip) { skip = 0; continue; }
+        if (shell) {
+            size_t k = 1;
+            while (l && k < l && pr_alpha(t[k])) k++;
+            if (l > 1 && k == l && t[0] == '-' && strchr(t, 'c')) return i + 1 < args.n ? args.w[i + 1] : NULL;
+            skip = l > 1 && k == l && (t[0] == '-' || t[0] == '+') && (t[l - 1] | 32) == 'o';
+            if (t[0] != '-' && t[0] != '+') return NULL;
+        } else if (l > 1 && l <= 8 && dg_ieq("-command", t, l)) {
+            return pr_join(x, args.w + i + 1, args.n - i - 1);
+        }
+    }
+    return NULL;
+}
+
+/* An environment value as UTF-8, "" when unset or longer than PR_PATH. */
+static char *pr_env(pr_ctx_t *x, const char *name) {
+#ifdef _WIN32
+    wchar_t w[PR_PATH], wn[64];
+    char *d = pr_alloc(x, PR_PATH * 3);
+    if (!d || !MultiByteToWideChar(PR_UTF8, 0, name, -1, wn, 64)) return d;
+    unsigned long n = GetEnvironmentVariableW(wn, w, PR_PATH);
+    if (!n || n >= PR_PATH || !WideCharToMultiByte(PR_UTF8, 0, w, -1, d, PR_PATH * 3, NULL, NULL)) d[0] = '\0';
+    return d;
+#else
+    const char *v = getenv(name);
+    return pr_dup(x, v ? v : "", v ? strlen(v) : 0);
+#endif
+}
+
+/* `_HOME_PREFIX_RE` replaced by the first home path. */
+static const char *pr_expand_home(pr_ctx_t *x, const char *t) {
+    static const char *const vars[] = { "$HOME", "$env:USERPROFILE", "$env:HOME", NULL };
+    static const char *const closed[] = { "${HOME}", "${env:USERPROFILE}", "${env:HOME}", "%USERPROFILE%", NULL };
+    size_t n = 0;
+    if (t[0] == '~' && (!t[1] || pr_sep(t[1]))) n = 1;
+    for (const char *const *v = vars; *v && !n; v++)
+        if (pr_starts_ci(t, *v) && !pr_word(t[strlen(*v)])) n = strlen(*v);
+    for (const char *const *v = closed; *v && !n; v++) if (pr_starts_ci(t, *v)) n = strlen(*v);
+    if (!n && pr_starts_ci(t, "${HOME")) {
+        const char *p = t + 6, *e = strchr(t, '}');
+        if (*p == ':') p++;
+        if ((*p == '?' || *p == '-') && e) n = (size_t)(e - t) + 1;
+    }
+    const char *home = x->home[0];
+    if (!n || !*home) return t;
+    char *d = pr_alloc(x, strlen(home) + strlen(t));
+    if (!d) return "";
+    strcpy(d, home);
+    strcat(d, t + n);
+    return d;
+}
+
+/* Length of a drive (`C:`) or UNC (`//host/share`) head. */
+static size_t pr_head(const char *p) {
+    if (pr_alpha(p[0]) && p[1] == ':') return 2;
+    if (p[0] != '/' || p[1] != '/' || !p[2] || p[2] == '/') return 0;
+    size_t n = 2 + strcspn(p + 2, "/");
+    if (p[n] == '/' && p[n + 1] && p[n + 1] != '/') n += 1 + strcspn(p + n + 1, "/");
+    return n;
+}
+
+/* Drive or UNC head kept, `.`, `..` and doubled slashes collapsed. 0 when it does not fit. */
+static int pr_normal(const char *q, char *out) {
+    size_t head = pr_head(q), w = head;
+    if (strlen(q) >= PR_PATH - 2) return 0;
+    memcpy(out, q, head);
+    for (const char *s = q + head; *s;) {
+        s += strspn(s, "/");
+        size_t k = strcspn(s, "/");
+        if (k == 2 && s[0] == '.' && s[1] == '.') { while (w > head && out[--w] != '/') {} }
+        else if (k && !(k == 1 && s[0] == '.')) { out[w++] = '/'; memcpy(out + w, s, k); w += k; }
+        s += k;
+    }
+    if (w == head && !(head && out[0] == '/')) out[w++] = '/';
+    out[w] = '\0';
+    return 1;
+}
+
+/* `_canonical`. 0 for a relative path with no base, or one that does not fit. */
+static int pr_canonical(const char *path, const char *base, char *out) {
+    char p[PR_PATH * 2];
+    size_t n = strlen(path);
+    if (n >= PR_PATH - 8) return 0;
+    for (size_t i = 0; i <= n; i++) p[i] = path[i] == '\\' ? '/' : path[i];
+    if (pr_starts(p, "//?/") || pr_starts(p, "//./")) memmove(p, p + 4, n - 3);
+#ifndef _WIN32
+    else if (pr_starts(path, "//")) memmove(p, p + strspn(p, "/") - 1, strlen(p + strspn(p, "/") - 1) + 1);
+#endif
+    size_t at = 0;
+    if (pr_starts(p, "/mnt/")) at = 5;
+    else if (pr_starts(p, "/cygdrive/")) at = 10;
+    if (at && !(pr_alpha(p[at]) && (!p[at + 1] || p[at + 1] == '/'))) at = 0;
+    if (!at && p[0] == '/' && pr_alpha(p[1]) && (!p[2]
+#ifdef _WIN32
+        || p[2] == '/'
+#endif
+        )) at = 1;
+    char q[PR_PATH * 4];
+    if (at) snprintf(q, sizeof q, "%c:/%s", p[at], p + at + 1);
+    else if ((pr_alpha(p[0]) && p[1] == ':') || p[0] == '/') snprintf(q, sizeof q, "%s", p);
+    else {
+        if (!base) return 0;
+        size_t bl = strlen(base);
+        while (bl && base[bl - 1] == '/') bl--;
+        snprintf(q, sizeof q, "%.*s/%s", (int)bl, base, p);
+    }
+    return pr_normal(q, out);
+}
+
+/* `_path_key`, in place. */
+static void pr_key(char *c) {
+#if defined(_WIN32) || defined(__APPLE__)
+    int fold = 1;
+#else
+    int fold = c[0] != '/' || c[1] == '/';
+#endif
+    size_t n = strlen(c);
+    while (n > 1 && c[n - 1] == '/') c[--n] = '\0';
+    if (fold) pr_lower(c);
+}
+
+static int pr_key_of(const char *raw, char *out) {
+    if (!raw || !*raw || !pr_canonical(raw, NULL, out)) return 0;
+    pr_key(out);
+    return 1;
+}
+
+/* `key` equals `root` (`strict` 0) or lies above/below it: `inner` starts with `outer` + "/". */
+static int pr_inside(const char *inner, const char *outer) {
+    size_t n = strlen(outer);
+    while (n && outer[n - 1] == '/') n--;
+    return strncmp(inner, outer, n) == 0 && inner[n] == '/' && inner[n + 1];
+}
+
+static int pr_root_spelling(const char *s) {
+    char c[16];
+    size_t n = strlen(s), h = pr_head(s);
+    /* Python's `$` also matches before one closing newline. */
+    if (n && s[n - 1] == '\n') n--;
+    if (h > 2) return n <= h;
+    if (n >= sizeof c) return 0;
+    memcpy(c, s, n);
+    c[n] = '\0';
+    if (di_eq(c, "/") || (h && (n == h || (h == 2 && n == 3 && c[2] == '/')))) return 1;
+    if (c[0] != '/') return 0;
+    if (n == 2) return pr_alpha(c[1]);
+    return (n == 6 && pr_starts_ci(c, "/mnt/") && pr_alpha(c[5])) ||
+           (n == 11 && pr_starts_ci(c, "/cygdrive/") && pr_alpha(c[10]));
+}
+
+/* `_askable`: 0 for a path whose lookup could wait on a network or unknown drive. The drive type is
+ * answered locally, also for a mapped letter whose server is gone. */
+static int pr_askable(const char *c) {
+    if (c[0] == '/' && c[1] == '/') return 0;
+#ifdef _WIN32
+    wchar_t root[4] = { (wchar_t)(unsigned char)c[0], L':', L'\\', 0 };
+    unsigned int kind = GetDriveTypeW(pr_alpha(c[0]) && c[1] == ':' ? root : NULL);
+    return kind == 2 || kind == 3 || kind == 5 || kind == 6;
+#else
+    return c[0] == '/';
+#endif
+}
+
+enum { PR_ABSENT, PR_FILE, PR_DIR, PR_LINK };
+/* What `path` itself is (never what a link points at). The caller has asked `pr_askable`. */
+static int pr_stat(const char *path) {
+#ifdef _WIN32
+    wchar_t w[PR_PATH + 32];
+    if (!MultiByteToWideChar(PR_UTF8, 0, path, -1, w, PR_PATH + 32)) return PR_ABSENT;
+    unsigned long a = GetFileAttributesW(w);
+    if (a == 0xFFFFFFFFul) return PR_ABSENT;
+    if (a & 0x400ul) {
+        /* Only a symlink counts, as for Python's `islink`: a junction or a cloud placeholder is a folder. */
+        unsigned long entry[160] = { 0 };  /* WIN32_FIND_DATAW; [9] is dwReserved0, the reparse tag */
+        void *h = FindFirstFileW(w, entry);
+        if (h != (void *)(intptr_t)-1) {
+            FindClose(h);
+            if (entry[9] == 0xA000000Cul) return PR_LINK;
+        }
+    }
+    return (a & 0x10ul) ? PR_DIR : PR_FILE;
+#else
+    struct stat st;
+    if (lstat(path, &st) != 0) return PR_ABSENT;
+    return S_ISLNK(st.st_mode) ? PR_LINK : S_ISDIR(st.st_mode) ? PR_DIR : PR_FILE;
+#endif
+}
+
+static FILE *pr_open(const char *path) {
+#ifdef _WIN32
+    wchar_t w[PR_PATH + 64];
+    if (!MultiByteToWideChar(PR_UTF8, 0, path, -1, w, PR_PATH + 64)) { errno = EINVAL; return NULL; }
+    return _wfopen(w, L"rb");
+#else
+    return fopen(path, "rb");
+#endif
+}
+
+static int pr_child(const char *dir, const char *name) {
+    char p[PR_PATH + 32];
+    size_t n = strlen(dir);
+    while (n && dir[n - 1] == '/') n--;
+    int k = snprintf(p, sizeof p, "%.*s/%s", (int)n, dir, name);
+    return k > 0 && (size_t)k < sizeof p ? pr_stat(p) : PR_ABSENT;
+}
+
+/* `_is_repo_root`: one lookup of `<canonical>/.git`; only when it is there, whether git could read it. */
+static int pr_repo_root(const char *canonical) {
+    if (!pr_askable(canonical)) return 0;
+    int kind = pr_child(canonical, ".git");
+    if (kind == PR_DIR) return pr_child(canonical, ".git/HEAD") && pr_child(canonical, ".git/objects");
+    if (kind != PR_FILE) return 0;
+    char p[PR_PATH + 32], text[PR_POINTER_BYTES + 1], store[PR_PATH];
+    size_t n = strlen(canonical);
+    while (n && canonical[n - 1] == '/') n--;
+    snprintf(p, sizeof p, "%.*s/.git", (int)n, canonical);
+    FILE *f = pr_open(p);
+    if (!f) return 0;
+    text[fread(text, 1, PR_POINTER_BYTES, f)] = '\0';
+    fclose(f);
+    if (!pr_starts(text, "gitdir: ")) return 0;
+    text[strcspn(text, "\n")] = '\0';
+    for (n = strlen(text); n && text[n - 1] == '\r'; n--) text[n - 1] = '\0';
+    return pr_canonical(text + 8, canonical, store) && pr_askable(store) && pr_child(store, "HEAD");
+}
+
+static int pr_maybe_scratch(const pr_ctx_t *x, const char *canonical, const char *key) {
+    for (const char *s = canonical; *s;) {
+        size_t k = strcspn(s, "/");
+        if ((k == 7 && dg_ieq(s, "scratch", 7)) || (k == 4 && dg_ieq(s, "temp", 4)) || (k == 3 && dg_ieq(s, "tmp", 3)))
+            return 1;
+        s += k + (s[k] == '/');
+    }
+    for (int i = 0; i < 3; i++)
+        if (x->temp_key[i][0] && (di_eq(x->temp_key[i], key) || pr_inside(key, x->temp_key[i]))) return 1;
+    return 0;
+}
+
+/* `_settings_paths`: the rule of `_settings_home.settings_home`. 0 when there is none. */
+static int pr_settings(pr_ctx_t *x, char *out, size_t cap) {
+    static const char *const vars[] = { "CLAUDE_HOME", "USERPROFILE", "HOME" };
+    const char *base = "", *named = pr_env(x, "COORDINATOR_SETTINGS_HOME");
+    for (size_t i = 0; i < 3 && base && !*base; i++) base = pr_env(x, vars[i]);
+    if (!base || !named) return 0;
+    char c[PR_PATH], legacy[PR_PATH], a[PR_PATH], b[PR_PATH];
+    size_t n = strlen(base);
+    int has_new = 0, has_old = 0;
+    while (n && pr_sep(base[n - 1])) n--;
+    if (*base && pr_canonical(base, NULL, c) && pr_askable(c)) {
+        has_new = pr_child(c, PC_SETTINGS_DIR) != PR_ABSENT;
+        has_old = pr_child(c, PC_LEGACY_SETTINGS_DIR) != PR_ABSENT;
+    }
+    if (snprintf(legacy, sizeof legacy, "%.*s/" PC_LEGACY_SETTINGS_DIR, (int)n, base) >= (int)sizeof legacy) return 0;
+    int k;
+    if (*named && !(*base && has_new && pr_key_of(named, a) && pr_key_of(legacy, b) && di_eq(a, b)))
+        k = snprintf(out, cap, "%s", named);
+    else if (!*base) return 0;
+    else if (!has_new && has_old) k = snprintf(out, cap, "%s", legacy);
+    else k = snprintf(out, cap, "%.*s/" PC_SETTINGS_DIR, (int)n, base);
+    return k > 0 && (size_t)k < cap;
+}
+
+/* The value of one `[paths.]scratch_root = "..."` line of `[s, e)`, NUL-terminated in place; else NULL. */
+static char *pr_scratch_line(char *s, char *e) {
+    size_t n = 0;
+    while (s < e && (*s == ' ' || *s == '\t')) s++;
+    if (s < e && (*s == '"' || *s == '\'')) s++;
+    if (e - s > 6 && pr_starts(s, "paths.")) s += 6;
+    if (e - s < 12 || !pr_starts(s, "scratch_root")) return NULL;
+    s += 12;
+    if (s < e && (*s == '"' || *s == '\'')) s++;
+    while (s < e && (*s == ' ' || *s == '\t')) s++;
+    if (s >= e || *s++ != '=') return NULL;
+    while (s < e && (*s == ' ' || *s == '\t')) s++;
+    if (s >= e || (*s != '"' && *s != '\'')) return NULL;
+    char q = *s++;
+    while (s + n < e && s[n] != q) n++;
+    if (s + n >= e) return NULL;
+    s[n] = '\0';
+    return s;
+}
+
+/* `_scratch_roots`: every `paths.scratch_root` the machine registry names. Read by line, not as TOML; 0 for a
+ * file that is there and cannot be read (in doubt, allow). */
+static int pr_scratch_roots(pr_ctx_t *x) {
+    static const char *const names[] = { "registry.toml", "registry.local.toml", "paths.toml", "paths.local.toml", NULL };
+    char dir[PR_PATH], file[PR_PATH + 64], k2[PR_PATH];
+    const char *named = pr_env(x, "MACHINE_LOCAL_REGISTRY_DIR");
+    if (!named) return 0;
+    if (*named) {
+        if (snprintf(dir, sizeof dir, "%s", named) >= (int)sizeof dir) return 0;
+    } else {
+        size_t n = strlen(x->settings);
+        if (!n) return 1;
+        while (n && pr_sep(x->settings[n - 1])) n--;
+        if (snprintf(dir, sizeof dir, "%.*s/machine-local", (int)n, x->settings) >= (int)sizeof dir) return 0;
+    }
+    if (!pr_canonical(dir, NULL, k2) || !pr_askable(k2)) return 0;
+    char *text = (char *)malloc(PR_REGISTRY_BYTES + 2);
+    int ok = text != NULL;
+    for (const char *const *f = names; *f && ok; f++) {
+        snprintf(file, sizeof file, "%s/%s", dir, *f);
+        errno = 0;
+        FILE *h = pr_open(file);
+        if (!h) { ok = errno == ENOENT; continue; }
+        size_t got = fread(text, 1, PR_REGISTRY_BYTES + 1, h);
+        ok = !ferror(h) && got <= PR_REGISTRY_BYTES;
+        fclose(h);
+        for (char *s = text, *e; ok && s < text + got; s = e + 1) {
+            text[got] = '\0';
+            e = (char *)memchr(s, '\n', (size_t)(text + got - s));
+            if (!e) e = text + got;
+            char *root = pr_scratch_line(s, e);
+            if (root && pr_key_of(root, k2)) pr_push(x, &x->roots, pr_dup(x, k2, strlen(k2)));
+        }
+    }
+    free(text);
+    return ok && !x->failed;
+}
+
+static int pr_under_scratch_root(const pr_ctx_t *x, const char *key) {
+    for (size_t i = 0; i < x->roots.n; i++)
+        if (di_eq(x->roots.w[i], key) || pr_inside(key, x->roots.w[i])) return 1;
+    return x->roots_known < 0;
+}
+
+static int pr_ws(char c) { return c && strchr(" \t\r\n\f\v", c) != NULL; }
+
+/* The word `[*p, end)` at or after `p`; 0 at the end of the text. */
+static size_t pr_next(const char **p) {
+    while (pr_ws(**p)) (*p)++;
+    size_t n = 0;
+    while ((*p)[n] && !pr_ws((*p)[n])) n++;
+    return n;
+}
+static int pr_is(const char *w, size_t n, const char *lit) { return strlen(lit) == n && memcmp(w, lit, n) == 0; }
+static int pr_is_any(const char *w, size_t n, const char *const *set) {
+    for (; *set; set++) if (pr_is(w, n, *set)) return 1;
+    return 0;
+}
+static int pr_assigns(const char *w, size_t n) {
+    size_t k = 0;
+    if (!n || !(pr_alpha(w[0]) || w[0] == '_')) return 0;
+    while (k < n && pr_word(w[k])) k++;
+    return k < n && w[k] == '=';
+}
+
+/* `(^|[\s({`])(/\S*\/)?rm([\s)}`]|$)` somewhere in `s`. */
+static int pr_names_rm(const char *s) {
+    for (const char *p = s; (p = strstr(p, "rm")) != NULL; p++) {
+        if (p[2] && !pr_ws(p[2]) && !strchr(")}`", p[2])) continue;
+        if (p == s || pr_ws(p[-1]) || strchr("({`", p[-1])) return 1;
+        if (p[-1] != '/') continue;
+        for (const char *q = p - 1; q > s && !pr_ws(q[-1]);) {
+            q--;
+            if (*q == '/' && (q == s || pr_ws(q[-1]) || strchr("({`", q[-1]))) return 1;
+        }
+    }
+    return 0;
+}
+
+static char *pr_unquoted(pr_ctx_t *x, const char *s) {
+    char *d = pr_dup(x, s, strlen(s)), *w = d;
+    if (!d) return NULL;
+    for (; *s; s++) if (*s != '\'' && *s != '"') *w++ = *s;
+    *w = '\0';
+    return d;
+}
+
+/* `_rm_is_rm_segment`, the engine's own test. */
+static int pr_is_rm_segment(pr_ctx_t *x, const char *s) {
+    static const char *const shells[] = { "bash", "sh", "zsh", "dash", NULL };
+    static const char *const wrappers[] = { "sudo", "command", "time", "exec", "nice", "nohup", "env", "ionice",
+                                            "timeout", "stdbuf", "which", "type", NULL };
+    static const char *const lead[] = { "sudo", "command", "time", "exec", "nice", "nohup", NULL };
+    for (;;) {
+        while (pr_ws(*s)) s++;
+        if (s[0] == '$' && s[1] == '(') s += 2;
+        else if (*s && strchr("({!`\\", *s)) s++;
+        else break;
+    }
+    const char *probe = pr_unquoted(x, s), *p = probe;
+    if (!probe) return 0;
+    size_t n = pr_next(&p);
+    int shell_c = p == probe && pr_is(p, n, "eval");
+    if (p == probe && pr_is_any(p, n, shells))
+        for (const char *q = p + n; (n = pr_next(&q)) != 0 && !shell_c; q += n) {
+            size_t k = 1;
+            while (k < n && pr_alpha(q[k])) k++;
+            shell_c = q[0] == '-' && k == n && memchr(q, 'c', n) != NULL;
+        }
+    if (shell_c) {
+        for (p = probe; (p = strstr(p, "rm")) != NULL; p++)
+            if ((p == probe || !pr_word(p[-1])) && !pr_word(p[2])) return 1;
+        return 0;
+    }
+    p = s;
+    n = pr_next(&p);
+    if (pr_is_any(p, n, wrappers)) return pr_names_rm(s) || pr_names_rm(probe);
+    int env = 0;
+    for (p = probe; (n = pr_next(&p)) != 0; p += n) {
+        if (pr_is(p, n, "rm") || (n >= 4 && p[0] == '/' && memcmp(p + n - 3, "/rm", 3) == 0)) return 1;
+        if (pr_is_any(p, n, lead)) env = 0;
+        else if (pr_is(p, n, "env")) env = 1;
+        else if (!pr_assigns(p, n) && !(env && n > 1 && memchr(p + 1, '=', n - 1))) return 0;
+    }
+    return 0;
+}
+
+/* `_guard_path`: the key of `word` as the guard joins it to `base` (NULL: unknown). `/d/x` is no drive there. */
+static int pr_guard_path(const char *word, const char *base, char *key) {
+    char q[PR_PATH * 2];
+    size_t n = strlen(word);
+    if (!n || n >= PR_PATH) return 0;
+#ifdef _WIN32
+    int k;
+    if (pr_sep(word[0]) && pr_sep(word[1])) return 0;
+    if (pr_alpha(word[0]) && word[1] == ':') {
+        if (!pr_sep(word[2])) return 0;
+        k = snprintf(q, sizeof q, "%s", word);
+    } else if (!base) return 0;
+    else if (pr_sep(word[0])) k = snprintf(q, sizeof q, "%.2s%s", base, word);
+    else k = snprintf(q, sizeof q, "%s/%s", base, word);
+    for (char *p = q; *p; p++) if (*p == '\\') *p = '/';
+#else
+    if (strchr(word, '\\') || (!base && word[0] != '/')) return 0;
+    int k = snprintf(q, sizeof q, "%s%s%s", word[0] == '/' ? "" : base, word[0] == '/' ? "" : "/", word);
+    size_t s = strspn(q, "/");
+    if (s > 1) memmove(q, q + s - 1, strlen(q + s - 1) + 1);
+#endif
+    if (k <= 0 || (size_t)k >= sizeof q || !pr_normal(q, key)) return 0;
+    pr_key(key);
+    return 1;
+}
+
+static int pr_by_text(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
+
+/* `&&` or `;` after blanks: the offset behind it, else 0. */
+static size_t pr_and_then(const char *p) {
+    size_t n = strspn(p, " \t\r\n\f\v");
+    return p[n] == ';' ? n + 1 : p[n] == '&' && p[n + 1] == '&' ? n + 2 : 0;
+}
+
+/* The directory the guard resolves relative names in: `base`, or what one leading `cd` names. */
+static const char *pr_guard_cwd(const char *cmd, const char *base, char *out) {
+    for (;;) {
+        const char *p = cmd + strspn(cmd, " \t\r\n\f\v");
+        if (pr_starts(p, "export") && pr_ws(p[6])) p += 6 + strspn(p + 6, " \t\r\n\f\v");
+        size_t n = 0, end;
+        while (pr_word(p[n])) n++;
+        if (!pr_assigns(p, n + 1)) break;
+        p += n + 1;
+        if (*p == '"') { n = 1 + strcspn(p + 1, "\"$`"); if (p[n] != '"') break; n++; }
+        else if (*p == '\'') { n = 1 + strcspn(p + 1, "'"); if (p[n] != '\'') break; n++; }
+        else n = strcspn(p, " \t\r\n\f\v;&|\"'$`");
+        if (!(end = pr_and_then(p + n))) break;
+        cmd = p + n + end;
+    }
+    cmd += strspn(cmd, " \t\r\n\f\v");
+    if (!pr_starts(cmd, "cd") || !pr_ws(cmd[2])) return base;
+    cmd += 2 + strspn(cmd + 2, " \t\r\n\f\v");
+    size_t n;
+    if (*cmd == '"' || *cmd == '\'') {
+        const char *e = strchr(cmd + 1, *cmd);
+        if (!e || !pr_and_then(e + 1)) return base;
+        n = (size_t)(e + 1 - cmd);
+    } else {
+        n = strcspn(cmd, " \t\r\n\f\v\"'");
+        while (n && !pr_and_then(cmd + n)) n--;
+        if (!n) return base;
+    }
+    while (n && strchr("'\"", *cmd)) { cmd++; n--; }
+    while (n && strchr("'\"", cmd[n - 1])) n--;
+    if (!n) return base;
+    if (memchr(cmd, '$', n)) return NULL;
+    if (memchr(cmd, '*', n) || memchr(cmd, '?', n) || memchr(cmd, '`', n)) return base;
+    char raw[PR_PATH];
+    if (n >= sizeof raw) return NULL;
+    memcpy(raw, cmd, n);
+    raw[n] = '\0';
+    return pr_guard_path(raw, base, out) ? out : NULL;
+}
+
+/* One word behind the verb; its key joins `out` when the guard would look at it. */
+static void pr_read_word(pr_ctx_t *x, const char *w, size_t n, const char *base, pr_words_t *out) {
+    char typed[PR_PATH], word[PR_PATH], key[PR_PATH];
+    const char *home = x->guard_home, *user = x->guard_home;
+#ifdef _WIN32
+    user = x->home[1];
+#endif
+    size_t at = 0;
+    if (w[0] == '-' || n >= sizeof typed) return;
+    memcpy(typed, w, n);
+    typed[n] = '\0';
+    for (size_t i = 0; i < n;) {
+        size_t v = !*home ? 0 : pr_starts(typed + i, "${HOME}") ? 7 : pr_starts(typed + i, "$HOME") && !pr_word(typed[i + 5]) ? 5 : 0;
+        size_t add = v ? strlen(home) : 1;
+        if (at + add >= sizeof word) return;
+        memcpy(word + at, v ? home : typed + i, add);
+        at += add;
+        i += v ? v : 1;
+    }
+    word[at] = '\0';
+    if (strpbrk(word, "$*?[")) return;
+    for (const char *e = ")}"; *e; e++) {
+        if (at && word[at - 1] == *e) word[--at] = '\0';
+        if (n && typed[n - 1] == *e) typed[--n] = '\0';
+    }
+    if (typed[0] == '~') {
+        if ((typed[1] && !pr_sep(typed[1])) || !*user) return;
+        if (snprintf(word, sizeof word, "%s%s", user, typed + 1) >= (int)sizeof word) return;
+    }
+    if (pr_guard_path(word, base, key)) pr_push(x, out, pr_dup(x, key, strlen(key)));
+}
+
+static int pr_ps_bare(const char *p) {
+    return pr_word(*p) || (unsigned char)*p >= 0x80 || (*p && strchr("./\\:~=%+-", *p));
+}
+
+/* `_ps_simple`: one construct the guard's PowerShell parser cannot read, anywhere, and it sees no removal at all. */
+static int pr_ps_simple(const char *p) {
+    static const char *const keywords[] = { "begin", "break", "catch", "class", "configuration", "continue", "data",
+        "define", "do", "dynamicparam", "else", "elseif", "end", "enum", "exit", "filter", "finally", "for", "foreach",
+        "from", "function", "hidden", "if", "in", "inlinescript", "parallel", "param", "process", "return", "sequence",
+        "static", "switch", "throw", "trap", "try", "until", "using", "var", "while", "workflow", NULL };
+    size_t words = 0;
+    int joined = 0, assign = 0;
+    for (const unsigned char *u = (const unsigned char *)p; *u; u++)
+        if ((*u < 0x20 && *u != '\n') || (*u == 0xC2 && u[1] < 0xC0) || (*u == 0xE2 && u[1] == 0x80)) return 0;
+    for (;;) {
+        while (*p == ' ') p++;
+        if (!*p || *p == ';' || *p == '\n') {
+            if ((joined && !words) || (assign && words != 3)) return 0;
+            if (!*p++) return 1;
+            words = 0;
+            joined = assign = 0;
+            continue;
+        }
+        if (*p == '&' || *p == '|') {
+            int two = p[1] == *p;
+            if (!words || assign || (*p == '&' && !two)) return 0;
+            p += 1 + two;
+            words = 0;
+            joined = 1;
+            continue;
+        }
+        const char *w = p;
+        if (!words && *p == '$') {
+            if (joined || !pr_word(p[1]) || (p[1] >= '0' && p[1] <= '9')) return 0;
+            for (p++; pr_word(*p);) p++;
+            assign = 1;
+        } else if (!words) {
+            if ((*p >= '0' && *p <= '9') || (unsigned char)*p >= 0x80 || (!pr_word(*p) && !strchr("./\\~", *p))) return 0;
+            while (pr_ps_bare(p)) p++;
+            char head[16];
+            size_t n = (size_t)(p - w);
+            if (n < sizeof head) {
+                memcpy(head, w, n);
+                head[n] = '\0';
+                pr_lower(head);
+                if (dg_in(head, keywords)) return 0;
+            }
+        } else {
+            if (*p == '-' && !pr_word(p[1])) return 0;
+            for (;;) {
+                if (*p == '"' || *p == '\'') {
+                    const char *e = p + 1 + strcspn(p + 1, *p == '"' ? "\"`$" : "'");
+                    if (*e != *p) return 0;
+                    p = e + 1;
+                } else if (*p == '$') {
+                    if (!pr_word(p[1]) || (p[1] >= '0' && p[1] <= '9')) return 0;
+                    for (p++; pr_word(*p);) p++;
+                    if (*p == ':') return 0;
+                } else if (pr_ps_bare(p)) p++;
+                else break;
+            }
+        }
+        if (*p && !strchr(" \n;&|", *p)) return 0;
+        if (assign && words == 1 && (p != w + 1 || *w != '=')) return 0;
+        words++;
+    }
+}
+
+/* `_guard_reads`: the sorted keys of every path the engine's repository-root leg reads as a removal target. */
+static void pr_guard_reads(pr_ctx_t *x, const char *cmd, pr_words_t *out) {
+    static const char *const verbs[] = { "remove-item", "ri", "rd", "del", "erase", "rmdir", NULL };
+    char cwd[PR_PATH], moved[PR_PATH];
+    const char *base = cwd;
+    out->w = NULL;
+    out->n = 0;
+    if (!x->cwd || strlen(x->cwd) >= sizeof cwd) return;
+    strcpy(cwd, x->cwd);
+#ifdef _WIN32
+    if (!pr_alpha(cwd[0]) || cwd[1] != ':' || !pr_sep(cwd[2])) return;
+#else
+    if (cwd[0] != '/') return;
+#endif
+    base = pr_guard_cwd(cmd, cwd, moved);
+    char *text = pr_dup(x, cmd, strlen(cmd)), quote = 0;
+    int simple = pr_ps_simple(cmd);
+    if (!text) return;
+    /* `_separated` */
+    for (char *p = text; *p; p++) {
+        if (*p == '\\' && quote != '\'' && p[1]) { p++; continue; }
+        if (quote) { if (*p == quote) quote = 0; }
+        else if (*p == '"' || *p == '\'') quote = *p;
+        else if (*p == '\n') *p = ';';
+    }
+    for (char *seg = text, *next; seg && !x->failed; seg = next) {
+        size_t n = strcspn(seg, ";&|");
+        next = seg[n] ? seg + n + 1 : NULL;
+        seg[n] = '\0';
+        const char *bare = pr_unquoted(x, seg), *p = bare, *cut = NULL, *resume = NULL;
+        if (!bare || !(n = pr_next(&p))) continue;
+        int git = 0;
+        for (const char *g = bare; (g = strstr(g, "git")) != NULL && !git; g++) git = (g == bare || !pr_word(g[-1])) && pr_ws(g[3]);
+        if (git) continue;
+        if (pr_is_rm_segment(x, seg)) {
+            /* `.*(^|\s)rm(\s|$)` once: the last such word the first line that has one reaches. */
+            for (const char *line = bare; line && !cut;) {
+                const char *eol = strchr(line, '\n');
+                for (const char *r = line; (r = strstr(r, "rm")) != NULL && (!eol || r <= eol + 1); r++)
+                    if ((r == bare || (r > line && pr_ws(r[-1]))) && (!r[2] || pr_ws(r[2]))) { cut = line; resume = r + 2; }
+                line = eol ? eol + 1 : NULL;
+            }
+            p = bare;
+        } else {
+            char verb[16];
+            if (!simple || n >= sizeof verb) continue;
+            memcpy(verb, p, n);
+            verb[n] = '\0';
+            pr_lower(verb);
+            if (!dg_in(verb, verbs)) continue;
+            p += n;
+        }
+        for (; (n = pr_next(&p)) != 0 || (cut && p < resume);) {
+            if (cut && p >= cut && p < resume) { p = resume; cut = NULL; continue; }
+            if (!n) break;
+            pr_read_word(x, p, n, base, out);
+            p += n;
+        }
+    }
+    if (out->n) qsort((void *)out->w, out->n, sizeof *out->w, pr_by_text);
+}
+
+static int pr_guard_reads_key(const pr_ctx_t *x, const char *key) {
+    for (size_t i = 0; i < x->nreads; i++)
+        if (x->reads[i].n && bsearch(&key, x->reads[i].w, x->reads[i].n, sizeof key, pr_by_text)) return 1;
+    return 0;
+}
+
+/* What the judge compares every operand with, asked once. */
+static void pr_look_around(pr_ctx_t *x) {
+    static const char *const temps[] = { "TMPDIR", "TEMP", "TMP" };
+    x->guard_home = pr_env(x, "HOME");
+    x->home[0] = x->guard_home;
+    x->home[1] = pr_env(x, "USERPROFILE");
+    if (x->failed) return;
+    if (!*x->home[0]) x->home[0] = x->home[1];
+    for (int i = 0; i < 2; i++) if (!pr_key_of(x->home[i], x->home_key[i])) x->home_key[i][0] = '\0';
+    for (int i = 0; i < 3; i++) if (!pr_key_of(pr_env(x, temps[i]), x->temp_key[i])) x->temp_key[i][0] = '\0';
+    if (!pr_settings(x, x->settings, sizeof x->settings)) x->settings[0] = '\0';
+    if (!pr_key_of(x->settings, x->settings_key)) x->settings_key[0] = '\0';
+    char *cur = x->held_key;
+    if (!x->cwd || !pr_canonical(x->cwd, NULL, cur) || !pr_askable(cur)) { cur[0] = '\0'; return; }
+    while (pr_child(cur, ".git") == PR_ABSENT) {
+        char *s = strrchr(cur, '/');
+        if (!s || !s[1]) { cur[0] = '\0'; return; }
+        if (s == cur || s[-1] == ':') s[1] = '\0'; else *s = '\0';
+    }
+    pr_key(cur);
+}
+
+/* The judge: why deleting `canonical` (or, with `contents`, all in it) is refused, else NULL. */
+static const char *pr_judge(pr_ctx_t *x, const char *canonical, int contents, int *repo_root) {
+    char key[PR_PATH];
+    if (pr_root_spelling(canonical)) return contents ? "empties a filesystem or drive root" : "is a filesystem or drive root";
+    snprintf(key, sizeof key, "%s", canonical);
+    pr_key(key);
+    for (int i = 0; i < 2; i++)
+        if (di_eq(x->home_key[i], key)) return contents ? "empties the home directory" : "is the home directory";
+    if (di_eq(x->settings_key, key))
+        return contents ? "empties the coordinator settings home" : "is the coordinator settings home";
+    for (int i = 0; i < 2; i++)
+        if (x->home_key[i][0] && pr_inside(x->home_key[i], key))
+            return contents ? "empties a directory that contains the home directory" : "contains the home directory";
+    if (pr_maybe_scratch(x, canonical, key)) return NULL;
+    int holds_repo = x->held_key[0] && pr_inside(x->held_key, key);
+    if (!holds_repo && !((contents || pr_guard_reads_key(x, key)) && pr_repo_root(canonical))) return NULL;
+    if (!x->roots_known) x->roots_known = pr_scratch_roots(x) ? 1 : -1;
+    if (pr_under_scratch_root(x, key)) return NULL;
+    if (holds_repo) return contents ? "empties a directory that contains a repository" : "contains a repository";
+    if (contents) return "empties a repository root";
+    *repo_root = 1;
+    return "is the ROOT of a git repository";
+}
+
+/* One operand of a recursive removal run in `here` (NULL: unknown). */
+static int pr_refuse_operand(pr_ctx_t *x, const char *operand, const char *here) {
+    char *shown = pr_dup(x, operand, strlen(operand));
+    if (!shown) return 0;
+    size_t n = strlen(shown), open = 0, shut = 0;
+    while (n && shown[n - 1] == '`') shown[--n] = '\0';
+    for (const char *p = shown; *p; p++) { open += *p == '{'; shut += *p == '}'; }
+    while (shut > open && n && shown[n - 1] == '}') shown[--n] = '\0';
+    const char *raw = pr_expand_home(x, shown);
+    if (!*raw || strpbrk(raw, "$`") || raw[0] == '~') return 0;
+    for (const char *p = strchr(raw, '%'); p; p = strchr(p + 1, '%')) {
+        size_t k = 1;
+        while (pr_word(p[k])) k++;
+        if (k > 1 && p[k] == '%') return 0;
+    }
+    char *target = pr_dup(x, raw, strlen(raw));
+    if (!target) return 0;
+    n = strlen(target);
+    for (size_t i = 0; i < n; i++) if (target[i] == '\\') target[i] = '/';
+    int contents = 0, parts = 1;
+    for (;;) {
+        size_t b = n;
+        while (b && target[b - 1] != '/') b--;
+        if (pr_glob_all(target + b, n - b) || (contents && b == n && b)) {
+            contents = 1;
+            if (!b) { parts = 0; n = 0; break; }
+            n = b - 1;
+            continue;
+        }
+        if (b == n && b) {
+            size_t e = b - 1, c = e;
+            while (c && target[c - 1] != '/') c--;
+            if (pr_glob_all(target + c, e - c)) { contents = 1; parts = c > 0; n = c ? c - 1 : 0; if (!c) break; continue; }
+        }
+        break;
+    }
+    (void)parts;
+    target[n] = '\0';
+    if (contents && !n) target = pr_dup(x, pr_sep(raw[0]) ? "/" : ".", 1);
+    if (!target) return 0;
+    const char *bare = pr_starts(target, "//?/") ? target + 4 : target;
+    if (strpbrk(bare, "*?[")) return 0;
+    char canonical[PR_PATH];
+    if (!pr_canonical(target, here, canonical)) return 0;
+    int repo_root = 0;
+    const char *why = pr_judge(x, canonical, contents, &repo_root);
+    if (!why || x->failed) return 0;
+    if (!contents && !pr_sep(raw[strlen(raw) - 1]) && pr_askable(canonical) && pr_stat(canonical) == PR_LINK) return 0;
+    if (x->reason && x->rcap)
+        snprintf(x->reason, x->rcap, "BLOCKED: %s'%.300s' %s. Delete a named folder inside it instead.",
+                 repo_root ? "" : "recursive delete of ", operand, why);
+    return 1;
+}
+
+/* `_heads_a_shell`: the segment starts with the shell itself, after `env` and assignments at most. */
+static int pr_heads_a_shell(pr_words_t w) {
+    for (size_t i = 0; i < w.n; i++) {
+        const char *base = w.w[i];
+        for (const char *q = base; *q; q++) if (pr_sep(*q)) base = q + 1;
+        size_t n = strlen(base);
+        if (n >= 4 && di_eq_ci(base + n - 4, ".exe")) n -= 4;
+        if (pr_is_any(base, n, pr_shells)) return 1;
+        if (!pr_is(base, n, "env") && !di_eq(w.w[i], "-i") && !di_eq(w.w[i], "--ignore-environment") &&
+            !pr_assigns(w.w[i], strlen(w.w[i]))) return 0;
+    }
+    return 0;
+}
+
+/* `_as_judged`, in place: continued lines joined, heredoc bodies dropped. */
+static void pr_as_judged(char *t) {
+    char *w = t;
+    for (char *r = t; *r; r++) {
+        if (r[0] == '\r' && r[1] == '\n') continue;
+        if (r[0] == '\\' && (r[1] == '\n' || (r[1] == '\r' && r[2] == '\n'))) { r += r[1] == '\r' ? 2 : 1; *w++ = ' '; continue; }
+        *w++ = *r;
+    }
+    *w = '\0';
+    /* First pass measures: a heredoc that never closes removes nothing, as in the engine. */
+    for (int write = 0; write < 2; write++) {
+        const char *tag = NULL;
+        size_t tn = 0;
+        int tabs = 0;
+        char held[1024];
+        w = t;
+        for (char *line = t, *next; line; line = next) {
+            char *nl = strchr(line, '\n');
+            size_t n = nl ? (size_t)(nl - line) : strlen(line);
+            next = nl ? nl + 1 : NULL;
+            if (tag) {
+                size_t s = 0;
+                while (tabs && s < n && line[s] == '\t') s++;
+                if (n - s == tn && memcmp(line + s, tag, tn) == 0) tag = NULL;
+                continue;
+            }
+            for (size_t i = 0; i + 2 < n && !tag; i++) {
+                if (line[i] != '<' || line[i + 1] != '<') continue;
+                for (int dash = line[i + 2] == '-'; dash >= 0 && !tag; dash--) {
+                    size_t j = i + 2 + (size_t)dash, from = j;
+                    if (j < n && (line[j] == '\'' || line[j] == '"')) {
+                        const char *e = (const char *)memchr(line + j + 1, line[j], n - j - 1);
+                        if (!e) continue;
+                        from = j + 1;
+                        tn = (size_t)(e - (line + from));
+                    } else {
+                        while (j < n && (pr_word(line[j]) || strchr(".+-", line[j]))) j++;
+                        if (j == from) continue;
+                        tn = j - from;
+                    }
+                    if (tn >= sizeof held) continue;
+                    memcpy(held, line + from, tn);
+                    tag = held;
+                    tabs = dash;
+                }
+            }
+            if (write) {
+                if (w != t) *w++ = '\n';
+                memmove(w, line, n);
+                w += n;
+            }
+        }
+        if (tag) return;
+    }
+    *w = '\0';
+}
+
+/* `protected_target`. `base` is the directory the text starts in, NULL when unknown. */
+static int pr_walk(pr_ctx_t *x, const char *cmd, const char *base, int depth) {
+    pr_words_t *segs = NULL;
+    size_t ns = 0, sp = 0, pp = 0;
+    if (!pr_segments(x, cmd, 1, &segs, &ns)) pr_segments(x, cmd, 0, &segs, &ns);
+    if (x->failed) return 0;
+    const char **stack = (const char **)pr_alloc(x, ns * sizeof *stack), **pushed = (const char **)pr_alloc(x, ns * sizeof *pushed);
+    for (size_t s = 0; s < ns && !x->failed; s++) {
+        pr_words_t w = segs[s], args = { NULL, 0 };
+        /* Behind `case x)` the guard sees no shell at the head. */
+        int closed = w.n && di_eq(w.w[0], ")");
+        if (w.n && di_eq(w.w[0], "(")) {
+            stack[sp++] = base;
+            w.w++; w.n--;
+        } else if (w.n && di_eq(w.w[0], ")")) {
+            if (sp) base = stack[--sp];
+            w.w++; w.n--;
+        }
+        const char *verb = pr_verb(x, w, &args), *here = base;
+        size_t lead = w.n >= args.n ? w.n - args.n : (2 * w.n > args.n ? 2 * w.n - args.n : 0);
+        for (size_t i = 0; i < w.n; i++)
+            if ((i < lead && di_eq(w.w[i], "-C")) || pr_starts(w.w[i], "--chdir")) here = NULL;
+        if (di_eq(verb, "popd") || di_eq(verb, "pop-location")) { if (pp) base = pushed[--pp]; continue; }
+        if (dg_in(verb, pr_cd)) {
+            if (di_eq(verb, "pushd") || di_eq(verb, "push-location")) {
+                pushed[pp++] = base;
+            }
+            const char *dest = args.n ? "-" : "~";
+            for (size_t i = 0; i < args.n; i++)
+                if (!(args.w[i][0] == '-' && args.w[i][1]) && !di_eq_ci(args.w[i], "/d")) { dest = args.w[i]; break; }
+            const char *raw = pr_expand_home(x, dest);
+            char c[PR_PATH];
+            base = di_eq(raw, "-") || strpbrk(raw, "$%`*?") || !pr_canonical(raw, base, c) ? NULL : pr_dup(x, c, strlen(c));
+            continue;
+        }
+        if (dg_in(verb, pr_shells) || dg_in(verb, pr_ps_hosts)) {
+            const char *nested = depth < PR_MAX_DEPTH ? pr_nested(x, verb, args) : NULL;
+            size_t held = x->nreads;
+            if (nested && *nested && !closed && pr_heads_a_shell(w)) {
+                char *text = pr_dup(x, nested, strlen(nested));
+                if (!text) return 0;
+                pr_as_judged(text);
+                pr_guard_reads(x, text, &x->reads[x->nreads++]);
+            }
+            if (nested && *nested && pr_walk(x, nested, here, depth + 1)) return 1;
+            x->nreads = held;
+            continue;
+        }
+        if (!di_eq(verb, "rm") && !di_eq(verb, "remove-item") && !di_eq(verb, "ri") && !dg_in(verb, pr_switch_verbs)) continue;
+        pr_words_t ops = { NULL, 0 };
+        if (!pr_operands(x, verb, args, &ops)) continue;
+        for (size_t i = 0; i < ops.n && !x->failed; i++) {
+            pr_block_t *mark = x->blocks;
+            size_t used = x->used;
+            int known = x->roots_known;
+            if (pr_refuse_operand(x, ops.w[i], here)) return !x->failed;
+            if (known == x->roots_known) pr_release(x, mark, used);
+        }
+    }
+    return 0;
+}
+
+/* `_DELETE_WORD_RE`, the engine's own word gate. */
+static int pr_delete_word(const char *t) {
+    static const char *const verbs[] = { "remove-item", "ri", "rd", "rmdir", "del", "erase", NULL };
+    for (const char *p = t; *p; p++) {
+        if (p != t && pr_word(p[-1])) continue;
+        if (pr_starts(p, "rm") && !pr_word(p[2])) return 1;
+        for (const char *const *v = verbs; *v; v++) if (pr_starts_ci(p, *v) && !pr_word(p[strlen(*v)])) return 1;
+    }
+    return 0;
+}
+
+static int pr_delete_deny(const char *cmd, size_t len, const char *cwd, char *reason, size_t rcap) {
+    if (len > PR_MAX_COMMAND || memchr(cmd, '\0', len)) return 0;
+    pr_ctx_t x;
+    memset(&x, 0, sizeof x);
+    x.cwd = cwd && *cwd ? cwd : NULL;
+    x.reason = reason;
+    x.rcap = rcap;
+    char *text = pr_dup(&x, cmd, len), base[PR_PATH];
+    int r = 0;
+    if (text) pr_as_judged(text);
+    if (text && pr_delete_word(text)) {
+        pr_look_around(&x);
+        if (!x.failed) pr_guard_reads(&x, text, &x.reads[x.nreads++]);
+        /* `_HERE_STRING_BODY_RE`: a PowerShell here-string body is data. */
+        for (char *p = text; (p = strchr(p, '@')) != NULL; p++) {
+            if ((p[1] != '"' && p[1] != '\'') || !(p[2] == '\n' || (p[2] == '\r' && p[3] == '\n'))) continue;
+            char end[4] = { '\n', p[1], '@', '\0' };
+            char *e = strstr(p + (p[2] == '\r' ? 4 : 3), end);
+            if (!e) continue;
+            *p = ' ';
+            memmove(p + 1, e + 3, strlen(e + 3) + 1);
+        }
+        if (!x.failed) r = pr_walk(&x, text, x.cwd && pr_canonical(x.cwd, NULL, base) ? base : NULL, 0);
+    }
+    pr_release(&x, NULL, 0);
+    if (!r && reason && rcap) reason[0] = '\0';
+    return r;
+}
+
 typedef struct {
     const char *name;
     di_seg_fn match;
@@ -2811,18 +4096,22 @@ typedef struct {
     const char *needle2;
     const char *override_env;
     const char *reason;
+    /* A whole-command judge that writes its own reason; `match` and `reason` are then NULL. */
+    int (*judge)(const char *cmd, size_t len, const char *cwd, char *reason, size_t rcap);
 } door_native_guard_row_t;
 
 static const door_native_guard_row_t door_native_guard_rows[] = {
     { "block-empty-source-push", dg_push_deny, 0, "push", NULL, "COORDINATOR_OVERRIDE_PUSH_DELETE",
       "BLOCKED by block-empty-source-push: `git push` can delete a remote ref (--delete, an empty or "
-      "unresolved source). Push an explicit 40-char sha or branch name." },
+      "unresolved source). Push an explicit 40-char sha or branch name.", NULL },
     { "block-worktree-creation", dg_worktree_deny, 1, "worktree", NULL, NULL,
       "BLOCKED by block-worktree-creation: git worktree creation is banned fleet-wide. "
-      "Use `git worktree list`, `remove` or `prune`." },
+      "Use `git worktree list`, `remove` or `prune`.", NULL },
     { "guard-uncapped-pytest-plugin", dg_pytest_deny, 0, "pytest", "py.test", NULL,
       "BLOCKED by guard-uncapped-pytest-plugin: `pytest -p` loads an ad-hoc plugin with no process cap. "
-      "Use `scoped-pytest --allow <target> -- <pytest args>`." },
+      "Use `scoped-pytest --allow <target> -- <pytest args>`.", NULL },
+    /* DR-402's exclusion (unrecoverable loss), limited to the protected targets of `pr_judge`. */
+    { "destructive-rm", NULL, 1, "-", "/s", "COORDINATOR_ALLOW_RM", NULL, pr_delete_deny },
 };
 
 static int dg_override_set(const char *env_s, const char *env_e, const char *name) {
@@ -2841,18 +4130,19 @@ static int dg_override_set(const char *env_s, const char *env_e, const char *nam
     return set;
 }
 
-int door_native_guard_verdict(const char *payload, size_t plen, char *reason, size_t rcap) {
+static int dg_payload_verdict(const char *payload, size_t plen, char *reason, size_t rcap, int judges_only) {
     if (reason && rcap) reason[0] = '\0';
     if (!payload) return 0;
     cursor_t c = { payload, payload + plen };
     skip_ws(&c);
     if (c.p >= c.end || *c.p != '{') return 0;
     c.p++;
-    buf_t key, tool, event, cmd;
-    int have = buf_init(&key, 32) + buf_init(&tool, 16) + buf_init(&event, 16) + buf_init(&cmd, 128);
+    buf_t key, tool, event, cmd, cwd;
+    int have = buf_init(&key, 32) + buf_init(&tool, 16) + buf_init(&event, 16) + buf_init(&cmd, 128) +
+               buf_init(&cwd, 64);
     int r = 0;
-    if (have != 4) {
-        free(key.data); free(tool.data); free(event.data); free(cmd.data);
+    if (have != 5) {
+        free(key.data); free(tool.data); free(event.data); free(cmd.data); free(cwd.data);
         return 0;
     }
     const char *ti_s = NULL, *ti_e = NULL, *env_s = NULL, *env_e = NULL, *vs, *ve;
@@ -2865,6 +4155,9 @@ int door_native_guard_verdict(const char *payload, size_t plen, char *reason, si
         } else if (pc_key_is(&key, "hook_event_name") && *vs == '"') {
             event.len = 0;
             if (!parse_json_string(&sub, &event)) goto out;
+        } else if (pc_key_is(&key, "cwd") && *vs == '"') {
+            cwd.len = 0;
+            if (!parse_json_string(&sub, &cwd)) goto out;
         } else if (pc_key_is(&key, "tool_input")) {
             ti_s = vs;
             ti_e = ve;
@@ -2888,11 +4181,18 @@ int door_native_guard_verdict(const char *payload, size_t plen, char *reason, si
             }
         }
     }
+    if (!buf_append(&cwd, "", 1)) goto out;
     for (size_t k = 0; k < sizeof door_native_guard_rows / sizeof door_native_guard_rows[0] && !r; k++) {
         const door_native_guard_row_t *row = &door_native_guard_rows[k];
+        if (judges_only && !row->judge) continue;
         if (!cmd.len || !(dg_has(cmd.data, cmd.len, row->needle) ||
                           (row->needle2 && dg_has(cmd.data, cmd.len, row->needle2))))
             continue;
+        if (row->judge) {
+            if (dg_override_set(env_s, env_e, row->override_env)) continue;
+            r = row->judge(cmd.data, cmd.len, cwd.data, reason, rcap);
+            continue;
+        }
         int mode = (ps && row->ps_dialect) ? DI_MODE_PS : DI_MODE_BASH;
         if (!di_walk(cmd.data, cmd.len, mode, row->match, 0)) continue;
         if (row->override_env && dg_override_set(env_s, env_e, row->override_env)) continue;
@@ -2900,8 +4200,16 @@ int door_native_guard_verdict(const char *payload, size_t plen, char *reason, si
         if (reason && rcap) snprintf(reason, rcap, "%s", row->reason);
     }
 out:
-    free(key.data); free(tool.data); free(event.data); free(cmd.data);
+    free(key.data); free(tool.data); free(event.data); free(cmd.data); free(cwd.data);
     return r;
+}
+
+int door_native_guard_verdict(const char *payload, size_t plen, char *reason, size_t rcap) {
+    return dg_payload_verdict(payload, plen, reason, rcap, 0);
+}
+
+int door_protected_delete_verdict(const char *payload, size_t plen, char *reason, size_t rcap) {
+    return dg_payload_verdict(payload, plen, reason, rcap, 1);
 }
 
 /* door_when_applies: could any named production-only leg's script act on this payload?

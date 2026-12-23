@@ -828,10 +828,42 @@ def _hook_originated_budget_secs(msg: Any, eff: Any) -> Optional[float]:
     return None
 
 
+def _unanswered_delete_refusal(msg: dict) -> Optional[dict]:
+    """The deny result for a hook call no guard answered whose recursive delete names a protected directory
+    (`protected_rm_target.native_refusal`), in the shape `msg`'s caller reads; else None."""
+    try:
+        from coordinator_core.hooks._envelope import deny
+        from coordinator_core.protected_rm_target import native_refusal
+    except Exception:  # noqa: BLE001 -- the caller's not-evaluated note must still go out
+        return None
+
+    params = msg.get("params")
+    params = params if isinstance(params, dict) else {}
+    from_argv = msg.get("method") == "invoke.from_argv"
+    payload = params.get("payload")
+    if from_argv:
+        try:
+            payload = json.loads(params.get("stdin") or "null")
+        except (TypeError, ValueError):
+            return None
+    if not isinstance(payload, dict) or payload.get("hook_event_name") != "PreToolUse" or "tool_name" not in payload:
+        return None
+    refusal = native_refusal(payload)
+    if not refusal:
+        return None
+    result: dict = deny("PreToolUse", refusal)
+    if from_argv:
+        result = {"stdout": json.dumps(result) + "\n", "stderr": "", "exit_code": 0}
+    return {"jsonrpc": "2.0", "id": msg.get("id"), "result": result}
+
+
 def _hook_timeout_response(msg: dict, secs: float) -> dict:
     """The `invoke.from_argv` result for a read-only hook op whose worker outran the caller's hook
     deadline: exit 0 with the not-evaluated notice on stderr, so the door relays an allow that says
     so instead of the -32004 it fails open on silently."""
+    refused = _unanswered_delete_refusal(msg)
+    if refused:
+        return refused
     return {
         "jsonrpc": "2.0",
         "id": msg.get("id"),
@@ -856,6 +888,9 @@ def _guard_held_verdict(msg: dict, holders: list, *, over_cap: bool) -> dict:
     """The DR-402 verdict for a hook op the guard lane cannot run: an allow that says so, naming the
     held holders. No `permissionDecision` (a no-objection, never a literal allow); the notice rides
     `systemMessage`/`additionalContext`, or stderr with exit 0 for an `invoke.from_argv` frame."""
+    refused = _unanswered_delete_refusal(msg)
+    if refused:
+        return refused
     named = ", ".join(f"{op} ({age:.0f}s)" for op, age in holders[:8]) or "none recorded"
     why = "its op already holds the per-op worker cap" if over_cap else "every guard worker is held"
     text = f"guard did not run: {why} ({named}); allowed, not evaluated"

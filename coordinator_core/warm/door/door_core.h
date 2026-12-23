@@ -464,12 +464,17 @@ int build_hook_deny_envelope(buf_t *out, const char *reason);
 int door_payload_is_irreversible(const char *payload, size_t plen);
 
 /* 1 when `payload` (a Bash or PowerShell PreToolUse call) hits a deny case of
- * block-empty-source-push, block-worktree-creation or guard-uncapped-pytest-plugin
+ * block-empty-source-push, block-worktree-creation, guard-uncapped-pytest-plugin or destructive-rm
  * (`door_native_guard_rows` in door_core.c); `reason` (when `rcap` > 0) is then the
  * deny text naming the guard, else "". 0 for an allow, an unparseable payload, a
  * non-command tool, or an override the guard honours. No allocation beyond the
- * command's own tokens, no spawn, no file read. */
+ * command's own tokens, no spawn; only the `destructive-rm` row looks at file attributes. */
 int door_native_guard_verdict(const char *payload, size_t plen, char *reason, size_t rcap);
+
+/* The `destructive-rm` row alone, for a call the engine took and never answered: 1 with the deny text
+ * when the payload recursively deletes a drive root, home, the settings home, a repository or a folder
+ * holding one. Reads env and a few file attributes; no spawn, no directory listing. */
+int door_protected_delete_verdict(const char *payload, size_t plen, char *reason, size_t rcap);
 
 /* 0 when no leg named in `legs` (a comma list of production-only leg names) could act on `payload`
  * (rows: `door_leg_rules` in door_core.c); 1 otherwise, and on any doubt: an empty, truncated or

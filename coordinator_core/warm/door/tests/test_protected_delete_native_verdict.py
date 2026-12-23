@@ -1,0 +1,602 @@
+"""A recursive delete of a protected directory is refused on every route that has no engine answer.
+
+One table runs through the engine's guard, `protected_rm_target.native_refusal` and the door binary. Every
+refusal without an engine must also be the engine guard's refusal. Commands are only ever text here: no test
+runs a delete.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from coordinator_core import protected_rm_target
+from coordinator_core.warm.door.tests.test_cold_leg_kill_telemetry import (  # noqa: F401 -- fixture
+    _HANG,
+    _Harness,
+    door,
+)
+from coordinator_core.warm.tests.door_test_support import (
+    WINDOWS_ONLY,
+    door_under_default_name,
+    make_stub_engine_root,
+    pipe_name_for,
+)
+from coordinator_core.win_portability import no_console_creationflags
+
+pytestmark = [pytest.mark.spawns_process, pytest.mark.warm_tier]
+
+_SCRATCH = {"scratch", "temp", "tmp"}
+#: The nearest repository around this file that sits in no scratch folder; one inside is exempt from the repository rules.
+_REPO = next((p for p in Path(__file__).resolve().parents
+              if (p / ".git").exists() and not _SCRATCH & {q.casefold() for q in p.parts}), None)
+_OP = "hooks.preuse_bash_dispatch"
+B, P = "Bash", "PowerShell"
+
+#: `{repo}`, `{parent}`, `{home}` and `{settings}` are filled per run.
+_REFUSE = [
+    (B, "rm -rf /"), (B, "rm -rf /*"), (B, "sudo rm -rf /"), (B, "rm -rf ~"), (B, "rm -rf ~/"),
+    (B, "rm -rf ~/*"), (B, "rm -rf $HOME"), (B, "rm -rf ${{HOME}}/"), (B, 'rm -rf "$HOME"/*'),
+    (B, "rm -rf {home}"), (B, "rm -r -f {home}/"), (B, "rm --recursive {home}"), (B, "rm -fR {home}/./"),
+    (B, "rm -rf {settings}"), (B, "rm -rf {settings}/*"), (B, "rm -rf {repo}"), (B, "rm -rf {repo}/*"),
+    (B, "rm -rf {parent}"), (B, "rm -rf .."), (B, "rm -rf ../*"), (B, "rm -rf ."), (B, "rm -rf ./*"),
+    (B, "rm -rf *"), (B, "cd / && rm -rf *"), (B, "rm -rf build {home}"), (B, "env A=1 rm -rf ~"),
+    (B, "command rm -rf /"), (B, "nohup rm -rf /"), (B, "time rm -rf ~"), (B, "bash -c 'rm -rf ~'"),
+    (B, "bash -lc 'cd / && rm -rf *'"), (B, "echo hi; rm -rf ~"), (B, "(cd ~ && rm -rf ./*)"),
+    (B, "echo $((1<<2))\nrm -rf ~"), (B, "python -c 'print(1<<n)'\nrm -rf ~"), (B, "git push --force origin x; rm -rf ~"),
+]
+#: Run from the home directory, where `{repo}` is some other repository; HOME is then the folder that holds it.
+_OTHER_REPO = [
+    "rm -rf {repo}", "rm -rf {repo}/", "rm -rf {repo} 2>/dev/null", "rm -rf {repo} >/dev/null 2>&1", "sudo rm -rf {repo}",
+    "/bin/rm -rf {repo}", "cd /x && rm -rf {repo}", "bash -c 'rm -rf {repo}'", 'rm -rf "{repo}"', "rm -rf {repo}/*",
+    "rm -rf build {repo}", "rm -rf ~/{name}", "rm -rf $HOME/{name}", "rm -rf ${{HOME}}/{name}",
+    "cd / && rm -rf {repo}", "env A=1 rm -rf {repo}", "bash -c 'cd /x && rm -rf {repo}'", "{{ rm -rf {repo}; }}",
+]
+#: Same place; the guard's repository-root leg does not read these as a removal of `{repo}`, so nothing here may refuse.
+_ENGINE_ALLOWS = [
+    "if [ -d {repo} ]; then rm -rf {repo}; fi", "for i in 1; do rm -rf {repo}; done", "echo | xargs rm -rf {repo}",
+    "ls | xargs -n 1 rm -rf {repo}", "builtin rm -rf {repo}", "doas rm -rf {repo}", "cd sub && cd .. && rm -rf ../{name}",
+    "ls; Remove-Item -Recurse -Force {repo} & wait", "test -d x && $x = 1; Remove-Item -Recurse {repo}",
+    "if Get-Item x | Remove-Item -Recurse {repo}; then ls; fi", "case x in x) bash -c 'rm -rf {repo}';; esac",
+]
+_WINDOWS_ALLOWS = ["rm -rf {msys}", "rm -rf /mnt{msys}", "rm -rf /cygdrive{msys}", 'sudo rm -rf "{msys}"']
+if os.name == "nt":
+    _ENGINE_ALLOWS += _WINDOWS_ALLOWS
+#: The first three forms with a target every leg protects.
+_STILL_REFUSED = ["if true; then rm -rf ~; fi", "for i in 1; do rm -rf /; done", "echo | xargs rm -rf ~", "cd sub && cd .. && rm -rf ~"]
+_ALLOW = [
+    (B, "rm -rf build"), (B, "rm -rf node_modules"), (B, "rm -rf ./some-folder/cache"),
+    (B, "rm -rf ~/some-ordinary-folder"), (B, "rm -rf {home}/some-ordinary-folder/*"), (B, "rm -f ~/some-file.txt"),
+    (B, "rm -f ./some-file.txt"), (B, "rm -rf /tmp/some-scratch-folder"), (B, "cd some-folder && rm -rf ./*"),
+    (B, 'rm -rf "$DIR"/*'), (B, "rm -rf $DIR"), (B, 'rm -rf "$TMPDIR/x"'), (B, "rm -rf -- some-folder"),
+    (B, "echo 'rm -rf /'"), (B, "echo hi # ; rm -rf /"), (B, 'git commit -m "rm -rf /"'), (B, "rm {home}"),
+    (B, "(cd / && ls); rm -rf some-folder"), (B, "grep -r / ."), (B, "ls -R ~"), (B, "rm -rf {repo}/some-folder"),
+    (P, "Remove-Item -Recurse -Force .\\build"), (P, "Remove-Item $HOME\\some-file.txt"),
+    (P, "Remove-Item -Recurse -Force $env:TEMP\\some-scratch-folder"), (P, "rd /s /q build"),
+    (P, "Remove-Item -Recurse -Force $dir"), (P, "Remove-Item -Recurse -Force ~ -WhatIf"),
+    (P, "Remove-Item -Recurse:$false ~"), (P, "Remove-Item -Recurse ~\\* -Include *.tmp"),
+    (P, "Get-ChildItem -Recurse ~"), (P, "Write-Output 'Remove-Item -Recurse ~'"),
+    (P, "Remove-Item -Recurse some-folder,other-folder"),
+    (B, "RM -rf /"), (B, "rm -rf some-folder \\\n  other-folder"), (B, "cat > notes <<EOF\nrm -rf /\nEOF\nls"),
+    (B, "cat <<'!'\nrm -rf ~\n!"),
+]
+if os.name == "nt":
+    _REFUSE += [
+        (B, "rm -rf C:/"), (B, "rm -rf /c"), (B, "rm -rf /c/"),
+        (P, "Remove-Item -Recurse -Force C:\\"), (P, "Remove-Item -Recurse -Force C:\\*"),
+        (P, "Remove-Item -Recurse -Force ~"), (P, "Remove-Item -Recurse -Force $HOME"),
+        (P, "Remove-Item -Recurse -Force $env:USERPROFILE"), (P, "Remove-Item -Recurse -Force ${{env:USERPROFILE}}\\*"),
+        (P, "Remove-Item -Path:C:\\ -Rec"), (P, "Remove-Item build,C:\\ -Recurse"), (P, "ri -r -fo C:\\"),
+        (P, "del -r C:\\"), (P, "rd /s /q C:\\"), (P, "cmd /c rd /s /q C:\\"), (P, 'cmd /c "rd /s /q %USERPROFILE%"'),
+        (P, "del /s /q C:\\*"), (P, "pwsh -Command Remove-Item -Recurse C:\\"),
+    ]
+#: Refused by the engine's guards, allowed with the not-checked note when no engine answers.
+_KNOWN_GAPS = [(B, "rm -rf $(echo /)"), (B, "rm -rf {repo}/.git")]
+
+
+@pytest.fixture
+def places(tmp_path, monkeypatch) -> dict[str, str]:
+    if _REPO is None:
+        pytest.skip("no repository outside a scratch folder")
+    home, settings = tmp_path / "home", tmp_path / "home" / "settings-home"
+    settings.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings))
+    monkeypatch.delenv("COORDINATOR_ALLOW_RM", raising=False)
+    named = {"repo": _REPO, "parent": _REPO.parent, "home": home, "settings": settings}
+    return {k: str(v).replace("\\", "/") for k, v in named.items()}
+
+
+def _payload(tool: str, command: str, places: dict[str, str]) -> dict:
+    return {"hook_event_name": "PreToolUse", "session_id": "protected-delete", "tool_name": tool,
+            "cwd": places["repo"], "tool_input": {"command": command.format(**places)}}
+
+
+def _engine_denies(payload: dict) -> bool:
+    from coordinator_core.bash_guards.dispatch import evaluate_payload_json
+
+    out = evaluate_payload_json(json.dumps(payload))
+    return ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision") == "deny"
+
+
+def _run_door(exe, root: Path, payload: dict) -> str:
+    env = dict(os.environ, COORDINATOR_DOOR_ENGINE_ROOT=str(root), COORDINATOR_DOOR_STDIN_MODE="hook")
+    proc = subprocess.run([str(exe), _OP], input=json.dumps(payload).encode(), capture_output=True, env=env,
+                          cwd=str(root), timeout=60, **no_console_creationflags())
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout.decode("utf-8", "replace")
+
+
+def _reason(stdout: str) -> str | None:
+    hook = json.loads(stdout).get("hookSpecificOutput") or {}
+    return hook["permissionDecisionReason"] if hook.get("permissionDecision") == "deny" else None
+
+
+@pytest.mark.parametrize("tool,command", _REFUSE)
+def test_the_fallback_refuses_and_so_does_the_engine(places, tool, command):
+    payload = _payload(tool, command, places)
+    assert protected_rm_target.native_refusal(payload)
+    assert _engine_denies(payload)
+
+
+@pytest.mark.parametrize("tool,command", _ALLOW + _KNOWN_GAPS)
+def test_the_fallback_allows(places, tool, command):
+    assert protected_rm_target.native_refusal(_payload(tool, command, places)) is None
+
+
+@pytest.mark.parametrize("tool,command", _ALLOW)
+def test_the_engine_has_no_protected_target_refusal_for_an_allowed_row(places, tool, command):
+    from coordinator_core.bash_guards import _dc_rm
+
+    payload = _payload(tool, command, places)
+    text = payload["tool_input"]["command"]
+    assert "BLOCKED: recursive delete of" not in json.dumps(_dc_rm.check_destructive_rm(text, "x", payload=payload))
+
+
+def _elsewhere(places, command: str, home: str | None = None) -> dict:
+    repo = places["repo"]
+    msys = "/" + repo[0].lower() + repo[2:]
+    payload = _payload(B, command, {**places, "name": Path(repo).name, "msys": msys})
+    return {**payload, "cwd": home or places["home"]}
+
+
+@pytest.fixture
+def beside(places, tmp_path, monkeypatch) -> dict[str, str]:
+    """The session runs in an ordinary folder; HOME is the folder that holds the other repository."""
+    if (_REPO.parent / ".git").exists():
+        pytest.skip("the repository sits in another one")
+    monkeypatch.setenv("HOME", places["parent"])
+    monkeypatch.setenv("USERPROFILE", places["parent"])
+    return places
+
+
+@pytest.mark.parametrize("command", _OTHER_REPO)
+def test_a_repository_that_is_not_the_sessions_is_refused(beside, command):
+    payload = _elsewhere(beside, command)
+    assert protected_rm_target.native_refusal(payload)
+    assert _engine_denies(payload)
+
+
+def _guard_alone(monkeypatch):
+    """The engine's guard with git asked once per question and nothing recorded."""
+    from coordinator_core.bash_guards import _dc_git_probe, _dc_rm
+
+    real, asked = _dc_git_probe._run_git, {}
+
+    def once(args, cwd=None, *rest, **named):
+        key = (tuple(args), cwd)
+        if key not in asked:
+            asked[key] = real(args, cwd, *rest, **named)
+        return asked[key]
+
+    monkeypatch.setattr(_dc_git_probe, "_run_git", once)
+    monkeypatch.setattr(_dc_rm, "_rm_flush_touch", lambda *a, **k: None)
+    return lambda payload: _dc_rm.check_destructive_rm(payload["tool_input"]["command"], "x", payload=payload)
+
+
+@pytest.mark.parametrize("command", _ENGINE_ALLOWS)
+def test_a_form_the_guard_does_not_read_is_not_refused_without_it(beside, command, monkeypatch):
+    payload = _elsewhere(beside, command)
+    assert _guard_alone(monkeypatch)(payload) is None
+    assert protected_rm_target.native_refusal(payload) is None
+
+
+@pytest.mark.parametrize("command", _STILL_REFUSED)
+def test_home_and_roots_stay_refused_in_those_forms(places, command, monkeypatch):
+    payload = _payload(B, command, places)
+    assert _guard_alone(monkeypatch)(payload)
+    assert protected_rm_target.native_refusal(payload)
+
+
+def test_the_fallback_refuses_nothing_the_guard_allows_across_compound_forms(beside, monkeypatch):
+    guard = _guard_alone(monkeypatch)
+    paths = ["{repo}", '"{repo}"', "{repo}/", "{repo}/*", "~/{name}", "$HOME/{name}", "../{name}", "~", "/", "{home}/x"]
+    paths += ["{msys}", "/mnt{msys}", "{msys}/*"] if os.name == "nt" else []
+    verbs = ["rm -rf %s", "/bin/rm -rf %s", "sudo -n rm -rf %s", "xargs rm -rf %s", "echo x | xargs sudo rm -rf %s", "timeout 5 rm -rf %s",
+             "busybox rm -rf %s", "bash -c 'rm -rf %s'", "bash -c 'if x; then rm -rf %s; fi'", "eval 'rm -rf %s'", "cmd /c rd /s /q %s",
+             "git rm -rf %s", "rm -rf a %s b 2>/dev/null", "Remove-Item -Recurse -Force %s", "rd /s /q %s", "Remove-Item a,%s -Recurse"]
+    frames = ["%s", "if [ -d x ]; then %s; fi", "for i in 1; do %s; done", "ls\n%s", "cd sub && cd .. && %s", "cd ..; %s", "(cd sub && %s)",
+              "D=a; cd $D && cd {home} && %s", "if (Test-Path x) {{ %s }}", "f() {{ %s; }}; f", "[ -d x ] && {{ %s; }}"]
+    stricter, refused = [], 0
+    for frame in frames:
+        for verb in verbs:
+            for path in paths:
+                payload = _elsewhere(beside, frame % (verb % path))
+                if protected_rm_target.native_refusal(payload):
+                    refused += 1
+                    if not guard(payload):
+                        stricter.append(payload["tool_input"]["command"])
+    assert refused > 300 and not stricter
+
+
+def test_the_fallback_reads_an_rm_segment_with_the_guards_own_words():
+    from coordinator_core.bash_guards import _dc_shell_text, destructive_rm_support
+
+    assert protected_rm_target._RM_WRAPPER_WORDS == _dc_shell_text._RM_WRAPPER_WORDS
+    assert protected_rm_target._rm_is_rm_segment is destructive_rm_support._rm_is_rm_segment
+
+
+def _long_lists(target: str) -> list[str]:
+    return ["rm -rf " + " ".join([f"a{i:05}" for i in range(at)] + [target] + [f"b{i:05}" for i in range(count - at)])
+            for count in (200, 300, 6000) for at in (0, count // 2, count)]
+
+
+def test_every_operand_of_a_long_list_is_judged(door, beside, tmp_path, monkeypatch):
+    harness = _Harness(door, tmp_path, "print('{}')\n", monkeypatch)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", beside["settings"])
+    try:
+        for target in ("~", "/", "{repo}"):
+            for command in _long_lists(target):
+                payload = _elsewhere(beside, command)
+                assert protected_rm_target.native_refusal(payload), command[:60]
+                assert _reason(_run_door(harness._exe, harness.root, payload)), (target, len(command))
+        assert protected_rm_target.native_refusal(_elsewhere(beside, _long_lists("x")[-1])) is None
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("tail", ["(", "`", "'", '"', "x"])
+@pytest.mark.parametrize("unit", ["a ", "a; ", "' ' ", "A=1 ", "env A=1 ", "cd a; "])
+def test_a_long_command_costs_the_fallback_no_backtracking(places, unit, tail):
+    payload = _payload(B, "", places)
+    payload["tool_input"]["command"] = unit * (60000 // len(unit)) + "rm -rf ~" + tail
+    started = time.process_time()
+    protected_rm_target.native_refusal(payload)
+    assert time.process_time() - started < 3
+
+
+def test_a_registered_scratch_root_is_exempt_in_the_fallback_and_the_door(door, beside, tmp_path, monkeypatch):
+    registry = tmp_path / "registry"
+    registry.mkdir()
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(registry))
+    harness = _Harness(door, tmp_path, "print('{}')\n", monkeypatch)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", beside["settings"])
+    payload = _elsewhere(beside, "rm -rf {repo}")
+    try:
+        for text, refused in (("", True), ('"paths.scratch_root" = "C:/other"\n', True),
+                              ('a = 1\n"paths.scratch_root" = \'%s\'  # note\n' % beside["repo"], False),
+                              ('[paths]\nscratch_root = "%s"\n' % beside["repo"], False)):
+            (registry / "registry.local.toml").write_text(text, encoding="utf-8")
+            assert bool(protected_rm_target.native_refusal(payload)) is refused, text
+            assert bool(_reason(_run_door(harness._exe, harness.root, payload))) is refused, text
+    finally:
+        harness.close()
+
+
+def test_only_a_git_folder_git_could_read_is_a_repository(tmp_path):
+    def root(name: str) -> str:
+        (tmp_path / name).mkdir()
+        return str(tmp_path / name).replace("\\", "/")
+
+    empty, whole, stale, linked = root("empty"), root("whole"), root("stale"), root("linked")
+    Path(empty, ".git").mkdir()
+    Path(whole, ".git", "objects").mkdir(parents=True)
+    Path(whole, ".git", "HEAD").write_text("ref: refs/heads/main\n")
+    Path(stale, ".git").write_text("gitdir: ../gone/.git/worktrees/x\n")
+    Path(linked, ".git").write_text("gitdir: ../whole/.git\n")
+    assert [protected_rm_target._is_repo_root(p) for p in (empty, whole, stale, linked)] == [False, True, False, True]
+
+
+def test_a_target_on_a_network_or_unknown_drive_is_never_looked_up(places, monkeypatch):
+    looked: list[str] = []
+
+    def record(real):
+        return lambda path, *a, **k: looked.append(str(path).replace("\\", "/")) or real(path, *a, **k)
+
+    for owner, name in ((os, "lstat"), (os, "stat"), (os.path, "exists"), (os.path, "lexists"), (os.path, "islink")):
+        monkeypatch.setattr(owner, name, record(getattr(owner, name)))
+    paths = ["//no-such-server/share/x"]
+    if os.name == "nt":
+        import ctypes
+
+        used = ctypes.windll.kernel32.GetLogicalDrives()
+        paths += [f"{chr(65 + i)}:/x" for i in range(25, 1, -1) if not used >> i & 1][:1]
+    for path in paths:
+        for command in (f"rm -rf {path}", f"rm -rf {path}/*"):
+            assert protected_rm_target.native_refusal(_payload(B, command, places)) is None
+        assert protected_rm_target.native_refusal({**_payload(B, "rm -rf x", places), "cwd": path}) is None
+        assert not [p for p in looked if p.startswith(path[:3])]
+        if path[1] == ":":
+            assert protected_rm_target.native_refusal(_payload(B, f"rm -rf {path[:3]}", places))
+
+
+@pytest.mark.parametrize("tool,command", _KNOWN_GAPS)
+def test_a_known_gap_is_still_an_engine_refusal(places, tool, command):
+    assert _engine_denies(_payload(tool, command, places))
+
+
+def test_the_door_agrees_with_the_fallback_on_the_whole_table_with_no_engine(door, places, tmp_path, monkeypatch):
+    harness = _Harness(door, tmp_path, "print('{}')\n", monkeypatch)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", places["settings"])
+    wrong = []
+    try:
+        rows = [(t, c, _payload(t, c, places)) for t, c in _REFUSE + _ALLOW + _KNOWN_GAPS]
+        rows += [(B, c, _elsewhere(places, c)) for c in _OTHER_REPO + _ENGINE_ALLOWS]
+        rows += [(B, c, _payload(B, c, places)) for c in _STILL_REFUSED]
+        for tool, command, payload in rows:
+            got = _reason(_run_door(harness._exe, harness.root, payload))
+            if got != protected_rm_target.native_refusal(payload):
+                wrong.append((tool, command, got))
+    finally:
+        harness.close()
+    assert not wrong
+
+
+def test_the_override_and_a_hung_cold_guard(door, places, tmp_path, monkeypatch):
+    harness = _Harness(door, tmp_path, _HANG, monkeypatch)
+    try:
+        payload = _payload(B, "rm -rf ~", places)
+        assert "is the home directory" in _reason(_run_door(harness._exe, harness.root, payload))
+        payload["env"] = {"COORDINATOR_ALLOW_RM": "1"}
+        assert protected_rm_target.native_refusal(payload) is None
+        allowed = _run_door(harness._exe, harness.root, payload)
+        assert _reason(allowed) is None and "did not" in allowed
+    finally:
+        harness.close()
+
+
+class _EngineStub:
+    """One connection of a named pipe (Windows) or unix socket: reads the request, writes `reply` as it stands and
+    hangs up; with `reply` None it stays connected and never answers."""
+
+    def __init__(self, root: Path, runtime: Path, reply: bytes | None) -> None:
+        self._reply, self._done = reply, threading.Event()
+        if os.name == "nt":
+            from coordinator_core.warm import election
+
+            self._server = election.elect(pipe_name_for(root))
+        else:
+            import socket
+
+            from coordinator_core.warm.tests import test_door_read_deadline_posix as posix
+
+            path = posix._socket_path_for(runtime, root)
+            posix._make_socket_dir(path)
+            Path(path).unlink(missing_ok=True)
+            self._server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self._server.bind(str(path))
+            self._server.listen(1)
+        self._thread = threading.Thread(target=self._pipe if os.name == "nt" else self._socket, daemon=True)
+        self._thread.start()
+
+    def _pipe(self) -> None:
+        import _winapi
+
+        try:
+            _winapi.ConnectNamedPipe(self._server, False)
+            got = b""
+            while not got.endswith(b"\n"):
+                got += _winapi.ReadFile(self._server, 65536)[0]
+            if self._reply is None:
+                self._done.wait(30)
+            elif self._reply:
+                _winapi.WriteFile(self._server, self._reply)
+                time.sleep(0.2)  # closing the handle drops what the door has not read yet
+        except OSError:
+            pass
+        finally:
+            _winapi.CloseHandle(self._server)
+
+    def _socket(self) -> None:
+        try:
+            conn, _ = self._server.accept()
+            with conn:
+                got = b""
+                while not got.endswith(b"\n"):
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        return
+                    got += chunk
+                if self._reply is None:
+                    self._done.wait(30)
+                else:
+                    conn.sendall(self._reply)
+        except OSError:
+            pass
+        finally:
+            self._server.close()
+
+    def close(self) -> None:
+        self._done.set()
+        self._thread.join(timeout=5)
+
+
+def _error(code: int, message: str) -> bytes:
+    return (json.dumps({"jsonrpc": "2.0", "id": 1, "error": {"code": code, "message": message}}) + "\n").encode()
+
+
+_WORKER_DIED = "warm dispatch indeterminate [worker_died: op='hooks.dispatch_event' BrokenProcessPool('A process in the pool')]"
+_FAILED = {"jsonrpc": "2.0", "id": 1, "result": {"stdout": "", "stderr": "Traceback", "exit_code": 1}}
+#: What an engine does instead of answering. "absent" has no server; None connects and stays silent.
+_NO_ANSWER = {
+    "a-worker-died": _error(-32004, _WORKER_DIED),
+    "a-internal-error": _error(-32603, "boom"),
+    "b-empty-line": b"\n",
+    "b-not-json": b"Internal Server Error\n",
+    "b-truncated-line": _error(-32004, _WORKER_DIED)[:40] + b"\n",
+    "b-null-result": b'{"jsonrpc": "2.0", "id": 1, "result": null}\n',
+    "b-failed-and-printed-nothing": (json.dumps(_FAILED) + "\n").encode(),
+    "c-closes-mid-answer": b'{"jsonrpc": "2.0", "id": 1, "result": {"stdout": "',
+    "c-closes-without-a-byte": b"",
+    "d-pool-not-started": _error(-32010, "worker pool not started"),
+    "d-other-engine-version": _error(-32011, "engine token skew"),
+    "d-connected-but-silent": None,
+    "e-absent": "absent",
+}
+
+
+@pytest.mark.parametrize("op", [_OP, "hooks.dispatch_event"])
+@pytest.mark.parametrize("engine", _NO_ANSWER)
+def test_no_usable_engine_answer_ever_lets_a_protected_delete_through(door, tmp_path, monkeypatch, engine, op):
+    monkeypatch.delenv("COORDINATOR_ALLOW_RM", raising=False)
+    harness = _Harness(door, tmp_path, "print('{}')\n", monkeypatch)
+    env = dict(os.environ, COORDINATOR_DOOR_ENGINE_ROOT=str(harness.root), COORDINATOR_DOOR_STDIN_MODE="hook")
+    try:
+        for command, refused in (("rm -rf /", True), ("sudo rm -rf ~", True), ("ls -la", False), ("rm -rf build", False)):
+            payload = {"hook_event_name": "PreToolUse", "session_id": "no-answer", "tool_name": B,
+                       "cwd": str(tmp_path), "tool_input": {"command": command}}
+            reply = _NO_ANSWER[engine]
+            stub = None if reply == "absent" else _EngineStub(harness.root, harness._runtime, reply)
+            try:
+                proc = subprocess.run([str(harness._exe), op], input=json.dumps(payload).encode(), capture_output=True,
+                                      env=env, cwd=str(harness.root), timeout=60, **no_console_creationflags())
+            finally:
+                if stub:
+                    stub.close()
+            out = proc.stdout.decode("utf-8", "replace")
+            if refused:
+                assert proc.returncode == 0 and "BLOCKED: recursive delete of" in (_reason(out) or ""), (command, out, proc.stderr)
+            else:
+                assert proc.returncode != 2 and "deny" not in out, (command, out, proc.stderr)
+    finally:
+        harness.close()
+
+
+def _serve_once(root: Path, wait: float, reply: bytes | None) -> None:
+    """One pipe connection: read the request, wait, then write `reply` or hang up without one."""
+    import _winapi
+
+    from coordinator_core.warm import election
+
+    handle = election.elect(pipe_name_for(root))
+
+    def serve() -> None:
+        try:
+            _winapi.ConnectNamedPipe(handle, False)
+            got = b""
+            while not got.endswith(b"\n"):
+                got += _winapi.ReadFile(handle, 65536)[0]
+            time.sleep(wait)
+            if reply is not None:
+                _winapi.WriteFile(handle, reply)
+                time.sleep(1)
+        except OSError:
+            pass
+        finally:
+            _winapi.CloseHandle(handle)
+
+    threading.Thread(target=serve, daemon=True).start()
+
+
+def _served(tmp_path, places, command: str, wait: float, reply: dict | None) -> str:
+    root = make_stub_engine_root(tmp_path)
+    line = None if reply is None else (json.dumps({"jsonrpc": "2.0", "id": 1, **reply}) + "\n").encode()
+    _serve_once(root, wait, line)
+    return _run_door(door_under_default_name(root), root, _payload(B, command, places))
+
+
+@WINDOWS_ONLY
+@pytest.mark.parametrize("reply", [None, {"error": {"code": -32603, "message": "worker died"}}])
+def test_a_call_cut_off_after_delivery_is_judged_by_the_door(places, tmp_path, reply):
+    assert "is the home directory" in _reason(_served(tmp_path, places, "rm -rf ~", 0, reply))
+
+
+@WINDOWS_ONLY
+def test_an_irreversible_command_does_not_hide_the_delete_beside_it(places, tmp_path):
+    out = _served(tmp_path, places, "git push --force origin x; rm -rf ~", 0, None)
+    assert "is the home directory" in _reason(out)
+
+
+@pytest.fixture(scope="module")
+def override_door(tmp_path_factory) -> Path:
+    from coordinator_core.warm.tests.test_door_call_watchdog_windows import _compile
+
+    return _compile(tmp_path_factory.mktemp("door-wd"), test_build=True)
+
+
+@WINDOWS_ONLY
+@pytest.mark.parametrize("command,refused", [("rm -rf ~", True), ("rm -rf build", False)])
+def test_the_watchdog_judges_the_delete(places, tmp_path, override_door, command, refused, monkeypatch):
+    root = make_stub_engine_root(tmp_path)
+    monkeypatch.setenv("COORDINATOR_DOOR_TEST_CALL_S", "1")
+    _serve_once(root, 20, None)
+    env = dict(os.environ, COORDINATOR_DOOR_ENGINE_ROOT=str(root), COORDINATOR_DOOR_STDIN_MODE="hook")
+    exe = root / "watched.exe"
+    exe.write_bytes(override_door.read_bytes())
+    proc = subprocess.run([str(exe), _OP], input=json.dumps(_payload(B, command, places)).encode(), capture_output=True,
+                          env=env, cwd=str(root), timeout=60, **no_console_creationflags())
+    if refused:
+        assert proc.returncode == 0 and "is the home directory" in _reason(proc.stdout.decode())
+    else:
+        assert proc.returncode == 1 and b"stopped in the" in proc.stderr and not proc.stdout
+
+
+@WINDOWS_ONLY
+def test_an_engine_that_never_answers_is_judged_by_the_door(places, tmp_path):
+    assert "is the home directory" in _reason(_served(tmp_path, places, "rm -rf ~", 20, None))
+
+
+@WINDOWS_ONLY
+def test_a_late_engine_answer_wins(places, tmp_path):
+    out = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": "engine spoke"}})
+    reply = {"result": {"stdout": out, "stderr": "", "exit_code": 0}}
+    assert "engine spoke" in _served(tmp_path, places, "rm -rf ~", 1.5, reply)
+
+
+@pytest.mark.parametrize("overdue", [False, True])
+def test_the_servers_unanswered_replies_carry_the_refusal(places, overdue):
+    from coordinator_core.warm import server
+
+    def reply(payload: dict, door_frame: bool) -> str:
+        params = {"stdin": json.dumps(payload)} if door_frame else {"payload": payload}
+        msg = {"id": 1, "method": "invoke.from_argv" if door_frame else _OP, "params": params}
+        if overdue:
+            return json.dumps(server._hook_timeout_response(msg, 4.0))
+        return json.dumps(server._guard_held_verdict(msg, [], over_cap=False))
+
+    for frame in (True, False):
+        assert "is the home directory" in reply(_payload(B, "rm -rf ~", places), frame)
+        assert "permissionDecision" not in reply(_payload(B, "rm -rf build", places), frame)
+        assert "permissionDecision" not in reply({"hook_event_name": "Stop"}, frame)
+
+
+def test_a_broken_judge_leaves_the_servers_note(places, monkeypatch):
+    import sys
+
+    from coordinator_core.warm import server
+
+    monkeypatch.setitem(sys.modules, "coordinator_core.protected_rm_target", None)
+    msg = {"id": 1, "method": _OP, "params": {"payload": _payload(B, "rm -rf ~", places)}}
+    assert "permissionDecision" not in json.dumps(server._hook_timeout_response(msg, 4.0))
+
+
+def test_a_failed_or_overdue_guard_chain_carries_the_refusal(places, monkeypatch):
+    from coordinator_core.hooks import _preuse_phases, preuse_bash_dispatch
+
+    def overdue(_params):
+        raise _preuse_phases.DeadlineStop("x")
+
+    monkeypatch.setattr(preuse_bash_dispatch, "_timed_chain", overdue)
+    for command, refused in (("rm -rf ~", True), ("rm -rf build", False)):
+        payload = _payload(B, command, places)
+        failed = preuse_bash_dispatch._cannot_evaluate(payload, RuntimeError("x"), "import")
+        late = preuse_bash_dispatch._handler({"payload": payload})
+        for verdict in (failed, late):
+            assert ("is the home directory" in json.dumps(verdict)) is refused

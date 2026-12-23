@@ -1554,6 +1554,12 @@ static int emit_post_delivery_failure(const char *detail, int argc, char **argv,
     if (engine_root) snprintf(g_looked_in, sizeof g_looked_in, "%s", engine_root);
     /* A repeat render is harmless, so relay mode goes cold rather than refusing. */
     if (g_relay_mode) return fall_through(argc, argv, engine_root);
+    if (g_door_hook_mode && g_hook_payload) {
+        char delete_reason[640];
+        if (door_protected_delete_verdict(g_hook_payload, g_hook_payload_len, delete_reason, sizeof delete_reason)) {
+            return emit_hook_deny(delete_reason);
+        }
+    }
     if (g_door_hook_mode && g_hook_payload &&
         door_payload_is_irreversible(g_hook_payload, g_hook_payload_len)) {
         door_log_cold_leg_kill(1);
@@ -2980,6 +2986,19 @@ int main(int argc, char **argv) {
             int rc = fall_through(argc, argv, engine_root);
             free(engine_root);
             return rc;
+        }
+
+        /* A reply that failed and printed nothing is no verdict; exit 2 already blocks. */
+        if (success && g_door_hook_mode && !g_relay_mode && g_hook_payload && rf.exit_code != 0 && rf.exit_code != 2 &&
+            rf.stdout_buf.len == 0) {
+            char delete_reason[640];
+            if (door_protected_delete_verdict(g_hook_payload, g_hook_payload_len, delete_reason, sizeof delete_reason)) {
+                free(rf.stdout_buf.data);
+                free(rf.stderr_buf.data);
+                free(error_message.data);
+                free(engine_root);
+                return emit_hook_deny(delete_reason);
+            }
         }
 
         if (success) {

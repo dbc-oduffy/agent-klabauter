@@ -1,0 +1,788 @@
+"""Which protected directory a recursive delete names, read from the command text. Stdlib only.
+
+Two judges share the walker `protected_target`: the engine's guard (`bash_guards/destructive_rm_support.py`)
+and `native_refusal`, the verdict for a call no guard answered (chain import failure, held or overdue guard
+workers). `native_refusal` has a C twin, `door_core.c :: door_native_guard_rows` row `destructive-rm`.
+
+Claims DR-402's exclusion: deleting a drive root, home, the settings home or a repository is an
+unrecoverable loss, so these targets are refused without the engine. The refusal is a verdict on the named
+target, never on the missing answer; every other recursive delete stays allowed with the not-evaluated note.
+
+Invariant: `native_refusal` refuses nothing the engine's guard allows; when in doubt it answers None.
+trap: runs exactly when engine imports are broken, so it must import nothing from the engine.
+"""
+
+from __future__ import annotations
+
+import os
+import posixpath
+import re
+import stat
+import sys
+from typing import Callable, Dict, List, Optional, Tuple
+
+#: A final component that matches everything in its directory.
+_CONTENTS_GLOB_RE = re.compile(r"^(\*+|\.\*|\*\.\*|\.\[[!^]\.\]\*|\.\?\?\*|\.\.\?\*|\{\*,\.\*\}|\{\.\*,\*\})$")
+_ROOT_SPELLING_RE = re.compile(r"^(/|[a-z]:/?|/[a-z]|/(mnt|cygdrive)/[a-z]|//[^/]+(/[^/]+)?)$", re.IGNORECASE)
+_HOME_PREFIX_RE = re.compile(
+    r"^(~(?=$|[/\\])|\$HOME\b|\$\{HOME(:?[?-][^}]*)?\}|\$env:(USERPROFILE|HOME)\b|\$\{env:(USERPROFILE|HOME)\}|%USERPROFILE%)",
+    re.IGNORECASE,
+)
+_CD_VERBS = frozenset({"cd", "chdir", "pushd", "set-location", "sl", "push-location"})
+#: Words that precede the real verb; their own flags are skipped with them.
+_VERB_PREFIXES = frozenset(
+    {"sudo", "command", "builtin", "time", "timeout", "exec", "nice", "nohup", "env", "busybox",
+     "xargs", "doas", "setsid", "ionice", "stdbuf", "then", "do", "else", "if", "while", "{", "!"}
+)
+#: Flags of a prefix whose value is the next word (`sudo -n` takes none, `nice -n` does).
+_PREFIX_VALUE_FLAGS = {
+    "sudo": ("-u", "-g", "-h", "-p", "-C"),
+    "doas": ("-u", "-C"),
+    "env": ("-u", "-C"),
+    "nice": ("-n",),
+    "ionice": ("-c", "-n"),
+    "stdbuf": ("-i", "-o", "-e"),
+    "timeout": ("-s", "-k"),
+    "xargs": ("-n", "-I", "-L", "-P", "-d", "-s", "-a", "-E"),
+}
+_POSIX_SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
+_PS_HOSTS = frozenset({"powershell", "pwsh"})
+_BRACE_GROUP_RE = re.compile(r"^(.*?)\{([^{}]*,[^{}]*)\}(.*)$", re.DOTALL)
+_PS_VALUE_PARAMS = ("-exclude", "-include", "-filter", "-erroraction")
+_PS_PATH_PARAMS = ("-path", "-literalpath", "-pspath", "-lp")
+_PUSHD_VERBS = frozenset({"pushd", "push-location"})
+_POPD_VERBS = frozenset({"popd", "pop-location"})
+_HERE_STRING_BODY_RE = re.compile(r"@(['\"])\r?\n.*?\r?\n\1@", re.DOTALL)
+
+
+def _quoted_segments(cmd: str, escapes: bool = True) -> List[List[str]]:
+    """`cmd` as segments of dequoted words. Separators, comments and quotes are
+    read quote-aware, so text inside a quoted argument never becomes a command.
+    Backslashes stay literal (Windows paths) except before a quote or a space."""
+    segments: List[List[str]] = [[]]
+    word: Optional[str] = None
+    quote = ""
+    i, n = 0, len(cmd)
+    while i < n:
+        c = cmd[i]
+        nxt = cmd[i + 1] if i + 1 < n else ""
+        prev = cmd[i - 1] if i else ""
+        if quote:
+            if c == quote:
+                quote = ""
+            elif escapes and quote == '"' and c == "\\" and nxt == '"' and prev != ":":
+                word += nxt
+                i += 1
+            else:
+                word += c
+        elif c in "\"'":
+            quote = c
+            word = word or ""
+        elif c == "\\" and nxt == " " and prev not in (":", " ", "") and cmd[i + 2 : i + 3] not in ("", "-"):
+            word = (word or "") + " "
+            i += 1
+        elif c == "\\" and nxt and nxt in "\"';" and prev != ":":
+            word = (word or "") + nxt
+            i += 1
+        elif c == "#" and word is None:
+            while i + 1 < n and cmd[i + 1] != "\n":
+                i += 1
+        elif c in " \t\r\n;&|()":
+            if word is not None:
+                segments[-1].append(word)
+                word = None
+            if c in "\n;&|()":
+                segments.append([c] if c in "()" else [])
+        else:
+            word = (word or "") + c
+        i += 1
+    if quote and escapes:
+        return _quoted_segments(cmd, escapes=False)
+    if word is not None:
+        segments[-1].append(word)
+    return segments
+
+
+def _verb_and_args(words: List[str]) -> Tuple[str, List[str]]:
+    """(lower-cased verb, its arguments), looking past wrappers and `cmd /c`."""
+    i = 0
+    wrapped = ""
+    while i < len(words):
+        w = words[i].lstrip("({`\\!").replace("`", "")
+        name = w.replace("\\", "/").rsplit("/", 1)[-1].lower()
+        name = name[:-4] if name.endswith(".exe") else name
+        if not w or name in _VERB_PREFIXES:
+            wrapped = name or "{"
+        elif re.match(r"^[A-Za-z_]\w*=", w) or (
+            wrapped and (w.startswith("-") or re.match(r"^\d+(\.\d+)?[smhd]?$", w))
+        ):
+            i += 1 if w in _PREFIX_VALUE_FLAGS.get(wrapped, ()) else 0
+        elif name in ("cmd", "eval"):
+            rest = words[i + 1 :]
+            if name == "cmd":
+                lead = 0
+                while lead < len(rest) and re.match(r"^//?[a-bd-jl-z](:\w+)?$", rest[lead], re.IGNORECASE):
+                    lead += 1
+                if lead == len(rest) or not re.match(r"^//?[ck]$", rest[lead], re.IGNORECASE):
+                    return name, rest
+                rest = rest[lead + 1 :]
+            if name == "eval" or (len(rest) == 1 and " " in rest[0]):
+                rest = _quoted_segments(" ".join(rest))[0]
+            return _verb_and_args(rest)
+        else:
+            return name, words[i + 1 :]
+        i += 1
+    return "", []
+
+
+def _recursive_operands(verb: str, args: List[str]) -> List[str]:
+    """The paths a recursive removal names; empty when it is not one."""
+    recursive, operands, literal, skip, narrowed = False, [], False, False, False
+    param = ""
+    ps_style = verb != "rm"  # `rm` is also PowerShell's alias; `-fo` or `-Recurse` gives it away
+    for tok in args:
+        if skip:
+            skip = False
+            narrowed = narrowed or _narrows(param, tok)
+        elif re.match(r"^\d*(>>?|<)", tok):
+            skip = tok.endswith((">", "<"))
+        elif not literal and tok == "--":
+            literal = True
+        elif not literal and verb in _CMD_SWITCH_VERBS and _CMD_SWITCH_RE.match(tok):
+            recursive = recursive or "/s" in tok.lower()
+        elif not literal and tok.startswith("-"):
+            name, colon, value = tok.partition(":")
+            name = name.lower()
+            if value.lower() == "$false":
+                continue
+            if name == "-wi" or (len(name) > 2 and "-whatif".startswith(name)):
+                return []  # a dry run removes nothing
+            cluster = verb == "rm" and re.match(r"^-[rRfivdI]+$", tok)
+            ps_style = ps_style or not (cluster or tok.startswith("--"))
+            if _ps_recurse_flag([tok]) or tok == "--recursive" or (cluster and "r" in tok.lower()):
+                recursive = True
+            if colon and len(name) > 1 and any(p.startswith(name) for p in _PS_PATH_PARAMS):
+                operands.extend(value.split(","))
+                continue
+            param = "" if cluster or len(name) <= 2 else next((p for p in _PS_VALUE_PARAMS if p.startswith(name)), "")
+            if colon:
+                narrowed = narrowed or _narrows(param, value)
+            skip = bool(param) and not colon
+        else:
+            operands.append(tok)
+    operands = [o for tok in operands for o in (tok.split(",") if ps_style else _brace_alternatives(tok))]
+    if narrowed:
+        # `-Include`/`-Filter` cut a contents glob down to the matching names.
+        operands = [
+            o for o in operands if not _CONTENTS_GLOB_RE.match(o.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1])
+        ]
+    return operands if recursive else []
+
+
+def _brace_alternatives(word: str) -> List[str]:
+    """`a{b,c}` as its bash expansion; past 64 words the rest stay unexpanded."""
+    done: List[str] = []
+    todo = [word]
+    while todo:
+        cur = todo.pop(0)
+        group = _BRACE_GROUP_RE.match(cur) if len(done) + len(todo) < 64 else None
+        if group:
+            todo[:0] = [group.group(1) + alt + group.group(3) for alt in group.group(2).split(",")]
+        else:
+            done.append(cur)
+    return done
+
+
+def _nested_command(verb: str, args: List[str]) -> Optional[str]:
+    """The command text of `sh -c TEXT` or `pwsh -Command TEXT`, else None."""
+    skip = False
+    for i, tok in enumerate(args):
+        if skip:
+            skip = False
+            continue
+        if verb in _POSIX_SHELLS and re.match(r"^-[a-zA-Z]*c[a-zA-Z]*$", tok):
+            return args[i + 1] if i + 1 < len(args) else None
+        # `-o pipefail`, `-euo pipefail`, `+O extglob`: the next word is the option's name.
+        skip = verb in _POSIX_SHELLS and bool(re.match(r"^[-+][a-zA-Z]*[oO]$", tok))
+        if verb in _PS_HOSTS and len(tok) > 1 and "-command".startswith(tok.lower()):
+            return " ".join(args[i + 1 :])
+        if verb in _POSIX_SHELLS and not tok.startswith(("-", "+")):
+            return None
+    return None
+
+
+def _narrows(param: str, value: str) -> bool:
+    """True when `param` is a selecting filter whose `value` does not match everything."""
+    return param in ("-include", "-filter") and not _CONTENTS_GLOB_RE.match(value.rstrip(","))
+
+
+def _canonical(path: str, base: Optional[str] = None) -> Optional[str]:
+    """One spelling per directory, from the string alone: forward slashes, `..`
+    collapsed, drive spellings folded. None for a relative path with no base."""
+    p = path.replace("\\", "/")
+    if p[:4] in ("//?/", "//./"):
+        p = p[4:]
+    elif os.name != "nt" and path.startswith("//"):
+        p = "/" + p.lstrip("/")  # POSIX reads `//tmp/x` as `/tmp/x`; only Windows has UNC shares
+    drive = re.match(r"^/(?:mnt|cygdrive)/([a-zA-Z])(?=/|$)|^/([a-zA-Z])(?=$)", p)
+    if not drive and os.name == "nt":
+        drive = re.match(r"^/([a-zA-Z])(?=/)", p)
+    if drive:
+        p = drive.group(drive.lastindex) + ":/" + p[drive.end() :]
+    if not re.match(r"^([a-zA-Z]:|/)", p):
+        if base is None:
+            return None
+        p = base.rstrip("/") + "/" + p
+    head = re.match(r"^(//[^/]+(/[^/]+)?|[a-zA-Z]:)?", p).group(0)
+    tail = posixpath.normpath("/" + p[len(head) :].lstrip("/"))
+    return head if tail == "/" and head.startswith("//") else head + tail
+
+
+def _path_key(canonical: str) -> str:
+    insensitive = sys.platform in ("win32", "darwin") or not canonical.startswith("/") or canonical.startswith("//")
+    key = canonical.rstrip("/") or "/"
+    return key.casefold() if insensitive else key
+
+
+def _statable(canonical: str) -> bool:
+    return os.name == "nt" or canonical.startswith("/")
+
+
+def _home_paths() -> List[str]:
+    found = [os.environ.get("HOME"), os.environ.get("USERPROFILE"), os.path.expanduser("~")]
+    return [p for p in found if p and p != "~"]
+
+
+def _enclosing_repo(cwd: str) -> Optional[str]:
+    cur = os.path.abspath(cwd)
+    while True:
+        if os.path.exists(os.path.join(cur, ".git")):
+            return cur
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return None
+        cur = parent
+
+
+def _is_strict_ancestor(key: str, others: set) -> bool:
+    prefix = key.rstrip("/") + "/"
+    return any(o != key and o.startswith(prefix) for o in others)
+
+
+#: A PowerShell parameter binds on any unambiguous prefix of its name, so
+#: `-Recurse` also arrives as `-Recurs`, `-rec`, or `-r`. Among `Remove-Item`'s
+#: parameters only `Recurse` begins with `r`, so any `-r...` prefix of it is
+#: unambiguous and nothing else can claim those spellings.
+_PS_RECURSE_NAME = "recurse"
+
+
+#: Verbs that also take cmd.exe slash switches (`rd /s /q`).
+_CMD_SWITCH_VERBS = frozenset({"rd", "rmdir", "del", "erase"})
+_CMD_SWITCH_RE = re.compile(r"^(//?[sqfa](:\w*)?)+$", re.IGNORECASE)
+
+
+def _ps_recurse_flag(tokens: List[str], cmd_switches: bool = False) -> Optional[str]:
+    """The token that asked for recursion, or None if none did.
+
+    Returned rather than a bool because the refusal names it: a caller told
+    their delete was treated as recursive can see WHICH word did it, and a
+    misparse then reads as a misparse instead of as policy. `cmd_switches`
+    also reads `/s`; leave it False for verbs where `/s` can only be a path.
+    """
+    for tok in tokens:
+        if cmd_switches and _CMD_SWITCH_RE.match(tok) and "/s" in tok.lower():
+            return tok
+        if not tok.startswith("-") or tok.startswith("--"):
+            continue
+        name = tok[1:].split(":", 1)[0].lower()
+        if name and _PS_RECURSE_NAME.startswith(name):
+            return tok
+    return None
+
+
+FROM_SESSION = "session"
+#: No directory name is longer; a chain of `cd` past it leaves the directory unknown.
+_MAX_PATH = 2040
+
+_RM_CMD_RE = re.compile(
+    r"^\s*((sudo|command|time|exec|nice|nohup)\s+|env\s+(\S+=\S*\s+)*|"
+    r"[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(/\S*/)?rm(\s|$)"
+)
+_RM_WRAPPER_WORDS = {
+    "sudo", "command", "time", "exec", "nice", "nohup", "env",
+    "ionice", "timeout", "stdbuf", "which", "type",
+}
+
+
+def _rm_is_rm_segment(seg: str) -> bool:
+    prev = None
+    s = seg
+    while s != prev:
+        prev = s
+        s = s.lstrip()
+        if s.startswith("$("):
+            s = s[2:]
+        elif s.startswith(("(", "{", "!", "`", "\\")):
+            s = s[1:]
+    probe = s.replace("'", "").replace('"', "")
+    # Bundled `-c`: `sh -ic '...'` behaves as `sh -i -c '...'`, so an exact
+    # `-c` token missed it. Same tolerance as `_BUNDLED_C_FLAG_RE`.
+    if re.match(r"^(bash|sh|zsh|dash)\s+(\S+\s+)*-[a-zA-Z]*c[a-zA-Z]*(\s|$)|^eval(\s|$)", probe):
+        return bool(re.search(r"\brm\b", probe))
+    firstword = s.split(None, 1)[0] if s.split(None, 1) else ""
+    if firstword in _RM_WRAPPER_WORDS:
+        # Searched on `probe` as well as `s`: reading only `s` let
+        # `sudo 'r''m' -rf <path>` past. Quote-stripping leaves the `(){}` and
+        # backtick boundaries this pattern anchors on intact.
+        return bool(
+            re.search(r"(^|[\s({`])(/\S*/)?rm([\s)}`]|$)", s)
+            or re.search(r"(^|[\s({`])(/\S*/)?rm([\s)}`]|$)", probe)
+        )
+    return bool(_RM_CMD_RE.search(probe))
+
+
+def _heads_a_shell(words: List[str]) -> bool:
+    """The segment starts with the shell itself, after `env` and assignments at most."""
+    for w in words:
+        name = re.sub(r"\.exe$", "", w.replace("\\", "/").rsplit("/", 1)[-1], flags=re.IGNORECASE)
+        if name in _POSIX_SHELLS:
+            return True
+        if name != "env" and w not in ("-i", "--ignore-environment") and not re.match(r"[A-Za-z_]\w*=", w):
+            return False
+    return False
+
+
+def protected_target(
+    cmd: str, session_cwd: str, judge: Callable[..., Optional[str]], base: Optional[str] = FROM_SESSION, depth: int = 0,
+    askable: Callable[[str], bool] = _statable, texts: Tuple[str, ...] = (),
+) -> Optional[Tuple[str, str]]:
+    """(operand as typed, reason) for the first recursive removal in `cmd` that
+    names a protected directory or the contents of one, else None. Follows `cd`
+    within the command and into `sh -c`/`pwsh -Command` text. `base` is the directory
+    the command starts in; None when unknown, which leaves relative operands unjudged.
+    No process start and no directory listing. `judge(canonical, contents, texts)` gives the reason or None;
+    `texts` are the command and the `sh -c` texts around this removal that the guard reads as commands too.
+    `askable` says whether a path may be looked up on disk."""
+    texts = texts or (cmd,)
+    if base == FROM_SESSION:
+        base = _canonical(session_cwd)
+    stack: List[Optional[str]] = []
+    pushed: List[Optional[str]] = []
+    for words in _quoted_segments(_HERE_STRING_BODY_RE.sub(" ", cmd)):
+        closed = False  # behind `case x)` the guard sees no shell at the head
+        if words[:1] == ["("]:
+            stack.append(base)
+            words = words[1:]
+        elif words[:1] == [")"]:
+            base = stack.pop() if stack else base
+            words = words[1:]
+            closed = True
+        verb, args = _verb_and_args(words)
+        # `env -C DIR` runs the rest elsewhere: its relative operands are not judged.
+        here = None if "-C" in words[: len(words) - len(args)] or any(w.startswith("--chdir") for w in words) else base
+        if verb in _POPD_VERBS:
+            base = pushed.pop() if pushed else base
+            continue
+        if verb in _CD_VERBS:
+            if verb in _PUSHD_VERBS:
+                pushed.append(base)
+            dest = [a for a in args if not (a.startswith("-") and len(a) > 1) and a.lower() != "/d"]
+            if not args:
+                dest = ["~"]
+            raw = _HOME_PREFIX_RE.sub(lambda _m: (_home_paths() or ["~"])[0], dest[0]) if dest else "-"
+            base = None if raw == "-" or re.search(r"[$%`*?]", raw) else _canonical(raw, base)
+            base = base if base and len(base) < _MAX_PATH else None
+            continue
+        if verb in _POSIX_SHELLS or verb in _PS_HOSTS:
+            nested = _nested_command(verb, args) if depth < 4 else None
+            found = protected_target(
+                nested, session_cwd, judge, here, depth + 1, askable,
+                texts + (nested,) if not closed and _heads_a_shell(words) else texts,
+            ) if nested else None
+            if found:
+                return found
+            continue
+        if verb not in ("rm", "remove-item", "ri") and verb not in _CMD_SWITCH_VERBS:
+            continue
+        for operand in _recursive_operands(verb, args):
+            shown = operand.rstrip("`")
+            if shown.count("}") > shown.count("{"):
+                shown = shown.rstrip("}")
+            raw = _HOME_PREFIX_RE.sub(lambda _m: (_home_paths() or ["~"])[0], shown)
+            if not raw or "$" in raw or "`" in raw or raw.startswith("~") or re.search(r"%\w+%", raw):
+                continue
+            parts = raw.replace("\\", "/").split("/")
+            contents = False
+            while parts and (_CONTENTS_GLOB_RE.match(parts[-1]) or (contents and not parts[-1] and len(parts) > 1)):
+                contents = True
+                parts.pop()
+            while len(parts) > 1 and not parts[-1] and _CONTENTS_GLOB_RE.match(parts[-2]):
+                contents = True
+                del parts[-2:]
+            target = "/".join(parts)
+            if contents and not target:
+                target = "/" if raw.startswith(("/", "\\")) else "."
+            if re.search(r"[*?\[]", target.replace("//?/", "")):
+                continue
+            canonical = _canonical(target, here)
+            if canonical is None:
+                continue
+            reason = judge(canonical, contents, texts)
+            # A link without a trailing slash is unlinked, never followed.
+            if reason and not contents and not raw.endswith(("/", "\\")) and askable(canonical) and os.path.islink(canonical):
+                continue
+            if reason:
+                return operand, reason
+    return None
+
+
+_SCRATCH_NAMES = frozenset({"scratch", "temp", "tmp"})
+_MAX_COMMAND = 65536
+
+
+#: The word gate of `_dc_rm.py :: check_destructive_rm`: `rm` as spelled, the PowerShell verbs in any case.
+_DELETE_WORD_RE = re.compile(r"\brm\b|(?i:\b(?:remove-item|ri|rd|rmdir|del|erase)\b)", re.ASCII)
+_HEREDOC_RE = re.compile(r"<<(-?)('[^']*'|\"[^\"]*\"|[A-Za-z0-9_.+-]+)")
+
+
+def _as_judged(cmd: str) -> str:
+    """`cmd` as the engine judges it: continued lines joined, heredoc bodies gone. Twin of
+    `_dc_shell_text.py :: _strip_heredoc_bodies`: a heredoc that never closes removes nothing."""
+    cmd = cmd.replace("\r\n", "\n").replace("\\\n", " ")
+    kept: List[str] = []
+    tag: Optional[str] = None
+    tabs = False
+    for line in cmd.split("\n"):
+        if tag is not None:
+            if (line.lstrip("\t") if tabs else line) == tag:
+                tag = None
+            continue
+        kept.append(line)
+        intro = _HEREDOC_RE.search(line)
+        if intro:
+            tabs, tag = bool(intro.group(1)), intro.group(2)
+            if tag[0] in "'\"":
+                tag = tag[1:-1]
+    return cmd if tag is not None else "\n".join(kept)
+
+
+def _askable(canonical: str) -> bool:
+    """False for a path whose lookup could wait on a network or unknown drive. The drive type is
+    answered locally, also for a mapped letter whose server is gone."""
+    if canonical.startswith("//"):
+        return False
+    if os.name != "nt":
+        return canonical.startswith("/")
+    import ctypes
+
+    root = canonical[:2] + "\\" if canonical[1:2] == ":" else None
+    return ctypes.windll.kernel32.GetDriveTypeW(root) in (2, 3, 5, 6)  # removable, fixed, CD, RAM disk
+
+
+def _under(key: str, root: str) -> bool:
+    return key == root or key.startswith(root.rstrip("/") + "/")
+
+
+def _key_set(paths: List[Optional[str]]) -> set:
+    found = (_canonical(p) for p in paths if p)
+    return {_path_key(c) for c in found if c}
+
+
+def _maybe_scratch(canonical: str, key: str, temps: set) -> bool:
+    """Any scratch/temp component, or the OS temp dir: wider than the engine's exemption on purpose."""
+    if not _SCRATCH_NAMES.isdisjoint(canonical.casefold().split("/")):
+        return True
+    return any(_under(key, t) for t in temps)
+
+
+def _settings_paths() -> List[Optional[str]]:
+    base = os.environ.get("CLAUDE_HOME") or os.environ.get("USERPROFILE") or os.environ.get("HOME")
+    named = os.environ.get("COORDINATOR_SETTINGS_HOME")
+    if not base:
+        return [named]
+    # The rule of `_settings_home.settings_home`: the older folder name counts until the new one exists.
+    new, old = (base.rstrip("/\\") + name for name in ("/.agent-coordinator-settings", "/.coordinator-claude-settings"))
+    has_new = _askable(_canonical(base) or "//") and os.path.exists(new)
+    if named:
+        return [new if has_new and _key_set([named]) == _key_set([old]) else named]
+    return [old if not has_new and _askable(_canonical(base) or "//") and os.path.exists(old) else new]
+
+
+_PS_VERBS = frozenset({"remove-item", "ri", "rd", "del", "erase", "rmdir"})
+_LEADING_ASSIGN_RE = re.compile(
+    r"""\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*=("[^"$`]*"|'[^']*'|[^\s;&|"'$`]*)\s*(?:&&|;)""")
+_LEADING_CD_RE = re.compile(r"""\s*cd\s+("[^"]*"|'[^']*'|[^\s"']+)\s*(?:&&|;)""")
+#: Command text the guard's PowerShell parser certainly reads: plain commands, `$x = word`, `;` `&&` `||` `|`.
+#: One construct it cannot parse, anywhere, and it sees no removal at all.
+_PS_HEAD_RE = re.compile(r"[A-Za-z_./\\~][A-Za-z0-9_./\\:~=%+\-\x80-\U0010ffff]*")
+_PS_WORD_RE = re.compile(
+    r"""(?:"[^"`$]*"|'[^']*'|\$[A-Za-z_][A-Za-z0-9_]*(?![A-Za-z0-9_:])|[A-Za-z0-9_./\\:~=%+\-\x80-\U0010ffff])+""")
+_PS_DASH_RE = re.compile(r"-[A-Za-z0-9_]")
+_PS_VAR_RE = re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*")
+#: Control characters, and the spaces, dashes and quotes beyond ASCII that PowerShell reads as syntax.
+_PS_ODD_RE = re.compile(r"[\x00-\x09\x0b-\x1f\x80-\xbf\u2000-\u203f]")
+_PS_KEYWORDS = frozenset(
+    "begin break catch class configuration continue data define do dynamicparam else elseif end enum exit filter "
+    "finally for foreach from function hidden if in inlinescript parallel param process return sequence static "
+    "switch throw trap try until using var while workflow".split())
+
+
+def _ps_simple(cmd: str) -> bool:
+    if _PS_ODD_RE.search(cmd):
+        return False
+    i, words, joined, assign = 0, 0, False, False
+    while True:
+        while cmd[i : i + 1] == " ":
+            i += 1
+        c = cmd[i : i + 1]
+        if c in ("", ";", "\n"):
+            if (joined and not words) or (assign and words != 3):
+                return False
+            if not c:
+                return True
+            i, words, joined, assign = i + 1, 0, False, False
+        elif c in "&|":
+            double = cmd[i + 1 : i + 2] == c
+            if not words or assign or (c == "&" and not double):
+                return False
+            i, words, joined = i + 1 + double, 0, True
+        else:
+            var = None if words or joined else _PS_VAR_RE.match(cmd, i)
+            m = var or (_PS_WORD_RE if words else _PS_HEAD_RE).match(cmd, i)
+            if not m or cmd[m.end() : m.end() + 1] not in ("", " ", "\n", ";", "&", "|"):
+                return False
+            word = m.group()
+            if var:
+                assign = True
+            elif not words and word.lower() in _PS_KEYWORDS:
+                return False
+            elif words and c == "-" and not _PS_DASH_RE.match(word):
+                return False
+            if assign and words == 1 and word != "=":
+                return False
+            i, words = m.end(), words + 1
+
+
+def _separated(text: str) -> str:
+    """Twin of `_command_tokenizer.py :: split_unquoted_newlines` for text with no `\\`+newline left."""
+    out: List[str] = []
+    quote, i = "", 0
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and quote != "'" and i + 1 < len(text):
+            out.append(text[i : i + 2])
+            i += 2
+            continue
+        if quote:
+            quote = "" if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        out.append(";" if c == "\n" and not quote else c)
+        i += 1
+    return "".join(out)
+
+
+def _guard_path(word: str, base: Optional[str]) -> Optional[str]:
+    """`word` as `os.path.join(base, word)` names it to the guard: `/d/x` is no drive on Windows. None for a
+    word the guard skips, or a relative one when `base` is None."""
+    if os.name == "nt":
+        word = word.replace("\\", "/")
+        if word.startswith("//"):
+            return None
+        if re.match(r"[A-Za-z]:", word):
+            if word[2:3] != "/":
+                return None
+            head, tail = word[:2], word[2:]
+        elif base is None:
+            return None
+        else:
+            head, tail = base[:2], word if word.startswith("/") else base[2:] + "/" + word
+    elif "\\" in word or (base is None and not word.startswith("/")):
+        return None
+    else:
+        head, tail = "", word if word.startswith("/") else base + "/" + word
+    return _path_key(head + posixpath.normpath("/" + tail.lstrip("/")))
+
+
+def _guard_reads(cmd: str, session_cwd: str) -> set:
+    """The keys of every path the guard's repository-root leg (`_dc_rm.py :: check_destructive_rm`, the loop
+    over `_rm_segments`) reads as a removal target in `cmd`. A path it does not read there it allows, whatever
+    a shell would do: `then rm -rf X`, `xargs rm -rf X`, `/d/X`, a second `cd`."""
+    base = session_cwd.replace("\\", "/") if os.name == "nt" else session_cwd
+    if not re.match(r"[A-Za-z]:/" if os.name == "nt" else r"/", base):
+        return set()
+    at = 0
+    while True:
+        assign = _LEADING_ASSIGN_RE.match(cmd, at)
+        if not assign:
+            break
+        at = assign.end()
+    cd = _LEADING_CD_RE.match(cmd, at)
+    raw = cd.group(1).strip("'\"") if cd else ""
+    if "$" in raw:
+        base = None  # the guard may know the variable: read no relative word
+    elif raw and not re.search(r"[*?`]", raw):
+        base = _guard_path(raw, base)
+    text = _separated(cmd)
+    simple = _ps_simple(cmd)
+    found = set()
+    for seg in re.split(r"[;&|]+", text):
+        bare = seg.replace("'", "").replace('"', "")
+        words = bare.split()
+        if not words or re.search(r"\bgit\s", bare, re.ASCII):
+            continue
+        if _rm_is_rm_segment(seg):
+            words = re.sub(r".*(^|\s)rm(\s|$)", " ", bare, count=1).split()
+        elif simple and words[0].lower() in _PS_VERBS:
+            words = words[1:]
+        else:
+            continue
+        for word in words:
+            if word.startswith("-"):
+                continue
+            typed = word
+            if "$" in word:
+                home = os.environ.get("HOME")
+                word = re.sub(r"\$(?:HOME\b|\{HOME\})", lambda _m: home, word) if home else word
+            if re.search(r"[$*?\[]", word):
+                continue
+            for end in ")}":
+                word = word[:-1] if word.endswith(end) else word
+                typed = typed[:-1] if typed.endswith(end) else typed
+            if typed.startswith("~"):
+                word = os.path.expanduser(typed) if typed[1:2] in ("", "/", "\\") else ""
+            key = _guard_path(word, base) if word else None
+            if key:
+                found.add(key)
+    return found
+
+
+def _is_repo_root(canonical: str) -> bool:
+    """One lookup of `<canonical>/.git`; only when it is there, whether git could read it. A stale pointer
+    file or an empty folder is no repository to the engine's guard either."""
+    if not _askable(canonical):
+        return False
+    git = canonical.rstrip("/") + "/.git"
+    try:
+        mode = os.lstat(git).st_mode
+        if stat.S_ISDIR(mode):
+            return os.path.lexists(git + "/HEAD") and os.path.lexists(git + "/objects")
+        if not stat.S_ISREG(mode):
+            return False
+        with open(git, "rb") as f:
+            text = f.read(_POINTER_BYTES).decode("utf-8", "replace")
+    except (OSError, ValueError):
+        return False
+    if not text.startswith("gitdir: "):
+        return False
+    store = _canonical(text[8:].split("\n")[0].rstrip("\r"), canonical)
+    return bool(store) and _askable(store) and os.path.lexists(store.rstrip("/") + "/HEAD")
+
+
+_POINTER_BYTES = 1500
+_REGISTRY_BYTES = 1 << 20
+_SCRATCH_ROOT_RE = re.compile(rb"^[ \t]*[\"']?(?:paths\.)?scratch_root[\"']?[ \t]*=[ \t]*([\"'])(.*?)\1", re.MULTILINE)
+
+
+def _scratch_roots() -> Optional[set]:
+    """Every `paths.scratch_root` the machine registry names; the engine exempts what lies below. Read line by
+    line, not as TOML; None for a file that is there and cannot be read (in doubt, allow)."""
+    roots: set = set()
+    folder = os.environ.get("MACHINE_LOCAL_REGISTRY_DIR")
+    if not folder:
+        home = _settings_paths()[0]
+        if not home:
+            return roots
+        folder = home.rstrip("/\\") + "/machine-local"
+    if not _askable(_canonical(folder) or "//"):
+        return None
+    for name in ("registry.toml", "registry.local.toml", "paths.toml", "paths.local.toml"):
+        try:
+            with open(folder + "/" + name, "rb") as f:
+                text = f.read(_REGISTRY_BYTES + 1)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None
+        if len(text) > _REGISTRY_BYTES:
+            return None
+        for _quote, value in _SCRATCH_ROOT_RE.findall(text):
+            roots |= _key_set([value.decode("utf-8", "replace")])
+    return roots
+
+
+def refusal(cmd: str, session_cwd: str) -> Optional[str]:
+    """The refusal text for a recursive delete in `cmd` that names a protected directory, else None."""
+
+    if len(cmd) > _MAX_COMMAND:
+        return None
+    cmd = _as_judged(cmd)
+    if not _DELETE_WORD_RE.search(cmd):
+        return None
+    homes, settings = _key_set(_home_paths()), _key_set(_settings_paths())
+    temps = _key_set([os.environ.get("TMPDIR"), os.environ.get("TEMP"), os.environ.get("TMP")])
+    held = _key_set([_enclosing_repo(session_cwd) if _askable(_canonical(session_cwd) or "//") else None])
+    read: Dict[str, set] = {}
+    roots: List[Optional[set]] = []
+
+    def guard_reads(key: str, texts: Tuple[str, ...]) -> bool:
+        for text in texts:
+            if text not in read:
+                read[text] = _guard_reads(_as_judged(text), session_cwd)
+        return any(key in read[text] for text in texts)
+
+    def judge(canonical: str, contents: bool, texts: Tuple[str, ...]) -> Optional[str]:
+        if _ROOT_SPELLING_RE.match(canonical):
+            return "empties a filesystem or drive root" if contents else "is a filesystem or drive root"
+        key, does, holds = _path_key(canonical), "empties " if contents else "is ", "contains "
+        if key in homes:
+            return does + "the home directory"
+        if key in settings:
+            return does + "the coordinator settings home"
+        if contents:
+            holds = "empties a directory that contains "
+        if _is_strict_ancestor(key, homes):
+            return holds + "the home directory"
+        if _maybe_scratch(canonical, key, temps):
+            return None
+        holds_repo = _is_strict_ancestor(key, held)
+        if not (holds_repo or ((contents or guard_reads(key, texts)) and _is_repo_root(canonical))):
+            return None
+        if not roots:
+            roots.append(_scratch_roots())
+        if roots[0] is None or any(_under(key, root) for root in roots[0]):
+            return None
+        if holds_repo:
+            return holds + "a repository"
+        if contents:
+            return "empties a repository root"
+        return _REPO_ROOT
+
+    found = protected_target(cmd, session_cwd, judge, askable=_askable)
+    if not found:
+        return None
+    if found[1] == _REPO_ROOT:
+        return "BLOCKED: '%s' is the ROOT of a git repository. Delete a named folder inside it instead." % found[0]
+    return "BLOCKED: recursive delete of '%s' %s. Delete a named folder inside it instead." % found
+
+
+_REPO_ROOT = "is the ROOT of a git repository"
+
+
+def native_refusal(payload: object) -> Optional[str]:
+    """`refusal` for a PreToolUse Bash/PowerShell payload; None for anything else, under the
+    `COORDINATOR_ALLOW_RM` override, and on any error."""
+    try:
+        if not isinstance(payload, dict) or payload.get("tool_name", "Bash") not in ("Bash", "PowerShell"):
+            return None
+        if payload.get("hook_event_name") not in (None, "", "PreToolUse"):
+            return None
+        tool_input, env = payload.get("tool_input"), payload.get("env")
+        env = env if isinstance(env, dict) else os.environ
+        command = tool_input.get("command") if isinstance(tool_input, dict) else None
+        if not isinstance(command, str) or env.get("COORDINATOR_ALLOW_RM") == "1":
+            return None
+        cwd = payload.get("cwd")
+        return refusal(command, cwd if isinstance(cwd, str) else "")
+    except Exception:  # noqa: BLE001 -- no verdict: the caller keeps its not-evaluated note
+        return None

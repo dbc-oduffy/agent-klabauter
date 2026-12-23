@@ -296,8 +296,9 @@ def _native_row_names() -> list[str]:
     return re.findall(r'^\s*\{\s*"([a-z0-9-]+)"', table.group(1), re.MULTILINE)
 
 
-def test_native_row_names_are_exactly_the_three_guards_and_exclude_block_held_push():
+def test_native_row_names_are_exactly_the_mapped_guards_and_exclude_block_held_push():
     names = _native_row_names()
-    assert len(names) == len(set(names)) == 3
-    assert set(names) == _GUARD_NAMES
+    assert len(names) == len(set(names))
+    # `destructive-rm` has its own table: test_protected_delete_native_verdict.py.
+    assert set(names) == _GUARD_NAMES | {"destructive-rm"}
     assert "block-held-push" not in names

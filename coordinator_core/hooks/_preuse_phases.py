@@ -65,8 +65,10 @@ def hold_verdict(out: Any) -> None:
         slot["verdict"] = out
 
 
-def _held_or_no_advisory(slot: dict) -> Any:
-    return slot["verdict"] if "verdict" in slot else no_advisory()
+def _held_or_no_advisory(slot: dict, params: dict, no_verdict: Optional[Callable[[dict], Any]]) -> Any:
+    if "verdict" in slot:
+        return slot["verdict"]
+    return no_verdict(params) if no_verdict else no_advisory()
 
 
 class DeadlineStop(Exception):
@@ -120,11 +122,13 @@ def _wait_budget_s() -> float:
     return max(0.0, (left if left is not None else _door_deadline_s()) - _REPLY_ALLOWANCE_S)
 
 
-def run_phased(op_name: str, params: dict, chain: Callable[[dict], Any]) -> Any:
+def run_phased(
+    op_name: str, params: dict, chain: Callable[[dict], Any], no_verdict: Optional[Callable[[dict], Any]] = None
+) -> Any:
     """Run `chain(params)` under leg attribution and the hook deadline; attach `slow_phase` and
     `spans` to the bound request row. If the chain raises `DeadlineStop` or is still running when the
     hook deadline's reply allowance is spent, answer the verdict it passed to `hold_verdict`, else
-    `no_advisory()`."""
+    `no_verdict(params)` when given, else `no_advisory()`."""
     attr_token = leg_attribution.begin()
     hook_end = time.monotonic() + _door_deadline_s()
     if _POOL_BUDGET_END is not None:
@@ -151,14 +155,14 @@ def run_phased(op_name: str, params: dict, chain: Callable[[dict], Any]) -> Any:
         if not done.wait(_wait_budget_s()):
             abandoned.set()
             op_row_fields.attach(deadline_stop="in_flight")
-            return _held_or_no_advisory(held)
+            return _held_or_no_advisory(held, params, no_verdict)
         err = box.get("error")
         if err is not None:
             raise err
         return box["value"]
     except DeadlineStop as stop:
         op_row_fields.attach(deadline_stop=stop.phase or op_name)
-        return _held_or_no_advisory(held)
+        return _held_or_no_advisory(held, params, no_verdict)
     finally:
         _HELD.reset(held_token)
         try:

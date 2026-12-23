@@ -187,7 +187,9 @@ def test_both_doors_route_every_non_irreversible_hook_failure_to_the_one_line_al
     failure = text[text.index("static int emit_post_delivery_failure("):]
     failure = failure[: failure.index("\n}\n")]
     assert "emit_hook_pass_loudly" not in failure
-    assert "emit_hook_deny" not in failure
+    verdict = "if (door_protected_delete_verdict(g_hook_payload, g_hook_payload_len, delete_reason, sizeof delete_reason)) {\n"
+    assert failure.count("emit_hook_deny") == 1
+    assert failure.split(verdict)[1].lstrip().startswith("return emit_hook_deny(delete_reason);\n")
     assert "if (g_precheck_armed && emit_precheck_if_matched()) return 0;" in failure
     assert "if (g_door_hook_mode) return emit_hook_post_delivery(detail);" in failure
     assert failure.index("emit_hook_irreversible_unchecked(detail)") < failure.index("emit_hook_post_delivery(detail)")

@@ -63,3 +63,47 @@ def test_each_row_names_its_own_verbs():
         assert words[1] == row["verb"], row
         if row["sub"]:
             assert words[-1] == row["sub"], row
+
+
+#: Guards of an irreversible class that nothing judges when no engine answers: the state found when this
+#: check was added, not a decision that it is right. Remove an entry when its guard gets an answer.
+_NO_NATIVE_ANSWER = {
+    "block-dispatch-suite-invocation",
+    "block-drive-root-new-dir-bash-write",
+    "block-drive-root-new-dir-write",
+    "block-editor-kill-by-name",
+    "block-external-workspace-vcs-write",
+    "block-stash-destruction",
+    "block-subagent-destructive-action",
+    "block-symlink-escape-bash-write",
+    "block-whole-filesystem-scan",
+    "block-worktree-tool",
+    "check-test-suite-invocation",
+    "deny-kill-by-port-or-tree",
+    "deploy-dirty-tree",
+    "destructive-git-clean",
+    "destructive-git-orphan",
+    "destructive-git-revert",
+    "guard-disk-fill",
+    "guard-grep-tool-scope",
+    "guard-heavy-command-admission",
+    "guard-recursive-grep-repo-root",
+    "guard-self-clone-into-repo",
+    "guard-ue-automation-nullrhi",
+    "refuse-session-child-running-custody",
+    "refuse-unrecordable-detached-spawn",
+    "runaway-find",
+    "stale-write",
+}
+
+
+def test_every_irreversible_guard_has_a_native_answer_or_is_listed():
+    source = _CORE_C.read_text(encoding="utf-8")
+    table = re.search(r"door_native_guard_rows\[\]\s*=\s*\{(.*?)\n\};", source, re.DOTALL)
+    assert table, "door_native_guard_rows[] not found in door_core.c"
+    rows = set(re.findall(r'^\s*\{\s*"([a-z0-9-]+)"', table.group(1), re.MULTILINE))
+    irreversible = {
+        guard for guard, cls in deny_registry.GUARD_DENY_CLASS.items() if cls in deny_registry.IRREVERSIBLE_CLASSES
+    }
+    assert "destructive-rm" in rows
+    assert irreversible - rows - set(_GUARD_TO_NAMES) == _NO_NATIVE_ANSWER, "give the guard a door row, or list it"

@@ -1026,6 +1026,16 @@ static void door_wd_expire(void) {
         door_wd_put(herr, msg);
         ExitProcess(g_door_hook_mode ? 1 : DOOR_DEADLINE_EXIT_CODE);
     }
+    if (g_door_hook_mode && !g_relay_mode) {
+        char delete_reason[640];
+        buf_t deny;
+        if (g_hook_payload && door_protected_delete_verdict(g_hook_payload, g_hook_payload_len, delete_reason,
+                                                            sizeof delete_reason) &&
+            buf_init(&deny, 512) && build_hook_deny_envelope(&deny, delete_reason)) {
+            write_all(hout, deny.data, deny.len);
+            ExitProcess(0);
+        }
+    }
     if (g_wd_delivered) {
         if (g_relay_mode) ExitProcess(0);
         if (g_door_hook_mode) {
@@ -2315,6 +2325,12 @@ static int emit_post_delivery_failure(const char *detail, int argc, wchar_t **wa
     door_note_looked_in(engine_root_w);
     /* A repeat render is harmless, so relay mode goes cold rather than refusing. */
     if (g_relay_mode) return fall_through(argc, wargv, engine_root_w);
+    if (g_door_hook_mode && g_hook_payload) {
+        char delete_reason[640];
+        if (door_protected_delete_verdict(g_hook_payload, g_hook_payload_len, delete_reason, sizeof delete_reason)) {
+            return emit_hook_deny(delete_reason);
+        }
+    }
     if (g_door_hook_mode && g_hook_payload &&
         door_payload_is_irreversible(g_hook_payload, g_hook_payload_len)) {
         door_log_cold_leg_kill(1);
@@ -3608,6 +3624,19 @@ int main(void) {
             int rc = fall_through(argc, wargv, engine_root_w);
             free(engine_root_w);
             return rc;
+        }
+
+        /* A reply that failed and printed nothing is no verdict; exit 2 already blocks. */
+        if (success && g_door_hook_mode && !g_relay_mode && g_hook_payload && rf.exit_code != 0 && rf.exit_code != 2 &&
+            rf.stdout_buf.len == 0) {
+            char delete_reason[640];
+            if (door_protected_delete_verdict(g_hook_payload, g_hook_payload_len, delete_reason, sizeof delete_reason)) {
+                free(rf.stdout_buf.data);
+                free(rf.stderr_buf.data);
+                free(error_message.data);
+                free(engine_root_w);
+                return emit_hook_deny(delete_reason);
+            }
         }
 
         if (success) {

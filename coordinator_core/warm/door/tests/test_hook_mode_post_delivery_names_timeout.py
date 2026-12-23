@@ -203,7 +203,20 @@ def test_both_doors_warn_and_allow_an_irreversible_command_ahead_of_both_post_de
     assert failure.index("door_payload_is_irreversible") < failure.index("g_precheck_armed")
     assert failure.index("door_log_cold_leg_kill(1)") < failure.index("emit_hook_irreversible_unchecked(detail)")
     assert failure.index("emit_hook_irreversible_unchecked(detail)") < failure.index("emit_hook_post_delivery")
-    assert "emit_hook_deny" not in failure
+    # The one deny here is a verdict on the named target (DR-402's exclusion), never on the missing answer.
+    assert failure.count("emit_hook_deny") == failure.count("emit_hook_deny(delete_reason)") == 1
+    assert failure.index("door_protected_delete_verdict(") < failure.index("emit_hook_deny(delete_reason)")
+    assert failure.index("emit_hook_deny(delete_reason)") < failure.index("emit_hook_irreversible_unchecked(detail)")
+
+
+def test_the_watchdogs_one_deny_is_the_verdict_on_the_named_target():
+    text = DOOR_WINDOWS_C.read_text(encoding="utf-8")
+    expire = text[text.index("static void door_wd_expire("):]
+    expire = expire[: expire.index("\n}\n")]
+    assert expire.count("deny_envelope(") == expire.count("build_hook_deny_envelope(&deny, delete_reason)") == 1
+    assert expire.index("g_wd_reply_read") < expire.index("door_protected_delete_verdict(")
+    assert expire.index("door_protected_delete_verdict(") < expire.index("build_hook_deny_envelope(")
+    assert expire.index("build_hook_deny_envelope(") < expire.index("if (g_wd_delivered)")
 
 
 def _run_hook_door(root: Path, entrypoint: str, timeout: float = 30, command: str | None = None):

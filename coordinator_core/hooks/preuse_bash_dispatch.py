@@ -87,6 +87,7 @@ from coordinator_core.bash_guards.leg_attribution import leg
 from coordinator_core.hooks._envelope import allow_advisory, context_only, deny, no_advisory, payload_of
 from coordinator_core.hooks._preuse_phases import DeadlineStop, check_deadline, hold_verdict, run_phased
 from coordinator_core.ipc import register_op
+from coordinator_core.protected_rm_target import native_refusal
 from coordinator_core.telemetry import op_row_fields
 
 
@@ -140,6 +141,9 @@ def _cannot_evaluate(params: dict, exc: Exception, phase: str) -> dict:
             "PreToolUse",
             f"`{matched}` denied: bash guard chain failed to {phase} ({detail}).",
         )
+    refusal = native_refusal(params)
+    if refusal:
+        return deny("PreToolUse", refusal)
     return _unevaluated(detail)
 
 
@@ -196,7 +200,13 @@ def _handler(params: dict, repo_root=None) -> dict:
     `legs` / `handler_thread_ms` to this call's process_time row (`op_row_fields`; a no-op
     when no row is bound)."""
     params = payload_of(params)
-    return run_phased("hooks.preuse_bash_dispatch", params, _timed_chain)
+    return run_phased("hooks.preuse_bash_dispatch", params, _timed_chain, no_verdict=_no_verdict)
+
+
+def _no_verdict(params: dict) -> dict:
+    """The answer when the deadline ended the chain before any verdict."""
+    refusal = native_refusal(params)
+    return deny("PreToolUse", refusal) if refusal else no_advisory()
 
 
 def _timed_chain(params: dict) -> dict:
