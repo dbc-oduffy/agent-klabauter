@@ -19,6 +19,7 @@ from coordinator_core import run_scratch
 from coordinator_core.install.runtime_ignore_apply import apply_runtime_ignore
 from coordinator_core.ipc import get_op_handler
 from coordinator_core.ops import cruft_sweep, state_run_prune
+from coordinator_core.ops.dispatch_emit.run_artifacts import outcome_rel
 from coordinator_core.ops.workflow_fire import fire
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -80,7 +81,7 @@ def _mkrun(root: Path, run_id: str, *, records: dict, data: bytes) -> str:
 
 def _commit_harvest(root: Path, run_ids: list, landed: list) -> str:
     """Commit the `landed` paths and a distillation log naming every run; returns the commit."""
-    rows = [f"- state/warp/{run_id}/ -> DISTILLED, fate (run: r1)" for run_id in run_ids]
+    rows = [f"- state/warp/{run_id}/ -> EPHEMERAL, fate (run: r1)" for run_id in run_ids]
     _write(root / LOG, "\n".join(["## Run r1", *rows]) + "\n")
     _git(root, "add", "--", LOG, *landed)
     _git(root, "commit", "-q", "-m", "harvest")
@@ -135,7 +136,7 @@ def _six_states(root: Path) -> list:
         "parked": {"halted.json": {"status": "halted", "halted": "parked"}},
         "unlanded": {"halted.json": landed_marker},
         "object-only": {"halted.json": landed_marker},
-        "landed": {"halted.json": {"status": "landed"}},
+        "landed": {"halted.json": landed_marker},
     }
     run_ids, committed = [], []
     for state in STATES:
@@ -224,8 +225,12 @@ def _halted_pair(root: Path) -> str:
         rel = _mkrun(root, run_id, records={"halted.json": marker}, data=data)
         if run_id == CONTROL:
             _write(root / rel, data)
+            edit = {"path": rel, "kind": "write", "old": "", "new": data.decode("utf-8")}
+            _write(_folder(root, run_id) / "own-edits.jsonl", json.dumps(edit) + "\n")
             committed.append(rel)
     harvest = _commit_harvest(root, [HELD, CONTROL], committed)
+    # warp.consumed_cleanup ends a halted run only on its tracked outcome.
+    _write(root / outcome_rel(CONTROL), {"state": "landed"})
     _age(root)
     return harvest
 

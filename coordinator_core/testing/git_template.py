@@ -76,6 +76,40 @@ def _config_text(config: dict[str, str]) -> str:
     return "".join(f"[{name}]\n{''.join(lines)}" for name, lines in sections.items())
 
 
+def seed_commit(dest: Path, files: tuple[str, ...] = ()) -> str:
+    """The sha HEAD names at `dest`, making a repo and one commit there when absent; spawns no process.
+
+    `files` (repo-relative, forward slashes) adds a commit on top of HEAD whose tree holds exactly
+    those files as they are on disk; the index is not written.
+    """
+    from coordinator_core.git.git_objects import build_tree, write_object
+
+    gitdir = Path(dest) / ".git"
+    if not gitdir.is_dir():
+        init_repo_from_template(dest)
+    head = (gitdir / "HEAD").read_text(encoding="utf-8").strip()
+    ref = gitdir / head.removeprefix("ref: ") if head.startswith("ref: ") else gitdir / "HEAD"
+    parent = ref.read_text(encoding="utf-8").strip() if ref.is_file() else ""
+    if parent.startswith("ref: "):
+        parent = ""
+    if parent and not files:
+        return parent
+    if files:
+        entries = {
+            rel: (0o100644, write_object(gitdir, b"blob", (Path(dest) / rel).read_bytes())) for rel in files
+        }
+        tree = build_tree(gitdir, entries)
+    else:
+        tree = write_object(gitdir, b"tree", b"")
+    who = "t <t@example.invalid> 0 +0000"
+    parents = f"parent {parent}\n" if parent else ""
+    body = f"tree {tree}\n{parents}author {who}\ncommitter {who}\n\nseed\n"
+    sha = write_object(gitdir, b"commit", body.encode("utf-8"))
+    ref.parent.mkdir(parents=True, exist_ok=True)
+    ref.write_text(sha + "\n", encoding="utf-8", newline="\n")
+    return sha
+
+
 def init_repo_from_template(
     dest: Path,
     *,

@@ -1661,9 +1661,11 @@ def _init_repo_with_warp_runs(tmp_path: Path) -> str:
     (tmp_path / "README.md").write_text("root\n", encoding="utf-8")
     _git("add", "--", "README.md", cwd=tmp_path)
     _git("commit", "-q", "-m", "root commit", cwd=tmp_path)
+    edit = {"path": "README.md", "kind": "write", "old": "", "new": "root\n"}
     for name in ("ask-consumed", "ask-unlogged"):
         run = tmp_path / "state" / "warp" / name
         run.mkdir(parents=True)
+        (run / "own-edits.jsonl").write_text(json.dumps(edit) + "\n", encoding="utf-8")
         (run / "spine.md").write_text("spine\n", encoding="utf-8")
         (run / "run-outcome.json").write_text("{}", encoding="utf-8")
     log = tmp_path / "state" / "distillation-log.md"
@@ -1697,6 +1699,7 @@ def test_apply_removes_the_consumed_warp_run_and_keeps_the_unconsumed_one(
     cleanup = applied["result"]["warp_cleanup"]
     assert cleanup["removed_tracked"] == ["ask-consumed"], cleanup
     assert sorted(cleanup["removed_paths"]) == [
+        "state/warp/ask-consumed/own-edits.jsonl",
         "state/warp/ask-consumed/run-outcome.json",
         "state/warp/ask-consumed/spine.md",
     ]

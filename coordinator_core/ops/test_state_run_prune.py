@@ -29,6 +29,11 @@ def _git(root: Path, *args: str) -> str:
     ).stdout
 
 
+def _landed(root: Path) -> str:
+    """A `halted.json` body carrying landing evidence: a landed marker whose sha HEAD contains."""
+    return json.dumps({"status": "landed", "sha": _git(root, "rev-parse", "HEAD").strip()})
+
+
 def _harvest_log(root: Path, run: str, disposition: str = "DISTILLED") -> None:
     """Append a distillation-log row for `run`."""
     log = root / "state" / "distillation-log.md"
@@ -49,7 +54,7 @@ def _put(root: Path, run: str, rel: str, mtime: float, text: str = "x\n", read: 
 
 
 def _ended(root: Path, run: str, mtime: float = OLD, read: bool = True) -> None:
-    _put(root, run, "halted.json", mtime, json.dumps({"status": "landed"}), read=read)
+    _put(root, run, "halted.json", mtime, _landed(root), read=read)
 
 
 @pytest.fixture
@@ -416,7 +421,7 @@ THIN_AGE = NOW - state_run_prune.TERMINAL_THIN_SECONDS - 3600
 
 
 def test_terminal_run_past_thin_age_keeps_only_its_record(repo) -> None:
-    _put(repo, RUN, "halted.json", THIN_AGE, json.dumps({"status": "landed"}))
+    _put(repo, RUN, "halted.json", THIN_AGE, _landed(repo))
     kept = [
         _put(repo, RUN, name, THIN_AGE)
         for name in ("run.json", "requirements.md", "pm-intent.md", "ask.md", "relayed-ask.md", "run-outcome.json")
@@ -439,7 +444,7 @@ def test_terminal_run_past_thin_age_keeps_only_its_record(repo) -> None:
 def test_thinning_keeps_every_record_the_state_warp_ignore_block_reincludes(repo) -> None:
     from coordinator_core.install.runtime_ignore_apply import STATE_WARP_RECORD_FILES
 
-    _put(repo, RUN, "halted.json", THIN_AGE, json.dumps({"status": "landed"}))
+    _put(repo, RUN, "halted.json", THIN_AGE, _landed(repo))
     records = [
         _put(repo, RUN, name, THIN_AGE)
         for name in STATE_WARP_RECORD_FILES
@@ -455,7 +460,7 @@ def test_thinning_keeps_every_record_the_state_warp_ignore_block_reincludes(repo
 def test_terminal_run_inside_thin_age_and_non_terminal_run_are_not_thinned(repo, monkeypatch) -> None:
     young = "ask-20261101T000020-111111"
     live = "ask-20261101T000021-222222"
-    _put(repo, young, "halted.json", FRESH, json.dumps({"status": "landed"}))
+    _put(repo, young, "halted.json", FRESH, _landed(repo))
     keep_young = _put(repo, young, "prompts/p.md", FRESH)
     keep_live = _put(repo, live, "prompts/p.md", THIN_AGE)
     monkeypatch.setattr(state_run_prune, "_live_starts", lambda r: {live: NOW - 10})
@@ -465,7 +470,7 @@ def test_terminal_run_inside_thin_age_and_non_terminal_run_are_not_thinned(repo,
 
 
 def test_thinning_still_honours_the_distill_read_guard(repo) -> None:
-    _put(repo, RUN, "halted.json", THIN_AGE, json.dumps({"status": "landed"}), read=False)
+    _put(repo, RUN, "halted.json", THIN_AGE, _landed(repo), read=False)
     _put(repo, RUN, "run-outcome.json", THIN_AGE, "{}", read=False)
     scratch = _put(repo, RUN, "prompts/p.md", THIN_AGE, read=False)
 
@@ -476,9 +481,9 @@ def test_thinning_still_honours_the_distill_read_guard(repo) -> None:
 def test_a_settled_run_does_not_spend_the_dir_cap(repo, monkeypatch) -> None:
     monkeypatch.setattr(state_run_prune, "STATE_RUN_PRUNE_MAX_DIRS", 1)
     settled = "ask-20261101T000030-333333"
-    _put(repo, settled, "halted.json", THIN_AGE, json.dumps({"status": "landed"}))
+    _put(repo, settled, "halted.json", THIN_AGE, _landed(repo))
     _put(repo, settled, "run.json", THIN_AGE)
-    _put(repo, RUN, "halted.json", THIN_AGE, json.dumps({"status": "landed"}))
+    _put(repo, RUN, "halted.json", THIN_AGE, _landed(repo))
     gone = _put(repo, RUN, "prompts/p.md", THIN_AGE)
     for run in (settled, RUN):
         _put(repo, run, "run-outcome.json", THIN_AGE, "{}")

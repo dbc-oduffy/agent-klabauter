@@ -7,6 +7,7 @@ import time
 
 from coordinator_core.ops import cruft_sweep
 from coordinator_core.ops.dispatch_emit.ask_contract import RUN_OUTCOME_FILE
+from coordinator_core.testing.git_template import git_template_session, seed_commit  # noqa: F401
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
 import pytest
@@ -27,7 +28,7 @@ def _run(root, name, *, outcome_age_days=None):
     if outcome_age_days is not None:
         f = run / RUN_OUTCOME_FILE
         f.write_text("{}")
-        (run / "halted.json").write_text('{"status": "landed"}')
+        (run / "halted.json").write_text('{"status": "landed", "sha": "%s"}' % seed_commit(root))
         t = time.time() - outcome_age_days * DAY
         os.utime(f, (t, t))
     return run

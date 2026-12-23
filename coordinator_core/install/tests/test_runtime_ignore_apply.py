@@ -8,6 +8,7 @@ import pytest
 from coordinator_core.install import runtime_ignore_apply as mod
 from coordinator_core.install.runtime_ignore_apply import HEADER, apply_runtime_ignore
 from coordinator_core.ops.state_commit_policy import CROSS_BOX_RECORD_READERS
+from coordinator_core.testing.git_template import git_template_session, seed_commit  # noqa: F401
 from coordinator_core.workday_start.runtime_ignore_set import ENGINE_RUNTIME_IGNORE_RULES
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -54,7 +55,7 @@ def _tracked(root: Path) -> set[str]:
 
 def _land(root: Path, run: str) -> None:
     """Mark `run` finished (untracked `landed` marker), so it is clearable."""
-    _write(root, f"state/warp/{run}/halted.json", '{"status": "landed"}\n')
+    _write(root, f"state/warp/{run}/halted.json", '{"status": "landed", "sha": "%s"}\n' % seed_commit(root))
 
 
 def test_appends_only_missing_and_second_run_is_noop(repo, template):

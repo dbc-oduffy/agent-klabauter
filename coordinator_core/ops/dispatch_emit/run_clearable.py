@@ -4,6 +4,13 @@ A run is clearable only when it has ended and holds nothing: every blob its ``ke
 and ``withheld-own-delta.json`` record is at HEAD (or at its marker's landed ``sha`` when HEAD reaches it),
 no withheld path outside ``state/warp/`` lacks a recorded blob, and no ``withheld-blobs`` file is unnamed.
 Any read error, unknown state or missing folder is not clearable. Writes nothing.
+
+A run passing all of that is then held on its ``own-edits.jsonl`` (`run_clearable_journal`):
+``uncommitted-own-edit`` when a journaled edit is in the working tree and not in HEAD; otherwise, when the
+journal is absent, empty or has a bad line, ``no-journal`` or ``unreadable-journal`` unless there is landing
+evidence. Landing evidence is exactly one record: a ``halted.json`` with status ``landed`` and a 40-hex
+``sha`` that is HEAD or an ancestor of HEAD. An ended, superseded, closed or abandoned status, a ``landed``
+marker with no ``sha``, a landed run stage and a tracked ``outcome.json`` are not evidence.
 """
 
 from __future__ import annotations
@@ -23,6 +30,10 @@ OP_NAME = "dispatch.clearable_runs"
 PAGE_BUDGET_SECONDS = 0.08
 #: Charged against the page budget per distinct landed commit gathered: its tree walk runs after the gathering.
 LANDED_SHA_CHARGE_SECONDS = 0.02
+#: Charged per distinct landed commit needed only as landing evidence: one commit read, no tree walk.
+EVIDENCE_SHA_CHARGE_SECONDS = 0.001
+#: Process time from the handler's start after which a page stops reading journals.
+PAGE_JOURNAL_BUDGET_SECONDS = 0.35
 #: Runs a page holds at most: the driver checks also run after the gathering.
 PAGE_MAX_RUNS = 100
 
@@ -37,6 +48,9 @@ NO_BLOB = "withheld-without-blob"
 UNINDEXED = "unindexed-blob"
 DRIVER_LIVE = "driver-live"
 DRIVER_UNKNOWN = "driver-unknown"
+UNCOMMITTED_EDIT = "uncommitted-own-edit"
+UNREADABLE_JOURNAL = "unreadable-journal"
+NO_JOURNAL = "no-journal"
 
 _HELD_HALT_KINDS = ("parked", "commit", "ledger_check")
 _SHA40 = re.compile(r"[0-9a-f]{40}")
@@ -61,6 +75,8 @@ class _Run(NamedTuple):
     landed_sha: Optional[str]
     marker: Optional[dict]  # set only for a `halted` marker, whose driver is still to be checked
     evidence: Optional[str] = None  # tracked outcome the ending rests on; must be at HEAD
+    folder: Optional[Path] = None  # state/warp/<run_id>; may differ from `record`
+    status: Optional[str] = None  # the marker's status
 
 
 def _keep(reason: str, paths: Iterable[str] = ()) -> Verdict:
@@ -184,6 +200,7 @@ def _gather(root: Path, run_id: str) -> "_Run | Verdict":
         landed_sha = None
         halted = None
         evidence = None
+        status = None
         if halted_run.HALTED_FILE in names:
             try:
                 marker = halted_run.read_strict(record)
@@ -222,7 +239,7 @@ def _gather(root: Path, run_id: str) -> "_Run | Verdict":
                 continue
             if stray:
                 return _keep(UNINDEXED, stray)
-        return _Run(run_id, record, blobs, landed_sha, halted, evidence)
+        return _Run(run_id, record, blobs, landed_sha, halted, evidence, folder, status)
     except _Unreadable:
         return _keep(UNREADABLE)
     except (OSError, ValueError):
@@ -249,7 +266,9 @@ def _landed(root: Path, run: _Run, rel: str, sha: str, committed: Optional[str])
 
 
 def _reachable_trees(root: Path, shas: set) -> dict:
-    """``{commit sha: tree sha}`` for each of `shas` HEAD is or descends from; empty on any failed read."""
+    """``{commit sha: tree sha}`` for each of `shas` HEAD is or descends from; empty on any failed read.
+
+    At most one git process, none when every readable sha is HEAD itself."""
     from coordinator_core.git.commit_walk import commit_meta
     from coordinator_core.git.git_dir import resolve_git_common_dir
     from coordinator_core.git.git_state import head_sha
@@ -262,10 +281,11 @@ def _reachable_trees(root: Path, shas: set) -> dict:
             return {}
         metas = {sha: commit_meta(common, sha) for sha in sorted(shas)}
         readable = [sha for sha, meta in metas.items() if meta is not None and meta["tree"]]
-        ok, reached = ancestors_of(readable, head, cwd=str(root))
+        ok, reached = ancestors_of([sha for sha in readable if sha != head], head, cwd=str(root))
     except Exception:  # noqa: BLE001 -- an unproven ancestor holds its runs
         return {}
-    return {sha: metas[sha]["tree"] for sha in reached} if ok else {}
+    at_head = {head} if head in readable else set()
+    return {sha: metas[sha]["tree"] for sha in at_head | (reached if ok else set())}
 
 
 def _head_shas(root: Path, runs: list) -> dict:
@@ -280,10 +300,8 @@ def _head_shas(root: Path, runs: list) -> dict:
         return {}
 
 
-def _unlanded(root: Path, runs: list, heads: dict) -> dict:
-    """``{run_id: [rel]}`` for each run with a recorded blob neither HEAD nor its landed commit carries."""
-    from coordinator_core.git.git_state import read_tree_spine
-
+def _not_at_head(root: Path, runs: list, heads: dict) -> dict:
+    """``{run_id: (run, [(rel, sha)])}`` for each run with a recorded blob HEAD does not carry."""
     open_: dict = {}
     for run in runs:
         left = [
@@ -294,13 +312,22 @@ def _unlanded(root: Path, runs: list, heads: dict) -> dict:
         ]
         if left:
             open_[run.run_id] = (run, left)
+    return open_
+
+
+def _unlanded(root: Path, open_: dict, trees: dict) -> dict:
+    """``{run_id: [rel]}`` for each run of `open_` whose landed commit does not carry its blobs either.
+    `trees` is `_reachable_trees`' answer."""
+    from coordinator_core.git.git_state import read_tree_spine
 
     by_commit: dict = {}
     for run, left in open_.values():
         if run.landed_sha is not None:
             by_commit.setdefault(run.landed_sha, []).append((run, left))
     if by_commit:
-        for commit, tree in _reachable_trees(root, set(by_commit)).items():
+        for commit, tree in trees.items():
+            if commit not in by_commit:
+                continue
             rels = sorted({rel for _run, left in by_commit[commit] for rel, _sha in left})
             try:
                 spine = read_tree_spine(root, rels, root_tree_sha=tree)
@@ -373,18 +400,44 @@ def _run_ids(root: Path) -> list:
         return []
 
 
-def _verdicts(root: Path, names: list, deadline: Optional[float] = None) -> dict:
-    """Verdicts for a prefix of `names`: all of them, or those gathered by `deadline` (process time), at least one."""
+def _journal_verdict(root: Path, run: _Run, check, landed: bool) -> Verdict:
+    """The verdict of an otherwise-clearable run on its journal; `landed` is its landing evidence."""
+    from coordinator_core.ops.dispatch_emit.own_edit_journal import journal_path
+
+    folders = list(dict.fromkeys((run.folder, run.record)))
+    result = check.read(folders)
+    if result.paths:
+        return _keep(UNCOMMITTED_EDIT, result.paths)
+    if result.state == "read" or landed:
+        return Verdict(True, CLEARABLE)
+    if result.state == "bad":
+        found = [journal_path(f) for f in folders]
+        return _keep(UNREADABLE_JOURNAL, [Path(os.path.relpath(p, root)).as_posix() for p in found if os.path.lexists(p)])
+    return _keep(NO_JOURNAL)
+
+
+def _verdicts(
+    root: Path, names: list, deadline: Optional[float] = None, journal_deadline: Optional[float] = None
+) -> dict:
+    """Verdicts for a name-ordered prefix of `names`, at least one.
+
+    The prefix is all of them unless gathering passes `deadline`, or a journal is still to be read after
+    `journal_deadline` (both process time)."""
     from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.run_clearable_journal import JournalCheck
 
     out: dict = {}
     pending: list = []
     landed: set = set()
     owners: dict = {}
+    evidence_shas: set = set()
     for name in names:
         if deadline is not None and out and (
             len(out) >= PAGE_MAX_RUNS
-            or time.process_time() + len(landed) * LANDED_SHA_CHARGE_SECONDS >= deadline
+            or time.process_time()
+            + len(landed) * LANDED_SHA_CHARGE_SECONDS
+            + len(evidence_shas - landed) * EVIDENCE_SHA_CHARGE_SECONDS
+            >= deadline
         ):
             break
         got = _gather(root, name)
@@ -392,6 +445,8 @@ def _verdicts(root: Path, names: list, deadline: Optional[float] = None) -> dict
             pending.append(got)
             if got.blobs and got.landed_sha:
                 landed.add(got.landed_sha)
+            elif got.status == halted_run.STATUS_LANDED and got.landed_sha:
+                evidence_shas.add(got.landed_sha)
             # Scan here, not after gathering, so its cost counts against the page's deadline.
             if deadline is not None and got.marker is not None and not got.marker.get(halted_run.HALT_FIRE_FIELD):
                 try:
@@ -404,17 +459,39 @@ def _verdicts(root: Path, names: list, deadline: Optional[float] = None) -> dict
 
     heads = _head_shas(root, pending) if pending else {}
     ended = [run for run in pending if run.evidence is None or run.evidence in heads]
-    held = _unlanded(root, ended, heads) if ended else {}
-    for run in pending:
+    open_ = _not_at_head(root, ended, heads)
+    landing_shas = {r.run_id: r.landed_sha for r in ended if r.status == halted_run.STATUS_LANDED and r.landed_sha}
+    shas = {run.landed_sha for run, _left in open_.values() if run.landed_sha}
+    shas.update(landing_shas.values())
+    trees = _reachable_trees(root, shas) if shas else {}
+    held = _unlanded(root, open_, trees)
+
+    by_name = {run.run_id: run for run in pending}
+    check = None
+    verdicts: dict = {}
+    for name, settled in out.items():
+        run = by_name.get(name)
+        if run is None:
+            verdicts[name] = settled
+            continue
         if run.evidence is not None and run.evidence not in heads:
-            out[run.run_id] = _keep(NOT_ENDED)
-        elif run.run_id in held:
-            out[run.run_id] = _keep(UNLANDED_BLOB, held[run.run_id])
+            verdict = _keep(NOT_ENDED)
+        elif name in held:
+            verdict = _keep(UNLANDED_BLOB, held[name])
         elif run.marker is not None:
-            out[run.run_id] = _driver_verdict(root, run, owners)
+            verdict = _driver_verdict(root, run, owners)
         else:
-            out[run.run_id] = Verdict(True, CLEARABLE)
-    return out
+            verdict = Verdict(True, CLEARABLE)
+        if verdict.clearable:
+            if journal_deadline is not None and verdicts and time.process_time() >= journal_deadline:
+                break
+            try:
+                check = check or JournalCheck(root)
+                verdict = _journal_verdict(root, run, check, landing_shas.get(name) in trees)
+            except Exception:  # noqa: BLE001 -- an unjudged journal holds its run
+                verdict = _keep(READ_ERROR)
+        verdicts[name] = verdict
+    return verdicts
 
 
 def clearable_runs(root: Path, run_ids: Optional[Iterable[str]] = None) -> dict:
@@ -463,7 +540,12 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         return _refuse(f"{OP_NAME}: cannot list runs: {exc}")
     if after is not None:
         names = [n for n in names if n > after]
-    verdicts = _verdicts(root, names, deadline=started + PAGE_BUDGET_SECONDS)
+    verdicts = _verdicts(
+        root,
+        names,
+        deadline=started + PAGE_BUDGET_SECONDS,
+        journal_deadline=started + PAGE_JOURNAL_BUDGET_SECONDS,
+    )
 
     counts: dict = {}
     for verdict in verdicts.values():

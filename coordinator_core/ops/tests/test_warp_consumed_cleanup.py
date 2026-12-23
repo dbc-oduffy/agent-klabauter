@@ -39,6 +39,10 @@ def _mkrun(root: Path, name: str, *, terminal: bool = True, halted: str | None =
         (d / "halted.json").write_text(json.dumps({"status": "landed"}), encoding="utf-8")
     if halted is not None:
         (d / "halted.json").write_text(json.dumps({"halted": halted}), encoding="utf-8")
+    elif terminal:
+        # A halt record would void the outcome here; a journal whose edit is at HEAD does not.
+        edit = {"path": "README.md", "kind": "write", "old": "", "new": "root\n"}
+        (d / "own-edits.jsonl").write_text(json.dumps(edit) + "\n", encoding="utf-8")
 
 
 def _log(rows: list[tuple[str, str]]) -> str:
@@ -117,6 +121,7 @@ def test_act_removes_consumed_tracked_in_one_commit_and_untracked_dir(tmp_path: 
     assert out["removed_untracked"] == ["ask-untracked"]
     assert out["failed"] == []
     assert out["removed_paths"] == ["state/warp/ask-consumed/halted.json",
+                                    "state/warp/ask-consumed/own-edits.jsonl",
                                     "state/warp/ask-consumed/run-outcome.json",
                                     "state/warp/ask-consumed/spine.md"]
     assert not (tmp_path / "state/warp/ask-consumed").exists()

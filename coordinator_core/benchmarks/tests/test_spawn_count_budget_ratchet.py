@@ -525,6 +525,14 @@ _SPAWN_COUNT_HIGH_WATER = {
             ),
         },
     },
+    "dispatch.clearable_runs": {
+        "rev_list_per_page": {
+            "ceiling": 1,
+            "reason": (
+                "First recorded 2026-12-23 at the value it entered with: one rev-list answers reachability from HEAD for every landed sha on the page."
+            ),
+        },
+    },
     "dispatch.test_leg": {
         "run_base_committer_time": {
             "ceiling": 1,

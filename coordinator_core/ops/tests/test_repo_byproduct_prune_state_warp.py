@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import time
@@ -13,11 +14,11 @@ from coordinator_core.ops import state_run_prune
 NOW = time.time()
 
 
-def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+def _git(root: Path, *args: str) -> str:
+    return subprocess.run(
         ["git", "-C", str(root), *args], check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
+    ).stdout.decode().strip()
 
 
 def _repo(tmp_path: Path) -> Path:
@@ -25,6 +26,7 @@ def _repo(tmp_path: Path) -> Path:
     root.mkdir()
     _git(root, "init", "-q")
     (root / ".gitignore").write_text("scratch/\n", encoding="utf-8")
+    _git(root, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "root")
     return root
 
 
@@ -35,7 +37,8 @@ def _run(root: Path, name: str, days: float, read: bool = True) -> Path:
         (root / "state" / "distillation-log.md").write_text(
             f"## Run d1\n- state/warp/{name}/run.json -> DISTILLED, harvested (run: d1)\n", encoding="utf-8"
         )
-    (d / "halted.json").write_text('{"status": "landed"}', encoding="utf-8")
+    marker = {"status": "landed", "sha": _git(root, "rev-parse", "HEAD")}
+    (d / "halted.json").write_text(json.dumps(marker), encoding="utf-8")
     for i in range(4):
         (d / f"junk{i}.txt").write_text("x", encoding="utf-8")
     t = NOW - days * 86400

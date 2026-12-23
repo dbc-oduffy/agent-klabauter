@@ -526,7 +526,7 @@
       "spawn_count_budget": {
         "rev_list_per_page": 1
       },
-      "_rationale": "Process time of the handler's pages over this repo's state/warp (Windows, 2026-12-23, about 11,600 run dirs): three full passes to next_after null, each in a fresh process, gave 261 to 264 pages with a median of 78 to 94ms and a maximum of 266 to 281ms. The page stops gathering on a process-time budget, and the landed-sha tree reads and driver checks run after it, so the gathering limits are set to keep the worst page well under the 500ms brightline, which is the target. At most one process: the git rev-list over candidate landed shas."
+      "_rationale": "Process time of one handler page over this repo's state/warp, measured by coordinator_core/benchmarks/clearable_runs_page_cost.py --assert-under-ms 500 (Mac-mini, macOS arm64, 2026-12-23, 12,158 run dirs, source tree with the journal step): delivered 129 pages, median 258.2ms, worst 429.4ms (rerun: 121 pages, 197.2ms, 324.1ms); with the journal step replaced 125 pages, median 227.2ms, worst 363.5ms (rerun: 208.8ms, 319.6ms). Earlier, without the journal step (Windows, 2026-12-22, about 11,600 run dirs): worst 468.8ms. The page stops gathering on a process-time budget, but the landed-sha tree reads, driver checks and journal reads run after it, so the worst page sits near the 500ms brightline, which is the target. At most one process: the git rev-list over candidate landed shas, pinned by coordinator_core/tests/test_no_uncounted_spawn_on_budgeted_path.py."
     },
     "dispatch.run_terminality": {
       "target_ms": 300,

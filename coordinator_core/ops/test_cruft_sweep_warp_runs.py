@@ -10,6 +10,7 @@ from coordinator_core.ops import cruft_sweep
 from coordinator_core.ops.dispatch_emit import run_clearable
 from coordinator_core.ops.dispatch_emit.ask_contract import RUN_OUTCOME_FILE
 from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
+from coordinator_core.testing.git_template import git_template_session, seed_commit  # noqa: F401
 from pathlib import Path
 import pytest
 
@@ -19,8 +20,17 @@ DAY = 86400
 def _mark_read(root, name, disposition="DISTILLED") -> None:
     log = root / "state" / "distillation-log.md"
     log.parent.mkdir(parents=True, exist_ok=True)
+    fate = "fate"
+    committed = ["state/distillation-log.md"]
+    if disposition == "DISTILLED":
+        page = root / "docs" / "wiki" / "fixture.md"
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text("distilled")
+        fate = "docs/wiki/fixture.md"
+        committed.append(fate)
     with log.open("a", encoding="utf-8") as fh:
-        fh.write(f"## Run r1\n- state/warp/{name}/ -> {disposition}, fate (run: r1)\n")
+        fh.write(f"## Run r1\n- state/warp/{name}/ -> {disposition}, {fate} (run: r1)\n")
+    seed_commit(root, tuple(committed))
 
 
 def _run(root, name, *, outcome_age_days=None, read=True):
@@ -32,7 +42,7 @@ def _run(root, name, *, outcome_age_days=None, read=True):
     if outcome_age_days is not None:
         f = run / RUN_OUTCOME_FILE
         f.write_text("{}")
-        (run / "halted.json").write_text('{"status": "landed"}')
+        (run / "halted.json").write_text(json.dumps({"status": "landed", "sha": seed_commit(root)}))
         t = time.time() - outcome_age_days * DAY
         os.utime(f, (t, t))
     return run
@@ -61,7 +71,7 @@ def test_cited_run_kept_from_each_home_uncited_sibling_deleted(tmp_path: Path) -
     runs = {h: _run(tmp_path, n, outcome_age_days=30) for h, n in names.items()}
     for h, n in names.items():
         d = tmp_path / h
-        d.mkdir(parents=True)
+        d.mkdir(parents=True, exist_ok=True)
         (d / "note.md").write_text(f"see state/warp/{n}/outcome.json for evidence\n")
     gone = _run(tmp_path, "ask-20260104T000000-dddddd", outcome_age_days=30)
     _, n = _sweep(tmp_path)
@@ -114,7 +124,7 @@ def test_expired_watchdog_deletes_nothing(tmp_path: Path, monkeypatch: pytest.Mo
 
 def test_citation_followed_by_hyphenated_word_still_protects(tmp_path: Path) -> None:
     run = _run(tmp_path, "ask-20260101T000000-aaaaaa", outcome_age_days=30)
-    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs").mkdir(exist_ok=True)
     (tmp_path / "docs" / "n.md").write_text("see ask-20260101T000000-aaaaaa-notes here")
     assert _sweep(tmp_path) == (0, 0)
     assert run.exists()

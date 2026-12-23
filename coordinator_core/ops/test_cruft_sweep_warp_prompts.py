@@ -6,6 +6,7 @@ import time
 
 from coordinator_core.ops import cruft_sweep
 from coordinator_core.ops.dispatch_emit.ask_contract import RUN_OUTCOME_FILE
+from coordinator_core.testing.git_template import git_template_session, seed_commit  # noqa: F401
 from pathlib import Path
 import pytest
 
@@ -16,14 +17,15 @@ def _run(tmp_path, name, *, outcome_age_days=None):
     log = tmp_path / "state" / "distillation-log.md"
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("a", encoding="utf-8") as fh:
-        fh.write(f"## Run r1\n- state/warp/{name}/ -> DISTILLED, fate (run: r1)\n")
+        fh.write(f"## Run r1\n- state/warp/{name}/ -> EPHEMERAL, fate (run: r1)\n")
+    seed_commit(tmp_path, ("state/distillation-log.md",))
     run = tmp_path / "state" / "warp" / name
     (run / "prompts").mkdir(parents=True)
     (run / "prompts" / "p.md").write_text("x" * 10)
     if outcome_age_days is not None:
         f = run / RUN_OUTCOME_FILE
         f.write_text("{}")
-        (run / "halted.json").write_text('{"status": "landed"}')
+        (run / "halted.json").write_text('{"status": "landed", "sha": "%s"}' % seed_commit(tmp_path))
         t = time.time() - outcome_age_days * DAY
         os.utime(f, (t, t))
     return run

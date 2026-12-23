@@ -81,6 +81,29 @@ def test_ancestors_of_graph_shapes_one_spawn(repo, spawns) -> None:
     assert len(spawns) == 1
 
 
+def test_ancestors_of_two_thousand_targets_one_spawn(repo, spawns) -> None:
+    stream = []
+    for i in range(2000):
+        msg = f"c{i}"
+        stream.append(
+            f"commit refs/heads/main\nmark :{i + 1}\n"
+            f"author t <t@example.invalid> {1600000000 + i} +0000\n"
+            f"committer t <t@example.invalid> {1600000000 + i} +0000\n"
+            f"data {len(msg)}\n{msg}\n"
+            + (f"from :{i}\n" if i else "")
+            + "\n"
+        )
+    _git(repo, "fast-import", "--quiet", input="".join(stream))
+    shas = _git(repo, "rev-list", "main").split()
+    middle = shas[1000]
+
+    ok, got = ancestors_of(shas, middle, str(repo))
+
+    assert ok and got == frozenset(shas[1000:])
+    assert len(spawns) == 1
+    assert sum(len(a) for a in spawns[0]) < 1000
+
+
 def test_ancestors_of_bad_ref_is_unreadable_not_negative(repo) -> None:
     base = _commit(repo, "base")
     assert ancestors_of([base], "nosuchref", str(repo)) == (False, None)

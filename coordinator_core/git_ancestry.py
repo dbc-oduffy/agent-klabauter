@@ -142,7 +142,9 @@ def ancestors_of(
     unique = list(dict.fromkeys(targets))
     if not unique:
         return True, frozenset()
-    result = run_git(["rev-list", *unique, f"^{ref}"], cwd=cwd)
+    # stdin, not argv: Windows caps a command line at 32 KB.
+    revs = "".join(f"{rev}\n" for rev in [*unique, f"^{ref}"]).encode("utf-8")
+    result = run_git(["rev-list", "--stdin"], cwd=cwd, input=revs)
     if result.returncode != 0:
         return False, None
     unreached = set(result.stdout.split())
