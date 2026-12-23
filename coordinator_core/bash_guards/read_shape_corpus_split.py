@@ -60,6 +60,7 @@ from coordinator_core.bash_guards._guard_coverage import (
     iter_corpus_commands,
 )
 from coordinator_core.search import answer as _answer
+from coordinator_core import request_cwd
 
 READ_BASENAMES: Tuple[str, ...] = ("cat", "head", "tail", "sed", "ls")
 
@@ -240,7 +241,7 @@ def decline_cause(cmd: str, family: str) -> str:
         operand_paths = operands
         require_dir = False
 
-    cwd = os.getcwd()
+    cwd = request_cwd.current()
     for op in operand_paths:
         path = op if os.path.isabs(op) else os.path.join(cwd, op)
         if not os.path.exists(path):

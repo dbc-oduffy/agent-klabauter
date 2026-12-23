@@ -69,6 +69,7 @@ from coordinator_core.git.git_state import IndexParseError as _FullIndexParseErr
 from coordinator_core.git.git_state import head_blobs as _head_blobs
 from coordinator_core.git.git_state import read_index as _read_index
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core import request_cwd
 
 if TYPE_CHECKING:
     from coordinator_core.git.commit_context import CommitContext
@@ -102,7 +103,7 @@ def _run_git(args: List[str], cwd: Optional[str] = None, timeout: float = 2.0) -
             capture_output=True,
             encoding="utf-8",
             errors="replace",
-            cwd=cwd,
+            cwd=request_cwd.or_bound(cwd),
             timeout=timeout,
             **no_console_creationflags(),
         )
@@ -277,7 +278,7 @@ def diverging_paths(
     if not paths:
         return []
 
-    root = Path(cwd) if cwd is not None else Path(".")
+    root = Path(request_cwd.or_bound(cwd) or ".")
 
     relative = {p: _repo_relative_key(root, p) for p in paths}
 

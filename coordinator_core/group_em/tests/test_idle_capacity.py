@@ -49,7 +49,10 @@ def test_no_alert_when_box_is_busy() -> None:
 def test_no_alert_when_headroom_misses_the_measured_peak() -> None:
     assert ic.scan([_wait()], [_box(vram_used=20000)], PEAKS, HOLDER, now=NOW) == []
     assert ic.scan([_wait()], [_box(ram_avail_mb=7999)], PEAKS, HOLDER, now=NOW) == []
-    assert ic.scan([_wait()], [_box(load_pct=90.0, util=1.0)], PEAKS, HOLDER, now=NOW) == []
+
+
+def test_cpu_load_is_not_an_axis_of_a_gpu_job() -> None:
+    assert len(ic.scan([_wait()], [_box(load_pct=90.0, util=1.0)], PEAKS, HOLDER, now=NOW)) == 1
 
 
 def test_no_alert_for_stale_sample_or_unmeasured_peak_or_no_gpu() -> None:
@@ -105,3 +108,10 @@ def test_held_unstarted_grant_makes_the_box_not_idle() -> None:
     assert ic.scan([_wait()], [_box()], PEAKS, HOLDER, now=NOW, held=held) == []
     assert len(ic.scan([_wait()], [_box()], PEAKS, HOLDER, now=NOW, held={"machine-a": []})) == 1
     assert len(ic.scan([_wait()], [_box()], PEAKS, HOLDER, now=NOW)) == 1
+
+
+def test_a_running_grant_already_in_the_sample_is_not_subtracted_again() -> None:
+    held = {"machine-a": [{"run": "g1", "box_id": "machine-a", "granted_at": NOW, "ram_mb": 50000}]}
+    running = _box(jobs=[{"run": "g1", "peak_ram_mb": 50000}])
+    assert ic.scan([_wait()], [_box(jobs=[])], PEAKS, HOLDER, now=NOW, held=held) == []
+    assert len(ic.scan([_wait()], [running], PEAKS, HOLDER, now=NOW, held=held)) == 1

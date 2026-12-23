@@ -57,8 +57,14 @@ from typing import Any, Callable
 from coordinator_core.distill.guide_index import relevant_guides_for_batches
 from coordinator_core.distill.manifest_schema import check_schema_version
 from coordinator_core.distill.prompt_tier import LONG_PROMPT_TIER_TOKENS, estimate_tokens, over_tier
-from coordinator_core.distill.scan_digest import write_digests
+from coordinator_core.distill.scan_digest import DIGEST_DIRNAME, write_digests
 from coordinator_core.ipc import register_op
+from coordinator_core.ops._distill_containment import (
+    DistillPathError,
+    require_absolute_root,
+    require_contained,
+    require_run_dir,
+)
 from coordinator_core.ops.distill_scope import RUN_DIR_REL, wiki_slugs_as_dict
 
 __all__ = [
@@ -92,16 +98,46 @@ CONSUMER_BATCH_FIELDS: tuple[str, ...] = ("batchId", "files", "description", "fo
 
 def load_backlog_digests(repo_root: str | Path, run_id: str) -> dict[str, Any] | None:
     """The backlog pass's ``digests.json`` for ``run_id`` under ``repo_root``, or None when the
-    file is absent, unreadable, or lacks a ``topics`` list (callers then keep the per-file path)."""
+    file is absent, unreadable, or lacks a ``topics`` list (callers then keep the per-file path).
+    An unsafe ``run_id``, or a digests file or topic path leaving the repo, raises DistillPathError."""
     from coordinator_core.ops.backlog_triage_pass import OUT_DIR_REL  # noqa: PLC0415
 
-    if not run_id or ".." in run_id or "/" in run_id or "\\" in run_id:
-        return None
+    root = Path(repo_root)
+    require_run_dir(root, "backlog_run_id", run_id, base=OUT_DIR_REL)
+    path = require_contained(root, "backlog_run_id", f"{OUT_DIR_REL}/{run_id}/digests.json")
     try:
-        data = json.loads((Path(repo_root) / OUT_DIR_REL / run_id / "digests.json").read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return data if isinstance(data, dict) and isinstance(data.get("topics"), list) else None
+    if not (isinstance(data, dict) and isinstance(data.get("topics"), list)):
+        return None
+    for i, topic in enumerate(data["topics"]):
+        for j, rel in enumerate(topic.get("paths", []) if isinstance(topic, dict) else []):
+            require_contained(root, f"topics[{i}].paths[{j}]", rel)
+    return data
+
+
+def _require_list(param: str, value: object) -> list:
+    if not isinstance(value, list):
+        raise DistillPathError(param, value, "not a list")
+    return value
+
+
+def _require_manifest_paths(root: Path, manifest: dict[str, Any]) -> None:
+    """Refuse a manifest whose run id, batch files, wiki dirs or wiki pages leave ``root``."""
+    run_id = manifest["run_id"]
+    require_run_dir(root, "run_id", run_id)
+    require_contained(root, "run_id", f"{RUN_DIR_REL}/{run_id}/{DIGEST_DIRNAME}")
+    for i, batch in enumerate(_require_list("batches", manifest["batches"])):
+        for j, rel in enumerate(_require_list(f"batches[{i}]", batch)):
+            require_contained(root, f"batches[{i}][{j}]", rel)
+    for i, wiki_dir in enumerate(_require_list("wiki_dirs", manifest["wiki_dirs"])):
+        require_contained(root, f"wiki_dirs[{i}]", wiki_dir)
+    slugs = manifest["wiki_slugs"]
+    entries = slugs.items() if isinstance(slugs, dict) else enumerate(_require_list("wiki_slugs", slugs))
+    for key, entry in entries:
+        rel = entry.get("path") if isinstance(entry, dict) else entry
+        require_contained(root, f"wiki_slugs[{key}].path", rel)
 
 
 def topic_units(digests: dict[str, Any]) -> list[dict[str, Any]]:
@@ -514,6 +550,8 @@ def _handler(params: dict, repo_root: Any = None) -> dict:
     repo_root_param = params.get("repo_root")
     if not repo_root_param:
         raise ValueError("distill.workflow_input requires a non-empty 'repo_root' param")
+    root = require_absolute_root("repo_root", repo_root_param)
+    _require_manifest_paths(root, manifest)
 
     backlog_digests = load_backlog_digests(
         repo_root_param, params.get("backlog_run_id") or manifest["run_id"]

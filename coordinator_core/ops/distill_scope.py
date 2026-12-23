@@ -108,6 +108,14 @@ from coordinator_core import run_watermark as _run_watermark
 from coordinator_core.testing.suite_run_record import read_head_sha as _head_sha  # file read, no git spawn (spawn audit)
 from coordinator_core.machine_resolver import registry_get
 from coordinator_core.memo_corpus import memo_corpus_root
+from coordinator_core.ops._distill_containment import (
+    DistillPathError,
+    require_contained,
+    require_glob,
+    require_match,
+    require_repo_root,
+    require_run_dir,
+)
 from coordinator_core.ops.fleet._common import main_worktree_root
 from coordinator_core.session import record_homes
 from coordinator_core.wire_paths import rel_id
@@ -697,8 +705,10 @@ def _code_fingerprint() -> str:
     return f"{_CACHE_LAYOUT}:{digest}"
 
 
-def _load_cache(path: Path, root: Path) -> dict[str, Any]:
+def _load_cache(path: Path | None, root: Path) -> dict[str, Any]:
     """The stored payload, or {} when absent, unreadable, or written under another schema or repo."""
+    if path is None:
+        return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -708,8 +718,10 @@ def _load_cache(path: Path, root: Path) -> dict[str, Any]:
     return data
 
 
-def _store_cache(path: Path, root: Path, payload: dict[str, Any]) -> bool:
-    """Atomic write (tmp + os.replace); a failed store is non-fatal and reports False."""
+def _store_cache(path: Path | None, root: Path, payload: dict[str, Any]) -> bool:
+    """Atomic write (tmp + os.replace); a failed or refused store is non-fatal and reports False."""
+    if path is None:
+        return False
     tmp = path.with_suffix(f".{os.getpid()}.tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -732,9 +744,17 @@ def _cache_dir(worktree_root: Path) -> Path:
     return (Path(base) if base else worktree_root / ".coordinator-local" / "cache") / _CACHE_SUBDIR
 
 
-def _cache_file(worktree_root: Path, kind: str) -> Path:
+def _cache_file(worktree_root: Path, kind: str) -> Path | None:
+    """The cache file for ``kind``, or None (no caching) when the in-repo default resolves outside
+    the repo. A base set through ``CACHE_KEY`` is not checked."""
     tag = hashlib.sha1(str(worktree_root).encode("utf-8")).hexdigest()[:12]
-    return _cache_dir(worktree_root) / f"{kind}-{tag}.json"
+    path = _cache_dir(worktree_root) / f"{kind}-{tag}.json"
+    if not registry_get(CACHE_KEY):
+        try:
+            require_contained(worktree_root, "cache", path.relative_to(worktree_root).as_posix())
+        except DistillPathError:
+            return None
+    return path
 
 
 def _stat_key(entry: Any) -> tuple[int, int] | None:
@@ -858,9 +878,13 @@ class _ScopeCache:
         )
 
 
-def _walk_files(root: Path, *, strict: bool) -> list[tuple[str, os.DirEntry]]:
+def _walk_files(
+    root: Path, *, strict: bool, contain: tuple[Path, str] | None = None
+) -> list[tuple[str, os.DirEntry]]:
     """Every regular file under ``root`` as ``(root-relative posix path, DirEntry)``, unordered.
-    Symlinked directories are not descended. ``strict`` re-raises a directory that cannot be listed."""
+    Symlinked directories are not descended. ``strict`` re-raises a directory that cannot be listed.
+    ``contain`` is ``(repo root, param name)``: a symlinked file leading outside that root raises
+    DistillPathError under that name."""
     out: list[tuple[str, os.DirEntry]] = []
     stack: list[tuple[str, str]] = [(str(root), "")]
     while stack:
@@ -877,6 +901,8 @@ def _walk_files(root: Path, *, strict: bool) -> list[tuple[str, os.DirEntry]]:
             if entry.is_dir(follow_symlinks=False):
                 stack.append((entry.path, rel + "/"))
             elif entry.is_file():
+                if contain is not None and entry.is_symlink():
+                    require_match(contain[0], contain[1], os.path.abspath(entry.path))
                 out.append((rel, entry))
     return out
 
@@ -896,21 +922,73 @@ class _PathEntry:
 _COHORT_DIR_GLOB_RE = re.compile(r"^((?:[^*?\[\]/]+/)*[^*?\[\]/]+)/\*\*/\*\.md$")
 
 
-def _cohort_files(worktree_root: Path, spec: CohortSpec) -> list[tuple[str, Any]]:
-    """Worktree-relative ``(path, entry)`` for every file ``spec.glob`` matches, unordered."""
+def _cohort_files(worktree_root: Path, spec: CohortSpec, param: str) -> list[tuple[str, Any]]:
+    """Worktree-relative ``(path, entry)`` for every file ``spec.glob`` matches, unordered.
+    ``param`` names the input in a refusal."""
+    require_glob(worktree_root, param, spec.glob)
     match = _COHORT_DIR_GLOB_RE.match(spec.glob)
     if match is not None and not ({".", ".."} & set(match.group(1).split("/"))):
         prefix = match.group(1) + "/"
         return [
             (prefix + rel, entry)
-            for rel, entry in _walk_files(worktree_root / match.group(1), strict=False)
+            for rel, entry in _walk_files(
+                worktree_root / match.group(1), strict=False, contain=(worktree_root, param)
+            )
             if entry.name.endswith(".md")
         ]
-    return [
-        (rel_id(candidate, worktree_root), _PathEntry(candidate))
-        for candidate in worktree_root.glob(spec.glob)
-        if candidate.is_file()
-    ]
+    found: list[tuple[str, Any]] = []
+    for candidate in worktree_root.glob(spec.glob):
+        if candidate.is_file():
+            require_match(worktree_root, param, os.path.abspath(candidate))
+            found.append((rel_id(candidate, worktree_root), _PathEntry(candidate)))
+    return found
+
+
+def _require_wiki_dirs(worktree_root: Path, wiki_dirs: object) -> None:
+    if not isinstance(wiki_dirs, (list, tuple)):
+        raise DistillPathError("wiki_dirs", wiki_dirs, "not a list")
+    for index, wiki_dir in enumerate(wiki_dirs):
+        require_contained(worktree_root, f"wiki_dirs[{index}]", wiki_dir)
+
+
+def _require_cohort_globs(worktree_root: Path, cohort_specs: Sequence[CohortSpec]) -> None:
+    for index, spec in enumerate(cohort_specs):
+        require_glob(worktree_root, f"cohort_specs[{index}].glob", spec.glob)
+
+
+def _require_scan_paths(
+    worktree_root: Path,
+    *,
+    specs_dir: object,
+    plans_dir: object,
+    handoffs_dir: object,
+    memos_dir: object,
+    log_path: object,
+) -> None:
+    """Refuse a scan directory or log, shards included, that leaves the repo. ``memos_dir`` None
+    means this repo's memo archive, which is checked like a named one."""
+    if memos_dir is None:
+        memos_dir = _memo_archive_reldir(worktree_root)
+    for param, value in (
+        ("specs_dir", specs_dir),
+        ("plans_dir", plans_dir),
+        ("handoffs_dir", handoffs_dir),
+        ("memos_dir", memos_dir),
+        ("log_path", log_path),
+    ):
+        require_contained(worktree_root, param, value)
+    log = worktree_root / str(log_path)
+    require_contained(worktree_root, "log_path", _log_store.shard_dir(Path(str(log_path))).as_posix())
+    for part in _log_store.log_files(log):
+        if part.is_symlink():
+            require_match(worktree_root, "log_path", os.path.abspath(part))
+
+
+def _require_run_paths(worktree_root: Path, run_id: object) -> Path:
+    """The run directory for ``run_id``, refused when it or its digest directory leaves the repo."""
+    run_dir = require_run_dir(worktree_root, "run_id", run_id)
+    require_contained(worktree_root, "run_id", f"{RUN_DIR_REL}/{run_id}/{_scan_digest.DIGEST_DIRNAME}")
+    return run_dir
 
 
 def _filter_fact(cache: _ScopeCache, filter_name: str, rel: str, entry: Any) -> bool:
@@ -1050,10 +1128,12 @@ def _warp_runs_to_offer(worktree_root: Path, log_path: str) -> set[str]:
 _WARP_RUN_MEMBER_FILES = ("run-outcome.json", "halted.json", "run.json")
 
 
-def _warp_run_members(worktree_root: Path, log_path: str) -> list[tuple[str, Any]]:
+def _warp_run_members(worktree_root: Path, log_path: str, param: str) -> list[tuple[str, Any]]:
     """One worktree-relative ``(path, entry)`` per admitted run that holds a member file. The log
-    is read only when some run dir holds one."""
+    is read only when some run dir holds one. A symlinked run dir or member file leading outside
+    the repo raises DistillPathError under ``param``."""
     warp_root = Path(record_homes.home_dir(str(worktree_root), "warp"))
+    require_contained(worktree_root, param, record_homes.home_rel("warp"))
     found: dict[str, Path] = {}
     for filename in _WARP_RUN_MEMBER_FILES:
         for candidate in warp_root.glob(f"*/{filename}"):
@@ -1061,6 +1141,10 @@ def _warp_run_members(worktree_root: Path, log_path: str) -> list[tuple[str, Any
                 found.setdefault(candidate.parent.name, candidate)
     if not found:
         return []
+    for name in sorted(found):
+        for path in (warp_root / name, found[name]):
+            if path.is_symlink():
+                require_match(worktree_root, param, os.path.abspath(path))
     admitted = _warp_runs_to_offer(worktree_root, log_path)
     return [(rel_id(path, worktree_root), _PathEntry(path)) for name, path in found.items() if name in admitted]
 
@@ -1077,6 +1161,14 @@ def _gather_cohorts(
     cohort_specs: list[CohortSpec] | None,
 ) -> _Cohorts:
     """The cohort scans compute_scope assembles: one walk per tree, facts from ``cache``."""
+    _require_scan_paths(
+        worktree_root,
+        specs_dir=specs_dir,
+        plans_dir=plans_dir,
+        handoffs_dir=handoffs_dir,
+        memos_dir=memos_dir,
+        log_path=log_path,
+    )
     specs_path = worktree_root / specs_dir
     plans_path = worktree_root / plans_dir
     entries: dict[str, Any] = {}
@@ -1084,7 +1176,11 @@ def _gather_cohorts(
     # Cohort paths are worktree-relative everywhere in the manifest: the specs/plans trees are
     # walked tree-relative and re-keyed here so a consumer never needs to know which base a cohort uses.
     specs_dir_posix = Path(specs_dir).as_posix()
-    specs_files = _walk_files(specs_path, strict=True) if specs_path.is_dir() else []
+    specs_files = (
+        _walk_files(specs_path, strict=True, contain=(worktree_root, "specs_dir"))
+        if specs_path.is_dir()
+        else []
+    )
     log = cache.log_facts(worktree_root / log_path)
 
     sidecar_rels: list[str] = []
@@ -1124,7 +1220,7 @@ def _gather_cohorts(
     plans_cohort: list[str] = []
     if plans_path.is_dir():
         plans_dir_posix = Path(plans_dir).as_posix()
-        plans_files = _walk_files(plans_path, strict=True)
+        plans_files = _walk_files(plans_path, strict=True, contain=(worktree_root, "plans_dir"))
         plans_all = {rel for rel, entry in plans_files if not is_sidecar_filename(entry.name)}
         plans_debt = set(_debt(log, plans_path, plans_all).harvest_debt)
         for rel, entry in plans_files:
@@ -1145,12 +1241,22 @@ def _gather_cohorts(
         else _default_cohort_specs(handoffs_dir, memos_dir if memos_dir is not None else memo_archive)
     )
     data_driven: dict[str, list[str]] = {}
-    for spec in resolved:
+    # Refusals name the caller's own index, so the prepended log rows do not count.
+    logs_prefix = len(LOGS_COHORT_SPECS)
+    if cohort_specs is None or tuple(cohort_specs[:logs_prefix]) != LOGS_COHORT_SPECS:
+        logs_prefix = 0
+    for index, spec in enumerate(resolved):
         members = data_driven.setdefault(spec.name, [])
+        if index < logs_prefix:
+            param = LOGS_COHORT
+        elif cohort_specs is not None:
+            param = f"cohort_specs[{index - logs_prefix}].glob"
+        else:
+            param = {"handoffs": "handoffs_dir", "memos": "memos_dir"}.get(spec.name, spec.name)
         files = (
-            _warp_run_members(worktree_root, log_path)
+            _warp_run_members(worktree_root, log_path, param)
             if spec.name == WARP_RUNS_COHORT
-            else _cohort_files(worktree_root, spec)
+            else _cohort_files(worktree_root, spec, param)
         )
         for rel, entry in files:
             if spec.name == LOGS_COHORT and rel.rsplit("/", 1)[-1].startswith(_LOG_NON_ENTRY_PREFIX):
@@ -1223,18 +1329,22 @@ class _Admitted:
 
 def _captured_keys(cache: _ScopeCache, worktree_root: Path, wiki_dirs: list[str]) -> set[str]:
     """Stems of every plan, spec or completed file a wiki guide or decision record already names."""
+    _require_wiki_dirs(worktree_root, wiki_dirs)
+    require_contained(worktree_root, "decisions_dir", _DECISIONS_DIR)
     files: list[tuple[str, Any]] = []
-    for wiki_dir in wiki_dirs:
+    for index, wiki_dir in enumerate(wiki_dirs):
         wiki_path = worktree_root / wiki_dir
         if wiki_path.is_dir():
             files.extend(
                 (rel_id(md, worktree_root), _PathEntry(md))
-                for md in _wiki_md_files(wiki_path)
+                for md in _wiki_md_files(wiki_path, contain=(worktree_root, f"wiki_dirs[{index}]"))
                 if md.name != "_index.md" and not md.name.startswith(".")
             )
     files.extend(
         (f"{_DECISIONS_DIR}/{rel}", entry)
-        for rel, entry in _walk_files(worktree_root / _DECISIONS_DIR, strict=False)
+        for rel, entry in _walk_files(
+            worktree_root / _DECISIONS_DIR, strict=False, contain=(worktree_root, "decisions_dir")
+        )
         if _is_md(entry.name)
     )
     captured: set[str] = set()
@@ -1371,7 +1481,9 @@ def _cohort_excluded_count(
         1
         for spec in _default_cohort_specs(handoffs_dir, memos)
         if spec.name != WARP_RUNS_COHORT
-        for rel, _entry in _cohort_files(worktree_root, spec)
+        for rel, _entry in _cohort_files(
+            worktree_root, spec, "handoffs_dir" if spec.name == "handoffs" else "memos_dir"
+        )
         if rel not in gathered.entries
     )
 
@@ -1457,6 +1569,7 @@ def _write_digests(
     A file whose digest this run id already wrote, still on disk with the stat it was written
     with, is not rewritten; a stat hit never re-reads the source, a miss builds the same
     digest ``write_digests`` would. A file that cannot be read is omitted."""
+    require_contained(worktree_root, "run_id", f"{run_dir_rel}/{_scan_digest.DIGEST_DIRNAME}")
     digest_dir = worktree_root / run_dir_rel / _scan_digest.DIGEST_DIRNAME
     digest_dir.mkdir(parents=True, exist_ok=True)
     texts = _DigestTextCache(worktree_root)
@@ -1523,7 +1636,12 @@ def scannable_count(
     source leaves it unrestricted. ``cohort_specs`` omitted means PM_RULING_2026_08_06_COHORT_SPECS; the
     logs cohort is always scanned, for citations only. Without ``owed_since_watermark`` it equals
     ``compute_scope(..., admit=True)`` ``counts["scannable"] + counts["deferred"]`` on the same tree. ``cap`` clamps the result.
-    An absent ``log_path`` counts as an empty baseline, as compute_scope does."""
+    An absent ``log_path`` counts as an empty baseline, as compute_scope does. An absolute
+    ``log_path`` under ``worktree_root`` is accepted; any path leaving the repo raises DistillPathError."""
+    if os.path.isabs(log_path) and Path(log_path).is_relative_to(worktree_root):
+        log_path = Path(log_path).relative_to(worktree_root).as_posix()
+    if cohort_specs is not None:
+        _require_cohort_globs(worktree_root, cohort_specs)
     cache = _ScopeCache(worktree_root)
     gathered = _gather_cohorts(
         worktree_root,
@@ -1693,7 +1811,13 @@ def compute_scope(
 
     An absent or header-only log_path is a fresh repo: zero harvested rows, empty baseline.
     A log with content but no parseable row still raises DistillationLogUnparseableError.
+    An unsafe ``run_id``, or a path or glob that leaves the repo, raises DistillPathError.
     """
+    _require_run_paths(worktree_root, run_id)
+    if cohort_specs is not None:
+        _require_cohort_globs(worktree_root, cohort_specs)
+    if wiki_dirs is not None:
+        _require_wiki_dirs(worktree_root, wiki_dirs)
     cache = _ScopeCache(worktree_root)
     gathered = _gather_cohorts(
         worktree_root,
@@ -1715,12 +1839,13 @@ def compute_scope(
     sidecar_cohort = gathered.sidecars
 
     resolved_wiki_dirs = list(wiki_dirs) if wiki_dirs is not None else _default_wiki_dirs(worktree_root)
+    _require_wiki_dirs(worktree_root, resolved_wiki_dirs)
     wiki_slugs_map: dict[str, str] = {}
-    for wiki_dir in resolved_wiki_dirs:
+    for index, wiki_dir in enumerate(resolved_wiki_dirs):
         wiki_path = worktree_root / wiki_dir
         if not wiki_path.is_dir():
             continue
-        for md_file in _wiki_md_files(wiki_path):
+        for md_file in _wiki_md_files(wiki_path, contain=(worktree_root, f"wiki_dirs[{index}]")):
             if md_file.name == "_index.md" or md_file.name.startswith("."):
                 continue
             slug = slugify_stem(md_file.stem)
@@ -1911,9 +2036,10 @@ def wiki_slugs_as_dict(manifest: dict[str, Any]) -> dict[str, str]:
     return {row["slug"]: row["path"] for row in manifest["wiki_slugs"]}
 
 
-def _wiki_md_files(wiki_path: Path) -> list[Path]:
+def _wiki_md_files(wiki_path: Path, *, contain: tuple[Path, str]) -> list[Path]:
     """``sorted(wiki_path.rglob("*.md"))`` from one scandir walk: every entry named ``*.md``,
-    Path-ordered (component-wise), symlinked directories not descended."""
+    Path-ordered (component-wise), symlinked directories not descended. ``contain`` is
+    ``(repo root, param name)``: a symlinked ``*.md`` leading outside raises DistillPathError."""
     found: list[Path] = []
     stack: list[tuple[str, tuple[str, ...]]] = [(str(wiki_path), ())]
     while stack:
@@ -1925,6 +2051,8 @@ def _wiki_md_files(wiki_path: Path) -> list[Path]:
             continue
         for entry in entries:
             if entry.name.endswith(".md"):
+                if entry.is_symlink():
+                    require_match(contain[0], contain[1], os.path.abspath(entry.path))
                 found.append(wiki_path.joinpath(*parts, entry.name))
             if entry.is_dir(follow_symlinks=False):
                 stack.append((entry.path, (*parts, entry.name)))
@@ -2063,6 +2191,7 @@ def retire_prior_scope_dirs(worktree_root: Path, run_id: str) -> list[str]:
     each other's artifacts. A failed rmtree is skipped silently."""
     import time
 
+    _require_run_paths(worktree_root, run_id)
     base = worktree_root / RUN_DIR_REL
     if not base.is_dir():
         return []
@@ -2084,7 +2213,7 @@ def retire_prior_scope_dirs(worktree_root: Path, run_id: str) -> list[str]:
 
 
 def _write_run_file(worktree_root: Path, run_id: str, name: str, obj: dict[str, Any]) -> Path:
-    run_dir = worktree_root / RUN_DIR_REL / run_id
+    run_dir = require_run_dir(worktree_root, "run_id", run_id)
     run_dir.mkdir(parents=True, exist_ok=True)
     target = run_dir / name
     body = json.dumps(obj, indent=2).encode("utf-8")
@@ -2266,8 +2395,8 @@ def _handler(params: dict, repo_root: Path | None = None) -> dict:
     matching artifact.emit's AC5 precedent).
     """
     param_root = params.get("repo_root")
-    if param_root:
-        repo_root = Path(param_root)
+    if param_root is not None:
+        repo_root = require_repo_root("repo_root", param_root)
     if repo_root is None:
         raise ValueError(
             "distill.scope requires a per-repo dispatch key (_origin_worktree); "
@@ -2329,8 +2458,9 @@ def _handler(params: dict, repo_root: Path | None = None) -> dict:
                 f"row dicts; got {type(raw_specs).__name__}"
             )
 
-    retire_prior_scope_dirs(worktree_root, run_id)
     result = compute_scope(worktree_root, write_digests=True, admit=True, **kwargs)
+    # Retire deletes, so it stays after compute_scope: every refusal comes first.
+    retire_prior_scope_dirs(worktree_root, run_id)
     from coordinator_core.ops import backlog_pass_ledger
     from coordinator_core.ops.distill_workflow_input import attach_relevant_guides, shard_workflow_input
 

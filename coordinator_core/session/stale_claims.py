@@ -54,6 +54,7 @@ from coordinator_core.lifecycle import git_common_dir
 from coordinator_core.ops.fleet._common import collect_live_handoff_paths
 from coordinator_core.session import handoff_claim_index, record_homes
 from coordinator_core.session.liveness import session_live
+from coordinator_core import request_cwd
 
 
 class StaleClaimHandoff(NamedTuple):
@@ -101,7 +102,7 @@ def list_stale_claim_handoffs(repo_root: Optional[str] = None) -> List[StaleClai
     contract; callers get "nothing found" rather than a crash) — this module
     is a best-effort FACTS reporter, not a hard-failing gate.
     """
-    root = Path(repo_root).resolve() if repo_root else Path.cwd()
+    root = Path(repo_root).resolve() if repo_root else Path(request_cwd.current())
     cwd_str = str(root)
 
     stale: List[StaleClaimHandoff] = []

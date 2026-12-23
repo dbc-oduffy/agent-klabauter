@@ -77,7 +77,7 @@ def test_raw_ask_is_ledger_bearing_and_unbound_until_its_gate(repo, capsys):
     _put(repo)
     rl.bind(repo, path.parent.name, REL, ask_text="add a thing")
     assert [(r["source_text"], r["anchor"]) for r in _rows(repo)] == [
-        ("make the seed verbatim", "pm_verbatims"), ("add a thing", "ask"),
+        ("make the seed verbatim", "pm_verbatims turn 1"), ("add a thing", "ask"),
     ]
 
 

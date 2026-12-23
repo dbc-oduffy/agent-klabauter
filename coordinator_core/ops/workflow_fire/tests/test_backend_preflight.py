@@ -53,11 +53,18 @@ def test_marker_refuses_unprobed_backend():
     assert bp.preflight("grok", run=_never)["refused"] == "credit_exhausted"
 
 
-def test_agy_key_present_and_absent(monkeypatch):
+def test_agy_api_key_route_key_present_and_absent(monkeypatch):
     monkeypatch.setattr("sys.platform", "linux")
-    assert bp.preflight("agy", env={"GEMINI_API_KEY": "k"}, run=_never) == {"status": "ok"}
-    out = bp.preflight("agy", env={}, run=_never)
+    on = {"CODEX_RUNNER_ALLOW_API_KEY": "1"}
+    assert bp.preflight("agy", env={**on, "GEMINI_API_KEY": "k"}, run=_never) == {"status": "ok"}
+    out = bp.preflight("agy", env=on, run=_never)
     assert out["refused"] == "auth_expired" and out["backend"] == "agy"
+
+
+def test_agy_oauth_route_without_key_is_unprobed_not_refused(monkeypatch):
+    monkeypatch.setattr("sys.platform", "linux")
+    out = bp.preflight("agy", env={}, run=_never)
+    assert out == {"status": "unprobed", "detail": "agy OAuth sign-in not probed"}
 
 
 def test_probe_exception_is_unprobed(monkeypatch):

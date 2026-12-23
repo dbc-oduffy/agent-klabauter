@@ -30,7 +30,7 @@ from coordinator_core.group_em import box_registry, capacity_admit, capacity_rec
 from coordinator_core.group_em.atomic_record import holder_lock
 from coordinator_core.ipc import register_op
 
-_AXES = ("ram_mb", "vram_mib", "cores")
+_AXES = ("ram_mb", "vram_mib")
 BASIS_UNMEASURED = "unmeasured"
 _STATE_OK = "ok"
 _STATE_STALE = "stale"
@@ -44,7 +44,7 @@ def _num(value: object) -> Optional[float]:
 
 
 def _declared(p: dict) -> tuple:
-    """``(axes or None, core_class or None, error)`` from ``declared``: ram_mb, vram_mib, cores, core_class."""
+    """``(axes or None, core_class or None, error)`` from ``declared``: ram_mb, vram_mib, core_class; ``cores`` is ignored."""
     v = p.get("declared")
     if v is None:
         return None, None, None
@@ -120,9 +120,12 @@ def _view(rec: dict, row: Optional[dict], held: list, now: float) -> dict:
     load = fleet_balance.load_pct(row)
     sample = {
         "box_id": box_id, "gpus": row.get("gpus"), "ram_avail_mb": row.get("ram_free_mb"),
-        "cores_logical": row.get("cores"), "load_pct": load,
+        "jobs": row.get("jobs"), "age_s": age, "stale": False,
     }
-    free = capacity_admit.headroom(sample, held)
+    free = capacity_admit.headroom(
+        sample, capacity_admit.charged(held, sample, now), now
+    )
+    cores = _num(row.get("cores"))
     hetero, by_class = _by_class(row)
     view.update(
         ram_free_mb=free["ram_mb"], cores=row.get("cores"), load=load, gpu_util_pct=_gpu_util(row),
@@ -130,34 +133,27 @@ def _view(rec: dict, row: Optional[dict], held: list, now: float) -> dict:
     )
     if hetero:
         view["free_cores_by_class"] = by_class
-    elif free["cores"] is not None:
-        view["free_cores"] = round(max(0.0, free["cores"]), 1)
+    elif cores is not None and load is not None:
+        view["free_cores"] = round(cores * (1.0 - min(max(load, 0.0), 100.0) / 100.0), 1)
     return view
 
 
-def _score(view: dict, core_class: Optional[str]) -> Optional[tuple]:
-    """Ranking key (bigger is freer) of a usable box; None when it cannot take this booking."""
+def _score(view: dict, core_class: Optional[str], wants_card: bool) -> Optional[tuple]:
+    """Ranking key (bigger is freer) of a usable box, by the memory the job asks for first; None when it cannot
+    take this booking."""
     if view["state"] != _STATE_OK:
         return None
-    by_class = view["free_cores_by_class"]
-    if core_class is not None:
-        free = _num(by_class.get(core_class)) if isinstance(by_class, dict) else None
-        if free is None:
-            return None
-    elif isinstance(by_class, dict):
-        free = _num(by_class.get("p"))
-    elif view["free_cores"] is None:
+    if core_class is not None and _num((view["free_cores_by_class"] or {}).get(core_class)) is None:
         return None
-    else:
-        free = _num(view["free_cores"])
-    return (free or 0.0, _num(view["vram_free_mib"]) or 0.0)
+    vram, ram = _num(view["vram_free_mib"]) or 0.0, _num(view["ram_free_mb"]) or 0.0
+    return (vram, ram) if wants_card else (ram, vram)
 
 
-def _pick(views: list, core_class: Optional[str]) -> tuple:
+def _pick(views: list, core_class: Optional[str], wants_card: bool) -> tuple:
     """``(box_id or None, class_fallback)``: the freest usable box, falling back to any usable box
     when none carries ``core_class``."""
     for cls in ((core_class, None) if core_class is not None else (None,)):
-        scored = [(s, v["box_id"]) for v in views if (s := _score(v, cls)) is not None]
+        scored = [(s, v["box_id"]) for v in views if (s := _score(v, cls, wants_card)) is not None]
         if scored:
             return max(scored, key=lambda t: (t[0], t[1]))[1], cls is None and core_class is not None
     return None, False
@@ -194,10 +190,12 @@ def _groupem_fleet_book(params: dict, repo_root: Optional[Path] = None) -> dict:
     Params:
         job_type (str) -- required; the kind of work booked.
         box_id (str, optional) -- book on this box (registry id or alias); absent, the box with the
-            most free cores (P-cores on a heterogeneous box), then most free VRAM, among fresh ``ok`` boxes.
+            most free VRAM for a job that needs VRAM, else the most free RAM, among fresh ``ok`` boxes.
         run (str, optional) -- the run label; minted when absent. requester_sid (str, optional).
-        declared (dict, optional) -- ram_mb / vram_mib / cores held against the box, and ``core_class``
-            ("p" / "e") to pick by that class's free cores.
+        declared (dict, optional) -- ram_mb / vram_mib held against the box until ``groupem.job_progress``
+            sends ``done`` or the job is seen to end (on another box: 30 minutes after the booking or its
+            last progress), and ``core_class`` ("p" / "e") to pick only a box
+            that has that class.
 
     Returns:
         {booked, run, job_type, box_id, alias, basis, recorded, boxes: [{box_id, alias, state,
@@ -237,6 +235,11 @@ def _groupem_fleet_book(params: dict, repo_root: Optional[Path] = None) -> dict:
         held = capacity_admit.read_held({}, home, now)
         views = [_view(rec, rows[rec["box_id"]], held, now) for rec in records]
 
+        axes = declared
+        basis = capacity_admit.PEAK_DECLARED if axes else None
+        if not axes:
+            axes = _peak_axes(job_peaks.peak(job_type, home))
+            basis = capacity_admit.PEAK_MEASURED if axes else BASIS_UNMEASURED
         reply: dict = {}
         if p.get("box_id"):
             target_rec = _resolve(records, p["box_id"])
@@ -244,20 +247,15 @@ def _groupem_fleet_book(params: dict, repo_root: Optional[Path] = None) -> dict:
                 return {"error": f"box_id {p['box_id']!r} is not registered"}
             target = target_rec["box_id"]
         else:
-            target, class_fallback = _pick(views, core_class)
+            target, class_fallback = _pick(views, core_class, bool(axes.get("vram_mib")))
             if class_fallback:
                 reply["class_fallback"] = True
             if target is None:
                 target, reply["reason"] = local, "no_fresh_box"
         run = p.get("run") or f"{job_type}-{uuid.uuid4().hex[:8]}"
-        axes = declared
-        basis = capacity_admit.PEAK_DECLARED if axes else None
-        if not axes:
-            axes = _peak_axes(job_peaks.peak(job_type, home))
-            basis = capacity_admit.PEAK_MEASURED if axes else BASIS_UNMEASURED
         row = {
             "run": run, "job_type": job_type, "box_id": target, "gpu_index": None, "granted_at": now,
-            "ttl_s": capacity_admit.GRANT_TTL_S, "basis": basis, "requester_sid": p.get("requester_sid"),
+            "basis": basis, "requester_sid": p.get("requester_sid"),
             **{a: axes.get(a) for a in _AXES},
         }
         if core_class is not None:

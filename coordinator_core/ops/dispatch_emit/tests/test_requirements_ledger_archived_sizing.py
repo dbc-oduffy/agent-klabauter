@@ -93,3 +93,12 @@ def test_mutate_register_on_archived_sizing_writes_the_archive_only(repo) -> Non
     rows = rr.read_register(archived.read_text(encoding="utf-8")).rows
     assert [r["source_text"] for r in rows] == ["late revision"]
     assert not any((repo / "state" / "sizings").iterdir())
+
+
+@pytest.mark.parametrize("anchor", ["pm_verbatims", "pm_verbatims turn 1", "ask"])
+def test_pm_words_held_by_another_row_are_not_added_again(repo, anchor) -> None:
+    _write(repo / REL)
+    rl._append_rows(repo, REL, [("build the op", "revision@2026-10-19T00:00:00Z")])
+    rl._append_rows(repo, REL, [("build the op", anchor)])
+    rows = rr.read_register((repo / REL).read_text(encoding="utf-8")).rows
+    assert [r["source_text"] for r in rows] == ["build the op"]

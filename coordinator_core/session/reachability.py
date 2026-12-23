@@ -178,6 +178,7 @@ import os
 from dataclasses import dataclass, field
 
 from coordinator_core.session import harness_registry
+from coordinator_core import request_cwd
 
 _SOCKET_ENV_VAR = "CLAUDE_CODE_MESSAGING_SOCKET"
 
@@ -740,7 +741,7 @@ def resolve_address(owner_id: str, this_repo_root: str | None = None) -> Resolve
             outcome="not_reachable", reason=NotReachableReason.NO_OWNER_ID
         )
 
-    root = this_repo_root if this_repo_root else os.getcwd()
+    root = this_repo_root if this_repo_root else request_cwd.current()
 
     snapshot = harness_registry.snapshot()
 

@@ -97,6 +97,16 @@ static void check_envelope(const char *what, const char *json,
     free(rf.stderr_buf.data);
 }
 
+static void check_result_state(const char *what, const char *json, const char *want) {
+    result_fields_t rf;
+    int have_error = 0;
+    long code = 0;
+    parse_response_envelope(json, strlen(json), &rf, &have_error, &code);
+    check_str(what, rf.state, want);
+    free(rf.stdout_buf.data);
+    free(rf.stderr_buf.data);
+}
+
 /* Not in door_core.h (outside this change's footprint); defined in door_core.c. */
 int door_repo_root_search_precheck_payload(const char *payload, size_t plen, buf_t *out);
 
@@ -145,6 +155,30 @@ static int run_when_applies_mode(const char *legs) {
     printf("%d\n", door_when_applies(legs, in.data, in.len));
     free(in.data);
     return 0;
+}
+
+/* A one-file fake for door_files_t: "c.json" holds g_conditions, everything else is absent. */
+static const char *g_conditions = "";
+
+static int fake_kind(const char *path) { return strcmp(path, "c.json") == 0 ? 1 : 0; }
+
+static int fake_read(const char *path, size_t cap, buf_t *out) {
+    (void)path;
+    return strlen(g_conditions) <= cap && buf_append(out, g_conditions, strlen(g_conditions));
+}
+
+static int fake_find(const char *dir, const char *pattern) {
+    (void)dir; (void)pattern;
+    return 0;
+}
+
+static void check_conditions(const char *label, const char *conditions, int want) {
+    static const door_files_t files = { fake_kind, fake_read, fake_find };
+    static const char payload[] = "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"}}";
+    char name[160];
+    snprintf(name, sizeof name, "conditions/%s", label);
+    g_conditions = conditions;
+    check_int(name, door_when_applies_with("@c.json", payload, sizeof payload - 1, NULL, &files), want);
 }
 
 /* One door_when_applies case on a payload that needs no file state. */
@@ -197,6 +231,12 @@ int main(int argc, char **argv) {
         char b[] = "root";
         check_int("trim/no_trailing", (long)trim_sidecar_trailing(b, strlen(b)), 4);
         check_str("trim/no_trailing_bytes", b, "root");
+
+        check_result_state("result/state",
+                           "{\"result\":{\"state\":\"running\",\"exit_code\":0,\"stdout\":\"\",\"stderr\":\"\"}}",
+                           "running");
+        check_result_state("result/no_state",
+                           "{\"result\":{\"exit_code\":0,\"stdout\":\"\",\"stderr\":\"\"}}", "");
 
         char c[] = " \t\n\r";
         check_int("trim/all_whitespace", (long)trim_sidecar_trailing(c, strlen(c)), 0);
@@ -349,6 +389,9 @@ int main(int argc, char **argv) {
         const char *before_op[] = {"door.exe", "--advisory", "hooks.some_hook"};
         check_int("advisory/flag_before_op",
                   door_argv_declares_advisory(3, before_op), 1);
+        const char *hooks_own[] = {"door.exe", "hooks.foreign_hook", "--", "python", "g.py", "--advisory"};
+        check_int("advisory/the_hooks_own_argument_is_not_ours",
+                  door_argv_declares_advisory(6, hooks_own), 0);
 
         const char *guard[] = {"door.exe", "hooks.some_hook"};
         check_int("advisory/no_flag_is_not_advisory",
@@ -834,6 +877,33 @@ int main(int argc, char **argv) {
     check_int("hook_plan/submit_adds_nothing_live", door_hook_read_plan("hooks.submit_engine_ask", 1, 1), 0);
     check_int("hook_plan/submit_adds_nothing_closed", door_hook_read_plan("hooks.submit_engine_ask", 0, 0), 0);
     check_int("hook_plan/null_op_treated_as_guard", door_hook_read_plan(NULL, 1, 1), 7500);
+
+    {
+        static const struct { const char *label; const char *payload; int want; } cases[] = {
+            {"submission/ask_bare", "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Workflow\",\"tool_input\":{\"name\":\"engine-ask\"}}", DOOR_SUBMISSION_ASK},
+            {"submission/blitz_prefixed", "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Workflow\",\"tool_input\":{\"name\":\"coordinator:bug-blitz\"}}", DOOR_SUBMISSION_BUG_BLITZ},
+            {"submission/ask_prefixed", "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Workflow\",\"tool_input\":{\"name\":\"coordinator:engine-ask\"}}", DOOR_SUBMISSION_ASK},
+            {"submission/blitz_bare", "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Workflow\",\"tool_input\":{\"name\":\"bug-blitz\"}}", DOOR_SUBMISSION_BUG_BLITZ},
+            {"submission/other_name", "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Workflow\",\"tool_input\":{\"name\":\"coordinator:review\"}}", DOOR_SUBMISSION_NONE},
+            {"submission/string_tool_input", "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Workflow\",\"tool_input\":\"{\\\"name\\\":\\\"engine-ask\\\"}\"}", DOOR_SUBMISSION_ASK},
+            {"submission/suffix_without_colon", "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Workflow\",\"tool_input\":{\"name\":\"my-bug-blitz\"}}", DOOR_SUBMISSION_NONE},
+            {"submission/other_tool", "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"name\":\"engine-ask\"}}", DOOR_SUBMISSION_NONE},
+            {"submission/other_event", "{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Workflow\",\"tool_input\":{\"name\":\"engine-ask\"}}", DOOR_SUBMISSION_NONE},
+        };
+        for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+            check_int(cases[i].label, door_submission_kind(cases[i].payload, strlen(cases[i].payload)), cases[i].want);
+        }
+    }
+
+    check_conditions("no_match_skips", "[{\"tools\":[\"Bash\"],\"command_text\":[\"zzz\"]}]", 0);
+    check_conditions("command_match_starts", "[{\"tools\":[\"Ba*\"],\"command_text\":[\"LS\"]}]", 1);
+    check_conditions("unnamed_tool_starts", "[{\"tools\":[\"Edit\"],\"command_text\":[\"zzz\"]}]", 1);
+    check_conditions("unknown_key_starts", "[{\"tools\":[\"Bash\"],\"command_text\":[\"zzz\"],\"x\":1}]", 1);
+    check_conditions("trailing_comma_starts", "[{\"tools\":[\"Bash\"],\"command_text\":[\"zzz\"]},]", 1);
+    check_conditions("no_condition_starts", "[{\"tools\":[\"Bash\"]}]", 1);
+    check_conditions("no_root_starts", "[{\"tools\":[\"Bash\"],\"root_files\":[\"a\"]}]", 1);
+    check_int("conditions/no_files_callbacks_starts",
+              door_when_applies("@c.json", "{\"tool_name\":\"Bash\"}", 20), 1);
 
     printf("%s: %d checks, %d failures\n",
            failures == 0 ? "PASS" : "FAIL", checks, failures);

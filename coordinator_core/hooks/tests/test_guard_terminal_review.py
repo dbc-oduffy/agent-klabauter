@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.hooks import guard_terminal_review as m
+from coordinator_core.hooks._envelope import post_advisory
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -277,6 +278,16 @@ def test_pass_doc_only(tmp_path):
     assert m.op(_payload(repo, sid)) is None
 
 
+def test_empty_ref_file_is_not_unborn(tmp_path):
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git_init(repo)
+    _git(repo, "checkout", "-q", "-b", "broken")
+    (repo / ".git" / "refs" / "heads" / "broken").write_text("", encoding="utf-8")
+    state, _text = m._core(_payload(repo, "sess-broken-ref"))
+    assert state == "advisory"
+
+
 def test_block_doc_plus_code(tmp_path):
     repo = tmp_path / "r"
     repo.mkdir()
@@ -455,7 +466,46 @@ def test_fail_open_no_git(tmp_path, monkeypatch):
     assert state == "advisory"
     assert text
     handler_result = m._guard_terminal_review_handler({"payload": _payload(repo, sid)})
-    assert "message" not in handler_result or handler_result.get("message") != text or True
+    assert handler_result == post_advisory(text)
+
+
+def _assert_clean_pass(repo):
+    payload = _payload(repo, "sess-unborn")
+    assert m._core(payload) == ("pass", None)
+    assert m._guard_terminal_review_handler({"payload": payload}) == {}
+
+
+def test_pass_unborn_repo(tmp_path):
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _assert_clean_pass(repo)
+
+
+def test_pass_unborn_branch_with_slash(tmp_path):
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git_init(repo)
+    _git(repo, "checkout", "-q", "--orphan", "work/new/branch")
+    _assert_clean_pass(repo)
+
+
+def test_linked_worktree_with_packed_refs(tmp_path, monkeypatch):
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git_init(repo)
+    wt = tmp_path / "wt"
+    _git(repo, "worktree", "add", "-q", "-b", "side/branch", str(wt))
+    _git(repo, "pack-refs", "--all")
+    sid = "sess-worktree"
+    assert m._core(_payload(wt, sid)) == ("pass", None)
+
+    def _boom(args, cwd):
+        raise m._GitUnavailable("forced")
+
+    monkeypatch.setattr(m, "_run_git", _boom)
+    state, _text = m._core(_payload(wt, sid))
+    assert state == "advisory"
 
 
 def test_budget_300_commit_fixture(tmp_path, monkeypatch):

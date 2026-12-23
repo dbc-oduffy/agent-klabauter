@@ -20,7 +20,7 @@ PAUSED_DIR_REL = Path(".coordinator-local") / "paused-runs"
 PAUSE_REQUEST_NAME = "pause-request.json"
 HANDOVER_COMPLETE_NAME = "handover-complete.json"
 
-_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+\Z")
 _MARKER_NAMES = frozenset({PAUSE_REQUEST_NAME, HANDOVER_COMPLETE_NAME})
 
 RepoLike = Union[str, "os.PathLike[str]"]

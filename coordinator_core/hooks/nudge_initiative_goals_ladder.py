@@ -59,6 +59,7 @@ from typing import List, Optional
 from coordinator_core.hooks._envelope import no_advisory, payload_of, post_advisory
 from coordinator_core.hooks.support.message_envelope import compose, render
 from coordinator_core.ipc import register_op
+from coordinator_core import request_cwd
 
 _WIKI_ANCHOR = (
     "coordinator/docs/wiki/guard-message-concision.md"
@@ -171,7 +172,7 @@ async def _handle(params: dict) -> dict:
         repo_root = show_toplevel(dir_of_file)
     if not repo_root:
         cwd = params.get("cwd") if isinstance(params.get("cwd"), str) else None
-        repo_root = show_toplevel(cwd or os.getcwd())
+        repo_root = show_toplevel(cwd or request_cwd.current())
     if not repo_root:
         return no_advisory()
 

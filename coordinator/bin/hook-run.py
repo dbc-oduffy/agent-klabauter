@@ -109,6 +109,12 @@ import re
 import sys
 
 
+def _read_stdin_bytes() -> bytes:
+    """The event's own UTF-8 bytes: a text read would decode them with the console code page."""
+    buffer = getattr(sys.stdin, "buffer", None)
+    return buffer.read() if buffer is not None else sys.stdin.read().encode("utf-8")
+
+
 _SUBMISSION_RE = re.compile(r'(?<![A-Za-z_])name\\?"\s*:\s*\\?"(?:[^"\\]*:)?(engine-ask|bug-blitz)')
 _CUT_SUBMISSION_TEXT = (
     "The engine could not read this Workflow submission: the hook payload was cut off, so nothing "
@@ -198,6 +204,45 @@ def _engine_down_log(event_name: "str | None", cause: str, detail: str, session_
         return str(path), repeat
     except Exception:  # noqa: BLE001 -- a failed log write never changes the answer
         return None, False
+
+
+def _submission_told(event: dict) -> "dict | None":
+    """What the session is told about an unanswered engine-ask or bug-blitz submission, never a deny;
+    None for any other call. The payload rule is `preuse_workflow_dispatch._submission_op`'s, inlined
+    because the engine may not import."""
+    tool_input = event.get("tool_input")
+    if isinstance(tool_input, str):
+        try:
+            tool_input = json.loads(tool_input)
+        except ValueError:
+            return None
+    if (
+        event.get("hook_event_name") != "PreToolUse"
+        or event.get("tool_name") != "Workflow"
+        or not isinstance(tool_input, dict)
+    ):
+        return None
+    name = tool_input.get("name")
+    if not isinstance(name, str) or name.rsplit(":", 1)[-1] not in ("engine-ask", "bug-blitz"):
+        return None
+    if name.rsplit(":", 1)[-1] == "bug-blitz":
+        reason = (
+            "coordinator: the engine gave no answer for the bug-blitz submit; rows may be minted under "
+            "state/scratch/bug-blitz - re-submit the identical call from the same session."
+        )
+    else:
+        reason = (
+            "coordinator: the engine gave no answer for the engine-ask submit; list recent runs under "
+            "state/warp, then re-submit if none."
+        )
+    return {
+        "systemMessage": reason,
+        "suppressOutput": False,
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "additionalContext": reason,
+        },
+    }
 
 
 def _engine_down_pass(
@@ -353,20 +398,58 @@ def _stdout_utf8() -> None:
 
 _WHEN_APPLIES_PREFIX = "--when-applies="
 
+#: production_leg_ledger's RETIRED_HOOK_OPS and RETIRED_LEGS, inlined so both rules hold with no
+#: engine import (test_hook_run_retired.py pins equality).
+_RETIRED_HOOK_OPS = frozenset(
+    "hooks." + name
+    for name in (
+        "guard_doctrine_surface_bash_write",
+        "guard_kira_verdict_routed",
+        "guard_review_integrator_sidecar_intake",
+        "nudge_harness_directive_dispatch",
+        "nudge_improvement_queue_write",
+        "nudge_unrouted_sizing",
+        "nudge_windows_subprocess_popup",
+        "repin_cloud_engine_root",
+        "session_heartbeat",
+        "session_start_register_content_root_root",
+        "stop_em_report_altitude",
+    )
+)
+_RETIRED_LEGS = frozenset({"em-presubmit-advisory", "guard-corpus-first"})
 
-def _run_when_applies_command(rest: "list[str]") -> int:
-    """`--when-applies=<leg>[,<leg>...] -- <command...>`: always starts the command (this image only runs
-    where Python is already up, so no filter would save anything), inheriting stdin, stdout and stderr,
-    and returns its exit code. A missing `--`/command or a command that cannot start prints one stderr
-    line and returns 1, never 2 (2 blocks the tool call)."""
+
+def _is_submission(raw: bytes) -> "bool | None":
+    """Whether `raw` is an engine-ask or bug-blitz submission; None when it cannot be read."""
+    try:
+        event = json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return _submission_told(event) is not None if isinstance(event, dict) else None
+
+
+def _run_when_applies_command(rest: "list[str]", legs: "list[str]") -> int:
+    """`--when-applies=<leg>[,<leg>...] -- <command...>`: starts the command (this image only runs
+    where Python is already up, so no payload filter would save anything), inheriting stdin, stdout and
+    stderr, and returns its exit code. Only when every leg is retired and the payload is readable and no
+    submission does it start nothing and return 0. A missing `--`/command or a command that cannot start
+    prints one stderr line and returns 1, never 2 (2 blocks the tool call)."""
     import subprocess
 
     if not rest or rest[0] != "--" or len(rest) < 2:
         sys.stderr.write("hook-run: --when-applies needs `-- <command>` after it\n")
         return 1
+    # trap: with CREATE_NO_WINDOW and no explicit handles, a Windows child gets none of our streams.
+    streams: dict = {"stdin": 0, "stdout": 1, "stderr": 2}
+    if all(leg in _RETIRED_LEGS for leg in legs):
+        raw = sys.stdin.buffer.read()
+        if _is_submission(raw) is False:
+            return 0
+        del streams["stdin"]
+        streams["input"] = raw
     try:
         sys.stdout.flush()
-        done = subprocess.run(rest[1:], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        done = subprocess.run(rest[1:], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **streams)
     except OSError as exc:
         sys.stderr.write("hook-run: --when-applies command could not start: %s\n" % exc)
         return 1
@@ -385,13 +468,25 @@ def main(argv: "list[str] | None" = None) -> int:
         advisory = advisory or args[0] == "--advisory"
         args = args[1:]
     if args and args[0].startswith(_WHEN_APPLIES_PREFIX):
-        return _run_when_applies_command(args[1:])
+        return _run_when_applies_command(args[1:], args[0][len(_WHEN_APPLIES_PREFIX):].split(","))
     if not args or not args[0].startswith("hooks."):
         sys.stderr.write(
             "hook-run: refuses op %r -- only \"hooks.<name>\" ops are servable "
             "through this door.\n" % (args[0] if args else None)
         )
         return 0 if advisory else 2
+
+    if args[0] == _FOREIGN_HOOK_OP:
+        return _run_foreign(args[1:])
+
+    if args[0] in _RETIRED_HOOK_OPS:
+        # No op answers a retired name, so a submission carried by one is told here, and a protected
+        # delete is refused here.
+        event = _read_event(_read_stdin())
+        told = _submission_told(event) or _protected_delete_refusal(event)
+        if told is not None:
+            sys.stdout.write(json.dumps(told) + "\n")
+        return 0
 
     # The marker must reach the dispatched op (remote_engine.fallback refuses in hook context), but an
     # in-process caller (tests) must not inherit it, so it is set for this call and restored after.
@@ -404,6 +499,86 @@ def main(argv: "list[str] | None" = None) -> int:
             os.environ.pop("COORDINATOR_HOOK_CONTEXT", None)
         else:
             os.environ["COORDINATOR_HOOK_CONTEXT"] = prior
+
+
+_FOREIGN_HOOK_OP = "hooks.foreign_hook"
+
+
+def _which_on_path(name: str) -> "str | None":
+    """`name` as a hook's shell finds it: PATH only, never the working directory unless PATH names it.
+    A name with a separator is taken as a path, and returned as written when no file completes it.
+    Windows: a path is tried as written and with each PATHEXT ending. A bare name is tried on PATH as
+    written and with `.exe` only, so a `.cmd` or `.bat` never wins over a program the hook's shell
+    would run. A name with no dot tries `.exe` first."""
+    base = name.replace("\\", "/").rpartition("/")[2] if os.name == "nt" else name
+    suffixes = ["",]
+    if os.name == "nt":
+        suffixes = ["", ".exe"] if "." in base else [".exe", ""]
+    if "/" in name or os.sep in name:
+        if os.name == "nt":
+            suffixes += [e for e in (os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(";") if e]
+        return next((name + s for s in suffixes if os.path.isfile(name + s)), name)
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        for suffix in suffixes if folder else ():
+            found = os.path.join(folder.strip('"'), name + suffix)
+            if os.path.isfile(found) and os.access(found, os.X_OK):
+                return found
+    return None
+
+
+def _default_interpreter() -> str:
+    """`python3`, else `python`, from PATH, passing over the Windows store stubs; else this one."""
+    for name in ("python3", "python"):
+        found = _which_on_path(name)
+        if found and "\\windowsapps\\" not in found.lower():
+            return found
+    return sys.executable
+
+
+def _write_bytes(stream, data: bytes) -> None:
+    buffer = getattr(stream, "buffer", None)
+    if buffer is None:
+        stream.write(data.decode("utf-8", "replace"))
+        return
+    stream.flush()
+    buffer.write(data)
+    buffer.flush()
+
+
+def _run_foreign(words: "list[str]") -> int:
+    """`hooks.foreign_hook <script>` or `-- <interpreter> <script> [args]`: starts the command under
+    this process's environment and returns its stdout, stderr and exit code. No engine is used and no
+    time limit is set: the harness stops the hook at its registration's timeout."""
+    import shutil
+    import subprocess
+
+    if words and words[0] == "--":
+        if len(words) < 2:
+            sys.stderr.write("hook-run: %s needs `-- <interpreter> <script>`\n" % _FOREIGN_HOOK_OP)
+            return 1
+        interpreter = _which_on_path(words[1])
+        if interpreter is None:
+            sys.stderr.write("hook-run: %s: command not found\n" % words[1])
+            return 127
+        script, command = words[1], [interpreter, *words[2:]]
+    elif words:
+        script, command = words[0], [_default_interpreter(), words[0]]
+    else:
+        sys.stderr.write("hook-run: %s needs a script path\n" % _FOREIGN_HOOK_OP)
+        return 1
+    try:
+        done = subprocess.run(
+            command,
+            input=_read_stdin_bytes(),
+            capture_output=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except OSError as exc:
+        sys.stderr.write("hook-run: hook %s could not be started: %s\n" % (script, type(exc).__name__))
+        return 1
+    _write_bytes(sys.stdout, done.stdout)
+    _write_bytes(sys.stderr, done.stderr)
+    return done.returncode
 
 
 def _serve(op_name: str, advisory: bool) -> int:
@@ -424,11 +599,12 @@ def _serve(op_name: str, advisory: bool) -> int:
     except Exception as exc:  # noqa: BLE001 -- a half-written engine raises anything, e.g. SyntaxError
         detail = "%s: %s" % (type(exc).__name__, exc)
         sys.stderr.write("hook-run: %s: engine unreachable (%s)\n" % (op_name, detail))
-        if advisory:
-            return 0
         down_event = _read_event(_read_stdin())
+        told = _submission_told(down_event)
+        if advisory and told is None:
+            return 0
         sid = down_event.get("session_id")
-        down = _protected_delete_refusal(down_event) or _engine_down_pass(
+        down = told or _protected_delete_refusal(down_event) or _engine_down_pass(
             down_event.get("hook_event_name"),
             detail,
             sid if isinstance(sid, str) else None,
@@ -488,9 +664,10 @@ def _serve(op_name: str, advisory: bool) -> int:
         if not origin_worktree:
             msg = "no origin worktree resolvable: no git worktree encloses the event cwd, CLAUDE_PROJECT_DIR or the process cwd"
             sys.stderr.write("hook-run: %s: %s\n" % (op_name, msg))
-            if advisory:
+            told = _submission_told(event)
+            if advisory and told is None:
                 return 0
-            sys.stdout.write(json.dumps(_protected_delete_refusal(event) or {}))
+            sys.stdout.write(json.dumps(told or _protected_delete_refusal(event) or {}))
             sys.stdout.write("\n")
             return 0
 
@@ -499,19 +676,20 @@ def _serve(op_name: str, advisory: bool) -> int:
     except Exception as exc:  # noqa: BLE001 -- whatever stopped the guard, a protected delete is refused
         detail = str(exc) if isinstance(exc, HookDispatchError) else "%s: %s" % (type(exc).__name__, exc)
         sys.stderr.write("hook-run: %s: %s\n" % (op_name, detail))
-        if advisory:
+        told = _submission_told(event)
+        if advisory and told is None:
             return 0
         _ = is_blocking_event(event_name)
         sid = event.get("session_id")
         sys.stdout.write(
             json.dumps(
-                _protected_delete_refusal(event)
+                told
+                or _protected_delete_refusal(event)
                 or unreachable_response(event_name, detail, session_id=sid if isinstance(sid, str) else None)
             )
         )
         sys.stdout.write("\n")
         return 0
-
     sys.stdout.write(json.dumps(result))
     sys.stdout.write("\n")
     sys.stdout.flush()

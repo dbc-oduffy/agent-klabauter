@@ -80,6 +80,7 @@ from coordinator_core.git.run import run_git
 from coordinator_core.hooks._envelope import no_advisory
 from coordinator_core.ipc import register_op
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core import request_cwd
 
 _FRONTMATTER_KV_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*):\s*(.*?)\s*$")
 
@@ -92,7 +93,7 @@ _INDEX_RESYNC_DRAIN_OFF = "COORDINATOR_INDEX_RESYNC_DRAIN_OFF"
 
 def _resolve_this_repo_root() -> "Optional[str]":
     try:
-        return show_toplevel(os.getcwd())
+        return show_toplevel(request_cwd.current())
     except Exception:
         return None
 

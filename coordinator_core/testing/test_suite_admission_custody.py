@@ -108,7 +108,7 @@ def test_booking_outlives_grant_ttl_while_pid_lives_and_lapses_when_it_dies(shap
 
     _age_grants(capacity_admit.GRANT_TTL_S + 60)
     sample = _sample(40000.0)
-    assert capacity_admit.read_held(sample) == [], "the TTL still expires the unpinned view"
+    assert [r["run"] for r in capacity_admit.read_held(sample)] == [rows[0]["run"]], "age never ends a grant"
     assert len(_booked("owner-a:")) == 1 and capacity_admit._booked_alive(rows[0])
 
     # Another admit rewrites the ledger; the pinned row must survive it while the pid lives.

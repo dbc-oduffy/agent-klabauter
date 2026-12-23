@@ -57,6 +57,7 @@ from coordinator_core.bash_guards._shape_classifier import (
     Shape as _BT_Shape,
     classify_command as _bt_classify_command,
 )
+from coordinator_core import request_cwd
 
 
 # ---------------------------------------------------------------------------
@@ -305,7 +306,7 @@ def _heredoc_target_outside_any_session_repo(
         if not t or any(c in t for c in "$`*?"):
             return False
         cwd = (payload or {}).get("cwd") if isinstance(payload, dict) else None
-        base = cwd if isinstance(cwd, str) and cwd else os.getcwd()
+        base = cwd if isinstance(cwd, str) and cwd else request_cwd.current()
         path = os.path.realpath(t if os.path.isabs(t) else os.path.join(base, t))
         home = os.path.realpath(os.path.expanduser("~"))
         cur = os.path.dirname(path)

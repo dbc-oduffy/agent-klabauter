@@ -86,6 +86,8 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "hooks.session_start_thread_caps":       "none",
     # Each resolves its repo, where it needs one, from payload["cwd"]; none reads repo_root.
     "hooks.em_engine_nag":                    "none",
+    "hooks.foreign_hook":                     "none",
+    "hooks.foreign_hook_warm":                "none",
     "hooks.session_start_codex_windowsapps_heal": "none",
     "hooks.em_presubmit_advisory":            "none",
     "hooks.guard_corpus_first":               "none",

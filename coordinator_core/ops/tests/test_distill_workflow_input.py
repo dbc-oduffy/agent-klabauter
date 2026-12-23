@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 
 from coordinator_core.distill.manifest_schema import make_scope_manifest
+from coordinator_core.ops._distill_containment import DistillPathError
 from coordinator_core.ops.distill_workflow_input import (
     CONSUMER_BATCH_FIELDS,
     CONSUMER_TOP_LEVEL_FIELDS,
@@ -436,7 +438,72 @@ def test_handler_without_digests_keeps_per_file_batches(tmp_path: Path) -> None:
     assert all("topic" not in b for b in payload["batches"])
 
 
-def test_backlog_run_id_escaping_the_pass_dir_is_ignored(tmp_path: Path) -> None:
+def test_backlog_run_id_escaping_the_pass_dir_is_refused(tmp_path: Path) -> None:
     from coordinator_core.ops.distill_workflow_input import load_backlog_digests
 
-    assert load_backlog_digests(tmp_path, "../x") is None
+    with pytest.raises(DistillPathError):
+        load_backlog_digests(tmp_path, "../x")
+    assert load_backlog_digests(tmp_path, "absent") is None
+
+
+def _outside_bytes(root: Path) -> dict[str, bytes]:
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def _symlink(link: Path, target: Path) -> None:
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        link.symlink_to(target, target_is_directory=target.is_dir())
+    except (OSError, NotImplementedError):
+        pytest.skip("host cannot create a symlink")
+
+
+@pytest.mark.parametrize("shape", ["absolute", "dotdot", "dot_git", "symlink"])
+@pytest.mark.parametrize(
+    "param", ["run_id", "backlog_run_id", "batches[0][1]", "wiki_dirs[0]", "wiki_slugs[0].path", "topics[0].paths[0]"]
+)
+def test_handler_refuses_a_hostile_path(tmp_path: Path, param: str, shape: str) -> None:
+    root, outside = tmp_path / "repo", tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    (outside / "digests.json").write_text('{"topics": []}', encoding="utf-8")
+    manifest = _sample_manifest()
+    params = {"manifest": manifest, "repo_root": str(root)}
+    if shape == "symlink":
+        base = {"run_id": "state/scratch/artifact-distillation", "backlog_run_id": "state/scratch/backlog-pass"}
+        _symlink(root / base.get(param, "") / "escape", outside)
+        value = "escape"
+    else:
+        value = {"absolute": str(outside), "dotdot": "../outside", "dot_git": ".git"}[shape]
+    if param in ("run_id", "backlog_run_id"):
+        (manifest if param == "run_id" else params)[param] = value
+    elif param == "batches[0][1]":
+        manifest["batches"][0][1] = value
+    elif param == "wiki_dirs[0]":
+        manifest["wiki_dirs"][0] = value
+    elif param == "wiki_slugs[0].path":
+        manifest["wiki_slugs"][0]["path"] = value
+    else:
+        digests = root / "state/scratch/backlog-pass" / manifest["run_id"] / "digests.json"
+        digests.parent.mkdir(parents=True)
+        digests.write_text(json.dumps({"topics": [{"topic_key": "t", "paths": [value]}]}), encoding="utf-8")
+    before = _outside_bytes(outside)
+
+    with pytest.raises(DistillPathError) as caught:
+        _handler(params, repo_root=None)
+
+    assert caught.value.param == param
+    assert _outside_bytes(outside) == before
+
+
+def test_handler_refuses_a_symlinked_digest_dir_and_a_relative_repo_root(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    manifest = _sample_manifest()
+    _symlink(tmp_path / "repo/state/scratch/artifact-distillation" / manifest["run_id"] / "digest", outside)
+    with pytest.raises(DistillPathError):
+        _handler({"manifest": manifest, "repo_root": str(tmp_path / "repo")}, repo_root=None)
+    assert not list(outside.iterdir())
+    with pytest.raises(DistillPathError) as caught:
+        _handler({"manifest": manifest, "repo_root": "repo"}, repo_root=None)
+    assert caught.value.param == "repo_root"

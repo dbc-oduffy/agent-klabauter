@@ -98,8 +98,8 @@ def test_both_doors_gate_on_the_shared_predicate():
 
 def test_the_gate_precedes_the_transport_in_both_doors():
     for door, call, connect in (
-        (DOOR_WINDOWS_C, _PREDICATE + "_w(", "CreateFileW(pipe_name"),
-        (DOOR_POSIX_C, _PREDICATE + "(", "connect_socket(sock_path)"),
+        (DOOR_WINDOWS_C, _PREDICATE + "_w(", "door_open_pipe(pipe_name"),
+        (DOOR_POSIX_C, _PREDICATE + "(", "door_connect_engine(clone_hash"),
     ):
         source = read(door)
         main_at = source.index("int main")

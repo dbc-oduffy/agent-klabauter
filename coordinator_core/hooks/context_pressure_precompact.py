@@ -93,6 +93,7 @@ from coordinator_core.ipc import register_op
 from coordinator_core.hooks._envelope import no_advisory
 from coordinator_core.hooks._payload import field
 from coordinator_core.temp_layout import legacy_top_level_path, managed_tempdir
+from coordinator_core import request_cwd
 
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_@-]+$")
 
@@ -322,7 +323,7 @@ def _write_state_snapshot(tmpdir: str, session_id: str, cwd: Optional[str] = Non
     try:
         from coordinator_core.git import repo_root as _repo_root_seam
 
-        cwd = cwd or os.getcwd()
+        cwd = cwd or request_cwd.current()
         lines: List[str] = []
         lines.extend(_build_tasks_section(session_id))
         lines.extend(_build_git_section(cwd))
@@ -369,7 +370,7 @@ def run(raw_stdin: str) -> str:
         tmpdir = str(managed_tempdir())
 
         _write_sentinel(tmpdir, session_id, transcript_path)
-        cwd = cwd or os.getcwd()
+        cwd = cwd or request_cwd.current()
         steering = build_steering(session_id, cwd, typed)
         _write_state_snapshot(tmpdir, session_id, cwd)
         return steering

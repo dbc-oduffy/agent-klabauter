@@ -43,6 +43,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.distill import manifest_schema as _schema
+from coordinator_core.ops._distill_containment import DistillPathError
 from coordinator_core.ops.distill_stamp_disposal import (
     DisposalStampError,
     _handler,
@@ -317,3 +318,62 @@ def test_handler_end_to_end_dispatch_message_smoke(tmp_path: Path) -> None:
     bad_stamp_msg["params"]["by"] = "someone-else"
     mismatched = _run(ipc.dispatch_message(bad_stamp_msg))
     assert "error" in mismatched
+
+
+# ---------------------------------------------------------------------------
+# containment of run_id and the manifest file
+# ---------------------------------------------------------------------------
+
+
+def _link(link: Path, target: Path) -> None:
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        link.symlink_to(target, target_is_directory=target.is_dir())
+    except (OSError, NotImplementedError):
+        pytest.skip("cannot create a symlink on this host")
+
+
+def _stamp(repo: Path, run_id: str) -> dict:
+    return _handler(
+        {"run_id": run_id, "by": "pm", "at": "2026-07-23T10:00:00Z", "note": "ok"},
+        repo_root=repo / ".git",
+    )
+
+
+@pytest.mark.parametrize("shape", ["absolute", "dotdot", "git", "symlink", "manifest_symlink"])
+def test_hostile_run_id_or_manifest_link_is_refused(tmp_path: Path, shape: str) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    planted = outside / "disposal-manifest.json"
+    planted.write_text(json.dumps(_fresh_manifest("linked")), encoding="utf-8")
+    base = repo / "state" / "scratch" / "artifact-distillation"
+    if shape == "symlink":
+        _link(base / "linked", outside)
+    if shape == "manifest_symlink":
+        _link(base / "linked" / "disposal-manifest.json", planted)
+    run_id = {"absolute": str(outside), "dotdot": "../outside", "git": ".git"}.get(shape, "linked")
+    before = planted.read_bytes()
+
+    with pytest.raises(DistillPathError) as excinfo:
+        _stamp(repo, run_id)
+
+    assert excinfo.value.param == "run_id"
+    assert run_id in str(excinfo.value)
+    assert planted.read_bytes() == before
+    assert [p.name for p in outside.iterdir()] == ["disposal-manifest.json"]
+
+
+def test_handler_refuses_a_manifest_naming_another_run(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    path = manifest_path_for_run(repo, "run-a")
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(_fresh_manifest("run-b")), encoding="utf-8")
+    before = path.read_bytes()
+
+    with pytest.raises(ValueError, match="run-b"):
+        _stamp(repo, "run-a")
+
+    assert path.read_bytes() == before

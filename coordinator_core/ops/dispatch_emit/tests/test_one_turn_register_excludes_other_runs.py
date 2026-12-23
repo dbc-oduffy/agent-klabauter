@@ -87,7 +87,7 @@ def test_binding_twice_changes_nothing_more(repo) -> None:
 def test_an_ask_no_session_turn_quotes_leaves_the_turn_seeded(repo) -> None:
     _write(repo, FOREIGN, derived_rows=False)
     rl.bind(repo, RUN, REL, ask_text="a paraphrase nobody typed into the session")
-    assert [r["anchor"] for r in _register(repo).rows] == ["pm_verbatims", "ask"]
+    assert [r["anchor"] for r in _register(repo).rows] == ["pm_verbatims turn 3", "ask"]
 
 
 def test_the_runs_own_turn_stays_a_row(repo) -> None:

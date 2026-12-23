@@ -12,6 +12,7 @@ import pytest
 
 from coordinator_core.distill.manifest_schema import make_scope_manifest
 from coordinator_core.ops import distill_launch_args as dla
+from coordinator_core.ops._distill_containment import DistillPathError
 from coordinator_core.ops.dispatch_emit import launcher_staged_twin as twin
 from coordinator_core.ops.distill_workflow_input import validate_workflow_input
 
@@ -397,8 +398,84 @@ def test_prepared_path_outside_scratch_or_not_a_string_is_refused(tmp_path, rel)
 
 @pytest.mark.parametrize("rel", ["../outside.json", "docs/curated.json", "state/scratch", "/abs/elsewhere.json"])
 def test_curated_file_outside_scratch_is_refused(tmp_path: Path, rel) -> None:
-    with pytest.raises(ValueError, match="state/scratch"):
+    with pytest.raises(ValueError, match="curated_file"):
         dla._handler(_params(tmp_path, curated_file=rel))
+
+
+def _outside_bytes(root: Path) -> dict[str, bytes]:
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def _symlink(link: Path, target: Path) -> None:
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        link.symlink_to(target, target_is_directory=target.is_dir())
+    except (OSError, NotImplementedError):
+        pytest.skip("host cannot create a symlink")
+
+
+def _repo_and_outside(tmp_path: Path) -> tuple[Path, Path]:
+    root, outside = tmp_path / "repo", tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    (outside / "keep.json").write_text("{}", encoding="utf-8")
+    return root, outside
+
+
+@pytest.mark.parametrize("shape", ["absolute", "dotdot", "dot_git", "symlink"])
+@pytest.mark.parametrize(
+    "param", ["run_id", "curated_file", "prepared_path", "manifest.input_json_path", "leg2 run_id", "promoted_path"]
+)
+def test_hostile_paths_are_refused_and_touch_nothing_outside(tmp_path: Path, param: str, shape: str) -> None:
+    root, outside = _repo_and_outside(tmp_path)
+    is_id = param.endswith("run_id")
+    if shape == "symlink":
+        _symlink(root / ("state/scratch/artifact-distillation" if is_id else "state/scratch") / "escape", outside)
+        value = "escape" if is_id else "state/scratch/escape/keep.json"
+    else:
+        value = {"absolute": str(outside / "keep.json"), "dotdot": "../outside/keep.json", "dot_git": ".git/x"}[shape]
+    params = _params(root)
+    if param == "leg2 run_id":
+        params = {"leg": 2, "run_id": value, "repo_root": str(root), "workflow_script": _harvest(root)}
+    elif param == "promoted_path":
+        assert dla._handler(_params(root))
+        params = {"leg": 2, "run_id": RUN_ID, "repo_root": str(root), "workflow_script": _harvest(root),
+                  "promoted_path": value}
+    elif param == "manifest.input_json_path":
+        params["manifest"] = {"input_json_path": value}
+    elif param == "run_id":
+        params = {"run_id": value, "repo_root": str(root), "workflow_script": _harvest(root)}
+    else:
+        params[param] = value
+    before = _outside_bytes(outside)
+
+    with pytest.raises(DistillPathError) as caught:
+        dla._handler(params)
+
+    assert caught.value.param == param.removeprefix("leg2 ")
+    assert _outside_bytes(outside) == before
+
+
+@pytest.mark.parametrize("name", ["harvest.workflow.js", "launch.workflow.mjs", "launch-args.json"])
+def test_a_planted_symlink_at_a_write_target_is_refused(tmp_path: Path, name: str) -> None:
+    root, outside = _repo_and_outside(tmp_path)
+    params = _params(root)
+    first = dla._handler(dict(params))
+    run_dir = Path(first["scriptPath"]).parent
+    target = run_dir / (Path(first["scriptPath"]).name if name.endswith(".mjs") else name)
+    target.unlink()
+    _symlink(target, outside / "keep.json")
+
+    with pytest.raises(DistillPathError):
+        dla._handler(params)
+
+    assert (outside / "keep.json").read_text(encoding="utf-8") == "{}"
+
+
+def test_relative_repo_root_is_refused() -> None:
+    with pytest.raises(DistillPathError) as caught:
+        dla._handler({"repo_root": "repo"})
+    assert caught.value.param == "repo_root"
 
 
 def test_missing_manifest_and_repo_root_raise(tmp_path: Path) -> None:
@@ -431,6 +508,29 @@ def test_run_id_alone_loads_that_runs_input_json(tmp_path: Path) -> None:
     assert _args_of(out)["wikiSlugs"] == {"foo": _WIKI + "foo.md"}
 
 
+@pytest.mark.parametrize("inline", [False, True])
+def test_run_id_differing_from_manifest_run_id_is_refused_naming_both_and_writes_nothing(tmp_path: Path, inline: bool) -> None:
+    scope = _scope_result(tmp_path)
+    other = "2026-11-14-12h31"
+    params = {"run_id": other, "manifest": _manifest() if inline else scope, "repo_root": str(tmp_path),
+              "workflow_script": _harvest(tmp_path)}
+    run_root = tmp_path / "state/scratch/artifact-distillation"
+    before = sorted(run_root.rglob("*"))
+
+    with pytest.raises(ValueError) as ei:
+        dla._handler(params)
+
+    assert other in str(ei.value) and RUN_ID in str(ei.value)
+    assert sorted(run_root.rglob("*")) == before
+
+
+def test_run_id_matching_manifest_run_id_is_accepted(tmp_path: Path) -> None:
+    out = dla._handler({"run_id": RUN_ID, "manifest": _scope_result(tmp_path), "repo_root": str(tmp_path),
+                        "workflow_script": _harvest(tmp_path)})
+
+    assert Path(out["scriptPath"]).parent.name == RUN_ID
+
+
 @pytest.mark.parametrize("bad", [{"run_id": RUN_ID}, {"run_id": RUN_ID, "batches": []}, {}])
 def test_unknown_manifest_shape_raises_valueerror_naming_wanted_keys(tmp_path: Path, bad) -> None:
     with pytest.raises(ValueError, match="wiki_slugs"):
@@ -438,7 +538,7 @@ def test_unknown_manifest_shape_raises_valueerror_naming_wanted_keys(tmp_path: P
 
 
 def test_scope_result_pointing_outside_scratch_or_missing_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="state/scratch"):
+    with pytest.raises(DistillPathError, match="input_json_path"):
         dla._handler({"manifest": {"input_json_path": "../x.json"}, "repo_root": str(tmp_path)})
     with pytest.raises(ValueError, match="unreadable"):
         dla._handler(

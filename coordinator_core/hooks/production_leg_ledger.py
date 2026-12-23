@@ -238,9 +238,9 @@ PRODUCTION_LEG_LEDGER: Mapping[str, LegEntry] = {
     "guard-runaway-spawn": _why(
         "Gates launches of the engine's own processes (coordinator-invoke, coordinator_core -m) and "
         "resolves the engine root itself; hosting it in the warm engine would make the engine gate "
-        "its own spawns. The door starts it only for text naming both python and .py among the "
-        "python calls, so one denial is lost: shells nested more than three deep with no .py in "
-        "the text."
+        "its own spawns. Among the python calls the door starts it only for text naming both python "
+        "and .py where a python launch could head a piece of the command, so one denial is lost: "
+        "shells nested more than three deep with no .py in the text."
     ),
     "guard-git-merge-dirty-tree": _op("hooks.guard_git_merge_dirty_tree"),
     "em-presubmit-advisory": _op("hooks.em_presubmit_advisory"),
@@ -343,7 +343,8 @@ class LegRule:
 
 
 PRODUCTION_LEG_RULES: Tuple[LegRule, ...] = (
-    LegRule("guard-runaway-spawn", "PreToolUse", "Bash|PowerShell", "command", "python&.py|nohup|setsid|disown|start-process|start&/b|git&gc|git&repack|owned-launch:", ""),
+    LegRule("guard-runaway-spawn", "PreToolUse", "Bash|PowerShell", "command", "python&.py", "python-launch"),
+    LegRule("guard-runaway-spawn", "PreToolUse", "Bash|PowerShell", "command", "nohup|setsid|disown|start-process|start&/b|git&gc|git&repack|owned-launch:", ""),
     LegRule("guard-family-stage-prompt-preamble", "PreToolUse", "Bash|PowerShell", "command", "codex|agy|grok|vibe|muse", ""),
     LegRule("block-unharvested-canvas-dispatch", "PreToolUse", "Workflow", "", "", ""),
     LegRule("block-unharvested-canvas-dispatch", "PreToolUse", "Agent", "tool_input", "claude", ""),
@@ -390,3 +391,31 @@ PRODUCTION_LEG_RULES: Tuple[LegRule, ...] = (
     # guard-engine-mirror-write, external workspaces
     LegRule("preuse-write-dispatch", "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "", "", "external-workspace"),
 )
+
+_REMOVED_OP = "removed from the engine's op registry; only a session opened before the removal calls it"
+_DROPPED_LEG = "the plugin no longer registers it under --when-applies; the engine answers it as an op"
+
+#: Hook ops that answer nothing, silently: name to reason. A submission payload is never silenced.
+#: Mirrored in door_core.c and hook-run.py (test_hook_run_retired.py pins both).
+RETIRED_HOOK_OPS: Mapping[str, str] = {
+    f"hooks.{name}": _REMOVED_OP
+    for name in (
+        "guard_doctrine_surface_bash_write",
+        "guard_kira_verdict_routed",
+        "guard_review_integrator_sidecar_intake",
+        "nudge_harness_directive_dispatch",
+        "nudge_improvement_queue_write",
+        "nudge_unrouted_sizing",
+        "nudge_windows_subprocess_popup",
+        "repin_cloud_engine_root",
+        "session_heartbeat",
+        "session_start_register_content_root_root",
+        "stop_em_report_altitude",
+    )
+}
+
+#: Legs dropped from `--when-applies`: name to reason. No retired leg has a rule row. Same mirrors.
+RETIRED_LEGS: Mapping[str, str] = {
+    "em-presubmit-advisory": _DROPPED_LEG,
+    "guard-corpus-first": _DROPPED_LEG,
+}

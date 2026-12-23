@@ -22,6 +22,7 @@ def _bootstrap_engine() -> None:
 
 def main(argv: list[str] | None = None) -> int:
     _bootstrap_engine()
+    from coordinator_core.distill.log_append import LogBusyError
     from coordinator_core.distill.log_normalize import (
         AlreadyCanonicalError,
         NotLegacyShapedError,
@@ -42,7 +43,7 @@ def main(argv: list[str] | None = None) -> int:
         json.dump({"error": str(exc)}, sys.stdout)
         sys.stdout.write("\n")
         return 2
-    except (FileNotFoundError, NotLegacyShapedError, FileExistsError) as exc:
+    except (FileNotFoundError, NotLegacyShapedError, FileExistsError, LogBusyError) as exc:
         json.dump({"error": str(exc)}, sys.stdout)
         sys.stdout.write("\n")
         return 1

@@ -107,6 +107,24 @@ def _prune(roots: Roots, **kw):
     )
 
 
+@pytest.mark.parametrize("reason,word", [("", "deadline"), ("x", "time limit")])
+def test_time_limit_line_avoids_deadline_when_report_only(tree, reason, word):
+    roots, spared, gone = tree
+    report = disk_budget.prune_projects(Policy(report_only=reason), 0.0, roots=roots, now=NOW)
+    assert f"{word} reached; resumes next sweep" in report.log
+    assert all(path.exists() for path in (*spared.values(), *gone.values()))
+
+
+def test_report_only_reports_the_bytes_it_would_free_and_frees_none(tree):
+    roots, _spared, gone = tree
+    report = _prune(roots, policy=Policy(projects_cap=CAP, per_session_cap=CAP, report_only="why"))
+    assert all(path.exists() for path in gone.values())
+    assert (report.freed_bytes, report.per_root, report.deleted) == (0, {}, [])
+    assert report.still_over
+    (line,) = report.log
+    assert line.endswith("bytes): why") and "would have freed 0 " not in line
+
+
 def test_over_cap_tree_prunes_under_cap(tree):
     roots, _spared, _gone = tree
     assert _total(roots.projects) > CAP

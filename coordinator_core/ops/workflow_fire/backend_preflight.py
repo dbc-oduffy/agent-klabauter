@@ -36,7 +36,9 @@ def preflight(backend: str, *, env: Optional[dict] = None, run=subprocess.run) -
 
     Returns {"status": "ok"|"unprobed"[, "detail": str]} or {"refused": reason, "backend": backend,
     "detail": str} with reason in REASONS. Claude, grok, mistral and muse are "unprobed"; codex reads
-    auth.json (no spawn); agy reads its API-key source. Raises ValueError for a backend outside BACKENDS.
+    auth.json (no spawn); agy reads its API-key source only when env CODEX_RUNNER_ALLOW_API_KEY is on,
+    and is otherwise "unprobed" (the OAuth sign-in is not checked). Raises ValueError for a backend
+    outside BACKENDS.
     """
     backends.check(backend)
     if backend == "claude":
@@ -49,6 +51,8 @@ def preflight(backend: str, *, env: Optional[dict] = None, run=subprocess.run) -
                 return _refused("auth_expired", backend, "codex auth.json is missing or unreadable; run `codex login`")
             return {"status": "ok"}
         if backend == "agy":
+            if not resolve.allow_api_key(env):
+                return {"status": "unprobed", "detail": "agy OAuth sign-in not probed"}
             if agy.read_api_key(environ=env, run=run) is None:
                 return _refused(
                     "auth_expired", backend,

@@ -15,6 +15,12 @@ GiB = 1024**3
 _Usage = namedtuple("_Usage", "total used free")
 
 
+@pytest.fixture(autouse=True)
+def _isolated_registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path / "registry"))
+    monkeypatch.delenv("MACHINE_LOCAL_DISK_BUDGET_CAPS", raising=False)
+
+
 @pytest.fixture()
 def free(monkeypatch: pytest.MonkeyPatch):
     """Set the volume's free bytes the guard sees; floor pinned to the 10 GiB default."""

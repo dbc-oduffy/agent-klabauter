@@ -34,6 +34,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.ops._distill_containment import DistillPathError
 from coordinator_core.ops.memo_fate_partition import (
     _capture_target_exists,
     _handler,
@@ -244,7 +245,7 @@ def test_handler_writes_shard_to_run_scoped_path(tmp_path: Path):
     archive_dir = _build_fixture_corpus(worktree_root)
 
     result = _handler(
-        {"run_id": "run-xyz", "archive_dir": str(archive_dir)},
+        {"run_id": "run-xyz", "archive_dir": archive_dir.relative_to(worktree_root).as_posix()},
         repo_root=worktree_root / ".git",
     )
 
@@ -262,9 +263,10 @@ def test_handler_writes_shard_to_run_scoped_path(tmp_path: Path):
 def test_handler_is_idempotent_on_rerun_same_run_id(tmp_path: Path):
     worktree_root = tmp_path / "repo"
     archive_dir = _build_fixture_corpus(worktree_root)
+    rel = archive_dir.relative_to(worktree_root).as_posix()
 
-    first = _handler({"run_id": "run-rerun", "archive_dir": str(archive_dir)}, repo_root=worktree_root / ".git")
-    second = _handler({"run_id": "run-rerun", "archive_dir": str(archive_dir)}, repo_root=worktree_root / ".git")
+    first = _handler({"run_id": "run-rerun", "archive_dir": rel}, repo_root=worktree_root / ".git")
+    second = _handler({"run_id": "run-rerun", "archive_dir": rel}, repo_root=worktree_root / ".git")
     assert first["counts"] == second["counts"]
 
 
@@ -281,10 +283,68 @@ def test_handler_rejects_missing_run_id(tmp_path: Path):
 
 def test_handler_rejects_unsafe_run_id(tmp_path: Path):
     worktree_root = tmp_path / "repo"
-    with pytest.raises(ValueError, match="safe path segment"):
+    with pytest.raises(ValueError, match="not a safe id"):
         _handler({"run_id": "../escape"}, repo_root=worktree_root / ".git")
 
 
 def test_handler_rejects_none_repo_root():
     with pytest.raises(ValueError, match="repo_root"):
         _handler({"run_id": "run-a"}, repo_root=None)
+
+
+# ---------------------------------------------------------------------------
+# containment of run_id and archive_dir
+# ---------------------------------------------------------------------------
+
+
+def _link(link: Path, target: Path) -> None:
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        link.symlink_to(target, target_is_directory=target.is_dir())
+    except (OSError, NotImplementedError):
+        pytest.skip("cannot create a symlink on this host")
+
+
+def _outside(tmp_path: Path) -> Path:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "m.md").write_text(_memo(title="Outside memo"), encoding="utf-8")
+    return outside
+
+
+def _snapshot(directory: Path) -> dict:
+    return {p.name: p.read_bytes() for p in directory.iterdir()}
+
+
+@pytest.mark.parametrize("shape", ["absolute", "dotdot", "git", "symlink"])
+@pytest.mark.parametrize("param", ["run_id", "archive_dir"])
+def test_handler_refuses_hostile_path(tmp_path: Path, param: str, shape: str):
+    worktree_root = tmp_path / "repo"
+    (worktree_root / ".git").mkdir(parents=True)
+    outside = _outside(tmp_path)
+    linked_at = "state/scratch/artifact-distillation/link" if param == "run_id" else "link"
+    _link(worktree_root / linked_at, outside)
+    value = {"absolute": str(outside), "dotdot": "../outside", "git": ".git", "symlink": "link"}[shape]
+    before = _snapshot(outside)
+
+    with pytest.raises(DistillPathError) as excinfo:
+        _handler({"run_id": "run-a", param: value}, repo_root=worktree_root / ".git")
+
+    assert excinfo.value.param == param
+    assert value in str(excinfo.value)
+    assert _snapshot(outside) == before
+    assert not (worktree_root / "state/scratch/artifact-distillation/run-a").exists()
+
+
+@pytest.mark.parametrize("linked", ["cross-repo/archive", "cross-repo/archive/leak.md"])
+def test_handler_refuses_default_corpus_symlink_leading_outside(tmp_path: Path, linked: str):
+    worktree_root = tmp_path / "repo"
+    (worktree_root / ".git").mkdir(parents=True)
+    outside = _outside(tmp_path)
+    _link(worktree_root / linked, outside / "m.md" if linked.endswith(".md") else outside)
+
+    with pytest.raises(DistillPathError) as excinfo:
+        _handler({"run_id": "run-a"}, repo_root=worktree_root / ".git")
+
+    assert excinfo.value.param == "archive_dir"
+    assert not (worktree_root / "state").exists()

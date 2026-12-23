@@ -492,6 +492,12 @@ static int parse_result_object(cursor_t *c, result_fields_t *rf) {
             if (!parse_json_int(c, &rf->exit_code)) { free(key.data); return 0; }
             rf->have_exit_code = 1;
             matched = 1;
+        } else if (key.len == 5 && memcmp(key.data, "state", 5) == 0 && c->p < c->end && *c->p == '"') {
+            buf_t state;
+            if (!buf_init(&state, 16) || !parse_json_string(c, &state)) { free(key.data); return 0; }
+            if (state.len < sizeof rf->state) memcpy(rf->state, state.data, state.len);
+            free(state.data);
+            matched = 1;
         }
         free(key.data);
         if (!matched) {
@@ -624,6 +630,8 @@ int door_argv_declares_advisory(int argc, const char *const *argv) {
     for (int i = 1; i < argc; i++) {
         const char *arg = argv[i];
         if (arg == NULL) continue;
+        /* invariant: what follows `--` or the foreign-hook op belongs to the hook's own command. */
+        if (strcmp(arg, "--") == 0 || strcmp(arg, "hooks.foreign_hook") == 0) break;
         if (strcmp(arg, DOOR_ADVISORY_FLAG) == 0) return 1;
     }
     return 0;
@@ -973,6 +981,42 @@ static int find_member(cursor_t c, const char *want, cursor_t *value) {
 static int member_string(cursor_t obj, const char *want, buf_t *out) {
     cursor_t v;
     return find_member(obj, want, &v) && v.p < v.end && *v.p == '"' && parse_json_string(&v, out);
+}
+
+static int member_equals(cursor_t obj, const char *want, const char *value, buf_t *tmp) {
+    tmp->len = 0;
+    return member_string(obj, want, tmp) && tmp->len == strlen(value) && memcmp(tmp->data, value, tmp->len) == 0;
+}
+
+static int names_stub(const buf_t *name, const char *stub) {
+    size_t n = strlen(stub);
+    if (name->len < n || memcmp(name->data + name->len - n, stub, n) != 0) return 0;
+    return name->len == n || name->data[name->len - n - 1] == ':';
+}
+
+int door_submission_kind(const char *payload, size_t len) {
+    if (!payload) return DOOR_SUBMISSION_NONE;
+    cursor_t top = { payload, payload + len }, tool_input;
+    buf_t tmp, inner;
+    int b_tmp = buf_init(&tmp, 64), b_inner = buf_init(&inner, 256);
+    int kind = DOOR_SUBMISSION_NONE;
+    if (!(b_tmp && b_inner)) goto done;
+    if (!member_equals(top, "hook_event_name", "PreToolUse", &tmp)) goto done;
+    if (!member_equals(top, "tool_name", "Workflow", &tmp)) goto done;
+    if (!find_member(top, "tool_input", &tool_input)) goto done;
+    if (tool_input.p < tool_input.end && *tool_input.p == '"') {
+        if (!parse_json_string(&tool_input, &inner)) goto done;
+        tool_input.p = inner.data;
+        tool_input.end = inner.data + inner.len;
+    }
+    tmp.len = 0;
+    if (!member_string(tool_input, "name", &tmp)) goto done;
+    if (names_stub(&tmp, "engine-ask")) kind = DOOR_SUBMISSION_ASK;
+    else if (names_stub(&tmp, "bug-blitz")) kind = DOOR_SUBMISSION_BUG_BLITZ;
+done:
+    if (b_tmp) free(tmp.data);
+    if (b_inner) free(inner.data);
+    return kind;
 }
 
 static int is_ws(char ch) {
@@ -4302,7 +4346,8 @@ typedef struct {
 } door_leg_rule_t;
 
 static const door_leg_rule_t door_leg_rules[] = {
-    { "guard-runaway-spawn", "PreToolUse", "Bash|PowerShell", "command", "python&.py|nohup|setsid|disown|start-process|start&/b|git&gc|git&repack|owned-launch:", "" },
+    { "guard-runaway-spawn", "PreToolUse", "Bash|PowerShell", "command", "python&.py", "python-launch" },
+    { "guard-runaway-spawn", "PreToolUse", "Bash|PowerShell", "command", "nohup|setsid|disown|start-process|start&/b|git&gc|git&repack|owned-launch:", "" },
     { "guard-family-stage-prompt-preamble", "PreToolUse", "Bash|PowerShell", "command", "codex|agy|grok|vibe|muse", "" },
     { "block-unharvested-canvas-dispatch", "PreToolUse", "Workflow", "", "", "" },
     { "block-unharvested-canvas-dispatch", "PreToolUse", "Agent", "tool_input", "claude", "" },
@@ -4361,8 +4406,8 @@ __declspec(dllimport) unsigned long __stdcall GetFileAttributesA(const char *pat
 #endif
 
 typedef struct {
-    buf_t event, tool, agent_id;
-    int event_str, tool_str, agent_id_str;
+    buf_t event, tool, agent_id, cwd;
+    int event_str, tool_str, agent_id_str, cwd_str;
     const char *ti_s, *ti_e;
 } wa_payload_t;
 
@@ -4371,7 +4416,7 @@ static char wa_lc(char ch) {
 }
 
 static void wa_free(wa_payload_t *p) {
-    free(p->event.data); free(p->tool.data); free(p->agent_id.data);
+    free(p->event.data); free(p->tool.data); free(p->agent_id.data); free(p->cwd.data);
 }
 
 /* Reads a member value into `dst`: *is_str is 1 for a JSON string, 0 for any other value. 0 on a
@@ -4391,8 +4436,9 @@ static int wa_str_member(const char *vs, const char *ve, buf_t *dst, int *is_str
 static int wa_parse(const char *payload, size_t len, wa_payload_t *p) {
     memset(p, 0, sizeof *p);
     buf_t key;
-    int init = buf_init(&p->event, 16) + buf_init(&p->tool, 16) + buf_init(&p->agent_id, 16);
-    if (init != 3) return 0;
+    int init = buf_init(&p->event, 16) + buf_init(&p->tool, 16) + buf_init(&p->agent_id, 16) +
+               buf_init(&p->cwd, 64);
+    if (init != 4) return 0;
     cursor_t c = { payload, payload + len };
     skip_ws(&c);
     if (c.p >= c.end || *c.p != '{') return 0;
@@ -4404,6 +4450,7 @@ static int wa_parse(const char *payload, size_t len, wa_payload_t *p) {
         if (pc_key_is(&key, "hook_event_name")) ok = wa_str_member(vs, ve, &p->event, &p->event_str);
         else if (pc_key_is(&key, "tool_name")) ok = wa_str_member(vs, ve, &p->tool, &p->tool_str);
         else if (pc_key_is(&key, "agent_id")) ok = wa_str_member(vs, ve, &p->agent_id, &p->agent_id_str);
+        else if (pc_key_is(&key, "cwd")) ok = wa_str_member(vs, ve, &p->cwd, &p->cwd_str);
         else if (pc_key_is(&key, "tool_input")) { p->ti_s = vs; p->ti_e = ve; }
     }
     free(key.data);
@@ -4903,12 +4950,112 @@ out:
     return r;
 }
 
+static int wa_name_is(const char *s, size_t n, const char *lower) {
+    size_t i = 0;
+    while (i < n && lower[i] && wa_lc(s[i]) == lower[i]) i++;
+    return i == n && !lower[i];
+}
+
+static int wa_is_digit(char ch) {
+    return ch >= '0' && ch <= '9';
+}
+
+static int wa_is_name_char(char ch) {
+    return ch == '_' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || wa_is_digit(ch);
+}
+
+/* 1 when a piece headed by `w` could launch python: an interpreter name, a wrapper or nested shell
+ * that may run one, an assignment before one, or a word only the shell can expand. A non-ASCII
+ * basename is 1 because the guard strips Unicode spaces that this reader does not. */
+static int wa_word_may_launch_python(const char *w, size_t n) {
+    static const char *const heads[] = { "env", "command", "exec", "nohup", "setsid", "time", "export",
+        "bash", "sh", "pwsh", "powershell", "eval", "start", "start-process", NULL };
+    if (memchr(w, '$', n) || memchr(w, '%', n)) return 1;
+    size_t i = 0;
+    if (n && wa_is_name_char(w[0]) && !wa_is_digit(w[0])) {
+        while (i < n && wa_is_name_char(w[i])) i++;
+        if (i < n && w[i] == '=') return 1;
+    }
+    size_t base = n;
+    while (base && w[base - 1] != '/' && w[base - 1] != '\\') base--;
+    w += base;
+    n -= base;
+    for (i = 0; i < n; i++)
+        if ((unsigned char)w[i] >= 0x80) return 1;
+    if (n >= 4 && wa_name_is(w + n - 4, 4, ".exe")) n -= 4;
+    for (i = 0; heads[i]; i++)
+        if (wa_name_is(w, n, heads[i])) return 1;
+    /* python(3(.N)?)?w? */
+    if (n < 6 || !wa_name_is(w, 6, "python")) return 0;
+    i = 6;
+    if (i < n && w[i] == '3') {
+        i++;
+        if (i + 1 < n && w[i] == '.' && wa_is_digit(w[i + 1]))
+            for (i += 2; i < n && wa_is_digit(w[i]); i++) {}
+    }
+    if (i < n && wa_lc(w[i]) == 'w') i++;
+    return i == n;
+}
+
+/* Reads the first word of [s, e) through quotes into `word` (at least e - s bytes). A backslash
+ * escapes only a shell metacharacter; elsewhere it stays, as a directory separator. A quote left
+ * open is 1. */
+static int wa_piece_may_launch_python(const char *s, const char *e, char *word) {
+    static const char escaped[] = " \t\"';&|()<>$`", escaped_in_quotes[] = "\"\\$`";
+    size_t m = 0;
+    char quote = 0;
+    while (s < e && (unsigned char)*s <= ' ') s++;
+    while (s < e) {
+        char ch = *s++;
+        if (quote) {
+            if (ch == quote) { quote = 0; continue; }
+            if (ch == '\\' && quote == '"' && s < e && memchr(escaped_in_quotes, *s, sizeof escaped_in_quotes - 1))
+                ch = *s++;
+        } else if (ch == '"' || ch == '\'') {
+            quote = ch;
+            continue;
+        } else if (ch == ' ' || ch == '\t' || ch == '\r') {
+            break;
+        } else if (ch == '\\' && s < e && memchr(escaped, *s, sizeof escaped - 1)) {
+            ch = *s++;
+        }
+        word[m++] = ch;
+    }
+    return quote || wa_word_may_launch_python(word, m);
+}
+
+/* python-launch: cut the command at every ; newline | & ( ) and backtick whatever the quoting, so no
+ * real boundary is missed; ruled out only when no piece's first word could launch python. */
+static int wa_probe_python_launch(const wa_payload_t *p) {
+    static const char cuts[] = ";\n|&()`";
+    buf_t tmp;
+    const char *s;
+    size_t n, start = 0;
+    char *word = NULL;
+    int r = 0;
+    if (!buf_init(&tmp, 64)) return 0;
+    if (!wa_field(p, "command", &tmp, &s, &n)) goto out;
+    word = (char *)malloc(n + 1);
+    if (!word) goto out;
+    for (size_t i = 0; i <= n; i++) {
+        if (i < n && !memchr(cuts, s[i], sizeof cuts - 1)) continue;
+        if (wa_piece_may_launch_python(s + start, s + i, word)) goto out;
+        start = i + 1;
+    }
+    r = 1;
+out:
+    free(word);
+    free(tmp.data);
+    return r;
+}
+
 /* 1 when the named probe proves the script could not apply; an unknown probe or any error is 0. */
 static int wa_probe_cannot_apply(const char *probe, const wa_payload_t *p) {
     if (!*probe) return 0;
     if (strcmp(probe, "em-only") == 0) return p->agent_id_str && p->agent_id.len > 0;
     if (strcmp(probe, "split-dir") == 0) return wa_probe_split_dir(p);
     if (strcmp(probe, "external-workspace") == 0) return wa_probe_external_workspace(p);
+    if (strcmp(probe, "python-launch") == 0) return wa_probe_python_launch(p);
     return 0;
 }
 
@@ -4930,13 +5077,318 @@ static int wa_row_could_apply(const door_leg_rule_t *row, const wa_payload_t *p,
     return !wa_probe_cannot_apply(row->probe, p);
 }
 
+/* RETIRED_HOOK_OPS and RETIRED_LEGS of production_leg_ledger.py as `|` lists. Trap: this file
+ * publishes byte for byte, so a name holding a private repo name is written as a `*` glob. */
+static const char door_retired_hook_ops[] =
+    "hooks.guard_doctrine_surface_bash_write|hooks.guard_kira_verdict_routed|"
+    "hooks.guard_review_integrator_sidecar_intake|hooks.nudge_harness_directive_dispatch|"
+    "hooks.nudge_improvement_queue_write|hooks.nudge_unrouted_sizing|"
+    "hooks.nudge_windows_subprocess_popup|hooks.repin_cloud_engine_root|hooks.session_heartbeat|"
+    "hooks.session_start_register_*_root|hooks.stop_em_report_altitude";
+static const char door_retired_legs[] = "em-presubmit-advisory|guard-corpus-first";
+
+int door_hook_op_is_retired(const char *op) {
+    return op && *op && wa_list_has(door_retired_hook_ops, op, strlen(op));
+}
+
+/* A caller's conditions file (`@<path>` leg): a JSON list of rows, each with `tools` and any of
+ * `always`, `root_files`, `root_text`, `command_text`. Every function below answers "start" (1) on any
+ * doubt, including syntax this image does not know. */
+#define WA_COND_CAP (64 * 1024)
+#define WA_TEXT_CAP (1024 * 1024)
+#define WA_MAX_PARENTS 32
+
+int door_name_matches(const char *pattern, const char *name) {
+    return wa_glob(pattern, strlen(pattern), name, strlen(name));
+}
+
+/* Next item of a list or object whose opening bracket `c` has passed: 1 positioned at an item,
+ * 0 closed by `close`, -1 malformed. */
+static int wa_next(cursor_t *c, char close, int *first) {
+    skip_ws(c);
+    if (c->p >= c->end) return -1;
+    if (*c->p == close) { c->p++; return 0; }
+    if (!*first) {
+        if (*c->p != ',') return -1;
+        c->p++;
+        skip_ws(c);
+        if (c->p >= c->end || *c->p == close) return -1;
+    }
+    *first = 0;
+    return 1;
+}
+
+/* A non-empty JSON string without NUL, NUL-terminated into `dst`; 0 otherwise. */
+static int wa_cond_string(cursor_t *c, buf_t *dst) {
+    skip_ws(c);
+    dst->len = 0;
+    if (c->p >= c->end || *c->p != '"' || !parse_json_string(c, dst)) return 0;
+    size_t n = dst->len;
+    if (!n || !buf_append(dst, "", 1)) return 0;
+    dst->len = n;
+    return strlen(dst->data) == n;
+}
+
+/* A relative `/`-separated path under the root; `*` is allowed in the last segment only when `glob`. */
+static int wa_pattern_ok(const char *s, int glob) {
+    const char *seg = s;
+    for (const char *q = s;; q++) {
+        if (*q && strchr("\\:?[]{}", *q)) return 0;
+        if (*q == '*' && (!glob || q[1] == '*' || strchr(q, '/'))) return 0;
+        if (*q && *q != '/') continue;
+        size_t n = (size_t)(q - seg);
+        if (!n || (n == 1 && seg[0] == '.') || (n == 2 && seg[0] == '.' && seg[1] == '.')) return 0;
+        if (!*q) return 1;
+        seg = q + 1;
+    }
+}
+
+/* Cuts `dir` to its parent; 0 at the filesystem root. */
+static int wa_parent(char *dir) {
+    size_t n = strlen(dir);
+    if (WA_IS_SEP(dir[n - 1])) return 0; /* "/" or "C:/": trailing separators are stripped elsewhere */
+    while (n && !WA_IS_SEP(dir[n - 1])) n--;
+    if (!n) return 0;
+    while (n > 1 && WA_IS_SEP(dir[n - 1]) && dir[n - 2] != ':') n--;
+    dir[n] = '\0';
+    return 1;
+}
+
+typedef struct {
+    const wa_payload_t *p;
+    const char *project_dir;
+    const door_files_t *files;
+} wa_cond_t;
+
+/* The root: the project dir, else the payload's cwd. 0 when it cannot be trusted. */
+static int wa_root(const wa_cond_t *w, char *dst, size_t cap) {
+    const char *r = w->project_dir;
+    if (!r || !*r) {
+        if (!w->p->cwd_str || !w->p->cwd.len || w->p->cwd.len >= cap) return 0;
+        if (memchr(w->p->cwd.data, '\0', w->p->cwd.len)) return 0;
+        memcpy(dst, w->p->cwd.data, w->p->cwd.len);
+        dst[w->p->cwd.len] = '\0';
+    } else {
+        if (strlen(r) >= cap) return 0;
+        strcpy(dst, r);
+    }
+    if (!wa_path_is_absolute(dst) || strstr(dst, "..") || (WA_IS_SEP(dst[0]) && WA_IS_SEP(dst[1]))) return 0;
+    size_t n = strlen(dst);
+    while (n > 1 && WA_IS_SEP(dst[n - 1]) && dst[n - 2] != ':') dst[--n] = '\0';
+    return w->files->kind(dst) == 2;
+}
+
+/* 0 only when `dir` surely holds nothing matching `pattern`. */
+static int wa_dir_holds_name(const wa_cond_t *w, const char *dir, const char *pattern) {
+    char sub[WA_PATH_CAP], head[WA_PATH_CAP], path[WA_PATH_CAP];
+    const char *slash = strrchr(pattern, '/'), *last = slash ? slash + 1 : pattern;
+    if (slash) {
+        size_t hn = (size_t)(slash - pattern);
+        if (hn >= sizeof head) return 1;
+        memcpy(head, pattern, hn);
+        head[hn] = '\0';
+        if (!wa_join(sub, sizeof sub, dir, head)) return 1;
+        int k = w->files->kind(sub);
+        if (k == 0) return 0;
+        if (k != 2) return 1;
+        dir = sub;
+    }
+    if (strchr(last, '*')) return w->files->find(dir, last) != 0;
+    if (!wa_join(path, sizeof path, dir, last)) return 1;
+    return w->files->kind(path) != 0;
+}
+
+/* 0 only when `dir/name` is surely absent or a readable file without `text`. */
+static int wa_file_holds_text(const wa_cond_t *w, const char *dir, const char *name, const char *text) {
+    char path[WA_PATH_CAP];
+    if (!wa_join(path, sizeof path, dir, name)) return 1;
+    int k = w->files->kind(path);
+    if (k == 0) return 0;
+    if (k != 1) return 1;
+    buf_t body;
+    if (!buf_init(&body, 1024)) return 1;
+    int r = !w->files->read(path, WA_TEXT_CAP, &body) || memchr(body.data, '\0', body.len) != NULL ||
+            wa_has(body.data, body.len, text, strlen(text));
+    free(body.data);
+    return r;
+}
+
+/* Looks in `root` and every parent. `name` with `text` NULL is a root_files pattern. */
+static int wa_root_holds(const wa_cond_t *w, const char *root, const char *name, const char *text) {
+    char dir[WA_PATH_CAP];
+    strcpy(dir, root);
+    for (int depth = 0; depth < WA_MAX_PARENTS; depth++) {
+        if (text ? wa_file_holds_text(w, dir, name, text) : wa_dir_holds_name(w, dir, name)) return 1;
+        if (!wa_parent(dir)) return 0;
+    }
+    return 1;
+}
+
+/* One root_files entry (a string) or root_text entry (`{"file","text"}`): 1 valid, 0 unknown syntax.
+ * With `root` set, *hit reports whether the condition holds. */
+static int wa_root_entry(const wa_cond_t *w, cursor_t *c, int is_text, const char *root, int *hit) {
+    buf_t key, file, text;
+    if (buf_init(&key, 32) + buf_init(&file, 64) + buf_init(&text, 64) != 3) return 0;
+    int ok = 0;
+    if (!is_text) {
+        ok = wa_cond_string(c, &file) && wa_pattern_ok(file.data, 1);
+    } else {
+        skip_ws(c);
+        if (c->p >= c->end || *c->p != '{') goto out;
+        c->p++;
+        int first = 1, more, have_file = 0, have_text = 0;
+        while ((more = wa_next(c, '}', &first)) == 1) {
+            if (!wa_cond_string(c, &key)) goto out;
+            skip_ws(c);
+            if (c->p >= c->end || *c->p++ != ':') goto out;
+            if (strcmp(key.data, "file") == 0 && !have_file) {
+                if (!wa_cond_string(c, &file) || !wa_pattern_ok(file.data, 0)) goto out;
+                have_file = 1;
+            } else if (strcmp(key.data, "text") == 0 && !have_text) {
+                if (!wa_cond_string(c, &text) || wa_has_high_byte(text.data, text.len)) goto out;
+                have_text = 1;
+            } else {
+                goto out;
+            }
+        }
+        ok = more == 0 && have_file && have_text;
+    }
+    if (ok && root) *hit = wa_root_holds(w, root, file.data, is_text ? text.data : NULL);
+out:
+    free(key.data); free(file.data); free(text.data);
+    return ok;
+}
+
+enum { WA_TOOLS, WA_ALWAYS, WA_ROOT_FILES, WA_ROOT_TEXT, WA_COMMAND_TEXT, WA_NKEYS };
+
+/* Walks one condition list of a row. Validates every entry; with `judge` set, *hit is set when one
+ * holds. 0 on unknown syntax or an empty list. */
+static int wa_cond_list(const wa_cond_t *w, int kind, cursor_t c, int judge, const char *root,
+                        const char *cmd, size_t cmd_n, int *hit) {
+    skip_ws(&c);
+    if (c.p >= c.end || *c.p != '[') return 0;
+    c.p++;
+    buf_t item;
+    if (!buf_init(&item, 64)) return 0;
+    int first = 1, more, count = 0, ok = 1;
+    while (ok && (more = wa_next(&c, ']', &first)) == 1) {
+        int holds = 0;
+        count++;
+        if (kind == WA_ROOT_FILES || kind == WA_ROOT_TEXT) {
+            ok = wa_root_entry(w, &c, kind == WA_ROOT_TEXT, judge && !*hit ? root : NULL, &holds);
+        } else {
+            ok = wa_cond_string(&c, &item);
+            if (ok && kind == WA_TOOLS) {
+                const char *star = strchr(item.data, '*');
+                if (star && star[1]) ok = 0;
+                else if (star) holds = w->p->tool.len >= item.len - 1 &&
+                                       memcmp(w->p->tool.data, item.data, item.len - 1) == 0;
+                else holds = pc_key_is(&w->p->tool, item.data);
+            } else if (ok) {
+                ok = !wa_has_high_byte(item.data, item.len);
+                if (ok && judge) holds = wa_has(cmd, cmd_n, item.data, item.len);
+            }
+        }
+        if (holds) *hit = 1;
+    }
+    free(item.data);
+    return ok && more == 0 && count > 0;
+}
+
+/* One row: 1 start (a condition holds, or a doubt), 0 the row does not ask for a start; *named is set
+ * when its `tools` names the payload's tool. */
+static int wa_row(const wa_cond_t *w, cursor_t *c, int *named) {
+    skip_ws(c);
+    if (c->p >= c->end || *c->p != '{') return 1;
+    c->p++;
+    cursor_t value[WA_NKEYS];
+    int have[WA_NKEYS] = { 0 };
+    static const char *const names[WA_NKEYS] = { "tools", "always", "root_files", "root_text", "command_text" };
+    buf_t key;
+    if (!buf_init(&key, 32)) return 1;
+    int first = 1, more, bad = 0;
+    while (!bad && (more = wa_next(c, '}', &first)) == 1) {
+        int k = 0;
+        bad = !wa_cond_string(c, &key);
+        if (bad) break;
+        while (k < WA_NKEYS && strcmp(key.data, names[k]) != 0) k++;
+        skip_ws(c);
+        bad = k == WA_NKEYS || have[k] || c->p >= c->end || *c->p++ != ':';
+        if (bad) break;
+        skip_ws(c);
+        value[k].p = c->p;
+        bad = !skip_json_value(c);
+        value[k].end = c->p;
+        have[k] = 1;
+    }
+    free(key.data);
+    if (bad || more != 0 || !have[WA_TOOLS]) return 1;
+    if (!(have[WA_ALWAYS] || have[WA_ROOT_FILES] || have[WA_ROOT_TEXT] || have[WA_COMMAND_TEXT])) return 1;
+
+    int mine = 0, hit = 0;
+    if (!wa_cond_list(w, WA_TOOLS, value[WA_TOOLS], 0, NULL, NULL, 0, &mine)) return 1;
+    if (mine) *named = 1;
+    if (have[WA_ALWAYS]) {
+        if (value[WA_ALWAYS].end - value[WA_ALWAYS].p != 4 || memcmp(value[WA_ALWAYS].p, "true", 4) != 0) return 1;
+        if (mine) return 1;
+    }
+
+    char root[WA_PATH_CAP] = "";
+    if (mine && (have[WA_ROOT_FILES] || have[WA_ROOT_TEXT]) && !wa_root(w, root, sizeof root)) return 1;
+    for (int k = WA_ROOT_FILES; k <= WA_ROOT_TEXT; k++)
+        if (have[k] && (!wa_cond_list(w, k, value[k], mine && !hit, root, NULL, 0, &hit))) return 1;
+
+    if (have[WA_COMMAND_TEXT]) {
+        buf_t tmp;
+        const char *cmd = NULL;
+        size_t cmd_n = 0;
+        if (!buf_init(&tmp, 64)) return 1;
+        int ok = !mine || wa_field(w->p, "command", &tmp, &cmd, &cmd_n);
+        if (ok) ok = wa_cond_list(w, WA_COMMAND_TEXT, value[WA_COMMAND_TEXT], mine, NULL, cmd, cmd_n, &hit);
+        free(tmp.data);
+        if (!ok) return 1;
+    }
+    return hit;
+}
+
+/* 0 only when the file at `path` is well formed, at least one row names the tool and every such row is
+ * surely false. */
+static int wa_conditions_could_apply(const char *path, const wa_cond_t *w) {
+    if (w->files->kind(path) != 1) return 1;
+    buf_t body;
+    if (!buf_init(&body, 4096)) return 1;
+    int r = 1;
+    if (!w->files->read(path, WA_COND_CAP, &body)) goto out;
+    cursor_t c = { body.data, body.data + body.len };
+    if (body.len >= 3 && memcmp(c.p, "\xef\xbb\xbf", 3) == 0) c.p += 3;
+    skip_ws(&c);
+    if (c.p >= c.end || *c.p != '[') goto out;
+    c.p++;
+    int first = 1, more, named = 0;
+    while ((more = wa_next(&c, ']', &first)) == 1)
+        if (wa_row(w, &c, &named)) goto out;
+    if (more != 0 || !named) goto out;
+    skip_ws(&c);
+    r = c.p != c.end;
+out:
+    free(body.data);
+    return r;
+}
+
 int door_when_applies(const char *legs, const char *payload, size_t len) {
+    return door_when_applies_with(legs, payload, len, NULL, NULL);
+}
+
+int door_when_applies_with(const char *legs, const char *payload, size_t len, const char *project_dir,
+                           const door_files_t *files) {
     const size_t nrows = sizeof door_leg_rules / sizeof door_leg_rules[0];
     if (!legs || !*legs || !payload || len == 0 || len > DOOR_STDIN_MAX_BYTES) return 1;
+    /* A retired leg has no rule row, so once known it matches nothing; a submission keeps it unknown. */
+    int may_retire = door_submission_kind(payload, len) == DOOR_SUBMISSION_NONE;
     for (const char *l = legs;;) {
         const char *comma = strchr(l, ',');
         size_t ln = comma ? (size_t)(comma - l) : strlen(l);
-        int known = 0;
+        int known = (files && ln > 1 && *l == '@') || (may_retire && ln && wa_list_has(door_retired_legs, l, ln));
         for (size_t k = 0; k < nrows && !known; k++)
             known = ln && wa_list_has(door_leg_rules[k].leg, l, ln);
         if (!known) return 1;
@@ -4945,15 +5397,28 @@ int door_when_applies(const char *legs, const char *payload, size_t len) {
     }
     wa_payload_t p;
     int r = 1, doubt = 0;
-    if (!wa_parse(payload, len, &p) || !p.event_str || !p.tool_str || p.tool.len > WA_TOOL_MAX_BYTES) goto out;
+    if (!wa_parse(payload, len, &p) || !p.tool_str || p.tool.len > WA_TOOL_MAX_BYTES) goto out;
     r = 0;
     for (const char *l = legs; !r && !doubt;) {
         const char *comma = strchr(l, ',');
         size_t ln = comma ? (size_t)(comma - l) : strlen(l);
-        for (size_t k = 0; k < nrows && !r && !doubt; k++) {
-            const door_leg_rule_t *row = &door_leg_rules[k];
-            if (wa_list_has(row->leg, l, ln) && wa_row_could_apply(row, &p, &doubt))
+        if (files && *l == '@') {
+            char path[WA_PATH_CAP];
+            wa_cond_t w = { &p, project_dir, files };
+            if (ln > sizeof path) {
                 r = 1;
+            } else {
+                memcpy(path, l + 1, ln - 1);
+                path[ln - 1] = '\0';
+                r = wa_conditions_could_apply(path, &w);
+            }
+        } else {
+            if (!p.event_str) doubt = 1;
+            for (size_t k = 0; k < nrows && !r && !doubt; k++) {
+                const door_leg_rule_t *row = &door_leg_rules[k];
+                if (wa_list_has(row->leg, l, ln) && wa_row_could_apply(row, &p, &doubt))
+                    r = 1;
+            }
         }
         if (!comma) break;
         l = comma + 1;

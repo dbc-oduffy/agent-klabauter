@@ -111,7 +111,7 @@ _SCAN_CHUNK_BYTES = 1024 * 1024
 _EVIDENCE = "evidence"
 _TIMER = "timer"
 
-_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+\Z")
 
 
 def _submission_path(repo_root: Path, run_id: str) -> Path:

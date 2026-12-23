@@ -82,7 +82,7 @@ from coordinator_core.git import call_io_scope
 
 from coordinator_core.write_guards._case_fold_path import strip_extended_length_prefix
 
-_SAFE_ID = re.compile(r"^[A-Za-z0-9._-]+$")
+_SAFE_ID = re.compile(r"^[A-Za-z0-9._-]+\Z")
 
 
 def safe_id(value: str) -> bool:

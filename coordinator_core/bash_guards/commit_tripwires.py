@@ -110,6 +110,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from coordinator_core import machine_path_leak
+from coordinator_core import request_cwd
 
 # `coordinator_core.git.divergence` (and the index/state/content-hash modules under it) and
 # `coordinator_core.git.commit_trailers` are imported at their call sites: this module is the only
@@ -217,7 +218,7 @@ def _run_git(args: List[str], cwd: Optional[str] = None, timeout: Optional[float
 def _toplevel(cwd: Optional[str]) -> Optional[str]:
     """Worktree root for `cwd`: in-process first, `rev-parse --show-toplevel` only when
     `_git_tree_facts` returns None. ``None`` when `cwd` is not in a repo."""
-    top = _git_tree_facts.toplevel(cwd or os.getcwd())
+    top = _git_tree_facts.toplevel(cwd or request_cwd.current())
     if top is not None:
         return top
     rc, out = _run_git(["rev-parse", "--show-toplevel"], cwd=cwd)
@@ -226,7 +227,7 @@ def _toplevel(cwd: Optional[str]) -> Optional[str]:
 
 def _show_prefix(cwd: Optional[str]) -> Optional[str]:
     """`rev-parse --show-prefix` for `cwd` (trailing '/' when non-empty), in-process first."""
-    prefix = _git_tree_facts.show_prefix(cwd or os.getcwd())
+    prefix = _git_tree_facts.show_prefix(cwd or request_cwd.current())
     if prefix is not None:
         return prefix
     rc, out = _run_git(["rev-parse", "--show-prefix"], cwd=cwd)
@@ -237,7 +238,7 @@ def _staged_names(cwd: Optional[str]) -> Optional[List[str]]:
     """Staged paths (`diff --cached --name-only`), in-process first. A staged set holding
     both an add and a delete may be a rename `--name-only` would print once, so it is
     probed. ``None`` when the probe fails."""
-    rows = _git_tree_facts.staged_name_status(cwd or os.getcwd())
+    rows = _git_tree_facts.staged_name_status(cwd or request_cwd.current())
     if rows is not None:
         letters = {row.split("\t", 1)[0] for row in rows}
         if not {"A", "D"} <= letters:
@@ -805,7 +806,7 @@ def _removed_from_facts(paths: List[str], cwd: Optional[str]) -> Optional[List[s
     """`_index_only_removed_paths` answered in-process for plain file pathspecs; ``None``
     (probe) for any pathspec shape, or reader state, it cannot answer exactly. Returned
     names are cwd-relative, as the probe's `--name-status` prints them."""
-    here = cwd or os.getcwd()
+    here = cwd or request_cwd.current()
     rows = _git_tree_facts.staged_name_status(here)
     top = _git_tree_facts.toplevel(here)
     prefix = _git_tree_facts.show_prefix(here)
@@ -842,7 +843,7 @@ def _diverging_scoped(paths: List[str], cwd: Optional[str]) -> List[str]:
     `diverging_paths`. Rows or the prefix unreadable raises `DivergenceCheckFailed`: indeterminate."""
     from coordinator_core.git.divergence import DivergenceCheckFailed
 
-    here = cwd or os.getcwd()
+    here = cwd or request_cwd.current()
     if not _git_tree_facts.index_over_bound(here):
         return _diverging_paths(paths, cwd, fail_loud=True)
     rows = _git_tree_facts.staged_name_status(here)

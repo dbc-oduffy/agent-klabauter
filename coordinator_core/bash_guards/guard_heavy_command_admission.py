@@ -68,6 +68,7 @@ from coordinator_core.bash_guards._heavy_admission_contract import (
 from coordinator_core.bash_guards._heavy_command_class import classify, runs_python_only
 from coordinator_core.bash_guards._tool_names import COMMAND_TOOL_NAMES
 from typing import TYPE_CHECKING
+from coordinator_core import request_cwd
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -232,7 +233,7 @@ def _log_bypass(leg: str, key: str, payload: Dict[str, Any], command: str) -> No
 
         session_id = payload.get("session_id")
         sid = session_id if isinstance(session_id, str) and session_id else None
-        git_root = _find_git_root(payload.get("cwd") or os.getcwd())
+        git_root = _find_git_root(payload.get("cwd") or request_cwd.current())
         if git_root is None:
             return
         path = _override_log_path(git_root, sid)
@@ -880,7 +881,7 @@ def _admit(payload: Dict[str, Any], command: str, cls, config) -> Any:
         if pytest_argvs:
             from coordinator_core.bash_guards._test_run_admission import test_run_verdict
 
-            verdict = test_run_verdict(payload, pytest_argvs, payload.get("cwd") or os.getcwd(), is_subagent=True)
+            verdict = test_run_verdict(payload, pytest_argvs, payload.get("cwd") or request_cwd.current(), is_subagent=True)
             if not verdict.allowed:
                 return denied(verdict.leg, _test_run_envelope(verdict))
             if runs_python_only(command, payload.get("tool_input"), payload.get("cwd")):

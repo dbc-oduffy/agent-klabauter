@@ -16,7 +16,7 @@ import pytest
 import coordinator_core.baton_assemble as ba
 import coordinator_core.baton_assemble.apply as ba_apply
 import coordinator_core.session.claims as claims
-from coordinator_core.test_baton_assemble import _FAKE_OPERATOR_CONFIG, _write_artifact
+from coordinator_core.test_baton_assemble import _FAKE_OPERATOR_CONFIG, _REPO_AGENT_KLABAUTER_BIN, _ReplayHarness, _write_artifact
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -138,3 +138,43 @@ def test_apply_leaves_another_sessions_claim_alone(tmp_path, monkeypatch, run_cl
 
     assert code == ba_apply.APPLY_EXIT_OK, report
     assert _held(repo, OTHER) == ["peer.md"]
+
+
+def test_fill_then_rerun_without_a_path_resumes_on_the_first_successor(tmp_path, monkeypatch):
+    """The re-run finds its predecessor through the session's claim, so the claim must wait for the fill."""
+    harness = _ReplayHarness(tmp_path, monkeypatch)
+    harness.fill_scaffold = False
+    repo = harness.repo
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(ba_apply, "_resolve_agent_klabauter_bin", lambda: _REPO_AGENT_KLABAUTER_BIN)
+    monkeypatch.syspath_prepend(str(_CLI.parent))
+    cli = _claim_cli()
+    monkeypatch.setattr(cli, "_dispatch_import", importlib.import_module)
+
+    def _run(args, _repo_root):
+        if args[0] == "follow-handoff-claim":
+            assert cli.main(list(args)) == 0
+        return {"cli": "session-claim-cli", "args": args}
+
+    monkeypatch.setitem(ba_apply._CLI_DISPATCH, "session-claim-cli", ba_apply._dispatch_session_claim_cli)
+    monkeypatch.setattr(ba_apply, "_run_session_claim_cli", _run)
+    _seed_claim(repo, SESSION, "predecessor.md")
+
+    def _apply():
+        return ba_apply.apply("handoff", "", session_id=SESSION, repo_root=repo, title="Follow the claim")
+
+    code, first = _apply()
+    assert code == ba_apply.APPLY_EXIT_OK, first
+    (successor,) = [n for n in harness.live_handoffs() if n != "predecessor.md"]
+    assert _held(repo, SESSION) == ["predecessor.md"]
+    assert "re-run baton-assemble apply" in first["commit_withheld"]["next"]
+
+    harness.fill_successor(successor)
+    code, second = _apply()
+
+    assert code == ba_apply.APPLY_EXIT_OK, second
+    assert harness.live_handoffs() == [successor], "the re-run minted a second successor"
+    assert [e["directive_id"] for e in second["replayed"]] == ["d1"]
+    assert second["degraded"] == [] and second["commit_sha"]
+    assert Path(harness.continued_into()).name == successor
+    assert _held(repo, SESSION) == [successor]

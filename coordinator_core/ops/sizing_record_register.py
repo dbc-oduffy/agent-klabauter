@@ -29,6 +29,7 @@ does NOT git-commit, cascade or spawn a process.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -154,6 +155,44 @@ def _coverage_refusal(doc: dict, gaps: list, problems: list) -> str:
     return out
 
 
+def _rule_out_turns(entry: dict) -> set:
+    return {int(t) for t in rr._RULE_OUT_TOKEN_RE.findall(rr._QUOTED_SPAN_RE.sub("", str(entry.get("reason") or "")))}
+
+
+def _still_owed(doc: dict, wanted: dict, turn: int) -> bool:
+    """True when `wanted` holds a PM row for `turn` and does not list the turn as unrelated."""
+    if any(e.get("turn") == turn for e in wanted.get(rr.UNRELATED_TURNS_KEY) or []):
+        return False
+    text = rr.embedded_turns(doc).get(turn, "")
+    return any(
+        row.get(rr.ROW_ANCHOR) == f"pm_verbatims turn {turn}"
+        or rr.pm_obligation(row.get(rr.ROW_ANCHOR))
+        and bool(needle := rr._norm(row.get(rr.ROW_TEXT) or "")) and needle in text
+        for row in wanted[rr.ROWS_KEY]
+    )
+
+
+def _drop_is_ruled(doc, old: dict, wanted: dict, root: Path) -> bool:
+    """True when a PM row may leave the register: its anchor names one turn, that turn's
+    `unrelated_turns` entry in `wanted` passes the backing check, a turn the entry is ruled out by
+    is still owed, and no other entry is ruled out by this turn."""
+    match = re.fullmatch(r"pm_verbatims turn ([0-9]+)", str(old.get(rr.ROW_ANCHOR)))
+    if match is None or not isinstance(doc, dict):
+        return False
+    turn = int(match[1])
+    entries = wanted.get(rr.UNRELATED_TURNS_KEY) or []
+    entry = next((e for e in entries if e.get("turn") == turn), None)
+    # invariant: no `prior` is passed, so an unbacked entry grandfathered on disk never licenses a drop
+    if entry is None or rr.unrelated_turn_errors(doc, {rr.UNRELATED_TURNS_KEY: [entry]}, root=root):
+        return False
+    if any(turn in _rule_out_turns(e) for e in entries if e is not entry):
+        return False
+    if not all(_still_owed(doc, wanted, n) for n in _rule_out_turns(entry)):
+        return False
+    text, needle = rr.embedded_turns(doc)[turn], rr._norm(old.get(rr.ROW_TEXT) or "")
+    return rr._pm_worded(text) or bool(needle) and needle in text
+
+
 @register_op("sizing.record_register")
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "sizing.record_register" handler.
@@ -241,8 +280,12 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
                 f"a deferred/waived row needs ruling {{source, quote, ref, on}}: {', '.join(unruled)}"
             )
         proposed = {row[rr.ROW_ID]: row for row in wanted[rr.ROWS_KEY] if rr.ROW_ID in row}
+        dropped = {str(d) for d in register.get(_DROP_KEY) or []} if amend else set()
         for old in existing.rows if existing is not None else ():
             if rr.pm_obligation(old.get(rr.ROW_ANCHOR)):
+                if (old[rr.ROW_ID] not in proposed and old[rr.ROW_ID] in dropped
+                        and _drop_is_ruled(current, old, wanted, worktree)):
+                    continue
                 row = proposed.get(old[rr.ROW_ID], {})
                 if any(old.get(k) != row.get(k) for k in (rr.ROW_TEXT, rr.ROW_ANCHOR)):
                     raise MutateAbort(f"{old[rr.ROW_ID]}: {rr.PM_DISPOSITION_REASON}")

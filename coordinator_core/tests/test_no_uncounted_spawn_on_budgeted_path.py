@@ -2998,6 +2998,21 @@ _LEGITIMIZED_SITES: dict[tuple[str, str, str, str, int], _Legitimation] = {
         "(`assert len(spawns) == budget`, read from the manifest's hooks.stop_dispatch "
         "`terminal_review_session_walk`); the attribution is itself asserted on every run.",
     ),
+    # The freshness producer's one detached child, taken only when its throttle has expired.
+    (
+        "hooks.stop_dispatch",
+        "coordinator_core/hooks/stop_producers.py",
+        "_spawn_probes",
+        "<dynamic>",
+        0,
+    ): _Legitimation(
+        counter=_GLOBAL_SUBPROCESS_SPAWN,
+        counted_by="coordinator_core/hooks/tests/test_stop_dispatch_spawn_count.py",
+        executed="Measured 2026-12-23 under "
+        "`test_both_producers_due_adds_exactly_the_budgeted_detached_children` "
+        "(`subprocess.Popen` substituted; total asserted equal to the manifest's "
+        "`terminal_review_session_walk` + `detached_producer_children`, freshness child named).",
+    ),
     (
         "dispatch.ask_stage",
         "coordinator_core/git/run.py",
@@ -8908,6 +8923,9 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     "hooks.em_submit_injection": 1,
     "hooks.example_retrieval_repo_detect": 1,
     "hooks.session_start_group_em_autoenter": 1,
+    # Plugin hook hosts: `foreign_hook_host._spawn`, at most one per root, none when it is up.
+    "hooks.foreign_hook": 1,
+    "hooks.foreign_hook_warm": 1,
     "orientation.read_cache": 1,
     "reconcile.bind_conflict_paths": 1,
     # Enrolled 2026-10-26: objective_* ops, pinned at measured reachable counts (7 (op, site) pairs).

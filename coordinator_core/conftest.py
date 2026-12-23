@@ -499,6 +499,12 @@ def _forwarder_selfheal_off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("COORDINATOR_FORWARDER_SELFHEAL_OFF", "1")
 
 
+@pytest.fixture(autouse=True)
+def _stop_disk_sweep_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test that runs the Stop op starts a real disk sweep."""
+    monkeypatch.setenv("COORDINATOR_HOOK_STOP_DISK_BUDGET_SWEEP_DISABLED", "1")
+
+
 def _per_test_dir(request, tmp_path_factory, name: str) -> Path:
     # Trap: an autouse mktemp outlives its test, and a session that ends red or killed keeps
     # every one (pytest prunes only on all-pass) -- ~240 KB/test, 75 GB on C: across runs.

@@ -246,6 +246,7 @@ from coordinator_core.machine_profile import out_of_repo_write_blocked
 from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.session_hub_path import hub_for_common
 from coordinator_core.subagent_sandbox.engine import _SESSION_ID_FORMAT_RE
+from coordinator_core import request_cwd
 
 #: The marker's basename prefix. The full basename a caller creates is
 #: `f"{MARKER_PREFIX}{session_id}"`; matching on read is by this same
@@ -296,7 +297,7 @@ def _gitdir_memo_key(cwd: Optional[str]) -> str:
     docstring comment for the full contract. Never raises: `os.path.abspath`
     on a `str` cwd or on `os.getcwd()`'s own return value cannot fail for
     the inputs this module ever passes it."""
-    return os.path.abspath(cwd) if cwd else os.path.abspath(os.getcwd())
+    return os.path.abspath(cwd) if cwd else os.path.abspath(request_cwd.current())
 
 
 def reset_gitdir_memo() -> None:
@@ -361,7 +362,7 @@ def _resolve_gitdir_uncached(cwd: Optional[str]) -> Optional[Path]:
         return None
     git_dir = Path(raw)
     if not git_dir.is_absolute():
-        base = Path(cwd) if cwd else Path.cwd()
+        base = Path(cwd) if cwd else Path(request_cwd.current())
         git_dir = base / git_dir
     return git_dir
 

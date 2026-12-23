@@ -39,6 +39,14 @@ _BASELINE_REASON = (
 )
 
 _SPAWN_COUNT_HIGH_WATER = {
+    "dispatch.clearable_runs": {
+        "rev_list_per_page": {
+            "ceiling": 1,
+            "reason": (
+                "First recorded 2026-12-23 at the value it entered with: one git rev-list over candidate landed shas per page."
+            ),
+        },
+    },
     "post_run.finish": {
         "commit_scoped": {
             "ceiling": 0,
@@ -508,6 +516,12 @@ _SPAWN_COUNT_HIGH_WATER = {
             "ceiling": 1,
             "reason": (
                 "First recorded 2026-10-06 at the value it entered with: the terminal-review session walk pays one spawn for the whole session set."
+            ),
+        },
+        "detached_producer_children": {
+            "ceiling": 2,
+            "reason": (
+                "First recorded 2026-12-23 at the value it entered with: one detached child per Stop producer (disk-budget sweep, freshness probes), each behind its own throttle."
             ),
         },
     },

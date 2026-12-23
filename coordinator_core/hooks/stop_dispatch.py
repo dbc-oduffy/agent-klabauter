@@ -1,5 +1,10 @@
 """
-coordinator_core.hooks.stop_dispatch — Stop-event fan-in, ten folded legs plus two producers (legs numbered below).
+coordinator_core.hooks.stop_dispatch — Stop-event fan-in: folded legs plus four producers.
+
+Every leg of DoE's `stop-dispatch.py` REGISTRY runs once: the folded legs in `_FOLDED_LEGS`
+(with `stop_park_names_blocker` and `stop_refuse_false_pm_park`, `stop_park_checks`), then the
+producers `receiver_state_sensor`, `group_em_park_spool`, `disk_budget_sweep` and
+`freshness_autofire` (`stop_producers`).
 
 Purpose: warm-engine composition for coordinator-content-repo's `stop-dispatch.py`, the
 single `Stop` hooks.json registration that currently pays one interpreter
@@ -8,12 +13,10 @@ its fan-in of folded scripts every Stop, fleet-wide. This module is the
 engine-side op that registration can eventually point at (per this plan's
 own exit criterion — the `type`/`url` edit itself is DoE's, not ours).
 
-`stop-dispatch.py`'s own `REGISTRY` carries nine `StopGuard` entries; all
-but the retired Kira verdict guard are composed. A further leg, `guard_terminal_review`, is
-composed here ahead of DoE's own registration
-(docs/plans/2026-09-26-terminal-review-gate-mechanical.md, chunk C2) — its
-DoE-side `StopGuard` row lands separately (that plan's chunk C3). Disposition
-per leg:
+Legs beyond DoE's REGISTRY: `guard_manufactured_blocker` surfaces its own output;
+`guard_terminal_review`, `deferred_release_drain`, `pm_directive_unmapped`, `paused_runs`
+and `research_drafting` can only advise. Where a note below says a leg blocks, that is the
+leg's own return; `_LEG_EFFECTS` decides what reaches the envelope. Notes per leg:
 
   1. `runtime_tripwire_em_check` — CONSUMED, not re-derived. C6 already
      built `hooks.runtime_tripwire_em_check` (`coordinator_core/hooks/
@@ -71,12 +74,11 @@ per leg:
 
   9. `guard_terminal_review` — COMPOSED, its own registered op
      (`hooks.guard_terminal_review`, `coordinator_core/hooks/
-     guard_terminal_review.py`). Refuses the EM's own Stop when this
+     guard_terminal_review.py`). Its own handler refuses the EM's Stop when this
      session's code-diff commits are not covered by a reviewer receipt, a
      reviewer window, or a valid `Inline-Review:` trailer — see that
-     module's own docstring for the three credit arms. Its handler already
-     returns the `deny()` / `post_advisory()` / `no_advisory()` shapes, so it
-     composes into the fold below.
+     module's own docstring for the three credit arms. In this fan-in that
+     refusal is shown as an advisory (effect `advise`).
 
   12. `guard_drive_root_new_dir` — PORTED from DoE's `guard-drive-root-new-dir.py`
      (no agent-klabauter body existed): a new top-level directory on a drive root since
@@ -99,21 +101,18 @@ per leg:
      assistant text drafts a research or plan sequence, with no engine-ask or
      research run fired this turn -> `nudge_em_research_scoping` nudge, once per turn.
 
-AGGREGATION CONTRACT: mirrors `stop-dispatch.py`'s own CONCATENATE-ALL
-(never first-fires-wins) — every foldable leg above (all but the producers #8, #10) runs
-regardless of whether an earlier leg already produced a block/advisory; one
-leg raising is isolated to that leg alone (fail-open for it specifically,
-matching the source script's own per-guard `try/except BaseException`).
-Return-shape normalisation (`_extract_advisory`) reads every leg's own
-`hooks._envelope`-shaped or flat `{"message": str}`-shaped return uniformly:
-a `deny()` shape (`permissionDecision: "deny"`) is a BLOCK; anything else
-carrying text is an ADVISORY; `no_advisory()`/`None`/no text is silent. If
-any leg blocks, the aggregate is `deny("Stop", <joined block reasons>)`;
-otherwise, if any leg has advisory text, the aggregate is
-`post_advisory(<joined advisory text>)`; otherwise `no_advisory()`. Transport
-mapping (this aggregate dict back onto stderr+exit2 / stdout+exit0 for a
-DoE-side Stop hook) is explicitly not this chunk's job — see the plan's own
-exit criterion ("a one-line type/url edit in a repo we do not own").
+AGGREGATION CONTRACT: CONCATENATE-ALL (never first-fires-wins); one leg raising is
+isolated to that leg. `_LEG_EFFECTS` gives each leg DoE's effect:
+
+  record  — block or advisory text goes to the friction log (`record_friction`) under
+            DoE's script name and never into the envelope.
+  context — the text continues the turn via `context_only` (the false PM park).
+  advise  — a block is shown as an advisory, and never makes the op deny.
+  surface — every leg not in the mapping.
+
+A surfaced block wins: `deny("Stop", <block reasons + demoted blocks + context>)`. Otherwise
+context text is `context_only`, with surfaced advisories beside it as `systemMessage`.
+Otherwise surfaced advisories are `event_advisory`; otherwise `no_advisory()`.
 
 `params` reaches this op in either shape a `hooks.*` handler receives —
 wrapped as `params["payload"]` by both engine doors, flat by the cold chain;
@@ -138,8 +137,14 @@ from coordinator_core._settings_home import settings_home
 from coordinator_core.block_discharge import record_fire
 from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.git.repo_root import show_toplevel
-from coordinator_core._hook_envelope import event_advisory
+from coordinator_core._hook_envelope import context_only, event_advisory
 from coordinator_core.hooks._envelope import deny, no_advisory, payload_of, post_advisory
+from coordinator_core.hooks.stop_park_checks import park_names_blocker, refuse_false_pm_park
+from coordinator_core.hooks.stop_producers import (
+    disk_budget_sweep as _disk_budget_sweep_handler,
+    freshness_autofire as _freshness_autofire_handler,
+)
+from coordinator_core.hooks.support.friction_log import record_friction
 from coordinator_core.hooks.em_report_altitude import op as _em_report_altitude_op
 from coordinator_core.hooks.group_em_park_spool import _handler as _group_em_park_spool_handler
 from coordinator_core.hooks.guard_manufactured_blocker import _handler as _guard_manufactured_blocker_handler
@@ -160,6 +165,7 @@ from coordinator_core.write_guards._drive_root import (
     is_checkout_or_link,
     override_active,
 )
+from coordinator_core import request_cwd
 
 
 def _wrap_flat_op(op_fn) -> dict:
@@ -237,7 +243,7 @@ def _deferred_release_stop_handler(params: dict, repo_root=None) -> dict:
     raw_cwd = payload.get("cwd")
     if not isinstance(session_id, str) or not session_id:
         return no_advisory()
-    cwd = raw_cwd if isinstance(raw_cwd, str) and raw_cwd else os.getcwd()
+    cwd = raw_cwd if isinstance(raw_cwd, str) and raw_cwd else request_cwd.current()
     try:
         from coordinator_core.session import deferred_release
 
@@ -332,7 +338,7 @@ def _guard_drive_root_new_dir_handler(params: dict, repo_root=None) -> dict:
         return no_advisory()
     try:
         raw_cwd = payload.get("cwd")
-        cwd = raw_cwd if isinstance(raw_cwd, str) and raw_cwd else os.getcwd()
+        cwd = raw_cwd if isinstance(raw_cwd, str) and raw_cwd else request_cwd.current()
         git_root = show_toplevel(cwd)
         baseline_path = _drive_baseline_path()
         try:
@@ -486,8 +492,13 @@ def _paused_runs_stop_handler(params: dict, repo_root=None) -> dict:
     return post_advisory(f"PAUSED RUNS: {max(open_count, 1)} open; list and resume with `dispatch.paused_runs`.")
 
 
+def _park_leg(check, params: dict) -> dict:
+    text = check(payload_of(params))
+    return {"message": text} if text else no_advisory()
+
+
 # Folded guard legs in fan-in order; handlers resolve at call time so a test
-# can substitute one. The two producers run after the fold and are not listed.
+# can substitute one. The producers run after the fold and are not listed.
 _FOLDED_LEGS = (
     ("runtime_tripwire_em_check", lambda p: _runtime_tripwire_em_check_handler(p)),
     ("watchdog_undischarged_next_move", lambda p: _watchdog_undischarged_next_move_handler(p)),
@@ -498,11 +509,35 @@ _FOLDED_LEGS = (
     ("nudge_harness_directive_dispatch", lambda p: _nudge_harness_directive_dispatch_handler(p)),
     ("nudge_unrouted_sizing", lambda p: _nudge_unrouted_sizing_handler(p)),
     ("workflow_stall_resume", lambda p: _workflow_stall_stop_handler(p)),
+    ("stop_park_names_blocker", lambda p: _park_leg(park_names_blocker, p)),
+    ("stop_refuse_false_pm_park", lambda p: _park_leg(refuse_false_pm_park, p)),
     ("deferred_release_drain", lambda p: _deferred_release_stop_handler(p)),
     ("pm_directive_unmapped", lambda p: _pm_directive_unmapped_handler(p)),
     ("paused_runs", lambda p: _paused_runs_stop_handler(p)),
 )
-PRODUCER_LEG_NAMES = ("receiver_state_sensor", "group_em_park_spool")
+PRODUCER_LEG_NAMES = (
+    "receiver_state_sensor",
+    "group_em_park_spool",
+    "disk_budget_sweep",
+    "freshness_autofire",
+)
+
+# leg name -> (effect, DoE script name); a leg absent here surfaces its own output.
+_LEG_EFFECTS = {
+    "runtime_tripwire_em_check": ("record", "runtime-tripwire-em-check.py"),
+    "nudge_harness_directive_dispatch": ("record", "nudge-harness-directive-dispatch.py"),
+    "nudge_unrouted_sizing": ("record", "nudge-unrouted-sizing.py"),
+    "watchdog_undischarged_next_move": ("record", "watchdog-undischarged-next-move.py"),
+    "stop_em_report_altitude": ("record", "stop-em-report-altitude.py"),
+    "guard_drive_root_new_dir": ("record", "guard-drive-root-new-dir.py"),
+    "workflow_stall_resume": ("record", "stop-workflow-stall.py"),
+    "stop_park_names_blocker": ("record", "stop-park-names-blocker.py"),
+    "stop_refuse_false_pm_park": ("context", "stop-refuse-false-pm-park.py"),
+    "guard_terminal_review": ("advise", "guard_terminal_review"),
+    "deferred_release_drain": ("advise", "deferred_release_drain"),
+    "pm_directive_unmapped": ("advise", "pm_directive_unmapped"),
+    "paused_runs": ("advise", "paused_runs"),
+}
 
 
 # ---------------------------------------------------------------------------
@@ -541,7 +576,7 @@ def _extract_advisory(result) -> "tuple[bool, Optional[str]]":
 
 @register_op("hooks.stop_dispatch")
 async def _handler(params: dict, repo_root=None) -> dict:
-    """Stop fan-in: compose the ten legs and aggregate CONCATENATE-ALL, per
+    """Stop fan-in: compose every leg and aggregate CONCATENATE-ALL, per
     module docstring.
 
     `repo_root` (the framework-supplied handler argument) is unused — every
@@ -554,22 +589,37 @@ async def _handler(params: dict, repo_root=None) -> dict:
     leg_params = {"payload": payload}
 
     block_reasons: list = []
+    contexts: list = []
     advisories: list = []
+    demoted: list = []
 
-    for _name, leg in _FOLDED_LEGS:
+    for name, leg in _FOLDED_LEGS:
         try:
             result = leg(leg_params)
         except Exception:
             continue
         is_block, text = _extract_advisory(result)
-        if is_block:
+        effect, guard_id = _LEG_EFFECTS.get(name, ("surface", name))
+        if effect == "record":
+            if is_block or text:
+                record_friction(guard_id, text or "<no reason given>", "Stop", payload.get("cwd"))
+        elif effect == "context":
+            if text:
+                contexts.append(text)
+        elif is_block and effect == "advise":
+            demoted.append(text or "<no reason given>")
+            advisories.append(demoted[-1])
+        elif is_block:
             block_reasons.append(text or "<no reason given>")
         elif text:
             advisories.append(text)
 
     try:
         is_block, text = _extract_advisory(_research_drafting_stop_handler(leg_params))
-        if text and not is_block:
+        if is_block:
+            demoted.append(text or "<no reason given>")
+            advisories.append(demoted[-1])
+        elif text:
             advisories.append(text)
     except Exception:
         pass
@@ -606,8 +656,23 @@ async def _handler(params: dict, repo_root=None) -> dict:
     except Exception:
         pass
 
+    try:
+        _disk_budget_sweep_handler(payload)
+    except Exception:
+        pass
+
+    try:
+        _freshness_autofire_handler(payload)
+    except Exception:
+        pass
+
     if block_reasons:
-        return deny("Stop", "\n\n".join(block_reasons))
+        return deny("Stop", "\n\n".join(block_reasons + demoted + contexts))
+    if contexts:
+        envelope = context_only("Stop", "\n\n".join(contexts))
+        if advisories:
+            envelope.update(event_advisory("Stop", "\n\n".join(advisories)))
+        return envelope
     if advisories:
         return event_advisory("Stop", "\n\n".join(advisories))
     return no_advisory()

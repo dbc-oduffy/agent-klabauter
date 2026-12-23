@@ -34,6 +34,7 @@ from coordinator_core.bash_guards._command_tokenizer import (
 )
 from coordinator_core.bash_guards._rewrite_support import _GIT_GLOBAL_OPT_WITH_ARG
 from coordinator_core.bash_guards._tool_names import COMMAND_TOOL_NAMES
+from coordinator_core import request_cwd
 
 CLASS = "advisory"
 MATCHERS = COMMAND_TOOL_NAMES
@@ -129,7 +130,7 @@ def _git_root(cwd: Optional[str], c_dirs: List[str]) -> Optional[str]:
         translated = translate_msys_path(p)
         return p if translated is None else translated
 
-    start = _native(cwd or os.getcwd())
+    start = _native(cwd or request_cwd.current())
     for d in (_native(d) for d in c_dirs):
         start = d if os.path.isabs(d) else os.path.join(start, d)
     return resolve_git_root_cheap(start)
@@ -144,7 +145,7 @@ def _cd_target(cwd: Optional[str], args: List[str]) -> Optional[str]:
     from coordinator_core.bash_guards._write_bump_sink_shapes import translate_msys_path
 
     target = translate_msys_path(positional[0]) or positional[0]
-    return target if os.path.isabs(target) else os.path.join(cwd or os.getcwd(), target)
+    return target if os.path.isabs(target) else os.path.join(cwd or request_cwd.current(), target)
 
 
 def _main_commit(

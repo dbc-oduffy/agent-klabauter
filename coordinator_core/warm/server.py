@@ -199,6 +199,7 @@ from typing import Any, Callable, Mapping, NamedTuple, Optional
 
 from coordinator_core import _engine_landing
 from coordinator_core import ipc as _ipc
+from coordinator_core import request_cwd
 from coordinator_core._hook_envelope import payload_of
 from coordinator_core.ask_spool import drain as _ask_spool_drain
 from coordinator_core import tenant_priority
@@ -890,6 +891,12 @@ def _guard_held_per_op_cap() -> int:
     return max(1, _guard_pool_workers() - 1)
 
 
+def _foreign_hook_cap() -> int:
+    """Most guard workers hosted plugin hooks may hold at once, held or not: the rest stay free for
+    the engine's own guards. Past it the call is answered `held` and the door starts the script."""
+    return max(1, _guard_pool_workers() - 2)
+
+
 def _guard_held_verdict(
     msg: dict, holders: list, *, over_cap: bool, waited_secs: float = 0.0, session: Optional[str] = None,
     caller_left: bool = False,
@@ -897,10 +904,14 @@ def _guard_held_verdict(
     """The DR-402 verdict for a hook op the guard lane cannot run: an allow that says so, naming the
     held holders. No `permissionDecision` (a no-objection, never a literal allow); the notice rides
     `systemMessage`/`additionalContext`, or stderr with exit 0 for an `invoke.from_argv` frame.
-    Each such allow leaves a line in the door's fail-open log."""
+    Each such allow leaves a line in the door's fail-open log. `hooks.foreign_hook` is answered
+    `state: held` instead: an allow would drop the plugin's guard, and the door starts the script itself."""
     refused = _unanswered_delete_refusal(msg)
     if refused:
         return refused
+    if msg.get("method") == "hooks.foreign_hook":
+        held = {"state": "held", "exit_code": 0, "stdout": "", "stderr": ""}
+        return {"jsonrpc": "2.0", "id": msg.get("id"), "result": held}
     from coordinator_core.warm import hook_http
 
     named = ", ".join(f"{op} ({age:.0f}s)" for op, age in holders[:8]) or "none recorded"
@@ -4256,6 +4267,13 @@ def _question_as_hook_op(msg: Mapping, caller: Optional[CallerContext]) -> Optio
     return {"jsonrpc": "2.0", "id": msg.get("id"), "method": op, "params": {"payload": payload}}
 
 
+def _question_cwd(msg: Mapping) -> Optional[str]:
+    """The folder a worker or a cold run would stand in for this question."""
+    params = msg.get("params")
+    asked = params.get("cwd") if isinstance(params, Mapping) and msg.get("method") == "invoke.from_argv" else None
+    return asked or _hook_payload(msg).get("cwd")
+
+
 #: Longest a question may wait for a place and run in this process; it leaves the door time for a cold run. One answer takes
 #: about 40 ms, 24 at once under 300 ms.
 _ANSWER_HERE_SECS = 2.0
@@ -4263,6 +4281,9 @@ _ANSWER_HERE_SECS = 2.0
 #: Questions running in this process at once, those left behind after `_ANSWER_HERE_SECS` included, so
 #: a wedged guard cannot pile up threads here. One more waits for a place, then goes cold.
 _ANSWERS_HERE = threading.BoundedSemaphore(24)
+
+#: What a question asked again on a fresh worker keeps of its hook budget for the run itself.
+_FRESH_WORKER_RUN_SECS = 1.0
 
 
 def _ask_cold(msg: Mapping, why: str, dispatch_key: Optional[str]) -> dict:
@@ -4274,6 +4295,15 @@ def _ask_cold(msg: Mapping, why: str, dispatch_key: Optional[str]) -> dict:
         "id": msg.get("id"),
         "error": {"code": _ENTRYPOINT_NOT_WARM_LOADABLE_ERROR, "message": f"{msg.get('method')}: {why}; runs cold"},
     }
+
+
+def _names_irreversible_command(msg: Mapping) -> bool:
+    """True when the hook payload's command is in the closed irreversible set the door also denies unchecked."""
+    from coordinator_core.hooks.preuse_bash_dispatch import _irreversible_on_import_failure
+
+    tool_input = _hook_payload(msg).get("tool_input")
+    command = tool_input.get("command") if isinstance(tool_input, Mapping) else None
+    return _irreversible_on_import_failure(command) is not None
 
 
 def _is_reaskable_guard(msg: Mapping, eff: Any, started: bool) -> bool:
@@ -5496,6 +5526,9 @@ def _worker_process_init(
         forward_queue.cancel_join_thread()
         atomic_append.set_forwarder(lambda sink, encoded, retain: forward_queue.put_nowait((sink, encoded, retain)))
 
+    from coordinator_core.warm import final_path
+
+    final_path.install()
     _drop_worker_priority(hook_lane)
     boosted = _raise_worker_priority()  # after the POSIX nice-19 drop, which it supersedes
     _bind_null_std_streams()
@@ -5772,6 +5805,15 @@ def _is_self_stopping_entrypoint(method: Any, params: Any) -> bool:
         and isinstance(params, Mapping)
         and params.get("entrypoint") in _SELF_STOPPING_ENTRYPOINTS
     )
+
+
+def _is_relayed_foreign_hook(method: Any, params: Any) -> bool:
+    """True for a `hook-run hooks.foreign_hook` relay: run here it would give the script this
+    server's environment instead of its caller's."""
+    if method != "invoke.from_argv" or not isinstance(params, Mapping):
+        return False
+    argv = params.get("argv")
+    return params.get("entrypoint") == "hook-run" and isinstance(argv, list) and "hooks.foreign_hook" in argv
 
 
 def _is_from_argv_result(value: Any) -> bool:
@@ -6116,6 +6158,21 @@ def _serve_line(
                         "invoke.from_argv: this entrypoint stops the engine that would serve "
                         "it; not dispatched, run it cold"
                     ),
+                },
+            }
+        )
+        return
+
+    if _is_relayed_foreign_hook(method, msg.get("params")):
+        record_invocation(True)
+        _write_and_release(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "error": {
+                    "code": _ENTRYPOINT_NOT_WARM_LOADABLE_ERROR,
+                    "message": "invoke.from_argv: hooks.foreign_hook runs under its caller's own "
+                    "environment; not dispatched, run it cold",
                 },
             }
         )
@@ -7504,6 +7561,26 @@ class _ServerContext:
         healing = self.__dict__.get("_pool_healing", {}).get(_LANE_GUARD)
         return healing is not None and not healing.is_set()
 
+    def _answer_for_held_pool(
+        self, msg: dict, caller: Optional[CallerContext], dispatch_key: Optional[str], asked_again: bool,
+        holders: list, *, caller_left: bool = False, **held: Any,
+    ) -> dict:
+        """The reply for a hook op no guard worker can take. A PreToolUse question is answered in this
+        process, unless it already cost a worker. Without that answer only an irreversible command goes
+        cold: a process per question on a full pool would add to the load that filled it. Everything else,
+        and a caller that left, gets the verdict that says the guard did not run."""
+        if not caller_left and _is_reaskable_guard(msg, _effective_method(msg), False):
+            if not asked_again:
+                answer = self._answer_question_here(msg, caller, dispatch_key)
+                if (answer.get("error") or {}).get("code") != _ENTRYPOINT_NOT_WARM_LOADABLE_ERROR:
+                    return answer
+            if _names_irreversible_command(msg):
+                return _ask_cold(msg, "no guard worker could take an irreversible command", dispatch_key)
+        if dispatch_key is not None:
+            _ack_store.stamp(dispatch_key, dispatch_ack.OUTCOME_NOT_DISPATCHED)
+        session = caller.session_id if caller is not None else None
+        return _guard_held_verdict(msg, holders, session=session, caller_left=caller_left, **held)
+
     def _answer_question_here(self, msg: dict, caller: Optional[CallerContext], dispatch_key: Optional[str]) -> dict:
         """Answer a PreToolUse question in this process and stamp its key with that answer. Several may
         run at once, so nothing here may touch process-wide state."""
@@ -7515,7 +7592,8 @@ class _ServerContext:
 
             def _ask() -> None:
                 try:
-                    replies.put(_run_dispatch(question, caller=caller, isolated=False, capture_prints=False))
+                    with request_cwd.bind(_question_cwd(msg)):
+                        replies.put(_run_dispatch(question, caller=caller, isolated=False, capture_prints=False))
                 finally:
                     _ANSWERS_HERE.release()
 
@@ -7529,7 +7607,7 @@ class _ServerContext:
                 except queue.Empty:
                     pass  # a wedged guard, or one that raised: the cold run decides
         if answer is None or ("error" in answer and answer["error"].get("code") != SETTINGS_HOME_MISMATCH_ERROR):
-            return _ask_cold(msg, "the guard's worker was lost and this process could not answer", dispatch_key)
+            return _ask_cold(msg, "no guard worker could take it and this process could not answer", dispatch_key)
         elif "error" not in answer and question["method"] != msg.get("method"):
             stdout = json.dumps(answer.get("result", {})) + "\n"
             answer = {**answer, "result": {"stdout": stdout, "stderr": "", "exit_code": 0}}
@@ -8410,6 +8488,7 @@ class _ServerContext:
         caller: Optional[CallerContext] = None,
         dispatch_key: Optional[str] = None,
         _healed_retry: bool = False,
+        _budget_secs: Optional[float] = None,
     ) -> dict:
         """The `dispatch=` callable a real accept-loop worker thread
         (`_worker_loop`) hands to `_handle_connection` -- submits the call
@@ -8433,7 +8512,7 @@ class _ServerContext:
         _saturation_queue = None
         try:
             _eff = _effective_method(msg)
-            _session = caller.session_id if caller is not None else None
+            _entered = time.monotonic()
             _guard_class = _guard_pool_applies(self.__dict__) and (_is_hook_lane(_eff) or _is_light_mutating(_eff))
             _long_class = not _guard_class and _long_op_pool_applies(self.__dict__) and _is_long_op(_eff)
             _lane = _LANE_GUARD if _guard_class else _LANE_LONG_OP if _long_class else _LANE_DISPATCH
@@ -8451,21 +8530,23 @@ class _ServerContext:
                     pool = self._ensure_guard_pool()
                 elif len(self.__dict__.get("_guard_overdue") or ()) >= _guard_pool_workers():
                     # Every guard worker holds an overdue op and no recycle is allowed: a submit
-                    # would only queue behind them, so answer now. A hook op gets the DR-402 verdict
-                    # (an allow that says so); a light-mutating op is no guard, so it keeps the refusal.
+                    # would only queue behind them, so answer now. A light-mutating op is no guard, so
+                    # it gets the refusal.
+                    if _is_hook_prefixed(_eff):
+                        return self._answer_for_held_pool(
+                            msg, caller, dispatch_key, _healed_retry, self._guard_overdue_holders(), over_cap=False
+                        )
                     if dispatch_key is not None:
                         _ack_store.stamp(dispatch_key, dispatch_ack.OUTCOME_NOT_DISPATCHED)
-                    if _is_hook_prefixed(_eff):
-                        return _guard_held_verdict(msg, self._guard_overdue_holders(), over_cap=False, session=_session)
                     return _pool_not_started_envelope(
                         msg, {"pool_size": _guard_pool_workers(), "outstanding": self._pool_outstanding()}
                     )
                 elif _is_hook_prefixed(_eff) and (
                     sum(1 for op, _age in self._guard_overdue_holders() if op == _eff) >= _guard_held_per_op_cap()
                 ):
-                    if dispatch_key is not None:
-                        _ack_store.stamp(dispatch_key, dispatch_ack.OUTCOME_NOT_DISPATCHED)
-                    return _guard_held_verdict(msg, self._guard_overdue_holders(), over_cap=True, session=_session)
+                    return self._answer_for_held_pool(
+                        msg, caller, dispatch_key, _healed_retry, self._guard_overdue_holders(), over_cap=True
+                    )
             else:
                 pool = self._ensure_dispatch_pool()
                 if _is_commit_class(_eff):
@@ -8510,17 +8591,20 @@ class _ServerContext:
             _hook_secs = _hook_originated_budget_secs(msg, _eff)
             if _hook_secs is not None:
                 _deadline = min(_deadline, _hook_secs)
+            if _budget_secs is not None:
+                _deadline = min(_deadline, _budget_secs)
             _queued_secs = _connection_queue_wait_secs(getattr(_REQUEST_STAMP, "value", None))
             _deadline = max(0.0, _deadline - _queued_secs)
             if _queued_secs > 0.0 and _deadline <= 0.0:
                 # The caller's whole budget went on the connection queue: a determinate busy
                 # reply now, never a fresh budget that ends after the caller gave up (-32004).
+                if _guard_class and _is_hook_prefixed(_eff):
+                    return self._answer_for_held_pool(
+                        msg, caller, dispatch_key, _healed_retry, self._guard_overdue_holders(), over_cap=False,
+                        waited_secs=_queued_secs,
+                    )
                 if dispatch_key is not None:
                     _ack_store.stamp(dispatch_key, dispatch_ack.OUTCOME_NOT_DISPATCHED)
-                if _guard_class and _is_hook_prefixed(_eff):
-                    return _guard_held_verdict(
-                        msg, self._guard_overdue_holders(), over_cap=False, waited_secs=_queued_secs, session=_session
-                    )
                 return _pool_not_started_envelope(
                     msg, {"pool_size": _dispatch_pool_size(), "outstanding": self._pool_outstanding()}
                 )
@@ -8584,13 +8668,14 @@ class _ServerContext:
             if _gate_wait is not None and dispatch_key is not None:
                 _ack_store.mark_dispatched(dispatch_key)
             if _gate_wait is None:
+                if _guard_class and _is_hook_prefixed(_eff):
+                    return self._answer_for_held_pool(
+                        msg, caller, dispatch_key, _healed_retry,
+                        self._guard_current_holders() or self._guard_overdue_holders(), over_cap=False,
+                        waited_secs=_queued_secs + time.monotonic() - _gate_began, caller_left=_caller_left,
+                    )
                 if dispatch_key is not None:
                     _ack_store.stamp(dispatch_key, dispatch_ack.OUTCOME_NOT_DISPATCHED)
-                if _guard_class and _is_hook_prefixed(_eff):
-                    return _guard_held_verdict(
-                        msg, self._guard_current_holders() or self._guard_overdue_holders(), over_cap=False,
-                        waited_secs=_queued_secs + time.monotonic() - _gate_began, session=_session, caller_left=_caller_left,
-                    )
                 if _saturation_queue is not None:
                     _q_holders, _q_hung, _q_io = _saturation_queue
                     return _pool_saturated_envelope(
@@ -8603,6 +8688,18 @@ class _ServerContext:
                         "outstanding": self._pool_outstanding(),
                     },
                 )
+            _foreign_slot = None
+            if _eff == "hooks.foreign_hook":
+                slots = self.__dict__.setdefault(
+                    "_foreign_hook_slots", threading.BoundedSemaphore(_foreign_hook_cap())
+                )
+                if not slots.acquire(blocking=False):
+                    self._drop_guard_reservation(_reservation)
+                    _release_slot()
+                    if dispatch_key is not None:
+                        _ack_store.stamp(dispatch_key, dispatch_ack.OUTCOME_NOT_DISPATCHED)
+                    return _guard_held_verdict(msg, [], over_cap=True)
+                _foreign_slot = slots
             if claim is not None and _op_may_mutate(_eff):
                 _record_pool_intent(
                     getattr(self, "_claim_dir", None), dispatch_key, _eff, _op_repo_root(msg), msg, caller
@@ -8611,6 +8708,8 @@ class _ServerContext:
                 # A replacement worker still starting can outlast the hook budget, and the timeout
                 # envelope lets the command through.
                 try:
+                    if _healed_retry:
+                        return _ask_cold(msg, "its worker was lost and so was the next pool", dispatch_key)
                     return self._answer_question_here(msg, caller, dispatch_key)
                 finally:
                     self._drop_guard_reservation(_reservation)
@@ -8658,8 +8757,12 @@ class _ServerContext:
             except BaseException:
                 self._drop_guard_reservation(_reservation)
                 _release_slot()
+                if _foreign_slot is not None:
+                    _foreign_slot.release()
                 raise
             future.add_done_callback(lambda _f: _release_slot())
+            if _foreign_slot is not None:
+                future.add_done_callback(lambda _f: _foreign_slot.release())
             if _long_class:
                 self._track_pool_task(
                     future, msg.get("method"), dispatch_key, repo_root=_stall_probe_root(msg)[0], pool=pool, long_op=True
@@ -8737,11 +8840,11 @@ class _ServerContext:
                     if dispatch_key is not None:
                         _ack_store.stamp(dispatch_key, dispatch_ack.OUTCOME_NOT_DISPATCHED)
                     if _guard_class and _is_hook_prefixed(_eff):
-                        # A hook op that never started has no guard verdict to lose: the DR-402 allow
-                        # names the held pool, where a -32603 refusal reads to the door as an engine failure.
-                        return _guard_held_verdict(
-                            msg, self._guard_current_holders() or self._guard_overdue_holders(), over_cap=False,
-                            waited_secs=_queued_secs + time.monotonic() - _gate_began, session=_session,
+                        # A -32603 refusal would read to the door as an engine failure.
+                        return self._answer_for_held_pool(
+                            msg, caller, dispatch_key, _healed_retry,
+                            self._guard_current_holders() or self._guard_overdue_holders(), over_cap=False,
+                            waited_secs=_queued_secs + time.monotonic() - _gate_began,
                         )
                     return _pool_not_started_envelope(
                         msg,
@@ -8864,11 +8967,21 @@ class _ServerContext:
             # The door lets a command through on the indeterminate envelope, so a PreToolUse question
             # never gets it, whatever its op's class.
             if _is_reaskable_guard(msg, _eff, future is not None):
+                _lost_at = time.monotonic()
                 _start_postmortem(self, broken)
-                if future is not None:
-                    # It may be what ended the worker; run in this process it would end the engine.
-                    return _ask_cold(msg, "the worker died answering it", dispatch_key)
-                return self._answer_question_here(msg, caller, dispatch_key)
+                if future is None and not _healed_retry:
+                    return self._answer_question_here(msg, caller, dispatch_key)
+                # It may be what ended the worker; run in this process it would end the engine. A fresh
+                # worker gets it once, because the cold run seldom fits the door's limit on a busy box.
+                if not _healed_retry:
+                    healed = healed or self._heal_lost_pool(broken, _lane)
+                    _left = _hook_lane_budget_secs(_eff) - _queued_secs - (time.monotonic() - _entered)
+                    if healed is not None and healed.wait(max(0.0, _left - _FRESH_WORKER_RUN_SECS)):
+                        return self._pool_dispatch_untimed(
+                            msg, caller=caller, dispatch_key=dispatch_key, _healed_retry=True,
+                            _budget_secs=max(_FRESH_WORKER_RUN_SECS, _left - (time.monotonic() - _lost_at)),
+                        )
+                return _ask_cold(msg, "the worker died answering it", dispatch_key)
             _release_loss_hold(future, dispatch_key)
             diagnosis = _postmortem_lost_pool(self, broken)
 
@@ -9967,6 +10080,9 @@ def main() -> int:
     from coordinator_core import keep_console_private
 
     keep_console_private()
+    from coordinator_core.warm import final_path
+
+    final_path.install()
     try:
         return _run_guarded()
     except Exception as exc:  # noqa: BLE001 -- log, then re-raise; see docstring's STEP 0

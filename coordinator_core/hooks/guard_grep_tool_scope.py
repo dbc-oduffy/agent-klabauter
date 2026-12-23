@@ -12,6 +12,7 @@ from typing import Optional
 
 from coordinator_core._hook_envelope import payload_of
 from coordinator_core.machine_profile import apply_guard_level
+from coordinator_core import request_cwd
 
 GUARD_NAME = "guard-grep-tool-scope"
 
@@ -35,7 +36,7 @@ def evaluate(params: dict) -> Optional[dict]:
             return None
         cwd = params.get("cwd")
         if not isinstance(cwd, str) or not cwd:
-            cwd = os.getcwd()
+            cwd = request_cwd.current()
         target = tool_input.get("path")
         if not isinstance(target, str) or not target:
             target = cwd

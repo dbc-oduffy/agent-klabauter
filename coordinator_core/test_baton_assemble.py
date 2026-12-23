@@ -8815,7 +8815,7 @@ class TestHandoffPhaseStampCarriesRestampQuartet:
 class TestApplyWithholdsTheCommitOfAnUnfilledScaffold:
     """`apply handoff` mints a scaffold and then commits it; a scaffold that
     still carries the placeholder summary or the HTML-comment section prompts
-    must never land in history -- the operator fills it, then commits it."""
+    must never land in history -- the operator fills it, then re-runs the same apply."""
 
     def test_raw_scaffold_is_written_but_not_committed(self, tmp_path, monkeypatch):
         harness = _ReplayHarness(tmp_path, monkeypatch)
@@ -8827,7 +8827,7 @@ class TestApplyWithholdsTheCommitOfAnUnfilledScaffold:
         withheld = report["commit_withheld"]
         assert any("summary" in r for r in withheld["reasons"])
         assert any("HTML-comment" in r for r in withheld["reasons"])
-        assert "coordinator-safe-commit" in withheld["next"]
+        assert "re-run baton-assemble apply" in withheld["next"]
         successor = withheld["path"]
         assert all(c["directive_id"] is not None for c in report["commits"])
         # Present on disk, untracked: never committed with placeholder text.

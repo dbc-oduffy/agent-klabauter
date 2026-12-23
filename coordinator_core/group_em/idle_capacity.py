@@ -38,16 +38,15 @@ def is_priority(value: object) -> bool:
     return number is not None and number > 0
 
 
-def _idle_headroom(sample: dict, peak: dict, held: Optional[list] = None) -> Optional[dict]:
+def _idle_headroom(sample: dict, peak: dict, held: Optional[list], now: float) -> Optional[dict]:
     """The box's measured free amounts when it is fresh, idle and covers ``peak`` on every axis; else None.
 
-    ``held`` is the box's granted-but-not-started grants; their declared amounts count as taken.
+    ``held`` is the box's grants whose job has not ended; what each has yet to take counts as taken.
     """
     if sample.get("stale") is not False:
         return None
     need_vram = _num(peak.get("vram_mib")) or 0.0
     need_ram = _num(peak.get("ram_mb")) or 0.0
-    need_cores = _num(peak.get("cores")) or 0.0
     out: dict = {}
     if need_vram > 0:
         gpus = sample.get("gpus")
@@ -73,14 +72,9 @@ def _idle_headroom(sample: dict, peak: dict, held: Optional[list] = None) -> Opt
         if avail is None or avail < need_ram:
             return None
         out["ram_avail_mb"] = avail
-    if need_cores > 0:
-        cores = _num(sample.get("cores_logical")) or _num(sample.get("cores_physical"))
-        load = _num(sample.get("load_pct"))
-        if cores is None or load is None or cores * (1 - load / 100.0) < need_cores:
-            return None
     if held:
-        free = capacity_admit.headroom(sample, held)
-        for axis, need in (("vram_mib", need_vram), ("ram_mb", need_ram), ("cores", need_cores)):
+        free = capacity_admit.headroom(sample, capacity_admit.charged(held, sample, now), now)
+        for axis, need in (("vram_mib", need_vram), ("ram_mb", need_ram)):
             if need > 0 and (free[axis] is None or free[axis] < need):
                 return None
     return out
@@ -98,8 +92,8 @@ def scan(
 
     An alert is ``{run, job_type, requester_sid, holder_sid, idle_box_id, waited_s, headroom}``.
     A wait row may carry ``box_id`` (the box that refused it): that box never counts as the idle
-    capable one. ``held`` maps ``box_id`` to that box's unstarted grants (``capacity_admit.read_held``);
-    they are subtracted before a box counts as idle. Among capable boxes the one with the lowest
+    capable one. ``held`` maps ``box_id`` to that box's grants (``capacity_admit.read_held``);
+    what they have yet to take is subtracted before a box counts as idle. Among capable boxes the one with the lowest
     utilisation is named. Waits younger than ``MIN_WAIT_S``, non-priority waits, unmeasured job types and stale samples yield nothing.
     """
     try:
@@ -121,7 +115,7 @@ def scan(
                 if not isinstance(sample, dict) or sample.get("box_id") == wait.get("box_id"):
                     continue
                 headroom = _idle_headroom(
-                    sample, peak, held.get(sample.get("box_id")) if isinstance(held, Mapping) else None
+                    sample, peak, held.get(sample.get("box_id")) if isinstance(held, Mapping) else None, clock
                 )
                 if headroom is None:
                     continue

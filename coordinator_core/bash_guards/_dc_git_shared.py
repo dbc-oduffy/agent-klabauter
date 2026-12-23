@@ -31,6 +31,7 @@ from coordinator_core.bash_guards._rewrite_support import (
     _bt_peel_wrapper_prefix,
 )
 from coordinator_core.bash_guards.block_subagent_destructive_action import _ps_normalize_verb_token
+from coordinator_core import request_cwd
 
 
 #: Tolerates a wrapper's own `-flag` tokens ahead of `git` (`timeout 30 git`,
@@ -288,7 +289,7 @@ def _bt_leading_cd_prefix_cwd(cmd: str, base_cwd: Optional[str]) -> Optional[str
     if os.path.isabs(raw):
         return os.path.normpath(raw)
     try:
-        return os.path.normpath(os.path.join(base_cwd or os.getcwd(), raw))
+        return os.path.normpath(os.path.join(base_cwd or request_cwd.current(), raw))
     except (OSError, ValueError):
         return None
 
@@ -345,7 +346,7 @@ def _bt_cd_chain_cwds_by_segment(
             cur = os.path.normpath(raw)
             continue
         try:
-            cur = os.path.normpath(os.path.join(cur or base_cwd or os.getcwd(), raw))
+            cur = os.path.normpath(os.path.join(cur or base_cwd or request_cwd.current(), raw))
         except (OSError, ValueError):
             poisoned = True
     return out

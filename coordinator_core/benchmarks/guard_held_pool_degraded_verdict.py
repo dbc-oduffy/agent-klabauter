@@ -12,13 +12,13 @@ holder of `hook_lane_full_pool`). Two phases on that one server:
              hook cut, so the holders are not overdue while measured), then fires `--probes` (20) guard hook
              frames at once (`hooks.preuse_bash_dispatch`, `hooks.guard_editor_python_direct`) through the
              client's own transport open (`client._open_pipe`, connect deadline `CONNECT_DEADLINE_SECS`).
-             Per call: reply ms, whether the reply is the DR-402 typed degraded verdict, connect timeouts.
+             Per call: reply ms, whether a guard judged the question (DR-402's allow-and-say-so reply does not count), connect timeouts.
 
     python -m coordinator_core.benchmarks.guard_held_pool_degraded_verdict [--probes 20] [--footprint-secs 60]
         [--read-deadline-secs 8] [--json] [--strict]
 
-Prints `verdict_ms_p100=<ms> connect_timeouts=<n> degraded_typed=<n>/<n> boot_threads=<n> boot_cpu_s_60=<s>`
-and exits 0; `--strict` exits 1 when the verdict bar (<= 500 ms, no connect timeout, every reply typed) fails.
+Prints `verdict_ms_p100=<ms> connect_timeouts=<n> judged=<n>/<n> boot_threads=<n> boot_cpu_s_60=<s>`
+and exits 0; `--strict` exits 1 when the verdict bar (<= 500 ms, no connect timeout, every question judged) fails.
 
 TRAP: the holders' own deadline is ~28 s, after which each parked worker is overdue and the server answers
 fast by a different path; the held phase must end well inside it, so it fires every probe at once.
@@ -35,7 +35,6 @@ import shutil
 import sys
 import threading
 import time
-import types
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Optional, Sequence
@@ -54,7 +53,7 @@ DEFAULT_PROBES = 20
 DEFAULT_FOOTPRINT_SECS = 60.0
 DEFAULT_READ_DEADLINE_SECS = 8.0
 ENTRY_NAME = "guard_held_pool_entry.py"
-TYPED_MARKERS = ("guard did not run", "hook-held")
+NOT_RUN_MARKERS = ("guard did not run", "hook-held")
 _SUN_PATH_BUDGET = 100
 _SOCKET_TAIL_BYTES = len("/coordinator/warm//.sock") + 32
 _READY_TIMEOUT_SECS = 120.0
@@ -105,7 +104,7 @@ class Call:
     op: str
     outcome: str
     reply_ms: float
-    typed: bool
+    judged: bool
     connect_timeout: bool
     detail: str = ""
 
@@ -123,12 +122,12 @@ class Report:
     missing: list = field(default_factory=list)
 
 
-def is_degraded_typed(reply: Any) -> bool:
-    """True when `reply` is the DR-402 held verdict: an allow that says the guard did not run."""
+def is_judged(reply: Any) -> bool:
+    """True when a guard judged the question: a result, and not the DR-402 allow that says the guard did not run."""
     if not isinstance(reply, dict) or "result" not in reply:
         return False
     text = json.dumps(reply.get("result"), default=str).lower()
-    return any(marker in text for marker in TYPED_MARKERS)
+    return not any(marker in text for marker in NOT_RUN_MARKERS)
 
 
 def is_connect_timeout(exc: BaseException) -> bool:
@@ -144,7 +143,7 @@ def call_row(op: str, reply: Any, reply_ms: float, error: Optional[BaseException
         outcome = f"error:{type(error).__name__}"
         return Call(op, outcome, reply_ms, False, is_connect_timeout(error), repr(error)[:160])
     detail = json.dumps(reply, default=str)[:240]
-    return Call(op, _lane._outcome(reply), reply_ms, is_degraded_typed(reply), False, detail)
+    return Call(op, _lane._outcome(reply), reply_ms, is_judged(reply), False, detail)
 
 
 def verdict_ms_p100(calls: Sequence[Call]) -> Optional[float]:
@@ -153,8 +152,8 @@ def verdict_ms_p100(calls: Sequence[Call]) -> Optional[float]:
 
 
 def verdict(report: Report) -> list:
-    """Reasons the held-pool contract fails: a verdict slower than the bar, a connect timeout, or a reply
-    that is not the typed degraded verdict. Empty means every guard hook was answered fast and typed."""
+    """Reasons the held-pool contract fails: a verdict slower than the bar, a connect timeout, or a question
+    no guard judged. Empty means every one was judged fast."""
     reasons = []
     calls = report.calls
     if not calls:
@@ -165,9 +164,9 @@ def verdict(report: Report) -> list:
     timeouts = sum(1 for c in calls if c.connect_timeout)
     if timeouts:
         reasons.append(f"{timeouts} connect timeouts")
-    typed = sum(1 for c in calls if c.typed)
-    if typed != len(calls):
-        reasons.append(f"degraded_typed {typed}/{len(calls)}")
+    judged = sum(1 for c in calls if c.judged)
+    if judged != len(calls):
+        reasons.append(f"judged {judged}/{len(calls)}")
     if report.guard_workers and report.held_workers < report.guard_workers:
         reasons.append(f"only {report.held_workers} of {report.guard_workers} guard workers held")
     return reasons
@@ -178,10 +177,10 @@ def format_line(report: Report) -> str:
     calls = report.calls
     p100 = verdict_ms_p100(calls)
     cpu = report.boot_cpu_s_60
-    return "verdict_ms_p100=%s connect_timeouts=%d degraded_typed=%d/%d boot_threads=%s boot_cpu_s_60=%s" % (
+    return "verdict_ms_p100=%s connect_timeouts=%d judged=%d/%d boot_threads=%s boot_cpu_s_60=%s" % (
         "n/a" if p100 is None else "%.0f" % p100,
         sum(1 for c in calls if c.connect_timeout),
-        sum(1 for c in calls if c.typed),
+        sum(1 for c in calls if c.judged),
         len(calls),
         "n/a" if report.boot_threads is None else report.boot_threads,
         "n/a" if cpu is None else "%.2f" % cpu,
@@ -302,12 +301,14 @@ def hold_guard_workers(
 
 def fire_probes(endpoint: str, token: str, repo: Path, probes: int, read_deadline_secs: float) -> list:
     """`probes` guard hook frames at once, alternating `PROBE_OPS`; one `Call` each, in frame order."""
-    rig = types.SimpleNamespace(repo=repo)
+    rig = object.__new__(_lane._Rig)  # only the frame builder is wanted, never the rig's own pool
+    rig.repo = repo
     rows: list = [None] * probes
 
     def one(index: int) -> None:
         op = PROBE_OPS[index % len(PROBE_OPS)]
-        msg = _lane._Rig.hook_message(rig, op, 100 + index)  # type: ignore[arg-type]
+        msg = rig.hook_message(op, 100 + index)
+        msg["params"]["payload"]["hook_event_name"] = "PreToolUse"
         t0 = time.perf_counter()
         reply, error = send(endpoint, _frame(msg, token), read_deadline_secs)
         rows[index] = call_row(op, reply, (time.perf_counter() - t0) * 1000.0, error)

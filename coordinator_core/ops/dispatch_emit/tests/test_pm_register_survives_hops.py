@@ -152,7 +152,7 @@ def test_a_fresh_mint_inherits_the_46b2c4_register_on_bind(repo: Path) -> None:
     _successor(repo, supersedes=OLD)
     register = _register(repo, NEW_REL)
     texts = {r[rr.ROW_TEXT]: r for r in register.rows}
-    assert TURN21 in texts and texts[TURN21][rr.ROW_ANCHOR] == rl.ORIGIN_PM_VERBATIMS
+    assert TURN21 in texts and texts[TURN21][rr.ROW_ANCHOR] == f"{rl.ORIGIN_PM_VERBATIMS} turn 21"
     assert "one-line relayed ask" in texts
     assert {s["doc"] for s in register.raw[rr.SOURCES_KEY]} >= set(SOURCES)
     view = _view(repo, NEW)

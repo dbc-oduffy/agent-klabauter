@@ -27,6 +27,11 @@ member; distill.assemble_disposal_manifest (C12) and distill.stamp_disposal
 (C13) never delete or commit.
 
 Fail-closed refusal order (AC2; each is checked BEFORE any file is touched):
+  0. unsafe run_id, any row path (eligible or not) or fixed write target leading
+     outside the repo -> DistillPathError; each path is checked again before its
+     unlink or git rm
+     The repo, or any row path, belonging to a repo on machine-local
+     `distill.refused_repos`, or that list being unreadable -> RefusedRepoError
   1. manifest absent / schema-invalid                -> ApplyDisposalError
   2. stamp absent or partial (not stamp_complete)     -> ApplyDisposalError
   3. stamp sha != freshly-computed canonical-body sha -> ApplyDisposalError
@@ -75,8 +80,8 @@ is a bespoke sibling that mirrors rm_and_commit's mechanics EXACTLY (private
 `git rm` — NEVER `git rm -f` — per tracked survivor, one `git commit`
 over the exact pathspec, `git checkout HEAD -- <paths>` reversal on commit
 failure, non-fatal-but-logged main-index resync) but additionally
-`git add`s every log file the append wrote (`log_append.plan_append` /
-`write_append`: the old file or monthly shards) into the
+`git add`s every log file the append wrote (`log_append.append_batch`:
+the old file or monthly shards) into the
 SAME private index and the SAME commit pathspec; a failed stage or commit
 restores those files with `undo_append`, never `git checkout`. Tracked/untracked
 classification reuses `coordinator_core.ops.fleet._findings_reap._is_tracked`
@@ -140,7 +145,9 @@ from coordinator_core.distill import manifest_schema as _schema
 from coordinator_core.distill.log_store import (
     CANONICAL_LOG_RELPATH,
     is_log_path,
+    log_files,
     read_log_text,
+    shard_dir,
 )
 from coordinator_core.frontmatter.primitives import (
     FrontmatterSplit,
@@ -151,6 +158,13 @@ from coordinator_core.frontmatter.primitives import (
     split_frontmatter,
 )
 from coordinator_core.distill.delete_guard import prefetch_citations
+from coordinator_core.ops._distill_containment import (
+    DistillPathError,
+    require_contained,
+    require_match,
+    require_run_dir,
+)
+from coordinator_core.ops._distill_refused_repos import require_not_refused
 from coordinator_core.ops.distill_disposal_manifest import (
     MASS_THROTTLE_HARD_CAP,
     evaluate_candidate_receipts,
@@ -270,6 +284,8 @@ MUTATES = ["state/handoffs/**/*.md", "docs/wiki/**/*.md", "state/distillation-lo
 #: target for drain-ordering (a harvest commit may touch wiki guides instead
 #: of, or in addition to, the canonical log).
 WIKI_TREE_PREFIX: str = "docs/wiki/"
+
+_RECEIPT_DIR_REL = "state/ceremony/distill-apply-disposal"
 
 
 class ApplyDisposalError(Exception):
@@ -536,6 +552,15 @@ def _plan_denormalizations(
                 })
                 continue
 
+            # An edge is frontmatter data, not a parameter: skip it, never refuse the call.
+            try:
+                require_match(worktree_root, "parent", resolved)
+            except DistillPathError:
+                skipped.append({
+                    "parent": str(raw_ref), "child": row["path"],
+                    "reason": "parent-outside-repo",
+                })
+                continue
             parent_abs = Path(resolved)
             parent_rel = rel_id(parent_abs, worktree_root)
 
@@ -749,6 +774,11 @@ async def _write_denormalizations(
     for parent_rel, entries in by_parent.items():
         parent_abs = worktree_root / parent_rel
         try:
+            require_match(worktree_root, "parent", parent_abs)
+        except DistillPathError as exc:
+            failed.append({"path": parent_rel, "reason": str(exc)})
+            continue
+        try:
             original = parent_abs.read_text(encoding="utf-8")
         except OSError as exc:
             failed.append({"path": parent_rel, "reason": f"denorm-read-failed: {exc}"})
@@ -819,6 +849,12 @@ async def _write_denormalizations(
         rebuilt = rebuild(split, fm_text)
 
         try:
+            require_match(worktree_root, "parent", parent_abs)
+        except DistillPathError as exc:
+            failed.append({"path": parent_rel, "reason": str(exc)})
+            continue
+
+        try:
             parent_abs.write_text(rebuilt, encoding="utf-8", newline="\n")
         except OSError as exc:
             failed.append({"path": parent_rel, "reason": f"denorm-write-failed: {exc}"})
@@ -840,16 +876,21 @@ async def _write_denormalizations(
 # ---------------------------------------------------------------------------
 
 
-def _undo_log_append(plan: _log_append.AppendPlan | None) -> bool:
-    """Restore every log file `plan` wrote; True when one could not be restored."""
+def _undo_log_append(plan: _log_append.AppendPlan | None) -> str:
+    """Restore every log file `plan` wrote; the failure text naming the files left, else ""."""
     if plan is None:
-        return False
+        return ""
     try:
         _log_append.undo_append(plan)
     except OSError as exc:
         _LOG.error("distill.apply_disposal: log undo failed: %s", exc)
-        return True
-    return False
+        return str(exc)
+    return ""
+
+
+def _revert_also_failed(undo_failure: str) -> str:
+    detail = f"; {undo_failure}" if undo_failure else ""
+    return f" (revert-also-failed: working tree left inconsistent{detail})"
 
 
 async def _delete_tracked_and_append_log(
@@ -918,6 +959,8 @@ async def _delete_tracked_and_append_log(
     os.close(idx_fd)
 
     committed = False
+    # Set while the log holds rows no commit covers; the `finally` undoes them.
+    append_plan: _log_append.AppendPlan | None = None
     try:
         base_env = _make_git_env(idx_path=idx_path)
 
@@ -956,14 +999,26 @@ async def _delete_tracked_and_append_log(
         # exact per-item attribution — the fallback trades spawn count for
         # correctness, but only on the failure path, which the "process count
         # does not grow with N" pin (below) does not exercise.
-        if tracked_paths:
+        def still_contained(path: Path) -> bool:
+            try:
+                require_match(worktree_root, "path", path)
+            except DistillPathError as exc:
+                failed.append({"path": rel_id(path, worktree_root), "reason": str(exc)})
+                return False
+            return True
+
+        # Nothing may be awaited between a path's check and the `git rm` naming it.
+        removable = [p for p in tracked_paths if still_contained(p)]
+        if removable:
             rc, _out, err = await _run_git(
-                "rm", "--", *[str(p) for p in tracked_paths], cwd=worktree_root, env=base_env
+                "rm", "--", *[str(p) for p in removable], cwd=worktree_root, env=base_env
             )
             if rc == 0:
-                reaped.extend(tracked_paths)
+                reaped.extend(removable)
             else:
-                for path in tracked_paths:
+                for path in removable:
+                    if not still_contained(path):
+                        continue
                     rc, _out, err = await _run_git(
                         "rm", "--", str(path), cwd=worktree_root, env=base_env
                     )
@@ -1047,17 +1102,20 @@ async def _delete_tracked_and_append_log(
             else:
                 staged_denorm.append(path)
 
-        append_plan: _log_append.AppendPlan | None = None
+        # A path still on disk gets no row saying it was disposed.
+        kept = set(tracked_paths) - set(reaped)
+        if kept:
+            log_rows = [r for r in log_rows if worktree_root / r["path"] not in kept]
+
         log_written: list[Path] = []
         if log_rows:
             err_msg = ""
             try:
-                append_plan = _log_append.plan_append(log_path, log_rows)
-                _log_append.write_append(append_plan)
+                # Synchronous on purpose: nothing is awaited while the log lock is held.
+                append_plan = _log_append.append_batch(log_path, log_rows)
             except (OSError, ValueError) as exc:
-                # write_append restores what it replaced; a failed restore raises in place
-                # of the write error.
-                append_plan = None
+                # A failed write is restored inside append_batch; a failed restore raises
+                # in place of the write error.
                 err_msg = str(exc)
                 _LOG.error("distill.apply_disposal: log append failed: %s", err_msg)
             else:
@@ -1101,7 +1159,8 @@ async def _delete_tracked_and_append_log(
                 # The log was written to the working tree, not the private index:
                 # undo restores it, tracked or not.
                 restore_watermark()
-                undo_failed = _undo_log_append(append_plan)
+                undo_failure = _undo_log_append(append_plan)
+                append_plan = None
                 # denorm_written here is untracked-parent-only (no git
                 # operation backs those writes, so nothing above reverted
                 # them) — they remain genuinely landed even though this
@@ -1112,8 +1171,8 @@ async def _delete_tracked_and_append_log(
                         "reason": (
                             f"log-stage-failed: {err_msg}"
                             + (
-                                " (revert-also-failed: working tree left inconsistent)"
-                                if rel_id(p, worktree_root) in revert_failed_ids or undo_failed
+                                _revert_also_failed(undo_failure)
+                                if rel_id(p, worktree_root) in revert_failed_ids or undo_failure
                                 else ""
                             )
                         ),
@@ -1163,7 +1222,8 @@ async def _delete_tracked_and_append_log(
             restore_watermark()
             # Log files are undone from their prior bytes, never checked out: a new shard is
             # absent from HEAD, and checkout would drop rows an earlier append left uncommitted.
-            undo_failed = _undo_log_append(append_plan)
+            undo_failure = _undo_log_append(append_plan)
+            append_plan = None
             # One batched checkout; per-path only when the batch fails (git aborts the whole
             # checkout on one unmatched pathspec), so a healthy revert costs one spawn for
             # any N. Amplification gate shape 3d.
@@ -1193,8 +1253,8 @@ async def _delete_tracked_and_append_log(
                     "reason": (
                         f"commit-failed: {err_msg}"
                         + (
-                            " (revert-also-failed: working tree left inconsistent)"
-                            if str(p) in revert_failed_paths or undo_failed
+                            _revert_also_failed(undo_failure)
+                            if str(p) in revert_failed_paths or undo_failure
                             else ""
                         )
                     ),
@@ -1333,6 +1393,7 @@ async def _delete_tracked_and_append_log(
         )
     finally:
         if not committed:
+            _undo_log_append(append_plan)
             restore_watermark()
         try:
             os.unlink(idx_path)
@@ -1380,6 +1441,23 @@ class ApplyDisposalResult:
     harvest_paths: list[str] = field(default_factory=list)
 
 
+def _require_manifest_contained(worktree_root: Path, manifest: dict[str, Any]) -> None:
+    """Refuse the whole manifest for one unsafe run_id, row path (eligible or not) or fixed
+    write target."""
+    require_run_dir(worktree_root, "run_id", manifest.get("run_id"))
+    for i, row in enumerate(manifest.get("rows", [])):
+        require_contained(worktree_root, f"rows[{i}].path", row.get("path"))
+    for param, target in (
+        ("log_path", CANONICAL_LOG_RELPATH),
+        ("log_shard_dir", shard_dir(Path(CANONICAL_LOG_RELPATH)).as_posix()),
+        ("receipt_dir", _RECEIPT_DIR_REL),
+    ):
+        require_contained(worktree_root, param, target)
+    for part in log_files(worktree_root / CANONICAL_LOG_RELPATH):
+        if part.is_symlink():
+            require_match(worktree_root, "log_path", part)
+
+
 async def apply_disposal_manifest(
     worktree_root: Path,
     manifest: dict[str, Any],
@@ -1387,12 +1465,18 @@ async def apply_disposal_manifest(
     harvest_committed_sha: str,
 ) -> ApplyDisposalResult:
     """Full apply_disposal act over an already-loaded, already-validated
-    manifest dict: gates 2-5, then per-row TOCTOU re-verify + commutative
-    tracked/untracked delete + one scoped commit.
+    manifest dict: containment, gates 2-5, then per-row TOCTOU re-verify +
+    commutative tracked/untracked delete + one scoped commit.
 
-    Raises ApplyDisposalError if any of gates 2-5 fail — no file is touched
-    in that case.
+    Raises DistillPathError for an unsafe run_id, row path or write target,
+    RefusedRepoError for a repo on `distill.refused_repos`, and
+    ApplyDisposalError if any of gates 2-5 fail — no file is touched in any
+    case.
     """
+    _require_manifest_contained(worktree_root, manifest)
+    await asyncio.to_thread(
+        require_not_refused, [worktree_root, *(worktree_root / row["path"] for row in manifest.get("rows", []))]
+    )
     verify_stamp_and_throttle(manifest)
     harvest_paths = await verify_drain_ordering(worktree_root, harvest_committed_sha)
 
@@ -1442,6 +1526,7 @@ async def apply_disposal_manifest(
     if tracked_rows or untracked_rows:
         try:
             read_log_text(log_path)
+            _log_append.check_pending(log_path)
             _log_append.plan_append(log_path, disposal_log_rows(tracked_rows + untracked_rows))
         except (OSError, ValueError) as exc:
             raise ApplyDisposalError(
@@ -1470,6 +1555,11 @@ async def apply_disposal_manifest(
                 "path": row["path"],
                 "reason": f"tracked-status-changed-before-unlink: now {recheck}",
             })
+            continue
+        try:
+            require_contained(worktree_root, "path", row["path"])
+        except DistillPathError as exc:
+            failed.append({"path": row["path"], "reason": str(exc)})
             continue
         try:
             abs_path.unlink()
@@ -1553,7 +1643,7 @@ def write_apply_receipt(
     state/ceremony/distill-apply-disposal/<run_id>-<emitted_at>.json,
     atomically (mkstemp + os.replace, same discipline as C9/C12/C13)."""
     ts = emitted_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H%M%SZ")
-    receipt_dir = worktree_root / "state" / "ceremony" / "distill-apply-disposal"
+    receipt_dir = worktree_root / _RECEIPT_DIR_REL
     receipt_dir.mkdir(parents=True, exist_ok=True)
     target = receipt_dir / f"{result.run_id}-{ts}.json"
 
@@ -1687,10 +1777,15 @@ async def _handler(params: dict, repo_root: Path | None = None) -> dict:
         )
 
     worktree_root = main_worktree_root(repo_root)
+    require_run_dir(worktree_root, "run_id", run_id)
     manifest_path = manifest_path_for_run(worktree_root, run_id)
 
     try:
         manifest = load_disposal_manifest(manifest_path)
+        if manifest.get("run_id") != run_id:
+            raise DistillPathError(
+                "manifest.run_id", manifest.get("run_id"), f"differs from the run_id param '{run_id}'"
+            )
         result = await apply_disposal_manifest(
             worktree_root, manifest, harvest_committed_sha=harvest_committed_sha
         )

@@ -19,6 +19,7 @@ import os
 import re
 import sys
 from typing import Any, Dict, Optional
+from coordinator_core import request_cwd
 
 CLASS = "hard-deny"
 MATCHERS = ("Bash",)
@@ -288,7 +289,7 @@ def check(payload: Dict[str, Any]) -> Optional[Any]:
         if not isinstance(command, str):
             return None
         cwd = payload.get("cwd")
-        cwd = cwd if isinstance(cwd, str) and cwd else os.getcwd()
+        cwd = cwd if isinstance(cwd, str) and cwd else request_cwd.current()
         if not _check_text(command, cwd):
             return None
         return _deny_record(command)

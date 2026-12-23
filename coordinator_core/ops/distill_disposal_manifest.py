@@ -84,6 +84,7 @@ from coordinator_core.distill.delete_guard import (
     prefetch_citations,
 )
 from coordinator_core.ipc import register_op
+from coordinator_core.ops._distill_containment import require_contained, require_run_dir
 from coordinator_core.ops.fleet._common import main_worktree_root
 from coordinator_core.wire_paths import rel_id
 
@@ -193,12 +194,20 @@ def compute_disposal_manifest(
 ) -> DisposalManifestResult:
     rows: list[dict[str, Any]] = []
     eligible_paths: list[str] = []
-    citations = prefetch_citations(
-        [_normalize_candidate(entry)[0].replace(chr(92), "/") for entry in candidates], worktree_root
-    )
 
-    for entry in candidates:
-        rel_path, basis_refs = _normalize_candidate(entry)
+    require_run_dir(worktree_root, "run_id", run_id)
+    normalized = [_normalize_candidate(entry) for entry in candidates]
+    forward_paths: list[str] = []
+    for i, (rel_path, _refs) in enumerate(normalized):
+        require_contained(worktree_root, f"candidates[{i}]", rel_path)
+        forward = rel_path.replace(chr(92), "/")
+        # The citation read uses the forward-slash form, which can name a different entry.
+        require_contained(worktree_root, f"candidates[{i}]", forward)
+        forward_paths.append(forward)
+
+    citations = prefetch_citations(forward_paths, worktree_root)
+
+    for rel_path, basis_refs in normalized:
         abs_path = worktree_root / rel_path
 
         if not abs_path.exists():
@@ -272,7 +281,7 @@ def compute_disposal_manifest(
 
 
 def write_disposal_manifest(worktree_root: Path, manifest: dict[str, Any]) -> Path:
-    run_dir = worktree_root / "state" / "scratch" / "artifact-distillation" / manifest["run_id"]
+    run_dir = require_run_dir(worktree_root, "run_id", manifest["run_id"])
     run_dir.mkdir(parents=True, exist_ok=True)
     target = run_dir / "disposal-manifest.json"
 

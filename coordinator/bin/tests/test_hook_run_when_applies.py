@@ -43,6 +43,15 @@ def test_starts_command_for_any_payload():
     assert done.stdout.strip() == "started"
 
 
+def test_conditions_file_leg_starts_command():
+    done = _run(
+        ["--when-applies=@" + os.path.join(os.devnull, "no-conditions"), "--", sys.executable, "-c", "print('started')"],
+        stdin='{"tool_name":"Edit","cwd":"/nowhere"}',
+    )
+    assert done.returncode == 0
+    assert done.stdout.strip() == "started"
+
+
 def test_missing_separator_or_command_returns_1_not_2():
     for args in (["--when-applies=x"], ["--when-applies=x", "--"], ["--when-applies=x", sys.executable]):
         done = _run(args)

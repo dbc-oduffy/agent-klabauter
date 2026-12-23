@@ -72,7 +72,7 @@ def test_posix_door_gate_precedes_engine_root_resolution_and_the_transport():
     main_at = source.index("int main")
     gate_at = source.index(_PREDICATE_POSIX + "(", main_at)
     engine_root_at = source.index("resolve_engine_root(&engine_root", main_at)
-    connect_at = source.index("connect_socket(sock_path)", main_at)
+    connect_at = source.index("door_connect_engine(", main_at)
     spawn_at = source.index("door_maybe_spawn_server(engine_root, chosen_dir", main_at)
     assert gate_at < engine_root_at, (
         "door_posix.c consults the install-class gate only after engine-root "
@@ -122,7 +122,7 @@ def test_windows_door_gate_precedes_engine_root_resolution_and_the_transport():
     main_at = source.index("int main")
     gate_at = source.index(_PREDICATE_W + "(", main_at)
     engine_root_at = source.index("resolve_engine_root(&engine_root_w", main_at)
-    connect_at = source.index("CreateFileW(pipe_name", main_at)
+    connect_at = source.index("door_open_pipe(pipe_name", main_at)
     spawn_at = source.index("door_maybe_spawn_server(engine_root_w, clone_hash", main_at)
     assert gate_at < engine_root_at, (
         "door.c consults the install-class gate only after engine-root "

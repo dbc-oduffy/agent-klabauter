@@ -488,6 +488,7 @@ class TestDriftedDoorIsRefreshedOncePerEngineStamp:
             return bin_dst / name
 
         monkeypatch.setattr("coordinator_core.install.substrate._cut_over_to_native_door", _cutover)
+        monkeypatch.setattr("coordinator_core.install.door_install.install_door", lambda bin_dst, _root: bin_dst / "door")
         return calls
 
     def test_a_drifted_provenance_stamp_recuts_the_door_backed_name(self, tmp_path, monkeypatch, capfd):

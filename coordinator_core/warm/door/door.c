@@ -253,6 +253,10 @@ static char *wide_to_utf8(const wchar_t *w, int *out_len) {
 }
 
 
+static int door_engine_address_w(const wchar_t *engine_root_w, const char *engine_root_u8,
+                                 size_t engine_root_u8_len, const wchar_t *sid_w,
+                                 char engine_token[17], char clone_hash[17], wchar_t pipe_name[512]);
+
 static int env_pair_append_w(buf_t *pairs, const wchar_t *name, const wchar_t *value) {
     int name_len, val_len;
     char *name_u8 = wide_to_utf8(name, &name_len);
@@ -979,6 +983,9 @@ static ULONGLONG g_call_started_ticks = 0;
 /* The warm-call leg in flight (connect, deliver, read; "-" before the pipe is touched) and when
  * it began; door_log_fail_open reports both so a freeze names its leg. */
 static const char *g_leg = "-";
+/* `door_submission_kind` of the payload in `g_hook_payload`. */
+static int g_submission_kind = DOOR_SUBMISSION_NONE;
+static int door_wd_emit_submission(int delivered);
 static ULONGLONG g_leg_started_ticks = 0;
 static void door_enter_leg(const char *leg) { g_leg = leg; g_leg_started_ticks = GetTickCount64(); }
 static int door_read_deadline_ms_for_mode(void);
@@ -1036,6 +1043,7 @@ static void door_wd_expire(void) {
             ExitProcess(0);
         }
     }
+    if (door_wd_emit_submission((int)g_wd_delivered)) ExitProcess(0);
     if (g_wd_delivered) {
         if (g_relay_mode) ExitProcess(0);
         if (g_door_hook_mode) {
@@ -1360,8 +1368,17 @@ done:
 
 /* An engine-ask submission the engine could not take is kept on disk, no engine call.
  * 1 = spooled (id in `id`), 0 = not an ask or the write failed. */
+static int hook_op_is_submit_ask(void) {
+    return strcmp(g_hook_op, DOOR_SUBMIT_ASK_OP) == 0 || g_submission_kind == DOOR_SUBMISSION_ASK;
+}
+
+static int hook_op_is_submit_bug_blitz(void) {
+    return strcmp(g_hook_op, DOOR_HOOK_OP_SUBMIT_BUG_BLITZ) == 0 ||
+           g_submission_kind == DOOR_SUBMISSION_BUG_BLITZ;
+}
+
 static int spool_submit_ask(const char *reason, char id[17]) {
-    if (!g_hook_payload || strcmp(g_hook_op, DOOR_SUBMIT_ASK_OP) != 0) return 0;
+    if (!g_hook_payload || !hook_op_is_submit_ask()) return 0;
     buf_t root;
     if (!buf_init(&root, 256)) return 0;
     int got = door_hook_spool_root(g_hook_payload, g_hook_payload_len, &root);
@@ -1369,6 +1386,16 @@ static int spool_submit_ask(const char *reason, char id[17]) {
     free(root.data);
     if (r == 0) fwprintf(stderr, L"door: could not spool the ask\n");
     return r != 0;
+}
+
+/* Set on a path where an unanswered ask is never denied: `--advisory` before delivery, or an exit
+ * code with no output. The watchdog never denies at all. */
+static int g_submit_deny_off = 0;
+
+/* An unanswered ask is denied only when the call named the submit op itself. A payload recognised
+ * on any other route is told the same text. */
+static int submit_ask_may_deny(void) {
+    return !g_submit_deny_off && strcmp(g_hook_op, DOOR_SUBMIT_ASK_OP) == 0;
 }
 
 /* A submit-ask the engine did not take and the spool did not keep is answered with a PreToolUse
@@ -1382,13 +1409,22 @@ static int spool_submit_ask(const char *reason, char id[17]) {
     "\"permissionDecisionReason\":\"coordinator: NOT SPOOLED: the engine gave no answer and the ask could " \
     "not be spooled; nothing was minted - list recent runs under state/warp, then re-submit if none.\"}}\n"
 
-static int hook_op_is_submit_ask(void) {
-    return strcmp(g_hook_op, DOOR_SUBMIT_ASK_OP) == 0;
-}
+/* The NOT SPOOLED text without a deny. */
+#define DOOR_SUBMIT_UNSPOOLED_TOLD \
+    "{\"systemMessage\":\"coordinator: NOT SPOOLED: the engine gave no answer and the ask could not be spooled; " \
+    "nothing was minted - list recent runs under state/warp, then re-submit if none.\",\"suppressOutput\":false," \
+    "\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\"," \
+    "\"additionalContext\":\"coordinator: NOT SPOOLED: the engine gave no answer and the ask could " \
+    "not be spooled; nothing was minted - list recent runs under state/warp, then re-submit if none.\"}}\n"
 
 static void emit_submit_unspooled_advisory(void) {
-    write_all(GetStdHandle(STD_OUTPUT_HANDLE), DOOR_SUBMIT_UNSPOOLED_ADVISORY,
-              sizeof DOOR_SUBMIT_UNSPOOLED_ADVISORY - 1);
+    if (submit_ask_may_deny()) {
+        write_all(GetStdHandle(STD_OUTPUT_HANDLE), DOOR_SUBMIT_UNSPOOLED_ADVISORY,
+                  sizeof DOOR_SUBMIT_UNSPOOLED_ADVISORY - 1);
+    } else {
+        write_all(GetStdHandle(STD_OUTPUT_HANDLE), DOOR_SUBMIT_UNSPOOLED_TOLD,
+                  sizeof DOOR_SUBMIT_UNSPOOLED_TOLD - 1);
+    }
 }
 
 /* A bug-blitz submit the engine gave no answer for: the op may have minted rows, so the remedy is
@@ -1400,14 +1436,18 @@ static void emit_submit_unspooled_advisory(void) {
     "\"additionalContext\":\"coordinator: the engine gave no answer in time for the bug-blitz submit; " \
     "rows may be minted under state/scratch/bug-blitz - re-submit the identical call from the same session, it reuses an unfired mint, else it mints afresh.\"}}\n"
 
-static int hook_op_is_submit_bug_blitz(void) {
-    return strcmp(g_hook_op, DOOR_HOOK_OP_SUBMIT_BUG_BLITZ) == 0;
-}
-
 static void emit_submit_bug_blitz_advisory(void) {
     write_all(GetStdHandle(STD_OUTPUT_HANDLE), DOOR_SUBMIT_BUG_BLITZ_ADVISORY,
               sizeof DOOR_SUBMIT_BUG_BLITZ_ADVISORY - 1);
 }
+
+/* An ask delivered to an engine that never answered: the run may already be minted. */
+#define DOOR_SUBMIT_CUT_OFF_ADVISORY \
+    "{\"systemMessage\":\"coordinator: the engine gave no answer for the engine-ask submit; list recent runs " \
+    "under state/warp before re-submitting.\",\"suppressOutput\":false," \
+    "\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\"," \
+    "\"additionalContext\":\"coordinator: the engine gave no answer for the engine-ask submit; " \
+    "the run may be minted - list recent runs under state/warp before re-submitting.\"}}\n"
 
 /* A spooled ask whose spooled envelope could not be built: stack-only deny naming the spool id. */
 #define DOOR_SUBMIT_SPOOLED_ADVISORY \
@@ -1416,11 +1456,67 @@ static void emit_submit_bug_blitz_advisory(void) {
     "\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"coordinator: SPOOLED as %s: " \
     "do not resubmit.\"}}\n"
 
+/* The SPOOLED text without a deny. */
+#define DOOR_SUBMIT_SPOOLED_TOLD \
+    "{\"systemMessage\":\"coordinator: SPOOLED as %s: do not resubmit.\"," \
+    "\"suppressOutput\":false,\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\"," \
+    "\"additionalContext\":\"coordinator: SPOOLED as %s: do not resubmit.\"}}\n"
+
 static void emit_submit_spooled_advisory(const char *id) {
     char line[384];
-    int n = snprintf(line, sizeof line, DOOR_SUBMIT_SPOOLED_ADVISORY, id, id);
+    int n = submit_ask_may_deny()
+        ? snprintf(line, sizeof line, DOOR_SUBMIT_SPOOLED_ADVISORY, id, id)
+        : snprintf(line, sizeof line, DOOR_SUBMIT_SPOOLED_TOLD, id, id);
     if (n <= 0 || (size_t)n >= sizeof line) return;
     write_all(GetStdHandle(STD_OUTPUT_HANDLE), line, (size_t)n);
+}
+
+/* Cuts the deny members `build_hook_spooled_envelope` writes last inside hookSpecificOutput. */
+static void drop_submit_deny(buf_t *out) {
+    static const char cut[] = ",\"permissionDecision\":";
+    size_t n = sizeof cut - 1;
+    for (size_t i = 0; i + n <= out->len; i++) {
+        if (memcmp(out->data + i, cut, n) != 0) continue;
+        out->len = i;
+        buf_append_cstr(out, "}}\n");
+        return;
+    }
+}
+
+/* Longest the watchdog waits for its spool write before answering without it. */
+#define DOOR_WD_SPOOL_WAIT_MS 1000
+
+static char g_wd_spool_id[17];
+static volatile LONG g_wd_spooled = 0;
+
+static DWORD WINAPI door_wd_spool_thread(LPVOID unused) {
+    (void)unused;
+    if (spool_submit_ask("coordinator-door: stopped before the ask was delivered", g_wd_spool_id)) {
+        InterlockedExchange(&g_wd_spooled, 1);
+    }
+    return 0;
+}
+
+/* The watchdog's answer for a submission, never a deny; 0 when the call is not one. An ask that was
+ * not delivered is spooled first, on a thread it stops waiting for. */
+static int door_wd_emit_submission(int delivered) {
+    if (!g_door_hook_mode) return 0;
+    if (hook_op_is_submit_bug_blitz()) {
+        emit_submit_bug_blitz_advisory();
+        return 1;
+    }
+    if (!hook_op_is_submit_ask()) return 0;
+    g_submit_deny_off = 1;
+    if (delivered) {
+        write_all(GetStdHandle(STD_OUTPUT_HANDLE), DOOR_SUBMIT_CUT_OFF_ADVISORY,
+                  sizeof DOOR_SUBMIT_CUT_OFF_ADVISORY - 1);
+        return 1;
+    }
+    HANDLE spool = CreateThread(NULL, 0, door_wd_spool_thread, NULL, 0, NULL);
+    if (spool) WaitForSingleObject(spool, DOOR_WD_SPOOL_WAIT_MS);
+    if (g_wd_spooled) emit_submit_spooled_advisory(g_wd_spool_id);
+    else emit_submit_unspooled_advisory();
+    return 1;
 }
 
 static int emit_hook_pass_loudly(const char *reason) {
@@ -1449,6 +1545,7 @@ static int emit_hook_pass_loudly(const char *reason) {
     int built = buf_init(&out, 1024) &&
         (spooled ? build_hook_spooled_envelope(&out, spool_id, event_name)
                  : build_hook_pass_loudly_envelope(&out, reason, event_name, &note));
+    if (built && spooled && !submit_ask_may_deny()) drop_submit_deny(&out);
     if (have_event) free(event.data);
     if (!built) {
         if (spooled) emit_submit_spooled_advisory(spool_id);
@@ -1763,7 +1860,9 @@ static int hook_fall_through(int argc, wchar_t **wargv, const wchar_t *engine_ro
     if (emit_precheck_if_matched()) return 0;
 
     (void)argc;
-    int advisory = g_door_advisory;
+    /* A submission is never advisory: silence would run the bare stub. */
+    int advisory = g_door_advisory && !g_submission_kind;
+    if (g_door_advisory && !post_detail) g_submit_deny_off = 1;
     if (budget_ms > (DWORD)door_hook_read_deadline_ms()) budget_ms = (DWORD)door_hook_read_deadline_ms();
     door_note_looked_in(engine_root_w);
 
@@ -2304,6 +2403,7 @@ static int emit_hook_post_delivery(const char *full_detail) {
     int built = buf_init(&out, 1024) &&
         (spooled ? build_hook_spooled_envelope(&out, spool_id, event_name)
                  : door_engine_failure_allow_envelope(&out, detail, event_name));
+    if (built && spooled && !submit_ask_may_deny()) drop_submit_deny(&out);
     if (have_event) free(event.data);
     if (!built) {
         if (spooled) {
@@ -2789,9 +2889,126 @@ static int private_server(HANDLE pipe) {
 }
 #endif
 
+/* The engine token, clone hash and pipe name of the engine at `engine_root_w`; 0 when the stamp
+ * cannot be read.
+ * invariant: mirrors skew.compute_client_token -- the token hashes `_engine_source_head`; the
+ * `_engine_stamp` presence probe stays in is_valid_engine_root_w. */
+static int door_engine_address_w(const wchar_t *engine_root_w, const char *engine_root_u8,
+                                 size_t engine_root_u8_len, const wchar_t *sid_w,
+                                 char engine_token[17], char clone_hash[17], wchar_t pipe_name[512]) {
+    wchar_t stamp_path[MAX_PATH * 2];
+    if (swprintf(stamp_path, MAX_PATH * 2, L"%s\\coordinator_core\\_engine_source_head",
+                 engine_root_w) < 0) {
+        return 0;
+    }
+    door_enter_leg("stamp-read");
+    HANDLE stamp_h = CreateFileW(stamp_path, GENERIC_READ, FILE_SHARE_READ, NULL,
+                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (stamp_h == INVALID_HANDLE_VALUE) return 0;
+    LARGE_INTEGER stamp_size;
+    if (!GetFileSizeEx(stamp_h, &stamp_size) || stamp_size.QuadPart <= 0 ||
+        stamp_size.QuadPart > (1 << 20)) {
+        CloseHandle(stamp_h);
+        return 0;
+    }
+    size_t stamp_len = (size_t)stamp_size.QuadPart;
+    unsigned char *stamp_bytes = (unsigned char *)malloc(stamp_len);
+    DWORD stamp_read = 0;
+    BOOL stamp_ok = stamp_bytes && ReadFile(stamp_h, stamp_bytes, (DWORD)stamp_len, &stamp_read, NULL);
+    CloseHandle(stamp_h);
+    buf_t token_input;
+    if (!stamp_ok || stamp_read != stamp_len || !buf_init(&token_input, stamp_len + 16) ||
+        !buf_append_cstr(&token_input, "engine-stamp:") ||
+        !buf_append(&token_input, (const char *)stamp_bytes, stamp_len)) {
+        free(stamp_bytes);
+        return 0;
+    }
+    free(stamp_bytes);
+    sha1_hex16((const unsigned char *)token_input.data, token_input.len, engine_token);
+    free(token_input.data);
+    sha1_hex16((const unsigned char *)engine_root_u8, engine_root_u8_len, clone_hash);
+    memcpy(g_clone_hash, clone_hash, sizeof g_clone_hash);
+    return swprintf(pipe_name, 512, L"\\\\.\\pipe\\coordinator-core.%s.%hs.%hs",
+                    sid_w, clone_hash, engine_token) >= 0;
+}
+
 #define DOOR_WHEN_APPLIES_PREFIX_W L"--when-applies="
 
 #if !DOOR_PRIVATE_REQUIRED
+#define DOOR_PATH_LIMIT_W 248
+
+static int door_missing_error(DWORD e) { return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND; }
+
+/* The door_files_t callbacks. A path near MAX_PATH reads as missing when it exists, so it is doubt. */
+static int door_file_kind(const char *path) {
+    wchar_t *w = utf8_to_wide(path);
+    if (!w) return -1;
+    int r = -1;
+    if (wcslen(w) < DOOR_PATH_LIMIT_W) {
+        DWORD attrs = GetFileAttributesW(w);
+        if (attrs != INVALID_FILE_ATTRIBUTES) r = (attrs & FILE_ATTRIBUTE_DIRECTORY) ? 2 : 1;
+        else if (door_missing_error(GetLastError())) r = 0;
+    }
+    free(w);
+    return r;
+}
+
+static int door_file_read(const char *path, size_t cap, buf_t *out) {
+    wchar_t *w = utf8_to_wide(path);
+    if (!w) return 0;
+    HANDLE h = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    int ok = GetFileType(h) == FILE_TYPE_DISK;
+    char chunk[4096];
+    DWORD got = 0;
+    while (ok) {
+        if (!ReadFile(h, chunk, sizeof chunk, &got, NULL)) ok = 0;
+        else if (!got) break;
+        else ok = out->len + got <= cap && buf_append(out, chunk, got);
+    }
+    CloseHandle(h);
+    return ok;
+}
+
+static int door_file_find(const char *dir, const char *pattern) {
+    buf_t q;
+    if (!buf_init(&q, 256)) return -1;
+    size_t dn = strlen(dir);
+    int joined = buf_append_cstr(&q, dir) &&
+                 ((dn && (dir[dn - 1] == '\\' || dir[dn - 1] == '/')) || buf_append_cstr(&q, "\\")) &&
+                 buf_append_cstr(&q, pattern) && buf_append(&q, "", 1);
+    wchar_t *w = joined ? utf8_to_wide(q.data) : NULL;
+    free(q.data);
+    if (!w) return -1;
+    int r = -1;
+    if (wcslen(w) < DOOR_PATH_LIMIT_W) {
+        WIN32_FIND_DATAW found;
+        HANDLE h = FindFirstFileW(w, &found);
+        if (h != INVALID_HANDLE_VALUE) {
+            FindClose(h);
+            r = 1;
+        } else if (GetLastError() == ERROR_FILE_NOT_FOUND) {
+            r = 0;
+        }
+    }
+    free(w);
+    return r;
+}
+
+static const door_files_t door_files = { door_file_kind, door_file_read, door_file_find };
+
+/* CLAUDE_PROJECT_DIR as UTF-8, NULL when unset or empty; a value that cannot be read is "?", which
+ * door_core.c treats as doubt. The result is never freed: one call per process. */
+static const char *door_project_dir(void) {
+    static wchar_t value[4096];
+    DWORD n = GetEnvironmentVariableW(L"CLAUDE_PROJECT_DIR", value, 4096);
+    if (n == 0) return NULL;
+    char *u8 = n < 4096 ? wide_to_utf8(value, NULL) : NULL;
+    return u8 ? u8 : "?";
+}
+
 /* `--when-applies=<legs> -- <command> [args]`: starts the command with the original stdin bytes only when
  * door_when_applies says a named leg could apply. Resolves no engine root and never dials the pipe. Returns
  * the command's exit code, 0 for a skipped payload, 1 for a malformed argv. The twin of door_posix.c's
@@ -2817,7 +3034,7 @@ static int door_when_applies_main(int argc, wchar_t **wargv) {
     }
     if (!at_eof) complete = 0;
 
-    if (complete && !door_when_applies(legs, payload.data, payload.len)) {
+    if (complete && !door_when_applies_with(legs, payload.data, payload.len, door_project_dir(), &door_files)) {
         free(payload.data);
         free(legs);
         return 0;
@@ -2826,6 +3043,7 @@ static int door_when_applies_main(int argc, wchar_t **wargv) {
     if (have_buf) {
         g_hook_payload = payload.data;
         g_hook_payload_len = payload.len;
+        g_submission_kind = door_submission_kind(payload.data, payload.len);
     }
 
     buf_t cmd_u8;
@@ -2888,6 +3106,476 @@ static int door_when_applies_main(int argc, wchar_t **wargv) {
 }
 #endif
 
+#if !DOOR_PRIVATE_REQUIRED
+/* ---- hooks.foreign_hook: another plugin's script. The engine's host runs it, or this door starts it
+ * itself; every path that is not a delivered answer starts it, and no other door rule answers this
+ * op. The twin of door_posix.c's. */
+#define DOOR_FOREIGN_HOOK_OP_W L"hooks.foreign_hook"
+#define DOOR_FOREIGN_REPLY_MS 5000
+#define DOOR_FOREIGN_POLL_FIRST_MS 50
+#define DOOR_FOREIGN_POLL_MAX_MS 500
+
+typedef struct {
+    int argc;
+    wchar_t **words;
+    wchar_t *env_block; /* the caller's environment as this door received it */
+    buf_t payload;      /* stdin read so far */
+    int at_eof;         /* 0: more stdin is still unread */
+    const char *extra;  /* bytes read after `payload` that it could not hold */
+    size_t extra_len;
+} door_foreign_t;
+
+enum { DOOR_ASK_NOT_SENT, DOOR_ASK_CUT, DOOR_ASK_REPLIED };
+
+static const wchar_t *door_foreign_script(const door_foreign_t *f) {
+    if (f->argc > 2 && wcscmp(f->words[0], L"--") == 0) return f->words[2];
+    return f->argc > 0 && wcscmp(f->words[0], L"--") != 0 ? f->words[0] : NULL;
+}
+
+/* 1 iff the command is `<script>` or `-- python[N[.N]] <script> [args]`. Only that form is hosted. */
+static int door_foreign_plain(const door_foreign_t *f) {
+    if (f->argc < 1) return 0;
+    if (wcscmp(f->words[0], L"--") != 0) return f->words[0][0] != L'-';
+    if (f->argc < 3 || f->words[2][0] == L'-') return 0;
+    const wchar_t *base = f->words[1];
+    for (const wchar_t *p = f->words[1]; *p; p++) {
+        if (*p == L'/' || *p == L'\\') base = p + 1;
+    }
+    if (_wcsnicmp(base, L"python", 6) != 0) return 0;
+    base += 6;
+    while ((*base >= L'0' && *base <= L'9') || (*base == L'.' && _wcsicmp(base, L".exe") != 0)) base++;
+    return *base == L'\0' || _wcsicmp(base, L".exe") == 0;
+}
+
+static int door_foreign_file_w(const wchar_t *path) {
+    DWORD attributes = GetFileAttributesW(path);
+    return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+/* `out` holds a program path of `len` characters, written with a separator. Completes it to a file
+ * that exists, trying it as written and with each PATHEXT ending; a dot in the name does not stop the
+ * endings. A name with no dot tries `.exe` first. */
+static int door_foreign_complete_w(wchar_t *out, DWORD cap, size_t len) {
+    wchar_t endings[1024];
+    DWORD got = GetEnvironmentVariableW(L"PATHEXT", endings, 1024);
+    if (got == 0 || got >= 1024) wcscpy_s(endings, 1024, L".COM;.EXE;.BAT;.CMD");
+    const wchar_t *base = out;
+    for (const wchar_t *p = out; *p; p++) {
+        if (*p == L'/' || *p == L'\\') base = p + 1;
+    }
+    if (!wcschr(base, L'.') && len + 5 <= cap) {
+        wcscpy_s(out + len, cap - len, L".exe");
+        if (door_foreign_file_w(out)) return 1;
+        out[len] = L'\0';
+    }
+    if (door_foreign_file_w(out)) return 1;
+    for (const wchar_t *e = endings; *e;) {
+        size_t elen = wcscspn(e, L";");
+        if (elen && len + elen < cap) {
+            wmemcpy(out + len, e, elen);
+            out[len + elen] = L'\0';
+            if (door_foreign_file_w(out)) return 1;
+        }
+        e += elen + (e[elen] ? 1 : 0);
+    }
+    out[len] = L'\0';
+    return 0;
+}
+
+/* A bare command name, looked up on PATH only, as the shell that runs a hook does: never the working
+ * directory or this door's folder. Each folder is tried for the name as written and with `.exe` only,
+ * so a `.cmd` or `.bat` never wins over a program the hook's shell would run. `*is_script` is set for
+ * an extensionless shim. */
+static int door_foreign_which_w(const wchar_t *name, wchar_t *out, DWORD cap, int *is_script) {
+    DWORD need = GetEnvironmentVariableW(L"PATH", NULL, 0);
+    wchar_t *path = need ? (wchar_t *)malloc((size_t)need * sizeof(wchar_t)) : NULL;
+    int found = 0;
+    *is_script = 0;
+    if (path && GetEnvironmentVariableW(L"PATH", path, need) < need) {
+        for (const wchar_t *dir = path; *dir && !found;) {
+            const wchar_t *end = wcschr(dir, L';');
+            size_t len = end ? (size_t)(end - dir) : wcslen(dir);
+            const wchar_t *d = dir;
+            size_t dlen = len;
+            if (dlen >= 2 && d[0] == L'"' && d[dlen - 1] == L'"') { d++; dlen -= 2; }
+            if (dlen > 0 && dlen < cap) {
+                int w = swprintf(out, cap, L"%.*s\\%s", (int)dlen, d, name);
+                int dotted = wcschr(name, L'.') != NULL;
+                for (int i = 0; w > 0 && i < 2 && !found; i++) {
+                    int exe = dotted ? i == 1 : i == 0;
+                    out[w] = L'\0';
+                    if (exe && ((DWORD)w + 5 > cap || wcscpy_s(out + w, cap - w, L".exe"))) continue;
+                    if (!door_foreign_file_w(out)) continue;
+                    found = 1;
+                    *is_script = !exe && !dotted;
+                }
+            }
+            dir += len + (end ? 1 : 0);
+        }
+    }
+    free(path);
+    return found;
+}
+
+/* `python3`, else `python`, from PATH, passing over the Windows store stubs. */
+static int door_foreign_interpreter_w(wchar_t *out, DWORD cap) {
+    static const wchar_t *const names[] = { L"python3.exe", L"python.exe" };
+    DWORD need = GetEnvironmentVariableW(L"PATH", NULL, 0);
+    wchar_t *path = need ? (wchar_t *)malloc((size_t)need * sizeof(wchar_t)) : NULL;
+    int found = 0;
+    if (path && GetEnvironmentVariableW(L"PATH", path, need) < need) {
+        for (int n = 0; n < 2 && !found; n++) {
+            for (const wchar_t *dir = path; *dir && !found;) {
+                const wchar_t *end = wcschr(dir, L';');
+                size_t len = end ? (size_t)(end - dir) : wcslen(dir);
+                const wchar_t *d = dir;
+                size_t dlen = len;
+                if (dlen >= 2 && d[0] == L'"' && d[dlen - 1] == L'"') { d++; dlen -= 2; }
+                if (dlen > 0 && dlen < cap &&
+                    swprintf(out, cap, L"%.*s\\%s", (int)dlen, d, names[n]) > 0 &&
+                    !wcsstr(out, L"\\WindowsApps\\") &&
+                    GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES) {
+                    found = 1;
+                }
+                dir += len + (end ? 1 : 0);
+            }
+        }
+    }
+    free(path);
+    return found;
+}
+
+/* A file holding the rest of the caller's stdin, for when no pipe can be made. */
+static HANDLE door_foreign_stdin_file(door_foreign_t *f, SECURITY_ATTRIBUTES *sa) {
+    wchar_t dir[MAX_PATH + 1], path[MAX_PATH + 1];
+    if (!GetTempPathW(MAX_PATH, dir) || !GetTempFileNameW(dir, L"cfh", 0, path)) return INVALID_HANDLE_VALUE;
+    HANDLE h = CreateFileW(path, GENERIC_READ | GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, sa, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    if (h == INVALID_HANDLE_VALUE) return h;
+    int ok = write_all(h, f->payload.data, f->payload.len) && write_all(h, f->extra, f->extra_len);
+    char chunk[8192];
+    while (ok && !f->at_eof) {
+        long n = door_stdin_read_chunk(NULL, chunk, sizeof chunk);
+        if (n <= 0) break;
+        ok = write_all(h, chunk, (size_t)n);
+    }
+    SetFilePointer(h, 0, NULL, FILE_BEGIN);
+    return h;
+}
+
+/* Starts the registration's command as written, with the caller's stdin, environment, working
+ * directory and streams, and returns its exit code. A missing script ends as the interpreter ends
+ * it. No job object and no time limit: what the hook leaves running stays running, and the harness
+ * stops the hook at the registration's timeout. */
+static int door_foreign_start(door_foreign_t *f) {
+    door_wd_disarm();
+    int first = f->argc > 0 && wcscmp(f->words[0], L"--") == 0;
+    if (f->argc <= first) {
+        fputs("coordinator-door: hooks.foreign_hook needs a script\n", stderr);
+        return 1;
+    }
+    const wchar_t *named = f->words[first];
+
+    buf_t cmd;
+    int ok = buf_init(&cmd, 512);
+    wchar_t found[MAX_PATH * 4], shell[MAX_PATH * 4];
+    if (!first) {
+        const wchar_t *exe = door_foreign_interpreter_w(found, MAX_PATH * 4) ? found : python_exe_w();
+        ok = ok && quote_arg_w(&cmd, exe) && buf_append(&cmd, " ", 1) && quote_arg_w(&cmd, f->words[0]);
+    } else {
+        const wchar_t *exe = named;
+        if (wcschr(named, L'\\') || wcschr(named, L'/') || wcschr(named, L':')) {
+            int w = swprintf(found, MAX_PATH * 4, L"%s", named);
+            if (w > 0 && door_foreign_complete_w(found, MAX_PATH * 4, (size_t)w)) exe = found;
+        } else {
+            int is_script = 0, unused = 0;
+            if (!door_foreign_which_w(named, found, MAX_PATH * 4, &is_script)) {
+                fwprintf(stderr, L"coordinator-door: %s: command not found\n", named);
+                return 127;
+            }
+            exe = found;
+            if (is_script) {
+                DWORD got = GetEnvironmentVariableW(L"CLAUDE_CODE_GIT_BASH_PATH", shell, MAX_PATH * 4);
+                if ((got == 0 || got >= MAX_PATH * 4) &&
+                    !door_foreign_which_w(L"bash", shell, MAX_PATH * 4, &unused)) {
+                    fwprintf(stderr, L"coordinator-door: %s: no shell to run it\n", named);
+                    return 127;
+                }
+                ok = ok && quote_arg_w(&cmd, shell) && buf_append(&cmd, " ", 1);
+            }
+        }
+        ok = ok && quote_arg_w(&cmd, exe);
+        for (int i = 2; i < f->argc && ok; i++) {
+            ok = buf_append(&cmd, " ", 1) && quote_arg_w(&cmd, f->words[i]);
+        }
+    }
+    wchar_t *cmdline = ok && buf_append(&cmd, "", 1) ? utf8_to_wide(cmd.data) : NULL;
+
+    HANDLE in_r = NULL, in_w = NULL;
+    SECURITY_ATTRIBUTES sa;
+    ZeroMemory(&sa, sizeof(sa));
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&si, sizeof(si));
+    ZeroMemory(&pi, sizeof(pi));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_FORCEOFFFEEDBACK;
+    si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+
+    if (CreatePipe(&in_r, &in_w, &sa, 0)) {
+        SetHandleInformation(in_w, HANDLE_FLAG_INHERIT, 0);
+    } else {
+        in_w = NULL;
+        in_r = door_foreign_stdin_file(f, &sa);
+    }
+    si.hStdInput = in_r != INVALID_HANDLE_VALUE ? in_r : GetStdHandle(STD_INPUT_HANDLE);
+    BOOL spawned = cmdline &&
+        CreateProcessW(NULL, cmdline, NULL, NULL, TRUE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                       f->env_block, NULL, &si, &pi);
+    if (in_r != INVALID_HANDLE_VALUE) CloseHandle(in_r);
+    free(cmdline);
+    if (!spawned) {
+        if (in_w) CloseHandle(in_w);
+        fwprintf(stderr, L"coordinator-door: hook %s could not be started\n", named);
+        return 127;
+    }
+
+    if (in_w) {
+        int writing = write_all(in_w, f->payload.data, f->payload.len) &&
+                      write_all(in_w, f->extra, f->extra_len);
+        char chunk[8192];
+        while (writing && !f->at_eof) {
+            long n = door_stdin_read_chunk(NULL, chunk, sizeof chunk);
+            if (n <= 0) break;
+            writing = write_all(in_w, chunk, (size_t)n);
+        }
+        CloseHandle(in_w);
+    }
+
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD exit_code = 1;
+    if (!GetExitCodeProcess(pi.hProcess, &exit_code)) exit_code = 1;
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return (int)exit_code;
+}
+
+/* The request: the ticket, the command words and the caller's whole environment, for this op only. */
+static int door_foreign_request(const door_foreign_t *f, const char *ticket, const char *engine_token,
+                                buf_t *req) {
+    int ok = buf_init(req, 8192) &&
+        buf_append_cstr(req, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hooks.foreign_hook\",\"params\":{\"ticket\":\"") &&
+        buf_append_cstr(req, ticket) && buf_append_cstr(req, "\",\"words\":[");
+    for (int i = 0; i < f->argc && ok; i++) {
+        int len = 0;
+        char *u8 = wide_to_utf8(f->words[i], &len);
+        ok = u8 && buf_append_cstr(req, i ? ",\"" : "\"") &&
+             buf_append_json_escaped(req, u8, (size_t)len) && buf_append_cstr(req, "\"");
+        free(u8);
+    }
+
+    buf_t pairs;
+    ok = ok && buf_init(&pairs, 4096);
+    for (const wchar_t *entry = f->env_block; ok && *entry; entry += wcslen(entry) + 1) {
+        const wchar_t *eq = wcschr(entry + 1, L'=');
+        if (entry[0] == L'=' || eq == NULL) continue;
+        size_t name_len = (size_t)(eq - entry);
+        wchar_t *name = (wchar_t *)malloc((name_len + 1) * sizeof(wchar_t));
+        if (!name) { ok = 0; break; }
+        wmemcpy(name, entry, name_len);
+        name[name_len] = L'\0';
+        ok = env_pair_append_w(&pairs, name, eq + 1);
+        free(name);
+    }
+    ok = ok && buf_append_cstr(req, "],\"env\":{") && buf_append(req, pairs.data, pairs.len) &&
+         buf_append_cstr(req, "},\"cwd\":\"");
+
+    wchar_t cwd_w[MAX_PATH * 2];
+    DWORD cwd_len = GetCurrentDirectoryW(MAX_PATH * 2, cwd_w);
+    int cwd_u8_len = 0;
+    char *cwd_u8 = cwd_len > 0 && cwd_len < MAX_PATH * 2 ? wide_to_utf8(cwd_w, &cwd_u8_len) : NULL;
+    ok = ok && cwd_u8 && buf_append_json_escaped(req, cwd_u8, (size_t)cwd_u8_len) &&
+         buf_append_cstr(req, "\",\"stdin\":\"") &&
+         buf_append_json_escaped(req, f->payload.data, f->payload.len) &&
+         buf_append_cstr(req, "\"},\"_engine_token\":\"") && buf_append_cstr(req, engine_token) &&
+         buf_append_cstr(req, "\"");
+    free(cwd_u8);
+
+    wchar_t home[MAX_PATH * 2];
+    DWORD home_len = GetEnvironmentVariableW(L"COORDINATOR_SETTINGS_HOME", home, MAX_PATH * 2);
+    if (ok && home_len > 0 && home_len < MAX_PATH * 2) {
+        buf_t claim;
+        ok = buf_init(&claim, 256) && env_pair_append_w(&claim, L"COORDINATOR_SETTINGS_HOME", home) &&
+             buf_append_cstr(req, ",\"_env\":{") && buf_append(req, claim.data, claim.len) &&
+             buf_append_cstr(req, "}");
+    }
+    char tail[64];
+    snprintf(tail, sizeof tail, ",\"_caller\":{\"pid\":\"%lu\"}}\n", (unsigned long)GetCurrentProcessId());
+    return ok && buf_append_cstr(req, tail);
+}
+
+/* One request on its own connection. `*connect_err` is set when nothing was sent. */
+static int door_foreign_ask(const wchar_t *pipe_name, const buf_t *req, buf_t *resp, DWORD *connect_err) {
+    *connect_err = 0;
+    door_wd_arm(door_wd_seconds("COORDINATOR_DOOR_TEST_CALL_S", DOOR_CALL_DEADLINE_S));
+    door_enter_leg("connect");
+    HANDLE pipe = CreateFileW(pipe_name, GENERIC_READ | GENERIC_WRITE, 0, NULL,
+                              OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+    if (pipe == INVALID_HANDLE_VALUE) {
+        *connect_err = GetLastError();
+        return DOOR_ASK_NOT_SENT;
+    }
+    HANDLE event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    door_enter_leg("deliver");
+    if (!event || !write_frame_bounded(pipe, event, req->data, req->len)) {
+        if (event) CloseHandle(event);
+        CloseHandle(pipe);
+        return DOOR_ASK_NOT_SENT;
+    }
+    door_enter_leg("read");
+    int outcome = DOOR_ASK_CUT;
+    ULONGLONG started = GetTickCount64();
+    resp->len = 0;
+    for (;;) {
+        DWORD budget = remaining_ms(started, DOOR_FOREIGN_REPLY_MS);
+        if (budget == 0 || resp->len > (16u << 20)) break;
+        char chunk[4096];
+        DWORD got = 0;
+        OVERLAPPED ov;
+        ZeroMemory(&ov, sizeof(ov));
+        ov.hEvent = event;
+        ResetEvent(event);
+        BOOL ok = ReadFile(pipe, chunk, sizeof(chunk), NULL, &ov);
+        DWORD err = GetLastError();
+        int state = await_overlapped(pipe, &ov, ok, err, budget, &got);
+        if (got > 0 && !buf_append(resp, chunk, got)) break;
+        if (got > 0 && memchr(chunk, '\n', got) != NULL) { outcome = DOOR_ASK_REPLIED; break; }
+        if (state != 1 || got == 0) break;
+    }
+    CloseHandle(event);
+    CloseHandle(pipe);
+    return outcome;
+}
+
+static int door_foreign_lost(const door_foreign_t *f) {
+    const wchar_t *script = door_foreign_script(f);
+    fwprintf(stderr, L"coordinator-door: hook %s gave no verdict: its host was lost\n",
+             script ? script : L"(none)");
+    return 1;
+}
+
+static int door_foreign_hook_main(int argc, wchar_t **words) {
+    door_foreign_t f;
+    ZeroMemory(&f, sizeof f);
+    f.argc = argc;
+    f.words = words;
+    f.env_block = GetEnvironmentStringsW();
+    if (!buf_init(&f.payload, 4096)) return door_foreign_start(&f); /* no env block: inherited */
+    door_enter_leg("stdin");
+    char chunk[8192];
+    while (f.payload.len <= DOOR_STDIN_MAX_BYTES) {
+        long n = door_stdin_read_chunk(NULL, chunk, sizeof chunk);
+        if (n < 0) break;
+        if (n == 0) { f.at_eof = 1; break; }
+        if (!buf_append(&f.payload, chunk, (size_t)n)) {
+            f.extra = chunk;
+            f.extra_len = (size_t)n;
+            return door_foreign_start(&f);
+        }
+    }
+    /* invariant: only a registration declared --advisory reaches a host. A host can be lost after
+     * the script started, which a direct run cannot, so a hook that may block is started here. */
+    if (!g_door_advisory || !door_foreign_plain(&f) || !f.at_eof || f.payload.len > DOOR_STDIN_MAX_BYTES || argc < 1 ||
+        door_env_warm_is_falsy()) {
+        return door_foreign_start(&f);
+    }
+
+    resolve_own_basename();
+    door_enter_leg("root-resolve");
+    wchar_t *root_w = NULL;
+    char *root_u8 = NULL;
+    size_t root_u8_len = 0;
+    if (!resolve_engine_root(&root_w, &root_u8, &root_u8_len)) {
+        return door_foreign_start(&f);
+    }
+    wchar_t *sid_w = owner_sid_w();
+    char engine_token[17], clone_hash[17];
+    wchar_t pipe_name[512];
+    if (!sid_w || !door_engine_address_w(root_w, root_u8, root_u8_len, sid_w,
+                                         engine_token, clone_hash, pipe_name)) {
+        return door_foreign_start(&f);
+    }
+    free(sid_w);
+
+    LARGE_INTEGER counter;
+    QueryPerformanceCounter(&counter);
+    char ticket[33];
+    snprintf(ticket, sizeof ticket, "%08lx%08lx%016llx", (unsigned long)GetCurrentProcessId(),
+             (unsigned long)GetTickCount(), (unsigned long long)counter.QuadPart);
+    buf_t req, resp;
+    if (!door_foreign_request(&f, ticket, engine_token, &req) || !buf_init(&resp, 4096)) {
+        return door_foreign_start(&f);
+    }
+
+    int may_have_started = 0, cut = 0;
+    DWORD pause = DOOR_FOREIGN_POLL_FIRST_MS;
+    for (;;) {
+        DWORD connect_err = 0;
+        int sent = door_foreign_ask(pipe_name, &req, &resp, &connect_err);
+        if (sent == DOOR_ASK_NOT_SENT) {
+            if (!may_have_started) {
+                if (connect_err == ERROR_FILE_NOT_FOUND) door_maybe_spawn_server(root_w, clone_hash);
+                return door_foreign_start(&f);
+            }
+            if (connect_err != ERROR_PIPE_BUSY) return door_foreign_lost(&f);
+        } else if (sent == DOOR_ASK_CUT) {
+            if (cut++) return door_foreign_lost(&f);
+            may_have_started = 1;
+            continue;
+        } else {
+            char *nl = (char *)memchr(resp.data, '\n', resp.len);
+            result_fields_t rf;
+            int have_error = 0;
+            long code = 0;
+            if (parse_response_envelope(resp.data, nl ? (size_t)(nl - resp.data) : resp.len, &rf,
+                                        &have_error, &code)) {
+                if (strcmp(rf.state, "done") == 0) {
+                    door_wd_disarm();
+                    write_all(GetStdHandle(STD_OUTPUT_HANDLE), rf.stdout_buf.data, rf.stdout_buf.len);
+                    write_all(GetStdHandle(STD_ERROR_HANDLE), rf.stderr_buf.data, rf.stderr_buf.len);
+                    return (int)rf.exit_code;
+                }
+                int not_started = strcmp(rf.state, "not_started") == 0;
+                int running = strcmp(rf.state, "running") == 0;
+                int held = strcmp(rf.state, "held") == 0; /* busy engine: this ask ran nothing */
+                free(rf.stdout_buf.data);
+                free(rf.stderr_buf.data);
+                if (not_started || (held && !may_have_started)) return door_foreign_start(&f);
+                if (!running && !held) return door_foreign_lost(&f);
+                may_have_started = 1;
+                cut = 0;
+            } else {
+                free(rf.stdout_buf.data);
+                free(rf.stderr_buf.data);
+                if (have_error && is_provably_undispatched(code)) {
+                    return may_have_started ? door_foreign_lost(&f) : door_foreign_start(&f);
+                }
+                if (cut++) return door_foreign_lost(&f);
+                may_have_started = 1;
+                continue;
+            }
+        }
+        door_wd_disarm();
+        Sleep(pause);
+        pause = pause * 2 > DOOR_FOREIGN_POLL_MAX_MS ? DOOR_FOREIGN_POLL_MAX_MS : pause * 2;
+    }
+}
+#endif
+
 int main(void) {
     door_enter_leg("start");
     door_wd_arm(door_wd_seconds("COORDINATOR_DOOR_TEST_CALL_S", DOOR_CALL_DEADLINE_S));
@@ -2928,6 +3616,14 @@ int main(void) {
     }
 
 
+#if !DOOR_PRIVATE_REQUIRED
+    if (g_door_hook_mode && wargv && argc >= 2 && wcscmp(wargv[1], DOOR_FOREIGN_HOOK_OP_W) == 0) {
+        int foreign_rc = door_foreign_hook_main(argc - 2, wargv + 2);
+        LocalFree(wargv);
+        return foreign_rc;
+    }
+#endif
+
     buf_t stdin_payload;
     int have_stdin_payload = 0;
     if (g_door_hook_mode) {
@@ -2949,6 +3645,7 @@ int main(void) {
         have_stdin_payload = 1;
         g_hook_payload = stdin_payload.data;
         g_hook_payload_len = stdin_payload.len;
+        g_submission_kind = door_submission_kind(stdin_payload.data, stdin_payload.len);
     }
     /* From here to the request-build site further below, every pre-delivery
      * fall-through call site frees its own intermediate allocations but not
@@ -2969,7 +3666,16 @@ int main(void) {
         }
         g_hook_op[n] = '\0';
     }
-    if (!DOOR_PRIVATE_REQUIRED && g_door_hook_mode && argc >= 2 && wcscmp(wargv[1], DOOR_PRECHECK_ENTRYPOINT_W) == 0) {
+    /* A protected delete is still judged below: retiring an op must not drop that refusal. */
+    char retired_reason[640];
+    if (g_door_hook_mode && g_submission_kind == DOOR_SUBMISSION_NONE && door_hook_op_is_retired(g_hook_op) &&
+        !(g_hook_payload && door_protected_delete_verdict(g_hook_payload, g_hook_payload_len, retired_reason,
+                                                          sizeof retired_reason))) {
+        if (have_stdin_payload) free(stdin_payload.data);
+        LocalFree(wargv);
+        return 0;
+    }
+    if (!DOOR_PRIVATE_REQUIRED &&g_door_hook_mode && argc >= 2 && wcscmp(wargv[1], DOOR_PRECHECK_ENTRYPOINT_W) == 0) {
         g_precheck_armed = 1;
         hook_precheck_prepare();
     }
@@ -3107,69 +3813,19 @@ int main(void) {
     }
 
     
-    /* invariant: mirrors skew.compute_client_token -- the token hashes `_engine_source_head`;
-     * the `_engine_stamp` presence probe stays in is_valid_engine_root_w. */
-    wchar_t stamp_path[MAX_PATH * 2];
-    if (swprintf(stamp_path, MAX_PATH * 2, L"%s\\coordinator_core\\_engine_source_head",
-                 engine_root_w) < 0) {
-        free(engine_root_u8); free(sid_w);
-        return fall_through_and_free(argc, wargv, engine_root_w);
-    }
-
-    door_enter_leg("stamp-read");
-    HANDLE stamp_h = CreateFileW(stamp_path, GENERIC_READ, FILE_SHARE_READ, NULL,
-                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (stamp_h == INVALID_HANDLE_VALUE) {
-        free(engine_root_u8); free(sid_w);
-        return fall_through_and_free(argc, wargv, engine_root_w);
-    }
-    LARGE_INTEGER stamp_size;
-    if (!GetFileSizeEx(stamp_h, &stamp_size) || stamp_size.QuadPart <= 0 ||
-        stamp_size.QuadPart > (1 << 20)) {
-        CloseHandle(stamp_h); free(engine_root_u8); free(sid_w);
-        return fall_through_and_free(argc, wargv, engine_root_w);
-    }
-    size_t stamp_len = (size_t)stamp_size.QuadPart;
-    unsigned char *stamp_bytes = (unsigned char *)malloc(stamp_len);
-    if (!stamp_bytes) {
-        CloseHandle(stamp_h); free(engine_root_u8); free(sid_w);
-        return fall_through_and_free(argc, wargv, engine_root_w);
-    }
-    DWORD stamp_read = 0;
-    BOOL stamp_ok = ReadFile(stamp_h, stamp_bytes, (DWORD)stamp_len, &stamp_read, NULL);
-    CloseHandle(stamp_h);
-    if (!stamp_ok || stamp_read != stamp_len) {
-        free(stamp_bytes); free(engine_root_u8); free(sid_w);
-        return fall_through_and_free(argc, wargv, engine_root_w);
-    }
-
-    buf_t token_input;
-    if (!buf_init(&token_input, stamp_len + 16) ||
-        !buf_append_cstr(&token_input, "engine-stamp:") ||
-        !buf_append(&token_input, (const char *)stamp_bytes, stamp_len)) {
-        free(stamp_bytes); free(engine_root_u8); free(sid_w);
-        return fall_through_and_free(argc, wargv, engine_root_w);
-    }
-    free(stamp_bytes);
-    char engine_token[17];
-    sha1_hex16((const unsigned char *)token_input.data, token_input.len, engine_token);
-    free(token_input.data);
+    char engine_token[17], clone_hash[17];
+    wchar_t pipe_name[512];
+    int addressed = door_engine_address_w(engine_root_w, engine_root_u8, engine_root_u8_len,
+                                          sid_w, engine_token, clone_hash, pipe_name);
 #if DOOR_PRIVATE_REQUIRED
-    if (strcmp(engine_token, g_private.engine_token)) return private_not_delivered("required engine token changed");
+    if (addressed && strcmp(engine_token, g_private.engine_token)) {
+        return private_not_delivered("required engine token changed");
+    }
 #endif
-
-    char clone_hash[17];
-    sha1_hex16((const unsigned char *)engine_root_u8, engine_root_u8_len, clone_hash);
-    memcpy(g_clone_hash, clone_hash, sizeof g_clone_hash);
     free(engine_root_u8);
     engine_root_u8 = NULL;
-
-    
-    wchar_t pipe_name[512];
-    int pn_len = swprintf(pipe_name, 512, L"\\\\.\\pipe\\coordinator-core.%s.%hs.%hs",
-                           sid_w, clone_hash, engine_token);
     free(sid_w);
-    if (pn_len < 0) { return fall_through_and_free(argc, wargv, engine_root_w); }
+    if (!addressed) { return fall_through_and_free(argc, wargv, engine_root_w); }
 
     /* ---- 5. connect -- no retry, no wait: busy or absent both mean
      * "fall through", per the safety property.
@@ -3645,6 +4301,17 @@ int main(void) {
                 free(engine_root_w);
                 return emit_hook_deny(delete_reason);
             }
+        }
+        /* A submission answered by a bare failing exit code has no verdict. */
+        if (success && g_door_hook_mode && !rf.stdout_buf.len && rf.exit_code != 0 && rf.exit_code != 2 &&
+            (hook_op_is_submit_ask() || hook_op_is_submit_bug_blitz())) {
+            free(rf.stdout_buf.data);
+            free(rf.stderr_buf.data);
+            free(error_message.data);
+            g_submit_deny_off = 1;
+            int rc = emit_hook_post_delivery("engine answered with no verdict");
+            free(engine_root_w);
+            return rc;
         }
 
         if (success) {

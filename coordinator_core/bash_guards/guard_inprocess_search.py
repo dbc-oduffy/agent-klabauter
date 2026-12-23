@@ -175,6 +175,7 @@ from coordinator_core.bash_guards._tool_names import COMMAND_TOOL_NAMES
 from coordinator_core.bash_guards._verdict import record_silent
 from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core import request_cwd
 
 #: Review: review-integrator -- Finding 3/4 (nit, mirrors guard_grep_via_
 #: bash.py's own precedent): these three attributes are vestigial in
@@ -383,7 +384,7 @@ def check(
         try:
             from coordinator_core.search.answer import answer
 
-            cwd = payload.get("cwd") or os.getcwd()
+            cwd = payload.get("cwd") or request_cwd.current()
             rendered = answer(command, cwd=cwd, tool_name="PowerShell")
         except Exception:
             return None
@@ -411,7 +412,7 @@ def check(
         if _plan is not None and isinstance(_plan.source, ReadSource) and not _plan.stages:
             return None
 
-        cwd = payload.get("cwd") or os.getcwd()
+        cwd = payload.get("cwd") or request_cwd.current()
         rendered = answer(command, cwd=cwd)
     except Exception:
         return None

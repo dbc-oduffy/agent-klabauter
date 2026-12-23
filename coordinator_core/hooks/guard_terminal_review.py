@@ -94,6 +94,8 @@ from datetime import datetime, timezone
 from typing import Dict, List, Optional, Set, Tuple
 
 from coordinator_core.coverage import _is_code_path
+from coordinator_core.git.git_dir import resolve_git_common_dir
+from coordinator_core.git.git_state import head_branch, head_sha
 from coordinator_core.git.repo_root import show_toplevel
 from coordinator_core.git.run import run_git
 from coordinator_core.hooks._envelope import deny, no_advisory, payload_of, post_advisory
@@ -182,20 +184,42 @@ def _run_git(args: List[str], cwd: str) -> str:
     return result.stdout
 
 
+def _is_unborn(repo_root: str) -> bool:
+    """True when HEAD is a symref whose branch has no commit yet. Reads ref
+    files only; an unreadable or detached HEAD is not unborn."""
+    try:
+        branch = head_branch(repo_root)
+        if branch in (None, "HEAD"):
+            return False
+        # An unborn branch has no ref file; an empty or truncated one is a broken repo.
+        if (resolve_git_common_dir(repo_root) / "refs" / "heads" / branch).exists():
+            return False
+        return head_sha(repo_root, fresh=True) is None
+    except Exception:
+        return False
+
+
 def _session_commits(repo_root: str, session_id: str) -> List[_Commit]:
     """This session's own commits, oldest-first, within `_COMMIT_WALK_BOUND`
     of HEAD, from ONE `git log` spawn. A commit is included only when its
-    `Session-Id` trailer equals `session_id` exactly."""
-    out = _run_git(
-        [
-            "log",
-            "--no-merges",
-            f"-{_COMMIT_WALK_BOUND}",
-            "--numstat",
-            f"--pretty=format:{_GRAMMAR_FORMAT}",
-        ],
-        cwd=repo_root,
-    )
+    `Session-Id` trailer equals `session_id` exactly. A repo with no commits
+    yet yields none."""
+    try:
+        out = _run_git(
+            [
+                "log",
+                "--no-merges",
+                f"-{_COMMIT_WALK_BOUND}",
+                "--numstat",
+                f"--pretty=format:{_GRAMMAR_FORMAT}",
+            ],
+            cwd=repo_root,
+        )
+    except _GitUnavailable:
+        # `git log` also exits non-zero on an unborn HEAD.
+        if _is_unborn(repo_root):
+            return []
+        raise
 
     commits: List[_Commit] = []
     current: Optional[_Commit] = None

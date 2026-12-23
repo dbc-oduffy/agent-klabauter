@@ -87,6 +87,7 @@ from pathlib import Path
 from coordinator_core._hook_envelope import context_only
 from coordinator_core.lifecycle import git_common_dir
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core import request_cwd
 
 
 _TELL_CITES_DIRECTIVE = re.compile(
@@ -272,7 +273,7 @@ def _session_key(payload: dict) -> tuple[str, bool]:
 
 
 def _repo_root(payload: dict) -> str | None:
-    cwd = payload.get("cwd") or os.getcwd()
+    cwd = payload.get("cwd") or request_cwd.current()
     if not isinstance(cwd, str):
         return None
     probe = os.path.abspath(cwd)

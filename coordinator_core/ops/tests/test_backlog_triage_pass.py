@@ -13,6 +13,7 @@ from coordinator_core.authz.classification import OP_CLASSIFICATION, OpClass
 from coordinator_core.backlog import rag_reads
 from coordinator_core.op_scopes import _OP_KEY_SCOPE
 from coordinator_core.ops import backlog_triage_pass as op
+from coordinator_core.ops._distill_containment import DistillPathError
 
 
 def _w(root: Path, rel: str, text: str) -> Path:
@@ -165,6 +166,27 @@ def test_rerun_rewrites_in_full(source, invoking):
 def test_bad_run_id_refused(source, invoking, run_id):
     with pytest.raises(ValueError):
         op._handler({"run_id": run_id, "source_repo": str(source)}, repo_root=invoking / ".git")
+
+
+@pytest.mark.parametrize("shape", ["absolute", "dotdot", "git", "symlink"])
+def test_hostile_run_id_names_param_and_writes_nothing(source, invoking, tmp_path, shape):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    link = invoking / op.OUT_DIR_REL / "link"
+    link.parent.mkdir(parents=True)
+    if shape == "symlink":
+        try:
+            link.symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("cannot create a symlink on this host")
+    run_id = {"absolute": str(outside), "dotdot": "../outside", "git": ".git", "symlink": "link"}[shape]
+
+    with pytest.raises(DistillPathError) as excinfo:
+        _run(invoking, source, run_id=run_id)
+
+    assert excinfo.value.param == "run_id"
+    assert run_id in str(excinfo.value)
+    assert list(outside.iterdir()) == []
 
 
 def test_repo_root_none_refused(source):

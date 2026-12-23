@@ -226,6 +226,7 @@ from coordinator_core.bash_guards._write_bump_sink_shapes import (
     extract_interpreter_payload_write_sink_targets,
     extract_write_sink_targets_for_segment,
 )
+from coordinator_core import request_cwd
 
 CLASS = "hard-deny"
 MATCHERS = COMMAND_TOOL_NAMES
@@ -3654,7 +3655,7 @@ def _is_onboarding_write(
         if not dynamic:
             path = os.path.expanduser(raw)
             if not os.path.isabs(path):
-                path = os.path.join(cwd or os.getcwd(), path)
+                path = os.path.join(cwd or request_cwd.current(), path)
             # trap: `..` through a missing directory hides the file from the raw path; through a symlink, from normpath.
             exists = os.path.lexists(path) or os.path.lexists(os.path.normpath(path))
         if base == "coordinator.local.md":

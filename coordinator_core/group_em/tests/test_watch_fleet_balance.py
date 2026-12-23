@@ -272,7 +272,8 @@ def test_kick_fleet_refresh_never_raises(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_held_loops_kick_the_fleet_refresh_and_tick_once_does_not(monkeypatch: pytest.MonkeyPatch) -> None:
     import inspect
 
-    assert "kick_fleet_refresh()" in inspect.getsource(watch.until_event)
+    assert "_await_fleet_refresh()" in inspect.getsource(watch.until_event)
+    assert "kick_fleet_refresh()" in inspect.getsource(watch._await_fleet_refresh)
     assert "kick_fleet_refresh()" in inspect.getsource(watch.main)
     assert "kick_fleet_refresh" not in inspect.getsource(watch.tick_once)
 

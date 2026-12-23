@@ -416,7 +416,15 @@ def test_clean_oracle_index_reader_matches_the_tracked_names(repo: Path) -> None
     assert backstop._index_names(str(repo)) == set(names)
 
 
-def test_floor_constant_matches_disk_budget_policy() -> None:
+@pytest.fixture(autouse=True)
+def _isolated_registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A real `disk_budget.caps` on this machine must not move the floor under test."""
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path / "registry"))
+    monkeypatch.delenv("MACHINE_LOCAL_DISK_BUDGET_CAPS", raising=False)
+
+
+def test_floor_constant_matches_disk_budget_policy(monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.bash_guards import _disk_fill_contract
 
+    monkeypatch.delenv("COORDINATOR_DISK_BUDGET_VOLUME_FREE_FLOOR", raising=False)
     assert backstop._DISK_FREE_FLOOR == _disk_fill_contract.load_policy().volume_free_floor

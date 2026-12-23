@@ -16,7 +16,7 @@ from typing import Iterable, Optional
 from coordinator_core.ipc import register_op
 
 OP_NAME = "dispatch.path_holders"
-_RUN_ID_SHAPE = re.compile(r"^(?:ask|warp)-.*\d{8}T\d{6}-[0-9a-f]{6}$")
+_RUN_ID_SHAPE = re.compile(r"^(?:ask|warp)-.*\d{8}T\d{6}-[0-9a-f]{6}\Z")
 
 
 def _norm(path: object) -> str:

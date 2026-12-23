@@ -60,6 +60,7 @@ from coordinator_core.hooks.subagent_review_mark import _handler as _subagent_re
 from coordinator_core.hooks.subagent_zero_tool_use import _handler as _subagent_zero_tool_use_handler
 from coordinator_core.ipc import register_op
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core import request_cwd
 
 # Path-traversal guard for session_id before it is used to build filesystem
 # paths -- mirrors the source script's own `_ID_CHARSET_RE`.
@@ -112,7 +113,7 @@ async def _handler(params: dict, repo_root=None) -> dict:
         cwd = ""
 
     try:
-        git_root = show_toplevel(cwd) if cwd else show_toplevel(os.getcwd())
+        git_root = show_toplevel(cwd) if cwd else show_toplevel(request_cwd.current())
     except Exception:
         git_root = None
 

@@ -9,6 +9,7 @@ from typing import Mapping
 
 from coordinator_core._hook_envelope import deny, no_advisory, payload_of
 from coordinator_core.ipc import register_op
+from coordinator_core import request_cwd
 
 TRIPWIRE = "DENY-FAMILY-STAGE-PROMPT-WITHOUT-PREAMBLE"
 GUARD_NAME = "guard-family-stage-prompt-preamble"
@@ -460,7 +461,7 @@ def evaluate(params: Mapping, env: Mapping[str, str]) -> dict | None:
     if env.get(OVERRIDE_KEY) == "1":
         return None
     cwd = params.get("cwd")
-    cwd = cwd if isinstance(cwd, str) and cwd else os.getcwd()
+    cwd = cwd if isinstance(cwd, str) and cwd else request_cwd.current()
     scan_env = {k: env[k] for k in (SESSION_ENV, GRANT_ENV) if isinstance(env.get(k), str)}
     if SESSION_ENV not in scan_env and isinstance(params.get("session_id"), str):
         scan_env[SESSION_ENV] = params["session_id"]

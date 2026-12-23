@@ -444,6 +444,7 @@ from coordinator_core.session_hub_path import hub_for_common
 from coordinator_core.bash_guards.block_subagent_destructive_action import (
     _strip_heredoc_bodies as _strip_heredoc_bodies_raw,
 )
+from coordinator_core import request_cwd
 
 
 def _strip_heredoc_bodies(cmd: str) -> str:
@@ -3758,7 +3759,7 @@ def _mutex_holder(cwd: Optional[str] = None) -> Optional[Dict[str, Any]]:
         if root is not None:
             key = suite_admission.resource_key_at_root(root)
         else:
-            key = suite_admission.resource_key(Path(cwd or os.getcwd()))
+            key = suite_admission.resource_key(Path(cwd or request_cwd.current()))
         holder = suite_admission.holder_for(key)
     except Exception:
         try:
@@ -4088,7 +4089,7 @@ def _test_run_refusal(
         and _runs_name_only_test_files(pytest_argvs)
     ):
         payload = {**payload, "agent_type": _EXECUTOR_TYPE}
-    verdict = test_run_verdict(payload, pytest_argvs, cwd or os.getcwd(), is_subagent=is_subagent)
+    verdict = test_run_verdict(payload, pytest_argvs, cwd or request_cwd.current(), is_subagent=is_subagent)
     if verdict.allowed:
         return None
     return _deny(

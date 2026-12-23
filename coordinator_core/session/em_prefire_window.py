@@ -27,6 +27,7 @@ from coordinator_core._settings_home import LEGACY_SETTINGS_DIR_NAME, SETTINGS_D
 from coordinator_core.session import record_homes
 from coordinator_core.session.em_turn_count import READ_CAP, save_state
 from coordinator_core.session.skill_engine_role import is_engine_free_skill, is_harness_block, prompt_invokes_engine_free_skill
+from coordinator_core import request_cwd
 
 # Repo-relative, forward-slash form: compared against `_rel()` output, never a filesystem path.
 _REL_WARP = record_homes.home_dir("", "warp").replace(os.sep, "/")
@@ -561,7 +562,7 @@ def cross_repo_work(command: object, repo_root: object = None) -> bool:
     """
     if not isinstance(command, str) or not command.strip():
         return False
-    root = str(repo_root) if repo_root else os.getcwd()
+    root = str(repo_root) if repo_root else request_cwd.current()
     base = root
     m = _LEAD_CD_RE.match(command)
     if m:

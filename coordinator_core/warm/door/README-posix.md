@@ -586,6 +586,15 @@ engine start. Any doubt starts the command. No `--` or no command: one stderr li
 command that cannot start gets the door's "guard did not run" answer, exit 0.
 Pinned by `tests/test_when_applies.py`.
 
+A leg written `@<path>` names the caller's own conditions file (format:
+`docs/reference/plugin-hooks-through-the-engine.md`), answered by `door_when_applies_with` with
+`door_posix.c`'s `door_files_t` callbacks; pinned by `tests/test_when_applies_conditions.py`.
+
+The `python-launch` probe rules out a command that only mentions python and `.py`: it cuts at every `;`,
+newline, `|`, `&`, `(`, `)` and backtick regardless of quoting and starts the command when any piece's first word
+could launch python (an interpreter, a wrapper or nested shell, an assignment, `$` or `%`, a non-ASCII name,
+or an unclosed quote).
+
 A `file_path` rule is matched on every OS both as sent and with `\` read as `/`, repeated `/` collapsed and `/./`
 reduced to `/`. The `external-workspace` probe rules a write out only when no folder of its `file_path` is named
 like a registered external workspace root (spelled or resolved) in the settings home's `machine-local/`

@@ -40,6 +40,7 @@ from coordinator_core.bash_guards._command_tokenizer import (
     token_matches_binary,
 )
 from coordinator_core.bash_guards._tool_names import COMMAND_TOOL_NAMES
+from coordinator_core import request_cwd
 
 CLASS = "hard-deny"
 MATCHERS = COMMAND_TOOL_NAMES
@@ -188,7 +189,7 @@ def check(payload: Dict[str, Any]) -> Any:
         cmd = cmd.replace("\r", "")
         if _deploy_in(cmd) is None:
             return None
-        cwd = payload.get("cwd") or os.getcwd()
+        cwd = payload.get("cwd") or request_cwd.current()
         shape = _deploy_in(cmd, _declared_ships_head(cwd))
         if shape is None:
             return None

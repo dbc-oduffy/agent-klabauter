@@ -67,7 +67,7 @@ def test_the_gate_precedes_the_transport():
     source = _read(_DOOR_POSIX_C)
     main_at = source.index("int main")
     gate_at = source.index(_GATE_CALL, main_at)
-    connect_at = source.index("connect_socket(sock_path)", main_at)
+    connect_at = source.index("door_connect_engine(", main_at)
     assert gate_at < connect_at, (
         "door_posix.c consults door_invocation_declares_stdin_read only after "
         "dialling the socket -- the request can still be delivered warm"
@@ -133,7 +133,7 @@ def test_an_undeclared_name_falls_through_the_gate_and_stays_reachable():
     # Warm-path steps 1-5 (identity/token/clone-hash/socket/connect) still
     # follow the gate in source order -- the gate is not the last statement
     # in `main` before an unconditional return.
-    assert "connect_socket(sock_path)" in after_gate
+    assert "door_connect_engine(" in after_gate
 
 
 def _respawn_arm(source: str) -> str:

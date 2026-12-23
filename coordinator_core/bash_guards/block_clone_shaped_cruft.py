@@ -22,6 +22,7 @@ from coordinator_core.bash_guards._command_tokenizer import (
 )
 from coordinator_core.bash_guards._tool_names import COMMAND_TOOL_NAMES
 from coordinator_core.bash_guards.block_topic_branch import _git_argv
+from coordinator_core import request_cwd
 
 CLASS = "hard-deny"
 MATCHERS = COMMAND_TOOL_NAMES
@@ -46,7 +47,7 @@ def _is_repo_root(path: str, cwd: Optional[str]) -> bool:
     """True when `path` (resolved against `cwd`) is a work tree root or a bare repo directory."""
     if not path or path.startswith("-"):
         return False
-    base = cwd or os.getcwd()
+    base = cwd or request_cwd.current()
     full = path if os.path.isabs(path) else os.path.join(base, path)
     full = os.path.normpath(full)
     if not os.path.isdir(full):
@@ -77,7 +78,7 @@ def _clone_shape(args: List[str], cwd: Optional[str], c_dirs: List[str]) -> Opti
         src = src[len("file://"):].lstrip("/") if os.name == "nt" else src[len("file://"):]
     base = cwd
     for d in c_dirs:
-        base = d if os.path.isabs(d) else os.path.join(base or os.getcwd(), d)
+        base = d if os.path.isabs(d) else os.path.join(base or request_cwd.current(), d)
     return "git clone of a local repo" if _is_repo_root(src, base) else None
 
 

@@ -32,6 +32,7 @@ from coordinator_core.bash_guards._rewrite_support import _bt_git_resolved_subco
 from coordinator_core.git.correction_note import SENTINEL as _NOTE_SENTINEL
 from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core import request_cwd
 
 if TYPE_CHECKING:
     from coordinator_core.session.scope import OwnerFact
@@ -291,7 +292,7 @@ def _run_git(args: List[str], cwd: Optional[str] = None, timeout: float = 2.0,
             capture_output=True,
             encoding="utf-8",
             errors="replace",
-            cwd=cwd,
+            cwd=request_cwd.or_bound(cwd),
             timeout=timeout,
             env=env,
             creationflags=_CREATIONFLAGS,
@@ -354,7 +355,7 @@ def _batch_show_index_blobs(
             ["git", "cat-file", "--batch"],
             input=stdin_bytes,
             capture_output=True,
-            cwd=cwd,
+            cwd=request_cwd.or_bound(cwd),
             timeout=2.0,
             creationflags=_CREATIONFLAGS,
         )

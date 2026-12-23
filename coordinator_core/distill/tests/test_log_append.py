@@ -46,6 +46,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -509,7 +510,11 @@ def test_undo_attempts_every_file_and_then_raises(tmp_path, monkeypatch):
     first, second = tmp_path / "first.md", tmp_path / "second.md"
     first.write_bytes(b"new")
     second.write_bytes(b"new")
-    plan = log_append.AppendPlan(writes=[(first, b"old", b"new"), (second, b"old", b"new")], results=[])
+    plan = log_append.AppendPlan(
+        writes=[(first, b"old", b"new"), (second, b"old", b"new")],
+        results=[],
+        log_path=tmp_path / "distillation-log.md",
+    )
     real = log_append.atomic_write_bytes
 
     def failing(target, data):
@@ -518,10 +523,301 @@ def test_undo_attempts_every_file_and_then_raises(tmp_path, monkeypatch):
         real(target, data)
 
     monkeypatch.setattr(log_append, "atomic_write_bytes", failing)
-    with pytest.raises(OSError, match="disk full"):
+    with pytest.raises(log_append.PartialLogWriteError, match="disk full") as caught:
         undo_append(plan)
 
     assert first.read_bytes() == b"old"
+    assert caught.value.partial_files == [second]
+    assert caught.value.conflicts == []
+    assert str(second) in str(caught.value)
+
+
+# ---------------------------------------------------------------------------
+# Locking, comparing undo, interrupted and killed writes
+# ---------------------------------------------------------------------------
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_APPEND_CLI = _REPO_ROOT / "coordinator" / "bin" / "distill-log-append.py"
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def _two_file_log(tmp_path: Path) -> tuple[Path, Path, Path, list[dict[str, str]]]:
+    """A log whose next two-row batch spans an existing shard and a new one."""
+    directory = tmp_path / "distillation-log"
+    directory.mkdir()
+    first = directory / "2026-12.md"
+    first.write_bytes(_filler(_LIMIT - 200))
+    rows = [_mk("a.md"), _mk("b.md", fate="y" * 500)]
+    return tmp_path / "distillation-log.md", first, directory / "2026-12-02.md", rows
+
+
+def test_undo_after_another_append_keeps_its_rows_and_names_the_file(tmp_path):
+    log_path = tmp_path / "distillation-log.md"
+    plan = log_append.append_batch(log_path, [_mk("mine.md")])
+    append_rows(log_path, [_mk("theirs.md", "run-2")])
+    before = log_path.read_bytes()
+
+    with pytest.raises(log_append.PartialLogWriteError) as caught:
+        undo_append(plan)
+
+    assert log_path.read_bytes() == before
+    assert caught.value.partial_files == caught.value.conflicts == [log_path]
+    assert str(log_path) in str(caught.value)
+
+
+def test_undo_of_an_already_restored_batch_is_a_no_op(tmp_path):
+    log_path = tmp_path / "distillation-log.md"
+    plan = log_append.append_batch(log_path, [_mk("a.md")])
+    undo_append(plan)
+    undo_append(plan)
+    assert not log_path.exists()
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+@pytest.mark.parametrize("restore_fails", [False, True])
+def test_interrupt_between_two_replacements(tmp_path, month, monkeypatch, when, restore_fails):
+    log_path, first, second, rows = _two_file_log(tmp_path)
+    before = _snapshot(tmp_path)
+    real = log_append.atomic_write_bytes
+    interrupted = []
+
+    def interrupting(target, data):
+        target = Path(target)
+        if interrupted and restore_fails and target == first:
+            raise OSError("disk full")
+        if target == second and not interrupted:
+            interrupted.append(True)
+            if when == "after":
+                real(target, data)
+            raise KeyboardInterrupt
+        real(target, data)
+
+    monkeypatch.setattr(log_append, "atomic_write_bytes", interrupting)
+    expected = log_append.PartialLogWriteError if restore_fails else KeyboardInterrupt
+    with pytest.raises(expected) as caught:
+        append_rows(log_path, rows)
+
+    if restore_fails:
+        assert caught.value.partial_files == [first]
+        assert isinstance(caught.value.__cause__, KeyboardInterrupt)
+        assert not second.exists()
+    else:
+        assert _snapshot(tmp_path) == before
+
+
+_KILLED_WRITER = """
+import json, os, sys
+from pathlib import Path
+from coordinator_core.distill import log_append
+
+real = log_append.atomic_write_bytes
+log_append._current_month = lambda: "2026-12"
+
+def killing(target, data):
+    real(target, data)
+    if Path(target).suffix == ".md":
+        os._exit(9)
+
+log_append.atomic_write_bytes = killing
+log_append.append_batch(Path(sys.argv[1]), json.loads(sys.argv[2]))
+"""
+
+
+def test_killed_multi_file_write_makes_the_next_append_refuse(tmp_path, month):
+    log_path, first, _second, rows = _two_file_log(tmp_path)
+    proc = subprocess.run(
+        [sys.executable, "-c", _KILLED_WRITER, str(log_path), json.dumps(rows)],
+        cwd=_REPO_ROOT, capture_output=True, text=True, creationflags=_NO_WINDOW,
+    )
+    assert proc.returncode == 9, proc.stderr
+    before = _snapshot(tmp_path)
+
+    with pytest.raises(log_append.PartialLogWriteError) as caught:
+        append_rows(log_path, [_mk("next.md")])
+    assert caught.value.partial_files == [first]
+    assert ".pending-append.json" in str(caught.value)
+    assert _snapshot(tmp_path) == before
+
+    cli = _run_append_cli(["--log-path", str(log_path), "--batch", "-"], json.dumps(_mk("next.md")))
+    assert cli.returncode == 1
+    assert json.loads(cli.stdout)["partial_files"] == [first.as_posix()]
+    assert _snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("state", ["new", "prior"])
+def test_leftover_marker_over_a_whole_or_absent_batch_is_removed(tmp_path, month, state):
+    log_path, _first, _second, rows = _two_file_log(tmp_path)
+    plan = plan_append(log_path, rows)
+    marker = tmp_path / "distillation-log" / ".pending-append.json"
+    marker.write_text(
+        json.dumps(
+            {
+                "files": [
+                    {"name": p.name, "prior": log_append._digest(prior), "new": log_append._digest(new)}
+                    for p, prior, new in plan.writes
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    if state == "new":
+        for path, _prior, new in plan.writes:
+            path.write_bytes(new)
+
+    append_rows(log_path, [_mk("next.md")])
+
+    assert not marker.exists()
+    assert "next.md" in log_store.read_log_text(log_path)
+
+
+@pytest.fixture
+def held_elsewhere(monkeypatch):
+    """Returns a context manager that holds a log's lock, with a short wait for everyone else."""
+    real = log_append.held_lock
+    monkeypatch.setattr(
+        log_append, "held_lock", lambda target, **kw: real(target, **{**kw, "timeout": 0.2})
+    )
+    return lambda log_path: real(Path(log_path).absolute())
+
+
+def test_held_lock_gives_log_busy_and_no_write(tmp_path, held_elsewhere):
+    log_path = tmp_path / "distillation-log.md"
+    with held_elsewhere(log_path):
+        with pytest.raises(log_append.LogBusyError, match="nothing was written"):
+            append_rows(log_path, [_mk("a.md")])
+    assert not log_path.exists()
+
+
+def test_lock_timeout_raised_inside_log_lock_is_not_log_busy(tmp_path):
+    with pytest.raises(log_append.LockTimeout):
+        with log_append.log_lock(tmp_path / "distillation-log.md"):
+            raise log_append.LockTimeout("another lock")
+
+
+def test_undo_against_a_held_lock_names_every_file(tmp_path, month, held_elsewhere):
+    log_path, first, second, rows = _two_file_log(tmp_path)
+    plan = log_append.append_batch(log_path, rows)
+    before = _snapshot(tmp_path)
+
+    with held_elsewhere(log_path):
+        with pytest.raises(log_append.PartialLogWriteError) as caught:
+            undo_append(plan)
+
+    assert caught.value.partial_files == [first, second]
+    assert _snapshot(tmp_path) == before
+
+
+def _run_append_cli(
+    args: list[str], stdin_text: str | None = None, cwd: Path | None = None
+) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, str(_APPEND_CLI), *args],
+        input=stdin_text, cwd=cwd, capture_output=True, text=True, creationflags=_NO_WINDOW,
+    )
+
+
+def test_cli_takes_a_relative_log_path(tmp_path):
+    proc = _run_append_cli(
+        ["--log-path", "log.md", "--batch", "-", "--run-id", "r"],
+        json.dumps({"path": "a.md", "disposition": "SKIP", "fate": "f"}),
+        cwd=tmp_path,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "a.md" in (tmp_path / "log.md").read_text(encoding="utf-8")
+
+
+_TERMINATED_CLI = """
+import os, runpy, signal, sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]).parent))
+from coordinator_core.distill import log_append
+
+real = log_append.atomic_write_bytes
+log_append._current_month = lambda: "2026-12"
+sent = []
+
+def terminating(target, data):
+    real(target, data)
+    if Path(target).suffix == ".md" and not sent:
+        sent.append(True)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+log_append.atomic_write_bytes = terminating
+script = sys.argv[1]
+sys.argv = [script, "--log-path", sys.argv[2], "--batch", sys.argv[3]]
+runpy.run_path(script, run_name="__main__")
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal delivery")
+def test_cli_terminated_between_replacements_restores_the_log(tmp_path):
+    log_path, _first, _second, rows = _two_file_log(tmp_path)
+    batch = tmp_path / "rows.jsonl"
+    batch.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    before = _snapshot(tmp_path)
+
+    proc = subprocess.run(
+        [sys.executable, "-c", _TERMINATED_CLI, str(_APPEND_CLI), str(log_path), str(batch)],
+        cwd=_REPO_ROOT, capture_output=True, text=True, creationflags=_NO_WINDOW,
+    )
+
+    assert proc.returncode == 128 + 15, proc.stdout + proc.stderr
+    assert _snapshot(tmp_path) == before
+
+
+_WRITER = """
+import contextlib, io, json, runpy, sys, time
+from pathlib import Path
+cli, log_path, name, gate = sys.argv[1:]
+sys.path.insert(0, str(Path(cli).parent))
+main = runpy.run_path(cli)["main"]
+
+def row(i):
+    return {"path": f"{name}-{i}.md", "disposition": "SKIP", "fate": "f", "run_id": name}
+
+batch = Path(gate).parent / f"{name}.jsonl"
+batch.write_text("".join(json.dumps(row(i)) + "\\n" for i in range(40, 60)), encoding="utf-8")
+Path(gate).with_name(f"ready-{name}").touch()
+deadline = time.monotonic() + 60
+while not Path(gate).exists() and time.monotonic() < deadline:
+    time.sleep(0.005)
+with contextlib.redirect_stdout(io.StringIO()) as out:
+    for i in range(40):
+        r = row(i)
+        code = main(["--log-path", log_path, "--path", r["path"], "--disposition", "SKIP",
+                     "--fate", "f", "--run-id", name])
+        assert code == 0, out.getvalue()
+    assert main(["--log-path", log_path, "--batch", str(batch)]) == 0, out.getvalue()
+"""
+
+
+@pytest.mark.parametrize("prefill", [0, _LIMIT - 1500], ids=["small", "rollover"])
+def test_two_concurrent_writer_processes_keep_every_row(tmp_path, prefill):
+    log_path = tmp_path / "distillation-log.md"
+    if prefill:
+        log_path.write_bytes(_filler(prefill))
+    gate = tmp_path / "go"
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-c", _WRITER, str(_APPEND_CLI), str(log_path), name, str(gate)],
+            cwd=_REPO_ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            creationflags=_NO_WINDOW,
+        )
+        for name in ("w1", "w2")
+    ]
+    ready = [tmp_path / f"ready-{name}" for name in ("w1", "w2")]
+    deadline = time.monotonic() + 60
+    while not all(p.exists() for p in ready) and time.monotonic() < deadline:
+        time.sleep(0.005)
+    gate.touch()
+    for proc in procs:
+        _out, err = proc.communicate(timeout=120)
+        assert proc.returncode == 0, err
+
+    rows = parse_distillation_log(log_store.read_log_text(log_path))
+    wanted = [f"{name}-{i}.md" for name in ("w1", "w2") for i in range(60)]
+    assert sorted(r.path for r in rows) == sorted(wanted)
+    assert (len(log_store.log_files(log_path)) > 1) == bool(prefill)
 
 
 # ---------------------------------------------------------------------------

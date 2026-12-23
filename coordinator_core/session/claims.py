@@ -103,6 +103,7 @@ from coordinator_core.session import scope
 from coordinator_core.session import shape
 from coordinator_core.session import touch_record
 from coordinator_core.session_hub_path import HUB_NAME, hub_for_common
+from coordinator_core import request_cwd
 
 
 # ---------------------------------------------------------------------------
@@ -669,7 +670,7 @@ def _warn_dead_holder_residue(
 
         from coordinator_core.session.session_facts import _dirty_paths as _producer_dirty_paths
 
-        worktree_root = Path(cwd) if cwd else Path.cwd()
+        worktree_root = Path(cwd) if cwd else Path(request_cwd.current())
         result = _producer_dirty_paths(worktree_root, keep_rename_source=True)
         if result["degraded"]:
             claimed_sorted = sorted(claimed)
@@ -1047,7 +1048,7 @@ def _fleet_repo_root(baton_repo_root: str, cwd: Optional[str]) -> str:
         return baton_repo_root
     from coordinator_core.ops.ceremony.git_native import _git
 
-    res = _git(["rev-parse", "--show-toplevel"], cwd=cwd or os.getcwd(), timeout=15.0)
+    res = _git(["rev-parse", "--show-toplevel"], cwd=cwd or request_cwd.current(), timeout=15.0)
     return res.stdout.strip() if res.ok else ""
 
 

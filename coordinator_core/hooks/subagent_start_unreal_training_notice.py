@@ -10,6 +10,7 @@ from typing import Optional
 from coordinator_core._hook_envelope import context_only, no_advisory, payload_of
 from coordinator_core.injector_budget import INJECTOR_CAP_BYTES
 from coordinator_core.ipc import register_op
+from coordinator_core import request_cwd
 
 ADDON_PACKAGE = "project_rag_ue_addon"
 MESSAGING_DIR = "ue_messaging"
@@ -22,7 +23,7 @@ QUERY_POINTER = (
 
 
 def _repo_root(cwd: str) -> Optional[Path]:
-    start = Path(cwd or os.getcwd())
+    start = Path(cwd or request_cwd.current())
     for d in (start, *start.parents):
         if (d / "coordinator.local.md").is_file():
             return d

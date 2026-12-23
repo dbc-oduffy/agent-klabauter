@@ -11,7 +11,7 @@ import pytest
 
 BIN = Path(__file__).resolve().parents[1]
 KEYS = {"box", "os", "ram_gb", "ram_available_gb", "cpu_cores", "cpu_pct", "load5", "top_cpu", "gpu",
-        "sampled_at"}
+        "sampled_at", "gpus", "growth", "ability"}
 
 
 @pytest.fixture(scope="module")
@@ -39,7 +39,8 @@ def test_probe_specs_degrades_when_every_probe_raises(relay, monkeypatch, platfo
     def boom(*_a, **_k):
         raise OSError("no probe on this OS")
 
-    for name in ("_ram_windows", "_ram_darwin", "_ram_linux", "_gpu_windows", "_gpu_darwin", "_gpu_linux"):
+    for name in ("_ram_windows", "_ram_darwin", "_ram_linux", "_gpu_windows", "_gpu_darwin", "_gpu_linux",
+                 "_read_engine_sample"):
         monkeypatch.setattr(relay, name, boom)
     record = relay.probe_specs(platform)
     assert record["ram_gb"] is None and record["ram_available_gb"] is None and record["gpu"] is None
@@ -47,6 +48,7 @@ def test_probe_specs_degrades_when_every_probe_raises(relay, monkeypatch, platfo
 
 
 def test_probe_specs_rounds_ram_to_gib(relay, monkeypatch):
+    monkeypatch.setattr(relay, "_read_engine_sample", lambda: None)
     monkeypatch.setattr(relay, "_ram_linux", lambda: (16 * relay.GIB, 4 * relay.GIB))
     monkeypatch.setattr(relay, "_gpu_linux", lambda: "Test GPU")
     record = relay.probe_specs("linux")
@@ -58,6 +60,7 @@ def test_probe_specs_load_fields_come_from_the_engine_readers(relay, monkeypatch
     monkeypatch.setattr(relay, "_read_cpu_pct", lambda: 91.0)
     monkeypatch.setattr(relay, "_read_load5", lambda: 12.5)
     monkeypatch.setattr(relay, "_read_top_cpu", lambda: top)
+    monkeypatch.setattr(relay, "_read_engine_sample", lambda: None)
     record = relay.probe_specs("darwin")
     assert (record["os"], record["cpu_pct"], record["load5"], record["top_cpu"]) == ("Darwin", 91.0, 12.5, top)
 
@@ -66,7 +69,7 @@ def test_probe_specs_load_fields_degrade_to_none_and_empty(relay, monkeypatch):
     def boom():
         raise ImportError("no engine")
 
-    for name in ("_read_cpu_pct", "_read_load5", "_read_top_cpu"):
+    for name in ("_read_cpu_pct", "_read_load5", "_read_top_cpu", "_read_engine_sample"):
         monkeypatch.setattr(relay, name, boom)
     record = relay.probe_specs("linux")
     assert record["cpu_pct"] is None and record["load5"] is None and record["top_cpu"] == []
@@ -180,3 +183,31 @@ def test_main_specs_mode_prints_the_record(relay, monkeypatch, capsys):
     monkeypatch.setenv("SSH_ORIGINAL_COMMAND", "specs")
     relay.main()
     assert set(json.loads(capsys.readouterr().out)) == KEYS
+
+
+def test_probe_specs_takes_card_memory_growth_and_ability_from_one_engine_row(relay, monkeypatch):
+    row = {"gpus": [{"index": 0}], "growth": {"ram_mb": 1}, "ability": {"cuda": True}, "top_cpu": [{"pid": 1}]}
+    monkeypatch.setattr(relay, "_read_engine_sample", lambda: row)
+    monkeypatch.setattr(relay, "_read_top_cpu", lambda: pytest.fail("a second process listing"))
+    record = relay.probe_specs()
+    assert {k: record[k] for k in row} == row
+
+
+def test_probe_specs_without_the_engine_leaves_the_three_none(relay, no_engine, spawns):
+    record = relay.probe_specs("darwin")
+    assert record["gpus"] is record["growth"] is record["ability"] is None and record["top_cpu"]
+
+
+def test_probe_specs_takes_ram_from_the_engine_row(relay, monkeypatch):
+    monkeypatch.setattr(relay, "_read_engine_sample", lambda: {"ram_total_mb": 65536, "ram_free_mb": 23552, "top_cpu": []})
+    monkeypatch.setattr(relay, "_ram_darwin", lambda: pytest.fail("a second memory reading"))
+    record = relay.probe_specs("darwin")
+    assert (record["ram_gb"], record["ram_available_gb"]) == (64.0, 23.0)
+
+
+def test_mac_ram_without_the_engine_leaves_out_memory_in_use(relay, monkeypatch):
+    vm = ("Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:   100.\nPages inactive:  9000.\n"
+          "Pages speculative:  50.\nPages purgeable:  10.\nFile-backed pages:  1000.\n")
+    out = {"sysctl": "1024\n", "vm_stat": vm}
+    monkeypatch.setattr(relay.subprocess, "run", lambda argv, **_k: types.SimpleNamespace(stdout=out[argv[0]], returncode=0))
+    assert relay._ram_darwin() == (1024, 1110 * 16384)

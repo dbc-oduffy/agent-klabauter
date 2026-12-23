@@ -107,6 +107,7 @@ from coordinator_core.bash_guards._rewrite_support import (
     _crlf_strip,
     _offer, _override, _ready,
 )
+from coordinator_core import request_cwd
 
 def bracket_candidate_exists_literally(candidate: str, git_root: str) -> bool:
     """`block_subagent_commit._bracket_candidate_exists_literally`, imported on first call."""
@@ -2300,7 +2301,7 @@ def _bt_sweep_all_holds_unverifiable_paths(
     if not _bt_commit_has_sweep_all_flag(seg_tokens):
         return False
     cwd = _bt_probe_cwd(seg_tokens, payload)
-    if not _dc_git_shared._is_hazard_repo(cwd or os.getcwd()):
+    if not _dc_git_shared._is_hazard_repo(cwd or request_cwd.current()):
         return False
     extra_env: Optional[Dict[str, str]] = None
     index_file = _bt_git_index_file_env(seg_tokens)

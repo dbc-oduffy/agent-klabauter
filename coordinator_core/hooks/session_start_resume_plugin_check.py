@@ -9,6 +9,7 @@ from pathlib import Path
 
 from coordinator_core.hooks._envelope import context_only, no_advisory, payload_of
 from coordinator_core.ipc import register_op
+from coordinator_core import request_cwd
 
 
 def coordinator_agents_loaded() -> bool:
@@ -29,7 +30,7 @@ def _em_role_session(payload: dict, session_id: str) -> bool:
     from coordinator_core.hooks.support import turn_intent
     from coordinator_core.hooks.support.git_common_dir import resolve_git_common_dir
 
-    root = os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd") or os.getcwd()
+    root = os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd") or request_cwd.current()
     common = resolve_git_common_dir(str(root))
     return bool(common) and turn_intent.role_marker_present(turn_intent.session_dir(common, session_id))
 

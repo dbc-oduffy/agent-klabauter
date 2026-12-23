@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from coordinator_core.bash_guards._helpers import operator_override_note
 from coordinator_core.bash_guards._rewrite_support import _alt_record, _crlf_strip, _override, _ready
 from coordinator_core.bash_guards.destructive_rm_support import _is_within
+from coordinator_core import request_cwd
 
 
 def _stale_write_shape_candidates(
@@ -63,7 +64,7 @@ def _stale_write_shape_candidates(
         return []
 
     out: List[Tuple[str, str, bool]] = []
-    effective_cwd = cwd or os.getcwd()
+    effective_cwd = cwd or request_cwd.current()
     for rc in segments:
         if rc.confidence == ResolutionConfidence.UNRESOLVED or not rc.tokens:
             continue

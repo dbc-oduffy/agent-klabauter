@@ -115,6 +115,7 @@ from typing import Optional
 from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.session.core import init as _session_init, sessions_dir
 from coordinator_core._data_root import engine_data_root
+from coordinator_core import request_cwd
 
 #: Directory name of the anchor hub under `engine_data_root()`.
 _ANCHOR_SUBDIR = "write-bump-anchor"
@@ -320,7 +321,7 @@ def write_session_start_record(
     """
     if not session_id:
         return False
-    resolved_cwd = launch_cwd if launch_cwd else os.getcwd()
+    resolved_cwd = launch_cwd if launch_cwd else request_cwd.current()
 
     existing = _read_settings_home_record(session_id, env)
     if existing is not None and _canonical_cwd(existing) != _canonical_cwd(resolved_cwd):

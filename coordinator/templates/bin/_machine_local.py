@@ -904,13 +904,30 @@ _KEYREF_MAX_DEPTH = 8
 def resolve_one(
     key: str, layers: list[dict] | None = None, _chain: tuple[str, ...] = ()
 ) -> tuple[int, str | None]:
-    """Resolve `key`, expanding a leading `${other.key}` reference (chained, cycle-checked)."""
+    """Resolve `key`, expanding a leading `${other.key}` reference (chained, cycle-checked).
+
+    An array value arrives one entry per line; each entry is expanded by itself.
+    """
     rc, val = _resolve_one_exact(key, layers)
     if rc != EXIT_OK or val is None:
         return rc, val
+    if "\n" not in val:
+        return _expand_ref(key, val, layers, _chain)
+    lines = []
+    for line in val.split("\n"):
+        rc, line = _expand_ref(key, line, layers, _chain)
+        if rc != EXIT_OK:
+            return rc, line
+        lines.append(line)
+    return EXIT_OK, "\n".join(lines)
+
+
+def _expand_ref(
+    key: str, val: str, layers: list[dict] | None, _chain: tuple[str, ...]
+) -> tuple[int, str | None]:
     m = _KEYREF_RE.match(val)
     if m is None:
-        return rc, val
+        return EXIT_OK, val
     ref, tail = m.group(1), m.group(2)
     chain = _chain + (key,)
     if ref in chain or len(chain) >= _KEYREF_MAX_DEPTH:

@@ -250,10 +250,11 @@ from coordinator_core.session.fast_tier_declaration import (
     fast_tier_unscoped_declaration,
 )
 from coordinator_core.session.suite_authority import suite_authority
+from coordinator_core import request_cwd
 
 
 def _fast_tier_unscoped_declaration_covers(cmd: str, repo_root: Optional[str]) -> bool:
-    root = repo_root if repo_root is not None else os.getcwd()
+    root = repo_root if repo_root is not None else request_cwd.current()
     reason = fast_tier_unscoped_declaration(root)
     if not reason:
         return False
@@ -279,7 +280,7 @@ def _resolving_own_tier_from_inside_its_suite(
     """
     if not os.environ.get("PYTEST_CURRENT_TEST"):
         return None
-    root = repo_root if repo_root is not None else os.getcwd()
+    root = repo_root if repo_root is not None else request_cwd.current()
     for key in ("fast_test_cmd", "full_test_cmd"):
         configured = cs_read_local_md_key(root, key)
         if configured and (cmd == configured or cmd.startswith(configured + " ")):
@@ -299,7 +300,7 @@ def _own_suite_refusal(key: str, tier: str) -> TierUGateResult:
 
 
 def _fast_tier_shape_declaration(repo_root: Optional[str]) -> Optional[str]:
-    root = repo_root if repo_root is not None else os.getcwd()
+    root = repo_root if repo_root is not None else request_cwd.current()
     value = cs_read_local_md_key(root, "fast_tier_shape").strip()
     if value in ("scoped", "unscoped"):
         return value
@@ -318,7 +319,7 @@ def _unclassifiable_refusal_message(cmd: str, repo_root: Optional[str]) -> str:
     narrowing opened (see module docstring): a scoped invocation of a
     recognized runner needs no declaration at all.
     """
-    root = repo_root if repo_root is not None else os.getcwd()
+    root = repo_root if repo_root is not None else request_cwd.current()
     resolved = cs_resolve_fast_test_cmd(root, _quiet=True)
     resolved_cmd = resolved.cmd if resolved.exit_code == 0 else cmd
     return (

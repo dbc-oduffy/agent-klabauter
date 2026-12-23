@@ -48,6 +48,7 @@ from coordinator_core.hooks._envelope import no_advisory, payload_of
 from coordinator_core.ipc import register_op
 from coordinator_core.session.claimed_write import append_claimed_line
 from coordinator_core.session.receiver_state import read_receiver_state
+from coordinator_core import request_cwd
 
 SPOOL_RELPATH = ("state", "group-em-watch-spool.jsonl")
 
@@ -92,7 +93,7 @@ def _handler(params: dict, repo_root=None) -> dict:
         if not isinstance(session_id, str) or not session_id:
             return no_advisory()
 
-        cwd = payload.get("cwd") or os.getcwd()
+        cwd = payload.get("cwd") or request_cwd.current()
         if not isinstance(cwd, str):
             return no_advisory()
         root = show_toplevel(cwd)

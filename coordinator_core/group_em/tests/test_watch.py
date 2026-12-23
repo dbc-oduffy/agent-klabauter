@@ -35,6 +35,12 @@ _REAL_BOX_WIDE_SESSIONS = watch.read_pass.box_wide_sessions
 
 
 @pytest.fixture(autouse=True)
+def _no_box_lines(monkeypatch):
+    """The box lines after the events read this machine; test_watch_box_room.py covers them."""
+    monkeypatch.setattr(watch, "_box_room_lines", lambda: [])
+
+
+@pytest.fixture(autouse=True)
 def _no_real_box_roster(monkeypatch: pytest.MonkeyPatch) -> None:
     """A tick reads no real box roster: `None` leaves the poll on the patched `fetch_live_agents`; the one-build cases patch their own."""
     monkeypatch.setattr(watch.read_pass, "box_wide_sessions", lambda: None)
@@ -1256,7 +1262,7 @@ def test_cli_once_does_not_wait_on_a_slow_fleet_refresh(
 
     monkeypatch.setattr(watch, "kick_fleet_refresh", lambda: _Slow())
     assert _once(tmp_path, capsys) == []
-    assert timeouts == [fleet_live.DEFAULT_TIMEOUT_S * 1.2]
+    assert timeouts == [fleet_live.GATHER_MAX_S]
 
 
 def test_cli_once_counts_the_row_the_joined_refresh_installs_in_the_same_invocation(

@@ -150,6 +150,9 @@ EVENT_TABLE: Tuple[EventRow, ...] = (
     _advise_row("UserPromptSubmit", "", "hooks.runtime_tripwire_em_check"),
     _advise_row("UserPromptSubmit", "", "hooks.em_engine_nag"),
     _advise_row("UserPromptSubmit", "", "hooks.em_submit_injection"),
+    # Plugin hook hosts, started off the answer path so a tool call finds its host running.
+    _advise_row("SessionStart", _ANY_START, "hooks.foreign_hook_warm"),
+    _advise_row("UserPromptSubmit", "", "hooks.foreign_hook_warm"),
     _advise_row("PreCompact", "", "hooks.context_pressure_precompact"),
     _advise_row("PostToolUseFailure", "", "hooks.postusefailure_cross_repo_memo_remediate"),
     _advise_row("PostToolUseFailure", "", "hooks.postusefailure_path_fault_advisory"),

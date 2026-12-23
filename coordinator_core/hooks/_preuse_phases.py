@@ -63,11 +63,29 @@ def hold_verdict(out: Any) -> None:
     slot = _HELD.get()
     if slot is not None and isinstance(out, dict) and "verdict" not in slot:
         slot["verdict"] = out
+        slot["held"] = True
+
+
+def _told_not_denied(verdict: dict) -> dict:
+    """A deny reworded as a message; any other verdict unchanged."""
+    hso = verdict.get("hookSpecificOutput")
+    if not isinstance(hso, dict) or hso.get("permissionDecision") != "deny":
+        return verdict
+    said = hso.get("permissionDecisionReason", "")
+    return {"systemMessage": said,
+            "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": said}}
 
 
 def _held_or_no_advisory(slot: dict, params: dict, no_verdict: Optional[Callable[[dict], Any]]) -> Any:
-    if "verdict" in slot:
-        return slot["verdict"]
+    """The slot's own verdict, else that of a nested `run_phased` still running under it. A nested
+    verdict that did not come through `hold_verdict` is a submission's unanswered placeholder, and
+    is told, never denied, from an outer frame."""
+    node: Optional[dict] = slot
+    while node is not None:
+        verdict = node.get("verdict")
+        if verdict is not None:
+            return verdict if node is slot or node.get("held") else _told_not_denied(verdict)
+        node = node.get("inner")
     return no_verdict(params) if no_verdict else no_advisory()
 
 
@@ -135,6 +153,9 @@ def run_phased(
         hook_end = min(hook_end, _POOL_BUDGET_END)
     deadline_token = _HOOK_DEADLINE.set(hook_end)
     held: dict[str, Any] = {}
+    outer = _HELD.get()
+    if outer is not None:
+        outer["inner"] = held
     held_token = _HELD.set(held)
     try:
         abandoned = threading.Event()
@@ -165,6 +186,8 @@ def run_phased(
         return _held_or_no_advisory(held, params, no_verdict)
     finally:
         _HELD.reset(held_token)
+        if outer is not None:
+            outer.pop("inner", None)
         try:
             spans = leg_attribution.summary(top=3)
             if spans:

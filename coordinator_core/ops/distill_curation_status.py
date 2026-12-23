@@ -50,6 +50,7 @@ from coordinator_core.distill.curation_status import compute_curation_status
 from coordinator_core.distill.log_store import CANONICAL_LOG_RELPATH, read_log_text
 from coordinator_core.ipc import register_op
 from coordinator_core.locked_write import locked_rmw
+from coordinator_core.ops._distill_containment import require_contained
 from coordinator_core.ops.fleet._common import main_worktree_root
 
 CURATION_STATUS_REL_PATH = "state/ceremony/curation-status.json"
@@ -214,7 +215,7 @@ def _distill_curation_status(params: dict, repo_root: Optional[Path] = None) -> 
     reply["emitted"] = False
 
     if emit:
-        out_path = worktree_root / CURATION_STATUS_REL_PATH
+        out_path = require_contained(worktree_root, "out", CURATION_STATUS_REL_PATH)
         serialized = json.dumps(artifact, indent=2, ensure_ascii=False) + "\n"
         locked_rmw(out_path, lambda _old: serialized, repo_root=worktree_root, missing_ok=True)
         reply["emitted"] = True

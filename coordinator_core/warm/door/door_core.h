@@ -71,6 +71,7 @@ typedef struct {
     buf_t stderr_buf;
     long exit_code;
     int have_stdout, have_stderr, have_exit_code;
+    char state[16]; /* hooks.foreign_hook's `state`; "" when the result has none. */
 } result_fields_t;
 
 /* Top-level envelope reader.
@@ -501,6 +502,22 @@ int door_reply_says_guard_did_not_run(const char *out, size_t len);
  * files; spawns nothing and never touches an engine. */
 int door_when_applies(const char *legs, const char *payload, size_t len);
 
+/* The file access a caller's conditions file needs; door.c and door_posix.c supply it. Paths are
+ * UTF-8. */
+typedef struct {
+    int (*kind)(const char *path); /* 2 directory, 1 other, 0 plainly not found, -1 doubt */
+    int (*read)(const char *path, size_t cap, buf_t *out); /* 1 the whole regular file was appended */
+    int (*find)(const char *dir, const char *pattern); /* 1 an entry matches, 0 none, -1 doubt */
+} door_files_t;
+
+/* door_when_applies with `@<path>` legs answered from the JSON conditions file at `path`, the root
+ * being `project_dir` (else the payload's cwd) and its parents. With `files` NULL such a leg is unknown. */
+int door_when_applies_with(const char *legs, const char *payload, size_t len, const char *project_dir,
+                           const door_files_t *files);
+
+/* 1 when file `name` matches `pattern`, `*` matching any run of characters, ASCII case ignored. */
+int door_name_matches(const char *pattern, const char *name);
+
 /* Same match as door_payload_is_irreversible; on a match `dst` (when `cap` > 0) receives the
  * command with control characters as spaces, cut with a trailing "..." when it does not fit.
  * `dst` is "" on no match. */
@@ -715,6 +732,17 @@ static inline int door_cold_route_is_short(const char *basename, int argc, const
 
 #define DOOR_HOOK_OP_SUBMIT_ASK "hooks.submit_engine_ask"
 #define DOOR_HOOK_OP_SUBMIT_BUG_BLITZ "hooks.submit_bug_blitz"
+
+enum { DOOR_SUBMISSION_NONE = 0, DOOR_SUBMISSION_ASK = 1, DOOR_SUBMISSION_BUG_BLITZ = 2 };
+
+/* Which submission a hook payload is, whatever op carries it: a PreToolUse Workflow call whose
+ * tool_input.name is "engine-ask" or "bug-blitz", bare or after a "<plugin>:" prefix. tool_input
+ * may be an object or a JSON string. Mirrors `preuse_workflow_dispatch._submission_op`. */
+int door_submission_kind(const char *payload, size_t len);
+
+/* 1 when `op` is a removed hook op (RETIRED_HOOK_OPS): the door answers it with nothing and dials
+ * no engine, unless the payload is a submission. 0 for every other op and for NULL. Pure. */
+int door_hook_op_is_retired(const char *op);
 
 /* 1 for the hook ops that mint and emit a run in-line (hooks.submit_engine_ask,
  * hooks.submit_bug_blitz); 0 for every other op and for NULL. Pure; no I/O. */

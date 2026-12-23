@@ -294,7 +294,11 @@ def prune_projects(
     Returns a SweepReport whose `freed_bytes` counts every deleted unit (`apply=False` counts what
     would be deleted) and whose `still_over` is true only when the remaining total exceeds the cap
     AND the volume's free bytes are below `policy.volume_free_floor` (`free_probe(path) -> bytes`).
+
+    With `policy.report_only` set nothing is deleted or reported as freed, and the log says why.
     """
+    if policy.report_only:
+        apply = False
     roots = roots or resolve_roots()
     now = time.time() if now is None else now
     live = set(live_sessions)
@@ -358,7 +362,9 @@ def prune_projects(
             return
         if time.monotonic() >= deadline:
             state["stopped"] = True
-            report.log.append("deadline reached; resumes next sweep")
+            # The child reads "deadline" as unfinished and would sweep again at every Stop.
+            limit = "time limit" if policy.report_only else "deadline"
+            report.log.append(f"{limit} reached; resumes next sweep")
             return
         if apply and not all(_delete(p) for p in unit.paths):
             report.log.append("could not delete " + unit.paths[0])
@@ -395,7 +401,15 @@ def prune_projects(
         if u.paths not in deleted:
             remove(u, True)
 
-    report.still_over = state["total"] > policy.projects_cap and under_volume_pressure(
+    remaining = total if policy.report_only else state["total"]
+    report.still_over = remaining > policy.projects_cap and under_volume_pressure(
         policy, [roots.projects], free_probe
     )
+    if policy.report_only:
+        report.log.append(
+            f"report-only, nothing deleted (would have freed {report.freed_bytes} bytes): {policy.report_only}"
+        )
+        report.freed_bytes = 0
+        report.per_root.clear()
+        report.deleted.clear()
     return report

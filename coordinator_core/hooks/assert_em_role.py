@@ -55,6 +55,7 @@ from typing import Optional
 
 from coordinator_core.hooks._envelope import context_only, payload_of
 from coordinator_core.ipc import register_op
+from coordinator_core import request_cwd
 
 _ROOT_PLUGIN = "PLUGIN"
 _ROOT_REPO = "REPO"
@@ -132,7 +133,7 @@ def _consumer_repo_root(payload: dict) -> "Optional[Path]":
             break
     if start is None:
         try:
-            start = Path.cwd().resolve()
+            start = Path(request_cwd.current()).resolve()
         except OSError:
             return None
 

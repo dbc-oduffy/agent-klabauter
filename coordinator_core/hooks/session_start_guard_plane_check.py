@@ -6,6 +6,7 @@ import os
 
 from coordinator_core.hooks._envelope import context_only, no_advisory
 from coordinator_core.ipc import register_op
+from coordinator_core import request_cwd
 
 _COORDINATOR_MARKERS = ("coordinator", "guard-", "guard_")
 
@@ -26,7 +27,7 @@ def _settings_candidates() -> "list[str]":
     home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(
         os.path.expanduser("~"), ".claude"
     )
-    project = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    project = os.environ.get("CLAUDE_PROJECT_DIR") or request_cwd.current()
     return [
         os.path.join(home, "settings.json"),
         os.path.join(project, ".claude", "settings.json"),

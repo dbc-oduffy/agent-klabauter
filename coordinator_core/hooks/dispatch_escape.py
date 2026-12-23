@@ -8,6 +8,7 @@ import os
 import re
 import socket
 from datetime import datetime, timezone
+from coordinator_core import request_cwd
 
 
 def _sanitize_for_hostname(s: str) -> str:
@@ -45,7 +46,7 @@ def _log_escape(payload: dict, session_id: str, file_path: str, reason: str) -> 
         from coordinator_core.hooks import nudge_unrouted_sizing as sizing
         from coordinator_core.session.machinery_paths import share_dir
 
-        repo_root = sizing._repo_root({"cwd": payload.get("cwd") or os.getcwd()})
+        repo_root = sizing._repo_root({"cwd": payload.get("cwd") or request_cwd.current()})
         if not repo_root:
             return
         d = share_dir(repo_root, session_id)
@@ -130,7 +131,7 @@ def _executor_failed(payload: dict, session_id: str) -> bool:
         from coordinator_core.hooks import nudge_unrouted_sizing as sizing
         from coordinator_core.session.machinery_paths import share_dirs
 
-        repo_root = sizing._repo_root({"cwd": payload.get("cwd") or os.getcwd()})
+        repo_root = sizing._repo_root({"cwd": payload.get("cwd") or request_cwd.current()})
         if not repo_root:
             return False
         for d in share_dirs(repo_root, session_id):

@@ -46,6 +46,8 @@ def _os_match(have: object, want: object) -> bool:
 def satisfies(capability: dict, requirement: dict) -> bool:
     """True when ``capability`` meets every key of ``requirement`` (see module doc for key forms)."""
     for key, want in (requirement or {}).items():
+        if key == "min_free_cores":
+            continue  # external-constraint: old callers still send it; CPU is not an admission axis
         if key == "os":
             if not _os_match(capability.get("os"), want):
                 return False
@@ -60,15 +62,15 @@ def satisfies(capability: dict, requirement: dict) -> bool:
 
 def sample_capability(sample: dict, held: Optional[list] = None, now: Optional[float] = None) -> dict:
     """A capability dict read off a capacity sample: ``os``, ``arch`` and measured free headroom
-    ``free_vram_mib``, ``free_ram_mb``, ``free_cores`` (held grants subtracted; None when unmeasured),
-    so ``min_free_<axis>`` floors apply to it through ``satisfies``."""
-    free = capacity_admit.headroom(sample, capacity_admit.live_held(list(held or []), sample, time.time() if now is None else now), now)
+    ``free_vram_mib``, ``free_ram_mb`` (what held grants have yet to take subtracted; None when
+    unmeasured), so ``min_free_<axis>`` floors apply to it through ``satisfies``."""
+    now = time.time() if now is None else now
+    free = capacity_admit.headroom(sample, capacity_admit.charged(list(held or []), sample, now), now)
     return {
         "os": sample.get("os"),
         "arch": sample.get("arch"),
         "free_vram_mib": free["vram_mib"],
         "free_ram_mb": free["ram_mb"],
-        "free_cores": free["cores"],
     }
 
 
@@ -149,9 +151,9 @@ def candidates(
     A box is capable when its capacity sample is fresh, its platform matches ``os`` (a name or a
     list), ``requirement`` (``min_free_<axis>`` and any other key, via ``satisfies``) holds, and
     ``capacity_admit.decide`` grants the job's measured peak (``declared`` only when none is
-    measured) over its measured headroom less grants not yet running. Rows are
-    ``{box_id, os, headroom, gpu_index, peak_basis}``; ordered by free vram, ram, then cores,
-    descending, ties by box id. A box with no fresh sample is never listed. Never raises.
+    measured) over its measured headroom less what held grants have yet to take. Rows are
+    ``{box_id, os, headroom, gpu_index, peak_basis}``; ordered by free ram, or free vram first
+    when the job needs vram, descending, ties by box id. A box with no fresh sample is never listed. Never raises.
     """
     try:
         now = time.time() if now is None else now
@@ -189,9 +191,12 @@ def candidates(
                     }
                 )
 
+        need = capacity_admit._peak_axes(peak) or capacity_admit._peak_axes(declared)
+        order = ("vram_mib", "ram_mb") if need.get("vram_mib") else ("ram_mb", "vram_mib")
+
         def _key(row: dict) -> tuple:
             h = row["headroom"]
-            return tuple(-(h[a] if h[a] is not None else float("-inf")) for a in ("vram_mib", "ram_mb", "cores")) + (
+            return tuple(-(h[a] if h[a] is not None else float("-inf")) for a in order) + (
                 row["box_id"],
             )
 

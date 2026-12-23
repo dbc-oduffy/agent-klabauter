@@ -10,6 +10,8 @@ util_pct``); ``disks[]`` rows are ``{mount, total_gb, free_gb, floor_gb}``.
 A box whose cores differ in class declares ``core_classes`` (``{"p": [core idx], "e": [...]}``) in its
 ``box.json``; its row then carries ``core_classes`` and ``cores_by_class`` (maxima) and
 ``free_cores_by_class`` (use). A box with no declaration carries none of the three: a count only.
+``ability`` is what the box can run (``local_ability``) and ``growth`` what its booked jobs may still take
+(``box_room.growth_of``); both are ``None`` from a box on an older engine.
 The persisted live snapshot (``live_snapshot_path`` / ``write_live_snapshot`` / ``read_live_snapshot``)
 is what the idle-balance tick reads.
 """
@@ -19,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import socket
 import time
 from datetime import datetime, timezone
@@ -38,7 +41,7 @@ STATES = (STATE_OK, STATE_TIMED_OUT, STATE_UNREACHABLE, STATE_ERROR, STATE_OP_MI
 
 IDENTITY_FIELDS = ("alias", "os")
 MAXIMA_FIELDS = ("cores", "cpu_model", "ram_total_mb", "commit_limit_mb", "gpus", "disks",
-                 "core_classes", "cores_by_class")
+                 "core_classes", "cores_by_class", "ability")
 USE_FIELDS = (
     "cpu_pct",
     "load5",
@@ -49,6 +52,7 @@ USE_FIELDS = (
     "free_cores_by_class",
     "sessions",
     "jobs",
+    "growth",
     "gpu_slot_holder",
     "editor_slot_holder",
     "top_cpu",
@@ -475,17 +479,64 @@ def with_core_classes(raw: dict, classes: Optional[dict] = None, busy_reader: An
         return raw
 
 
+def _has_unreal() -> bool:
+    """True when a machine-local ``unreal.install_root`` or ``unreal.engines.*.root`` directory exists, or
+    ``box_probe`` finds an editor by itself."""
+    from coordinator_core import machine_resolver
+    from coordinator_core.group_em import box_probe
+
+    for key, value in machine_resolver.merged_flat_registry().items():
+        named = key == "unreal.install_root" or (key.startswith("unreal.engines.") and key.endswith(".root"))
+        if named and isinstance(value, str) and os.path.isdir(value):
+            return True
+    return box_probe._has_ue()
+
+
+def local_ability(gpus: Any) -> dict:
+    """``{cuda, metal, ue, p4, arch}`` of this box; ``gpus`` is its ``gpu_sample`` row list."""
+    from coordinator_core.group_em import gpu_sample
+
+    system, arch = gpu_sample.host_system(), gpu_sample.host_arch()
+    return {
+        "cuda": system in ("Windows", "Linux") and bool(gpus),
+        "metal": system == "Darwin" and arch.lower() in ("arm64", "aarch64"),
+        "ue": _has_unreal(),
+        "p4": shutil.which("p4") is not None,
+        "arch": arch,
+    }
+
+
+def local_growth(gpus: Any, now: Optional[float] = None) -> dict:
+    """What the grants of this box may still take, from its own ledger (``box_room.growth_of``)."""
+    from coordinator_core.group_em import box_registry, box_room, capacity_admit
+
+    home, stamp = settings_home(), time.time() if now is None else now
+    local = box_registry.local_box_id(home)
+    held = [r for r in capacity_admit.read_held(None, home, stamp)
+            if r.get("box_id") is None or box_registry.same_box(r["box_id"], local)]
+    return box_room.growth_of(held, {"box_id": local, "gpus": gpus or []}, stamp)
+
+
 def sample_local() -> dict:
-    """This box's ``capacity_probe.sample()`` plus its per-class cores (``with_core_classes``)."""
+    """This box's ``capacity_probe.sample()`` plus its per-class cores (``with_core_classes``), ``ability``
+    and ``growth``; the last two are None when they cannot be read. Starts nothing more than the probe does."""
     from coordinator_core.group_em import capacity_probe
 
-    return with_core_classes(capacity_probe.sample())
+    row = with_core_classes(capacity_probe.sample())
+    for name, read in (("ability", local_ability), ("growth", local_growth)):
+        try:
+            row[name] = read(row.get("gpus"))
+        except Exception:  # noqa: BLE001 - the rest of the row still stands
+            row[name] = None
+    return row
 
 
 DEFAULT_TIMEOUT_S = 8.0
 CAPACITY_OP = "groupem.capacity_local"
 _BUSY_REASONS = ("box_busy", "rate_limited", "box_lock_unavailable")
 _TIMEOUT_GRACE = 1.1
+# The longest `gather` waits for its boxes (two routes each), plus its own reading and writing.
+GATHER_MAX_S = 2 * DEFAULT_TIMEOUT_S * _TIMEOUT_GRACE + 2.0
 
 
 def _state_for_failure(res: dict) -> tuple:
@@ -528,8 +579,12 @@ def _gb_to_mib(value: Any) -> Optional[float]:
 
 
 def _specs_row(sample: dict, source: str) -> dict:
-    """A raw capacity row from a ``probe_specs`` sample: maxima, RAM available, cpu_pct, load5 and top_cpu; no jobs."""
-    gpu = sample.get("gpu")
+    """A raw capacity row from a ``probe_specs`` sample: maxima, RAM available, cpu_pct, load5, top_cpu and,
+    from a relay that sends them, card memory, ``growth`` and ``ability``; no jobs."""
+    gpu, gpus = sample.get("gpu"), sample.get("gpus")
+    if not isinstance(gpus, list):
+        gpus = [{"index": 0, "name": gpu, "vram_total_mib": None, "vram_used_mib": None, "util_pct": None}] \
+            if isinstance(gpu, str) and gpu else None
     top = sample.get("top_cpu")
     return {
         "os": sample.get("os"),
@@ -539,8 +594,9 @@ def _specs_row(sample: dict, source: str) -> dict:
         "cores": sample.get("cpu_cores"),
         "ram_total_mb": _gb_to_mib(sample.get("ram_gb")),
         "ram_free_mb": _gb_to_mib(sample.get("ram_available_gb")),
-        "gpus": [{"index": 0, "name": gpu, "vram_total_mib": None, "vram_used_mib": None, "util_pct": None}]
-        if isinstance(gpu, str) and gpu else None,
+        "gpus": gpus,
+        "growth": sample.get("growth"),
+        "ability": sample.get("ability"),
         "sampled_at": _iso_epoch(sample.get("sampled_at")),
         "maxima_source": source,
     }

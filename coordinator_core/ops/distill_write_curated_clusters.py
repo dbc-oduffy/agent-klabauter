@@ -35,31 +35,30 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import tempfile
 from pathlib import Path
 from typing import Optional
 
 from coordinator_core.ipc import register_op
+from coordinator_core.ops._distill_containment import require_contained, require_run_dir
 from coordinator_core.ops.distill_curate_clusters import _AUTO, curate_clusters
 from coordinator_core.ops.fleet._common import main_worktree_root
 from coordinator_core.wire_paths import rel_id
 
 _SCRATCH_PREFIX = ("state", "scratch")
 _DEFAULT_DIR = (*_SCRATCH_PREFIX, "artifact-distillation")
-_RUN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 def curated_file_payload(result: dict) -> dict:
     return {**result, "contradictionClusterCount": len(result["contradictionClusters"])}
 
 
-def _confined_target(worktree_root: Path, output_path: str) -> Path:
+def _confined_target(worktree_root: Path, output_path: str, param: str = "output_path") -> Path:
     scratch = (worktree_root.joinpath(*_SCRATCH_PREFIX)).resolve()
-    target = (worktree_root / output_path).resolve()
+    target = require_contained(worktree_root, param, output_path).resolve()
     if target == scratch or scratch not in target.parents:
         raise ValueError(
-            f"distill.write_curated_clusters: output_path {output_path!r} must be under "
+            f"distill.write_curated_clusters: {param} {output_path!r} must be under "
             f"{'/'.join(_SCRATCH_PREFIX)}/"
         )
     return target
@@ -85,8 +84,9 @@ def _write_atomic(target: Path, obj: dict) -> None:
 
 def _wiki_names(worktree_root: Path) -> list:
     """Top-level docs/wiki page stems and folder names; one directory listing, no recursion."""
+    wiki = require_contained(worktree_root, "docs/wiki", "docs/wiki")
     try:
-        with os.scandir(worktree_root.joinpath("docs", "wiki")) as entries:
+        with os.scandir(wiki) as entries:
             return sorted(
                 Path(e.name).stem if e.is_file() else e.name
                 for e in entries
@@ -110,9 +110,10 @@ def _read_invocation_a(worktree_root: Path, params: dict, run_id: object) -> Opt
     if rel:
         if not isinstance(rel, str):
             raise ValueError("distill.write_curated_clusters: invocation_a_file must be a string")
-        path = _confined_target(worktree_root, rel)
-    elif isinstance(run_id, str) and _RUN_ID_RE.fullmatch(run_id):
-        path = worktree_root.joinpath(*_DEFAULT_DIR, run_id, _INVOCATION_A_NAME)
+        path = _confined_target(worktree_root, rel, "invocation_a_file")
+    elif run_id is not None:
+        require_run_dir(worktree_root, "run_id", run_id)
+        path = require_contained(worktree_root, "run_id", "/".join((*_DEFAULT_DIR, str(run_id), _INVOCATION_A_NAME)))
     else:
         return None
     try:
@@ -141,10 +142,13 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
             "distill.write_curated_clusters requires a per-repo dispatch key "
             "(_origin_worktree); repo_root is None."
         )
+    worktree_root = main_worktree_root(repo_root)
+    run_id = params.get("run_id")
     output_path = params.get("output_path")
+    if run_id is not None and (run_id != "" or output_path):
+        require_run_dir(worktree_root, "run_id", run_id)
     if output_path is None or output_path == "":
-        run_id = params.get("run_id")
-        if not isinstance(run_id, str) or not _RUN_ID_RE.fullmatch(run_id):
+        if not run_id:
             raise ValueError(
                 "distill.write_curated_clusters requires output_path, or run_id "
                 "(the distill.scope result's run_id; letters, digits, '.', '_', '-') to default it to "
@@ -154,10 +158,11 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     elif not isinstance(output_path, str):
         raise ValueError("distill.write_curated_clusters: output_path must be a string")
 
+    target = _confined_target(worktree_root, output_path)
     tag_counts = params.get("tag_counts")
     keep_threshold = params.get("keep_threshold", _AUTO)
     if tag_counts is None:
-        derived = _read_invocation_a(main_worktree_root(repo_root), params, params.get("run_id"))
+        derived = _read_invocation_a(worktree_root, params, run_id or None)
         if derived is not None:
             tag_counts = derived.get("tag_counts")
             if "keep_threshold" not in params:
@@ -169,8 +174,6 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     ):
         keep_threshold = _AUTO
 
-    worktree_root = main_worktree_root(repo_root)
-    target = _confined_target(worktree_root, output_path)
     result = curate_clusters(
         tag_counts, keep_threshold=keep_threshold, wiki_names=_wiki_names(worktree_root)
     )

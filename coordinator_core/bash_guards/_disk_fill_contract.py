@@ -41,6 +41,7 @@ from coordinator_core.bash_guards.block_subagent_destructive_action import (
 from coordinator_core.bash_guards.block_worktree_creation import (
     _skip_leading_env_assignments,
 )
+from coordinator_core import request_cwd
 
 GUARD_NAME = "guard-disk-fill"
 
@@ -307,7 +308,7 @@ def iter_bulk_writes(cmd: str, dialect: Optional[Dialect]) -> Iterator[BulkWrite
 
 def _abs(path: str, cwd: Optional[str]) -> Path:
     p = Path(os.path.expanduser(path))
-    return p if p.is_absolute() else Path(cwd or os.getcwd()) / p
+    return p if p.is_absolute() else Path(cwd or request_cwd.current()) / p
 
 
 def estimate_output_bytes(
@@ -363,7 +364,10 @@ def target_volume(target: str, cwd: Optional[str] = None) -> Optional[Path]:
 
 
 def load_policy() -> Any:
-    """`disk_budget.Policy.from_env()`, loaded by file path from this checkout."""
+    """`disk_budget.Policy.from_env(os.environ)`, loaded by file path from this checkout.
+
+    The explicit mapping writes no session note: this environment may be another session's.
+    """
     name = "_disk_fill_disk_budget"
     mod = sys.modules.get(name)
     if mod is None:
@@ -372,7 +376,7 @@ def load_policy() -> Any:
         mod = importlib.util.module_from_spec(spec)
         sys.modules[name] = mod
         spec.loader.exec_module(mod)
-    return mod.Policy.from_env()
+    return mod.Policy.from_env(os.environ)
 
 
 def _gib(n: float) -> str:

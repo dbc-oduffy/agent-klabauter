@@ -76,6 +76,7 @@ Negative-spec:
 from __future__ import annotations
 
 import asyncio
+import glob
 import json
 import re
 import subprocess
@@ -262,6 +263,29 @@ def _dispatch_lint_frontmatter(args: list[str], repo_root: Path) -> dict[str, An
 
 
 def _dispatch_session_claim_cli(args: list[str], repo_root: Path) -> dict[str, Any]:
+    if args[0] == "follow-handoff-claim":
+        # invariant: the claim leaves the predecessor only once its successor is filled. A re-run without a
+        # path finds its predecessor through this claim; moved early, it takes the scaffold for the predecessor.
+        unfilled = _unfilled_live_handoff_reasons(repo_root, args[3])
+        if unfilled:
+            return {
+                "cli": "session-claim-cli",
+                "args": args,
+                "degraded": {"reason": "claim-move-waits-for-fill", "successor": args[3], "unfilled": unfilled},
+            }
+    return _run_session_claim_cli(args, repo_root)
+
+
+def _unfilled_live_handoff_reasons(repo_root: Path, basename: str) -> list[str]:
+    """Why the live handoff `basename` is still a scaffold; empty when it is filled or not on disk."""
+    live = repo_root / "state" / "handoffs"
+    for path in [live / basename, *live.glob(f"[0-9][0-9][0-9][0-9]-[0-9][0-9]/{glob.escape(basename)}")]:
+        if path.is_file():
+            return _unfilled_scaffold_reasons(repo_root, path.relative_to(repo_root).as_posix())
+    return []
+
+
+def _run_session_claim_cli(args: list[str], repo_root: Path) -> dict[str, Any]:
     from coordinator_core.resolution.facade import resolve_operator_config
 
     agent_klabauter_bin = resolve_operator_config()["agent_klabauter_bin"]
@@ -3203,19 +3227,20 @@ def apply(
             else []
         )
         if unfilled and exit_code in (APPLY_EXIT_OK, apply_base.APPLY_EXIT_HALTED_AT_JUDGMENT):
+            owed = next((d["next"] for d in report["degraded"] if d["reason"] == "successor-fill-owed"), None)
+            next_step = owed or (
+                "fill the title/summary/sections, then commit: "
+                f'coordinator-safe-commit "<subject>" -- {committed_artifact_path}'
+            )
             report["commit_sha"] = None
             report["commit_withheld"] = {
                 "path": committed_artifact_path,
                 "reasons": unfilled,
-                "next": (
-                    "fill the title/summary/sections, then commit: "
-                    f'coordinator-safe-commit "<subject>" -- {committed_artifact_path}'
-                ),
+                "next": next_step,
             }
             print(
                 f"baton-assemble apply: commit withheld for {committed_artifact_path} -- "
-                f"{'; '.join(unfilled)}. Fill it in, then: "
-                f'coordinator-safe-commit "<subject>" -- {committed_artifact_path}',
+                f"{'; '.join(unfilled)}. Next: {next_step}",
                 file=sys.stderr,
             )
         elif exit_code in (APPLY_EXIT_OK, apply_base.APPLY_EXIT_HALTED_AT_JUDGMENT):

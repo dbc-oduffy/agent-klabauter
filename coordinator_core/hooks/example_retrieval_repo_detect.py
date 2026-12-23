@@ -47,6 +47,7 @@ from typing import Optional
 from coordinator_core._hook_envelope import payload_of
 from coordinator_core.hooks._envelope import context_only, no_advisory
 from coordinator_core.ipc import register_op
+from coordinator_core import request_cwd
 
 _MAX_LEVELS = 6
 _FALLBACK = "use Grep/Read"
@@ -338,7 +339,7 @@ def _handler(params: dict, repo_root=None) -> dict:
     payload = payload_of(params)
     cwd = payload.get("cwd")
     if not (isinstance(cwd, str) and cwd):
-        cwd = os.getcwd()
+        cwd = request_cwd.current()
     try:
         from coordinator_core.warm.caller_context import resolve_caller_context
 

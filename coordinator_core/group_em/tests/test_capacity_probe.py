@@ -362,3 +362,17 @@ def test_extras_are_attributed_apart_so_a_reordering_attribute_cannot_leak_them(
 
 def test_long_lived_tree_age_matches_idle_dwell():
     assert capacity_probe.LONG_LIVED_TREE_AGE_S == capacity_probe.fleet_balance.IDLE_DWELL_S
+
+
+def test_read_jobs_marks_ledger_rows_and_leaves_out_another_boxs(tmp_path, monkeypatch):
+    from coordinator_core.group_em import box_registry, capacity_admit
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    local = box_registry.ensure_identity(tmp_path)
+    path = capacity_admit.grants_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    capacity_admit._write_rows(path, [
+        {"run": "here", "box_id": local, "granted_at": time.time(), "ram_mb": 5},
+        {"run": "far", "box_id": "mini", "granted_at": time.time()},
+    ])
+    assert [(j["run"], j["ram_mb"], j["granted"]) for j in capacity_probe.read_jobs()] == [("here", 5, True)]

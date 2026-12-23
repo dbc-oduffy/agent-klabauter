@@ -650,3 +650,40 @@ def test_busy_and_op_missing_do_not_trigger_the_member_fallback(tmp_path, res):
     rows = fl.gather([GIPSY_LAN], timeout=1.0, invoke=_down(res), cache_path=tmp_path / "c.json",
                      local_sample=lambda: _fresh("me"), local_id="me", now=1000.0, member_specs=member)
     assert _by(rows)["gipsy-lan"]["state"] in ("busy", "op_missing") and member.calls == []
+
+
+def test_sample_local_carries_ability_and_the_growth_of_this_boxs_grants(tmp_path, monkeypatch):
+    from coordinator_core.group_em import box_registry, capacity_admit, capacity_probe
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    local = box_registry.ensure_identity(tmp_path)
+    monkeypatch.setattr(capacity_probe, "sample", lambda: fl.empty_row(local, fl.STATE_OK))
+    for run, box in (("mine", local), ("far", "machine-a")):
+        sample = {"box_id": box, "stale": False, "ram_avail_mb": 9000, "gpus": [], "jobs": []}
+        assert capacity_admit.admit(run, "t", sample, None, home=tmp_path, declared={"ram_mb": 700})["grant"]
+    row = fl.sample_local()
+    assert row["growth"] == {"ram_mb": 700.0, "vram_mib": {}}
+    assert set(row["ability"]) == {"cuda", "metal", "ue", "p4", "arch"} and set(row) == set(fl.FIELDS)
+    monkeypatch.setattr(fl, "local_ability", lambda gpus: 1 / 0)
+    assert fl.sample_local()["ability"] is None
+
+
+def test_unreal_is_found_through_the_machine_registry(tmp_path, monkeypatch):
+    from coordinator_core import machine_resolver
+    from coordinator_core.group_em import box_probe
+
+    monkeypatch.setattr(box_probe, "_has_ue", lambda: False)
+    keys = {"unreal.engines.5_8.root": str(tmp_path / "gone")}
+    monkeypatch.setattr(machine_resolver, "merged_flat_registry", lambda: keys)
+    assert fl._has_unreal() is False
+    keys["unreal.install_root"] = str(tmp_path)
+    assert fl._has_unreal() is True
+
+
+def test_a_specs_reply_brings_card_memory_growth_and_ability_and_an_older_one_only_the_name():
+    gpus = [{"index": 0, "name": "RTX", "vram_total_mib": 32768, "vram_used_mib": 100, "util_pct": 1}]
+    new = fl._specs_row({"gpu": "RTX", "gpus": gpus, "growth": {"ram_mb": 1}, "ability": {"cuda": True}}, "relay")
+    assert (new["gpus"], new["growth"], new["ability"]) == (gpus, {"ram_mb": 1}, {"cuda": True})
+    old = fl._specs_row({"gpu": "RTX"}, "relay")
+    assert old["gpus"][0]["name"] == "RTX" and old["gpus"][0]["vram_total_mib"] is None and old["growth"] is None

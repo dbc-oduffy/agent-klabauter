@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from coordinator_core.group_em import box_hold, box_load, capacity_admit, capacity_record, fleet_balance, fleet_live, gpu_sample
+from coordinator_core.group_em import box_hold, box_load, box_registry, capacity_admit, capacity_record, fleet_balance, fleet_live, gpu_sample
 from coordinator_core.telemetry import host_sampler
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -34,7 +34,7 @@ _LONG_LIVED_SCAN = 60
 _SPAWN_TIMEOUT_S = 2
 _MIB = 1024 * 1024
 _GIB = 1024 ** 3
-_JOB_KEYS = ("run", "job_type", "gpu_index", "granted_at", "vram_mib", "ram_mb", "cores")
+_JOB_KEYS = ("run", "job_type", "gpu_index", "granted_at", "vram_mib", "ram_mb")
 _PSEUDO_FS = (
     "proc", "sysfs", "tmpfs", "devtmpfs", "devpts", "cgroup", "cgroup2", "overlay", "squashfs",
     "autofs", "mqueue", "debugfs", "tracefs", "securityfs", "pstore", "bpf", "configfs", "fusectl",
@@ -257,8 +257,15 @@ def read_sessions() -> Optional[int]:
 
 
 def read_jobs() -> list:
-    """Unexpired admission grants of this box: ``[{run, job_type, gpu_index, granted_at, ...}]``."""
-    return [{k: g.get(k) for k in _JOB_KEYS} for g in capacity_admit.read_held({}, _home())]
+    """This box's admission grants whose job has not ended: ``[{run, job_type, gpu_index, granted_at, ...,
+    granted: True}]``. ``granted`` marks a ledger row: it says nothing about whether the job started."""
+    home = _home()
+    local = box_registry.local_box_id(home)
+    return [
+        {**{k: g.get(k) for k in _JOB_KEYS}, "granted": True}
+        for g in capacity_admit.read_held({}, home)
+        if g.get("box_id") is None or box_registry.same_box(g["box_id"], local)
+    ]
 
 
 def _slot_holder(name: str, jobs: list) -> Optional[str]:

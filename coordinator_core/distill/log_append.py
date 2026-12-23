@@ -16,20 +16,24 @@ current UTC month (or of a later month already on disk), opening the next number
 would not fit.
 
 An append is planned (every row validated, every new file content computed and checked against
-the commit gate's blob policy), then written; `undo_append` restores what was there before.
+the commit gate's blob policy), then written, both under `log_lock`; `append_batch` is the way
+to append. `undo_append` restores only files still holding exactly what the append wrote.
 
 Negative-spec: this module never mutates existing rows, never reorders runs, and never
 writes a disposition outside `_common.DISPOSITIONS` — a caller-supplied invalid disposition
 raises ValueError rather than silently writing a row `_common`'s parser would skip. A batch
-is all-or-nothing: a refused batch writes nothing.
+is all-or-nothing: a refused batch writes nothing. `log_lock` is not re-entrant.
 
 Spec backlink: pln-distill-ceremony-mechanical-su-1bcb38 § C7
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -42,17 +46,65 @@ from coordinator_core.distill.log_store import (
     shard_dir,
     shard_name,
 )
+from coordinator_core.locked_write import LockTimeout, held_lock
 
 __all__ = [
     "render_row",
     "append_row",
     "append_rows",
+    "append_batch",
+    "check_pending",
+    "log_lock",
     "plan_append",
     "write_append",
     "undo_append",
     "AppendPlan",
     "LogAppendResult",
+    "LogBusyError",
+    "PartialLogWriteError",
 ]
+
+_PENDING_MARKER = ".pending-append.json"
+
+
+class LogBusyError(OSError):
+    """The log lock was not acquired; nothing was written."""
+
+
+class PartialLogWriteError(OSError):
+    """Files still hold rows of a batch that is not wholly written or wholly undone.
+
+    `partial_files` lists them; `conflicts` lists those another writer changed.
+    """
+
+    def __init__(
+        self, partial_files: list[Path], conflicts: list[Path] | None = None, detail: str = ""
+    ) -> None:
+        self.partial_files = list(partial_files)
+        self.conflicts = list(conflicts or [])
+        message = "distillation log holds a partial batch in: " + ", ".join(map(str, self.partial_files))
+        if self.conflicts:
+            message += " (changed by another writer: " + ", ".join(map(str, self.conflicts)) + ")"
+        if detail:
+            message += f"; {detail}"
+        super().__init__(message)
+
+
+@contextmanager
+def log_lock(log_path: Path) -> Iterator[None]:
+    """Hold the cross-process lock of the log at `log_path`. Not re-entrant.
+
+    Raises LogBusyError when it cannot be acquired.
+    """
+    acquired = False
+    try:
+        with held_lock(Path(os.path.abspath(log_path)), holder_label="distillation-log"):
+            acquired = True
+            yield
+    except LockTimeout as exc:
+        if acquired:
+            raise
+        raise LogBusyError(f"{log_path}: log is busy, nothing was written ({exc})") from exc
 
 
 @dataclass(frozen=True)
@@ -69,6 +121,7 @@ class AppendPlan:
 
     writes: list[tuple[Path, bytes | None, bytes]]
     results: list[LogAppendResult]
+    log_path: Path
 
 
 def render_row(path: str, disposition: str, fate: str, run_id: str) -> str:
@@ -233,40 +286,140 @@ def plan_append(log_path: Path, rows: list[dict[str, str]]) -> AppendPlan:
         if violations:
             raise ValueError(f"{target.path}: refused by the state blob policy ({violations[0]})")
         writes.append((target.path, target.prior, data))
-    return AppendPlan(writes=writes, results=results)
+    return AppendPlan(writes=writes, results=results, log_path=log_path)
+
+
+def _read_or_none(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def _digest(data: bytes | None) -> str | None:
+    return None if data is None else hashlib.sha256(data).hexdigest()
+
+
+def _restore(writes: list[tuple[Path, bytes | None, bytes]]) -> PartialLogWriteError | None:
+    """Put back each file that holds exactly the new bytes. Unlocked; every file is attempted."""
+    partial: list[Path] = []
+    conflicts: list[Path] = []
+    errors: list[str] = []
+    for path, prior, new in reversed(writes):
+        try:
+            current = _read_or_none(path)
+            if current == new:
+                if prior is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    atomic_write_bytes(path, prior)
+            elif current != prior:
+                partial.append(path)
+                conflicts.append(path)
+        except OSError as exc:
+            partial.append(path)
+            errors.append(f"{path}: {exc}")
+    if not partial:
+        return None
+    return PartialLogWriteError(partial, conflicts, "; ".join(errors))
 
 
 def write_append(plan: AppendPlan) -> None:
-    """Replace each planned file atomically, in order. On OSError restore those already replaced and re-raise."""
-    for idx, (path, prior, new) in enumerate(plan.writes):
-        try:
+    """Replace each planned file atomically, in order. The caller holds `log_lock`.
+
+    On any exception, restores what was replaced and re-raises it; raises PartialLogWriteError
+    from it when the restore is not clean. A multi-file write keeps a pending marker so that a
+    killed process is detected by the next append.
+    """
+    marker = shard_dir(plan.log_path) / _PENDING_MARKER if len(plan.writes) > 1 else None
+    attempted = 0
+    try:
+        if marker is not None:
+            files = [
+                {"name": path.name, "prior": _digest(prior), "new": _digest(new)}
+                for path, prior, new in plan.writes
+            ]
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_bytes(marker, json.dumps({"files": files}).encode("utf-8"))
+        for path, prior, new in plan.writes:
+            attempted += 1
             path.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_bytes(path, new)
             if prior is None:
                 # The atomic primitive creates a new file 0600; a log file is world-readable.
                 with suppress(OSError):
                     os.chmod(path, 0o644)
-        except OSError:
-            undo_append(AppendPlan(writes=plan.writes[:idx], results=[]))
-            raise
+        if marker is not None:
+            marker.unlink()
+    except BaseException as exc:
+        failure = _restore(plan.writes[:attempted])
+        if failure is not None:
+            raise failure from exc
+        if marker is not None:
+            with suppress(OSError):
+                marker.unlink()
+        raise
 
 
 def undo_append(plan: AppendPlan) -> None:
-    """Put every planned file back: restore its prior bytes, or unlink one that did not exist.
+    """Restore the files `plan` wrote, under `log_lock`, leaving any another writer changed.
 
-    Every file is attempted; the first OSError is raised afterwards.
+    Raises PartialLogWriteError naming the files that still hold rows of the batch.
     """
-    failure: OSError | None = None
-    for path, prior, _new in reversed(plan.writes):
-        try:
-            if prior is None:
-                path.unlink(missing_ok=True)
-            else:
-                atomic_write_bytes(path, prior)
-        except OSError as exc:
-            failure = failure or exc
+    try:
+        with log_lock(plan.log_path):
+            failure = _restore(plan.writes)
+    except OSError as exc:
+        paths = [path for path, _prior, _new in plan.writes]
+        raise PartialLogWriteError(paths, detail=f"nothing was undone: {exc}") from exc
     if failure is not None:
         raise failure
+
+
+def _check_pending(log_path: Path) -> None:
+    directory = shard_dir(log_path)
+    if directory == log_path:
+        return
+    marker = directory / _PENDING_MARKER
+    raw = _read_or_none(marker)
+    if raw is None:
+        return
+    try:
+        files = [(directory / f["name"], f["prior"], f["new"]) for f in json.loads(raw)["files"]]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise PartialLogWriteError(
+            [marker], detail=f"unreadable pending marker; check the log, then delete {marker}"
+        ) from exc
+    states = []
+    for path, prior, new in files:
+        current = _digest(_read_or_none(path))
+        states.append((path, "new" if current == new else "prior" if current == prior else "other"))
+    if {state for _path, state in states} in ({"new"}, {"prior"}):
+        marker.unlink()
+        return
+    raise PartialLogWriteError(
+        [path for path, state in states if state != "prior"],
+        [path for path, state in states if state == "other"],
+        f"an earlier append did not finish and nothing was written now; repair, then delete {marker}",
+    )
+
+
+def check_pending(log_path: Path) -> None:
+    """Refuse if an earlier multi-file append was left partly written.
+
+    Raises PartialLogWriteError for a partial batch, LogBusyError when the log is locked.
+    """
+    with log_lock(log_path):
+        _check_pending(log_path)
+
+
+def append_batch(log_path: Path, rows: list[dict[str, str]]) -> AppendPlan:
+    """Plan and write `rows` as one batch under `log_lock`; returns the plan that was written."""
+    with log_lock(log_path):
+        _check_pending(log_path)
+        plan = plan_append(log_path, rows)
+        write_append(plan)
+    return plan
 
 
 def append_row(
@@ -286,7 +439,5 @@ def append_rows(
     log_path: Path,
     rows: list[dict[str, str]],
 ) -> list[LogAppendResult]:
-    """Plan then write `rows` as one batch; one result per row, in input order."""
-    plan = plan_append(log_path, rows)
-    write_append(plan)
-    return plan.results
+    """`append_batch`, returning one result per row, in input order."""
+    return append_batch(log_path, rows).results

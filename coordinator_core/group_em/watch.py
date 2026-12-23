@@ -2663,6 +2663,19 @@ def kick_fleet_refresh() -> Optional[threading.Thread]:
         return None
 
 
+def _await_fleet_refresh() -> None:
+    """Kick the fleet refresh and wait for it, bounded by the time one silent box can hold it: the snapshot is
+    written once, at its end, and without it a relaunched watch finds only rows too old to judge."""
+    try:
+        from coordinator_core.group_em import fleet_live
+
+        refresh = kick_fleet_refresh()
+        if refresh is not None:
+            refresh.join(fleet_live.GATHER_MAX_S)
+    except Exception:
+        pass
+
+
 def _balance_rows(now: float) -> tuple[list, dict[str, list], dict[str, list], dict[str, str]]:
     """``(rows, waits_by_box, grants_by_box, alias_by_box)`` for `fleet_balance.scan`.
 
@@ -2694,6 +2707,12 @@ def _balance_rows(now: float) -> tuple[list, dict[str, list], dict[str, list], d
                 "cpu_pct": rec.get("load_pct"),
                 "ram_free_mb": rec.get("ram_avail_mb"),
             }
+            try:
+                fresh["growth"] = fleet_live.local_growth(rec.get("gpus"), now)
+                if not (base or {}).get("ability"):
+                    fresh["ability"] = fleet_live.local_ability(rec.get("gpus"))
+            except Exception:
+                pass
             if isinstance(rec.get("gpus"), list):
                 fresh["gpus"] = rec["gpus"]
             if isinstance(rec.get("jobs"), list):
@@ -2738,13 +2757,53 @@ def _balance_seen(value: Any) -> Optional[dict[str, float]]:
     return {str(k): float(v) for k, v in raw.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
 
 
+def _room_tick(rows: list, emit: Callable[[str], None], prior: Any, now: float) -> dict[str, Any]:
+    """Emit `BOX-ROOM` once per episode of a box with room for queued work; return the clock to persist.
+
+    ``prior`` and the return are ``{dwell, seen, emitted: [box]}``, ``{}`` when no box has such room.
+    """
+    from coordinator_core.group_em import box_room
+
+    prior = prior if isinstance(prior, dict) else {}
+    queued = box_room.queued_work(None, now)
+    held = box_room.foreign_held(None, now) if queued else {}
+    alerts, dwell, seen = box_room.scan_room(rows, queued, prior.get("dwell"), prior.get("seen"), now, held)
+    old = prior.get("emitted")
+    # A restarted clock is a new episode.
+    emitted = {b for b in (old if isinstance(old, list) else []) if dwell.get(b, now) != now}
+    for alert in alerts:
+        if alert["box"] in emitted:
+            continue
+        emitted.add(alert["box"])
+        card = "" if alert["vram_mib"] is None else f", {box_room._gb(alert['vram_mib'])} card"
+        need = "" if alert["need_known"] else " (need unmeasured)"
+        emit(
+            f"BOX-ROOM {alert['alias']} room {box_room._gb(alert['ram_mb'])} RAM{card} for"
+            f" {int(alert['room_s'] // 60)}m while {alert['run']}{need} is queued"
+            " -- place it now or name the checked conflict"
+        )
+    return {"dwell": dwell, "seen": seen, "emitted": sorted(emitted)} if dwell else {}
+
+
+def _box_room_lines() -> list[str]:
+    """One line per box from the persisted snapshot (`box_room.box_lines`); starts nothing, never raises."""
+    try:
+        from coordinator_core.group_em import box_room, job_peaks
+
+        now = time.time()
+        return box_room.box_lines(_balance_rows(now)[0], box_room.foreign_held(None, now), job_peaks._load(job_peaks._path()), now)
+    except Exception:
+        return []
+
+
 def _balance_tick(
     repo_root: str,
     emit: Callable[[str], None],
     prior_balance: Any,
     now: Optional[float] = None,
 ) -> dict[str, Any]:
-    """Emit `IDLE-BOX` once per idle episode; return the balance record ``{dwell, emitted}`` to persist.
+    """Emit `IDLE-BOX` once per idle episode and `BOX-ROOM` (`_room_tick`); return the balance record
+    ``{dwell, emitted}``, with ``seen`` and ``room`` when set, to persist.
 
     A box idle 15+ minutes while another box has work is announced once; a changed idle minute count or
     busy-box list never re-announces it. A box that stops idling drops its marker, so its next episode
@@ -2756,7 +2815,12 @@ def _balance_tick(
     except Exception:
         prior_dwell, prior_emitted = {}, {}
     prior_seen = _balance_seen(prior_balance) if isinstance(prior_balance, dict) else None
-    fallback = {"dwell": prior_dwell, "emitted": prior_emitted, **({"seen": prior_seen} if prior_seen else {})}
+    prior_room = prior_balance.get("room") if isinstance(prior_balance, dict) else None
+    prior_room = prior_room if isinstance(prior_room, dict) else {}
+    fallback = {
+        "dwell": prior_dwell, "emitted": prior_emitted, **({"seen": prior_seen} if prior_seen else {}),
+        **({"room": prior_room} if prior_room else {}),
+    }
     try:
         from coordinator_core.group_em import fleet_balance
 
@@ -2787,7 +2851,13 @@ def _balance_tick(
                 f"IDLE-BOX {name} idle {int(alert['idle_s'] // 60)}m while work on {work}"
                 " -- route via groupem.fleet_book"
             )
-        return {"dwell": dwell, "emitted": emitted, **({"seen": seen} if seen else {})}
+        try:
+            room = _room_tick(rows, emit, prior_room, clock)
+        except Exception:
+            room = prior_room
+        return {
+            "dwell": dwell, "emitted": emitted, **({"seen": seen} if seen else {}), **({"room": room} if room else {})
+        }
     except Exception:
         return fallback
 
@@ -2955,6 +3025,7 @@ def until_event(
     the heartbeat is stamped "cron" with this cadence as its deadline. A
     POLL-ERROR tick is an event, not a failure of this wrapper: exit 0.
     `max_iterations` bounds the loop for tests; exhausting it exits 0 silently.
+    An exit with events ends with one line per box (`_box_room_lines`); they are no event themselves.
     """
     out = sys.stdout if stream is None else stream
     iterations = 0
@@ -2967,7 +3038,7 @@ def until_event(
             kick_admission_drain()
         except Exception:
             pass
-        kick_fleet_refresh()
+        _await_fleet_refresh()
         tick_once(
             repo_root,
             caller_session_id=caller_session_id,
@@ -3006,7 +3077,7 @@ def until_event(
         if done:
             break
     emit = _emit_for(out)
-    for line in collected:
+    for line in collected + (_box_room_lines() if collected else []):
         emit(line)
     return 0
 
@@ -3659,10 +3730,12 @@ def _cli(argv: "list[str] | None" = None) -> int:
         liveness = watch_heartbeat.read_liveness(args.repo_root)
         census = box_census(args.repo_root, liveness)
         if args.json:
-            print(json.dumps({"liveness": liveness, "box": census}, default=str))
+            print(json.dumps({"liveness": liveness, "box": census, "boxes": _box_room_lines()}, default=str))
         else:
             print(watch_heartbeat.human_verdict(liveness))
             print(box_line(census))
+            for line in _box_room_lines():
+                print(f"  {line}")
         if liveness["verdict"] == watch_heartbeat.VERDICT_ARMED:
             # ITEM 2 (`--status` false-alive with no process check). A fresh
             # deadline is STALENESS evidence only -- it says the record's
@@ -3709,21 +3782,17 @@ def _cli(argv: "list[str] | None" = None) -> int:
             return 0
 
     if args.once:
-        try:
-            from coordinator_core.group_em import fleet_live
-
-            refresh = kick_fleet_refresh()
-            if refresh is not None:
-                refresh.join(fleet_live.DEFAULT_TIMEOUT_S * 1.2)
-        except Exception:
-            pass
-        return tick_once(
+        _await_fleet_refresh()
+        code = tick_once(
             args.repo_root,
             caller_session_id=args.caller_session_id,
             group_em_session_id=args.group_em_session_id,
             tick_interval_seconds=args.tick_interval_seconds,
             box_wide=args.scope == "box",
         )
+        for line in _box_room_lines():
+            print(line)
+        return code
 
     try:
         main(

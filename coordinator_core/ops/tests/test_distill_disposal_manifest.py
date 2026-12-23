@@ -55,6 +55,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.ops._distill_containment import DistillPathError
 from coordinator_core.ops.distill_disposal_manifest import (
     GROUP_THRESHOLD,
     MASS_THROTTLE_ABSOLUTE,
@@ -451,3 +452,77 @@ def test_dispatch_message_smoke(tmp_path: Path) -> None:
     # § 1b — the op result carries a human-legible render, not just counts.
     assert "archive/handoffs/eligible.md" in d["result"]["rendered_manifest"]
     assert "ELIGIBLE" in d["result"]["rendered_manifest"]
+
+
+# ---------------------------------------------------------------------------
+# containment of run_id and candidates
+# ---------------------------------------------------------------------------
+
+
+def _link(link: Path, target: Path) -> None:
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        link.symlink_to(target, target_is_directory=target.is_dir())
+    except (OSError, NotImplementedError):
+        pytest.skip("cannot create a symlink on this host")
+
+
+def _hostile_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "x.md").write_text("outside\n", encoding="utf-8")
+
+    def no_read(*_args, **_kwargs):
+        raise AssertionError("citations were read for a refused call")
+
+    monkeypatch.setattr(
+        "coordinator_core.ops.distill_disposal_manifest.prefetch_citations", no_read
+    )
+    return repo, outside
+
+
+@pytest.mark.parametrize("shape", ["absolute", "dotdot", "git", "symlink", "backslash", "empty"])
+def test_one_bad_candidate_refuses_the_whole_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    repo, outside = _hostile_repo(tmp_path, monkeypatch)
+    _link(repo / "link", outside)
+    value = {
+        "absolute": str(outside / "x.md"),
+        "dotdot": "../outside/x.md",
+        "git": ".git/config",
+        "symlink": "link/x.md",
+        "backslash": "link\\x.md",
+        "empty": "",
+    }[shape]
+
+    with pytest.raises(DistillPathError) as excinfo:
+        _handler(
+            {"run_id": "run-a", "candidates": ["good.md", value]},
+            repo_root=repo / ".git",
+        )
+
+    assert excinfo.value.param == "candidates[1]"
+    assert excinfo.value.path in (value, value.replace("\\", "/"))
+    assert not (repo / "state").exists()
+    assert [p.name for p in outside.iterdir()] == ["x.md"]
+
+
+@pytest.mark.parametrize("shape", ["absolute", "dotdot", "git", "symlink"])
+def test_hostile_run_id_is_refused_before_any_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    repo, outside = _hostile_repo(tmp_path, monkeypatch)
+    _link(repo / "state" / "scratch" / "artifact-distillation" / "link", outside)
+    value = {"absolute": str(outside), "dotdot": "../outside", "git": ".git", "symlink": "link"}[shape]
+
+    with pytest.raises(DistillPathError) as excinfo:
+        _handler({"run_id": value, "candidates": ["good.md"]}, repo_root=repo / ".git")
+
+    assert excinfo.value.param == "run_id"
+    assert value in str(excinfo.value)
+    with pytest.raises(DistillPathError):
+        write_disposal_manifest(repo, {"run_id": value})
+    assert [p.name for p in outside.iterdir()] == ["x.md"]

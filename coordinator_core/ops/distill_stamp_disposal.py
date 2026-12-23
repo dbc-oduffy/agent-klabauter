@@ -86,6 +86,7 @@ from typing import Any
 from coordinator_core.distill import manifest_render as _render
 from coordinator_core.distill import manifest_schema as _schema
 from coordinator_core.ipc import register_op
+from coordinator_core.ops._distill_containment import require_match, require_run_dir
 from coordinator_core.ops.fleet._common import main_worktree_root
 from coordinator_core.wire_paths import rel_id
 
@@ -101,15 +102,14 @@ __all__ = [
 def manifest_path_for_run(worktree_root: Path, run_id: str) -> Path:
     """Return the well-known disposal-manifest path for ``run_id`` — the SAME
     path C12's ``write_disposal_manifest`` writes to. This op never mints a
-    different location; it stamps C12's own output in place."""
-    return (
-        worktree_root
-        / "state"
-        / "scratch"
-        / "artifact-distillation"
-        / run_id
-        / "disposal-manifest.json"
-    )
+    different location; it stamps C12's own output in place.
+
+    Raises DistillPathError for an unsafe ``run_id``, a run directory that is a
+    symlink or leaves the repo, or a manifest symlink leading outside."""
+    target = require_run_dir(worktree_root, "run_id", run_id) / "disposal-manifest.json"
+    if target.is_symlink():
+        require_match(worktree_root, "run_id", target)
+    return target
 
 
 class DisposalStampError(Exception):
@@ -345,6 +345,11 @@ def _handler(params: dict, repo_root: Path | None = None) -> dict:
 
     try:
         manifest = load_disposal_manifest(manifest_path)
+        if manifest["run_id"] != run_id:
+            raise DisposalStampError(
+                f"disposal-manifest at {manifest_path} names run_id {manifest['run_id']!r}, "
+                f"not the requested {run_id!r}"
+            )
         # Rendered BEFORE the stamp decision/write (§ 1b) — this is the
         # human-legible preview of exactly what is about to be authorized,
         # computed from the manifest as loaded rather than any post-stamp

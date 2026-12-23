@@ -62,10 +62,11 @@ import os
 from typing import Optional
 
 from coordinator_core.resolve_validation_cmd import cs_read_local_md_key
+from coordinator_core import request_cwd
 
 FAST_TIER_UNSCOPED_REASON_KEY = "fast_tier_unscoped_reason"
 
 
 def fast_tier_unscoped_declaration(repo_root: Optional[str]) -> str:
-    root = repo_root if repo_root else os.getcwd()
+    root = repo_root if repo_root else request_cwd.current()
     return cs_read_local_md_key(root, FAST_TIER_UNSCOPED_REASON_KEY).strip()

@@ -153,6 +153,7 @@ Negative-spec:
 """
 
 from __future__ import annotations
+from coordinator_core import request_cwd
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
@@ -219,7 +220,7 @@ def clear_memo() -> None:
 def _resolve_cwd(cwd: Optional[str]) -> str:
     from pathlib import Path
 
-    base = Path(cwd) if cwd is not None else Path.cwd()
+    base = Path(request_cwd.or_bound(cwd)) if cwd is not None else Path(request_cwd.current())
     try:
         return str(base.resolve())
     except OSError:
@@ -293,7 +294,7 @@ def _spawn_rev_parse(args: list, cwd: str) -> _SpawnResult:
     try:
         result = subprocess.run(
             ["git", "rev-parse"] + args,
-            cwd=cwd,
+            cwd=request_cwd.or_bound(cwd),
             capture_output=True,
             text=True,
             stdin=subprocess.DEVNULL,

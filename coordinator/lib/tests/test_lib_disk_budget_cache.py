@@ -5,6 +5,7 @@ uv is stubbed through the injected runner; fixture trees live under tmp_path onl
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import sys
 import time
@@ -57,6 +58,15 @@ class FakeUv:
         return 0
 
 
+@pytest.fixture(autouse=True)
+def _isolated_registry(tmp_path, monkeypatch):
+    registry = tmp_path / "registry"
+    registry.mkdir()
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(registry))
+    monkeypatch.delenv("MACHINE_LOCAL_DISK_BUDGET_CAPS", raising=False)
+    return registry
+
+
 @pytest.fixture
 def home(tmp_path):
     return tmp_path / "home"
@@ -104,6 +114,55 @@ def test_policy_defaults_and_env_overrides():
     q = Policy.from_env({"COORDINATOR_DISK_BUDGET_UV_CAP": "1024", "COORDINATOR_DISK_BUDGET_CODEX_KEEP": "5",
                          "COORDINATOR_DISK_BUDGET_HF_CAP": "junk"})
     assert q.uv_cap == 1024 and q.codex_keep == 5 and q.hf_cap == 6 * GiB
+    assert "COORDINATOR_DISK_BUDGET_HF_CAP" in q.report_only
+
+
+@pytest.mark.parametrize("registry_text", ['"disk_budget.caps" = "junk"\n', "not = = toml"])
+def test_unknown_caps_delete_nothing_in_either_pruner_and_say_so_once(home, _isolated_registry, registry_text):
+    (_isolated_registry / "registry.local.toml").write_text(registry_text, encoding="utf-8")
+    roots = resolve_roots(home=home, environ={"COORDINATOR_SETTINGS_HOME": str(home / "settings")})
+    old = 1_500_000_000.0
+    files = [
+        _file(roots.cache / "junk" / "j.bin", 4 * MiB, old),
+        _file(roots.uv_cache / "blob0", 4 * MiB, old),
+        _file(roots.huggingface / "models--a--b" / "blobs" / "x", 4 * MiB, old),
+        _file(roots.codex_runtimes / "v1" / "f", MiB, old),
+        _file(roots.projects / "p" / "s" / "tool-results" / "t.txt", 4 * MiB, old),
+    ]
+    policy = dataclasses.replace(
+        Policy.from_env({}), projects_cap=1, per_session_cap=1, cache_total_cap=1, uv_cap=1, hf_cap=1,
+        codex_keep=0,
+    )
+    runner = FakeUv(roots.uv_cache)
+    deadline = time.monotonic() + 30
+    projects = disk_budget.prune_projects(policy, deadline, roots=roots, free_probe=_pressed)
+    cache = disk_budget.prune_cache(policy, deadline, roots=roots, runner=runner, free_probe=_pressed)
+    assert all(f.exists() for f in files)
+    assert runner.calls == []
+    assert not roots.deletion_log.exists()
+    for report in (projects, cache):
+        assert (report.freed_bytes, report.per_root, report.deleted) == (0, {}, [])
+    assert sum(policy.report_only in line for line in projects.log + cache.log) == 1
+
+
+@pytest.mark.parametrize("cap", ["uv_cap", "hf_cap"])
+def test_report_only_cache_over_cap_stays_over(home, cap):
+    roots = resolve_roots(home=home, environ={})
+    _file(roots.uv_cache / "blob0", MiB)
+    _file(roots.huggingface / "models--a--b" / "blobs" / "x", MiB)
+    policy = dataclasses.replace(Policy(report_only="x"), **{cap: 1})
+    report = disk_budget.prune_cache(
+        policy, time.monotonic() + 30, roots=roots, runner=FakeUv(roots.uv_cache), free_probe=_pressed
+    )
+    assert report.still_over
+
+
+@pytest.mark.parametrize("reason,word", [("", "deadline"), ("x", "time limit")])
+def test_cache_time_limit_line_avoids_deadline_when_report_only(home, reason, word):
+    roots = resolve_roots(home=home, environ={})
+    _file(roots.uv_cache / "blob0", MiB)
+    report = disk_budget.prune_cache(Policy(report_only=reason), 0.0, roots=roots, runner=FakeUv(roots.uv_cache))
+    assert report.log == [f"{word} reached; sweep resumes next boot"]
 
 
 def test_resolve_roots_honours_uv_cache_dir(home, tmp_path):

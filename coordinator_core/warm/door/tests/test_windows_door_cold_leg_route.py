@@ -189,7 +189,7 @@ def test_the_basename_gate_follows_resolve_own_basename_and_precedes_the_transpo
     main_at = source.index("int main")
     resolve_at = source.index("resolve_own_basename();", main_at)
     gate_at = source.index("door_basename_declares_stdin_read_w(", main_at)
-    connect_at = source.index("CreateFileW(pipe_name", main_at)
+    connect_at = source.index("door_open_pipe(pipe_name", main_at)
     assert resolve_at < gate_at, (
         "the basename gate is reached before resolve_own_basename() runs -- "
         "door_entrypoint_basename() is not yet valid there"

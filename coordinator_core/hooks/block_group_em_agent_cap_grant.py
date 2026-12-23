@@ -25,6 +25,7 @@ from coordinator_core._hook_envelope import deny, no_advisory, payload_of
 from coordinator_core.hooks.support.message_envelope import compose, render
 from coordinator_core.ipc import register_op
 from coordinator_core.machine_profile import apply_guard_level
+from coordinator_core import request_cwd
 
 GUARD_NAME = "block-group-em-agent-cap-grant"
 
@@ -95,7 +96,7 @@ def _handler(params: dict, repo_root=None) -> dict:
             return no_advisory()
         cwd = params.get("cwd")
         if not (isinstance(cwd, str) and cwd):
-            cwd = str(Path.cwd())
+            cwd = str(Path(request_cwd.current()))
         if not _holds_standing(session_id, cwd):
             return no_advisory()
         return apply_guard_level(GUARD_NAME, deny("PreToolUse", _deny_message(params.get("env")))) or no_advisory()

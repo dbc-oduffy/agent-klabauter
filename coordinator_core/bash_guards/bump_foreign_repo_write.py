@@ -257,6 +257,7 @@ from coordinator_core.session import machinery_paths
 from coordinator_core.trusted_root_guard import _settings_home_dir_from_env
 from coordinator_core.write_guards._case_fold_path import casefold_path
 from coordinator_core.write_guards._drive_root import _cwd_is_exempt_session
+from coordinator_core import request_cwd
 
 _DASH_C_ATTACHED_RE = re.compile(r"^-C(.+)$")
 
@@ -1025,7 +1026,7 @@ def _command_invokes_cross_repo_memo(
             return True
         candidate = head
         if not os.path.isabs(candidate):
-            candidate = os.path.join(cwd or os.getcwd(), candidate)
+            candidate = os.path.join(cwd or request_cwd.current(), candidate)
         candidate_cf = _resolve_and_casefold(candidate)
         canonical_cf = _resolve_and_casefold(canonical) if canonical else None
         if candidate_cf is not None and canonical_cf is not None and candidate_cf == canonical_cf:
@@ -1410,7 +1411,7 @@ def _iter_write_sink_candidates(
     except Exception:  # noqa: BLE001 -- fail open, never let a parse crash reach the dispatcher
         return
 
-    effective_cwd = cwd or os.getcwd()
+    effective_cwd = cwd or request_cwd.current()
     cwd_unresolved = False
     for rc in resolved_segments:
         if rc.depth != 0:
@@ -2243,7 +2244,7 @@ def _check_bump_foreign_repo_write_powershell(
     if segments is None:
         return None
 
-    effective_cwd = cwd or os.getcwd()
+    effective_cwd = cwd or request_cwd.current()
     matched_any_cmdlet = False
     cwd_unresolved = False
     # APPLICABILITY BEFORE ROOT RESOLUTION (C3) -- collected here, from the

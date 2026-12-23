@@ -141,6 +141,7 @@ from coordinator_core.hooks.support.session_hub import (
     ensure_session_dir,
     session_id_is_real,
 )
+from coordinator_core import request_cwd
 
 GUARD_NAME = "enforce-agent-model-pin"
 CLASS = "hard-deny"
@@ -176,7 +177,7 @@ _UNPINNED_MODEL_MESSAGE = (
 
 
 def _repo_root_from_cwd(cwd: Optional[str]) -> Optional[str]:
-    probe = os.path.abspath(cwd if isinstance(cwd, str) and cwd else os.getcwd())
+    probe = os.path.abspath(cwd if isinstance(cwd, str) and cwd else request_cwd.current())
     while True:
         if os.path.exists(os.path.join(probe, ".git")):
             return probe

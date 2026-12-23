@@ -59,6 +59,7 @@ from coordinator_core.group_em import nomination
 from coordinator_core.group_em import watch_heartbeat as group_em_watch_heartbeat
 from coordinator_core.hooks._envelope import context_only, no_advisory
 from coordinator_core.ipc import register_op
+from coordinator_core import request_cwd
 
 _UHURA_SCHEMA_VERSION = 1
 
@@ -208,7 +209,7 @@ def resolve_watch_liveness(repo_root: str, now: float) -> Optional[dict]:
 
 def compute_context(payload: dict) -> Optional[str]:
     cwd = payload.get("cwd")
-    repo_root = cwd if isinstance(cwd, str) and cwd else os.getcwd()
+    repo_root = cwd if isinstance(cwd, str) and cwd else request_cwd.current()
 
     liveness = resolve_watch_liveness(repo_root, time.time())
 

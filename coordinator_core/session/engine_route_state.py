@@ -14,6 +14,7 @@ import time
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Optional
+from coordinator_core import request_cwd
 
 PHASE_UNFIRED = "unfired"
 PHASE_IN_FLIGHT = "in_flight"
@@ -303,7 +304,7 @@ def session_sizing_state(payload: dict, session_id: str) -> tuple[bool, bool]:
     try:
         from coordinator_core.hooks import nudge_unrouted_sizing as sizing
 
-        cwd = payload.get("cwd") or os.getcwd()
+        cwd = payload.get("cwd") or request_cwd.current()
         repo_root = sizing._repo_root({"cwd": cwd}) if isinstance(cwd, str) else None
         if not repo_root:
             return True, False

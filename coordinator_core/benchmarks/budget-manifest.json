@@ -407,9 +407,10 @@
         "value": 0.2
       },
       "spawn_count_budget": {
-        "terminal_review_session_walk": 1
+        "terminal_review_session_walk": 1,
+        "detached_producer_children": 2
       },
-      "_rationale": "One bounded `git log --numstat` over the session's own commits (guard_terminal_review._session_commits via git/run.py::run_git); it is the terminal-review gate's only source for which commits are this session's and what code they touch, and every other leg of the Stop fan-in reads files. Counted by coordinator_core/hooks/tests/test_stop_dispatch_spawn_count.py with exact equality; a second spawn on the Stop path fails that test."
+      "_rationale": "One bounded `git log --numstat` over the session's own commits (guard_terminal_review._session_commits via git/run.py::run_git); it is the terminal-review gate's only source for which commits are this session's and what code they touch, and an ordinary Stop starts nothing else. Each due producer (stop_producers) adds one detached child: the disk-budget sweep once per 6 h, the freshness probes once per 6 h or per HEAD move at least 300 s after the last check. Counted by coordinator_core/hooks/tests/test_stop_dispatch_spawn_count.py with exact equality."
     },
     "dispatch.record_halted_run_landed": {
       "target_ms": 300,

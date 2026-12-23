@@ -91,6 +91,7 @@ from coordinator_core.ops.session.guard_settings_integrity import (
     _handler as _guard_settings_integrity_handler,
     _handler_kill_switch_detail as _guard_hooks_kill_switch_detail_handler,
 )
+from coordinator_core import request_cwd
 
 
 def _extract_context(result) -> "Optional[str]":
@@ -147,7 +148,7 @@ def _leg_write_bump_anchor(payload: dict) -> None:
 def _leg_governed_surface_drift(payload: dict) -> "Optional[str]":
     cwd = payload.get("cwd")
     refusals = _uncommitted_surface_refusals(
-        Path(cwd) if isinstance(cwd, str) and cwd else Path.cwd()
+        Path(cwd) if isinstance(cwd, str) and cwd else Path(request_cwd.current())
     )
     if not refusals:
         return None
@@ -192,7 +193,7 @@ def _leg_objective_resume(payload: dict) -> "Optional[str]":
 
     session_id = payload.get("session_id")
     cwd = payload.get("cwd")
-    root = _repo_root_of(cwd if isinstance(cwd, str) and cwd else str(Path.cwd()))
+    root = _repo_root_of(cwd if isinstance(cwd, str) and cwd else str(Path(request_cwd.current())))
     if root is None or not isinstance(session_id, str) or not session_id:
         return None
     transcript = payload.get("transcript_path")

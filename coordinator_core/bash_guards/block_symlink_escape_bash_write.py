@@ -34,6 +34,7 @@ from coordinator_core.bash_guards._write_bump_sink_shapes import _host_is_window
 from coordinator_core.bash_guards.bump_outside_repo_write import _is_under, _iter_write_sink_candidates
 from coordinator_core.machine_profile import apply_guard_level
 from coordinator_core.write_guards._case_fold_path import casefold_path
+from coordinator_core import request_cwd
 
 GUARD_NAME = "block-symlink-escape-bash-write"
 CLASS = "hard-deny"
@@ -221,7 +222,7 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         cmd = (tool_input.get("command") if isinstance(tool_input, dict) else None) or ""
         if not cmd:
             return None
-        cwd = payload.get("cwd") or os.getcwd()
+        cwd = payload.get("cwd") or request_cwd.current()
         cmd = _substitute_which(cmd.replace("\r", ""))
         candidates = list(_iter_write_sink_candidates(cmd, cwd))
         if not candidates:

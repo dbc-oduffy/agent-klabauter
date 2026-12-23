@@ -471,6 +471,31 @@ def test_admit_bad_booking_field_values_return_error(home: Path, extra: dict) ->
     assert "error" in op._groupem_capacity_admit({"job_type": "fits", **extra})
 
 
-@pytest.mark.parametrize("params", [{}, {"run": "r"}, {"run": "r", "progress": -1}, {"run": "r", "progress": "x"}, {"progress": 1}])
+def test_job_progress_binds_a_started_process_and_refuses_a_dead_one(home: Path, monkeypatch) -> None:
+    from coordinator_core.group_em import session_registry
+
+    assert _call("capacity_admit", {"job_type": "fits", "run": "go-1"})["grant"] is True
+    monkeypatch.setattr(session_registry, "pid_alive", lambda pid: False)
+    assert op._groupem_job_progress({"run": "go-1", "pid": 4242})["reason"] == "pid_not_running"
+    assert capacity_admit.read_booked(home) == []
+    monkeypatch.setattr(session_registry, "pid_alive", lambda pid: True)
+    assert op._groupem_job_progress({"run": "go-1", "pid": os.getpid()}) == {"updated": True, "run": "go-1"}
+    row = capacity_admit.read_booked(home)[0]
+    assert row["pid"] == os.getpid() and row["pid_started_at"] and row["pid_bound_at"]
+
+
+def test_job_progress_ends_a_grant_on_another_registered_root_through_box_id(home: Path, tmp_path: Path) -> None:
+    peer = _peer(tmp_path, _sample())
+    assert _call("capacity_admit", {"job_type": "fits", "run": "far", "box_id": peer})["grant"] is True
+    assert op._groupem_job_progress({"run": "far", "done": True})["reason"] == "no_grant"
+    assert op._groupem_job_progress({"run": "far", "done": True, "box_id": peer}) == {"updated": True, "run": "far"}
+    assert capacity_admit.read_held(home=tmp_path / "peer") == []
+    assert "not registered" in op._groupem_job_progress({"run": "far", "done": True, "box_id": "nowhere"})["error"]
+
+
+@pytest.mark.parametrize("params", [
+    {}, {"run": "r"}, {"run": "r", "progress": -1}, {"run": "r", "progress": "x"}, {"progress": 1},
+    {"run": "r", "done": False}, {"run": "r", "pid": 0}, {"run": "r", "pid": True}, {"run": "r", "done": True, "box_id": ""},
+])
 def test_job_progress_bad_params_return_error(params: dict) -> None:
     assert "error" in op._groupem_job_progress(params)

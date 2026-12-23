@@ -6863,19 +6863,23 @@ def _fire_sessionstart_ensure_http_forwarder_control() -> Optional[Dict[str, Any
 
 
 def _fire_stop_dispatch() -> Optional[Dict[str, Any]]:
-    with pytest.MonkeyPatch.context() as mp:
-        with tempfile.TemporaryDirectory(prefix="guard-message-corpus-sd-", dir=_neutral_scratch_parent()) as scratch:
-            os.makedirs(os.path.join(scratch, ".git"))
-            mp.setenv("COORDINATOR_EM_REPORT_ALTITUDE_TALLY_DIR", str(Path(scratch) / ".tally"))
-            payload = {
-                "payload": {
-                    "session_id": "sess-%s" % uuid.uuid4().hex,
-                    "cwd": scratch,
-                    "stop_hook_active": False,
-                    "last_assistant_message": "See test.py:42 and foo/bar.py:10 for details.",
-                }
+    with tempfile.TemporaryDirectory(prefix="guard-message-corpus-sd-", dir=_neutral_scratch_parent()) as scratch:
+        os.makedirs(os.path.join(scratch, ".git"))
+        transcript = Path(scratch) / "t.jsonl"
+        transcript.write_text(
+            _json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "I am waiting on you."}]}})
+            + "\n",
+            encoding="utf-8",
+        )
+        payload = {
+            "payload": {
+                "session_id": "sess-%s" % uuid.uuid4().hex,
+                "cwd": scratch,
+                "stop_hook_active": False,
+                "transcript_path": str(transcript),
             }
-            return _stop_envelope_or_none(_run_maybe_async(_hook_stop_dispatch._handler(payload)))
+        }
+        return _to_envelope_or_none(_run_maybe_async(_hook_stop_dispatch._handler(payload)))
 
 
 def _fire_stop_dispatch_control() -> Optional[Dict[str, Any]]:
@@ -7711,7 +7715,7 @@ HOOK_ROWS: List[HookRow] = [
         False,
         _fire_sessionstart_ensure_http_forwarder_control,
     ),
-    HookRow("stop_dispatch", "fire-em-report-altitude", True, _fire_stop_dispatch),
+    HookRow("stop_dispatch", "fire-false-pm-park", True, _fire_stop_dispatch),
     HookRow("stop_dispatch", "control-no-legs-fire", False, _fire_stop_dispatch_control),
     HookRow("strip_worktree_isolation", "fire-worktree-isolation", True, _fire_strip_worktree_isolation),
     HookRow(

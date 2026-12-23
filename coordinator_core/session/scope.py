@@ -67,6 +67,7 @@ from typing import Callable, Dict, Iterable, List, Literal, Mapping, NamedTuple,
 from coordinator_core.git.run import GitResult, run_git
 from coordinator_core.session import claim_index, core, liveness, touch_record
 from coordinator_core.session.path_dialect import canonicalize_relative_path
+from coordinator_core import request_cwd
 
 _LOG = logging.getLogger(__name__)
 
@@ -1685,7 +1686,7 @@ def contested_by_live_peers(
         from coordinator_core.git import repo_root as _repo_root_mod
         from coordinator_core.ops.warp_run_deliverable import live_run_write_claims
 
-        root = _repo_root_mod.show_toplevel(cwd) or cwd or os.getcwd()
+        root = _repo_root_mod.show_toplevel(cwd) or cwd or request_cwd.current()
         run_claims = live_run_write_claims(Path(root), sorted(wanted), exclude_session=sid, cwd=cwd)
     except Exception:
         return None

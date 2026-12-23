@@ -284,6 +284,8 @@ _EXCEPTIONS: tuple[tuple[str, str, str, str], ...] = (
      'sibling = exe.with_name("pythonw.exe")',
      "Task Scheduler starts it, so no creation flag can be passed, and python.exe there opens a "
      "focus-stealing console."),
+    ("coordinator_core/install/engine_floor_decide.py", "pythonw",
+     'if exe.name.lower() == "pythonw.exe":', "Maps away from pythonw; never launches it."),
     ("coordinator_core/__init__.py", "create_new_console",
      "own_console = subprocess.CREATE_NEW_CONSOLE",
      "Mask that detects a caller's flag; never passed to a spawn."),

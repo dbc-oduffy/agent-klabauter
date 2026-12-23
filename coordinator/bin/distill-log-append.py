@@ -32,11 +32,14 @@ text>", "header_opened": <bool>, "log_path": "<str>", "written_paths": ["<str>",
 Batch: {"rows_appended": <int>, "rows": ["<rendered row text>", ...], "log_path": "<str>",
 "written_paths": [...]}. `written_paths` lists the files changed, in order: commit all of
 them. Exits 0 on success; exits 1 with a JSON error object on stdout
-({"error": "<message>"}) for an invalid disposition, empty field, malformed batch line, or
-a row too large for any shard.
+({"error": "<message>"}) for an invalid disposition, empty field, malformed batch line, a
+row too large for any shard, or a log locked by another writer. When files are left holding
+part of a batch the error object also has "partial_files": ["<str>", ...]. SIGTERM or Ctrl-C
+during a write restores the log before the process ends. After a killed multi-file write,
+the next append refuses with "partial_files".
 
 Negative-spec: does not rewrite existing rows, does not reorder `## Run` blocks, and
-never writes a partial batch — a refused batch writes nothing.
+a refused batch writes nothing.
 
 Relocated from bin/distill-log-append.py (DEC-3, 2026-07-23
 Agent-klabauter-driven-ceremony-redesign) to coordinator/bin/ conventions — discoverability
@@ -57,6 +60,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import signal
 import sys
 from pathlib import Path
 
@@ -97,7 +101,7 @@ def _load_batch_rows(batch_arg: str, default_run_id: str | None) -> list[dict[st
 
 def main(argv: list[str] | None = None) -> int:
     _bootstrap_engine()
-    from coordinator_core.distill.log_append import plan_append, render_row, write_append
+    from coordinator_core.distill.log_append import PartialLogWriteError, append_batch, render_row
 
     parser = argparse.ArgumentParser(
         description=(
@@ -156,8 +160,7 @@ def main(argv: list[str] | None = None) -> int:
                     "run_id": args.run_id,
                 }
             ]
-        plan = plan_append(Path(args.log_path), rows)
-        write_append(plan)
+        plan = append_batch(Path(args.log_path), rows)
         if args.batch:
             payload = {
                 "rows_appended": len(plan.results),
@@ -172,7 +175,10 @@ def main(argv: list[str] | None = None) -> int:
             }
         payload["written_paths"] = [path.as_posix() for path, _prior, _new in plan.writes]
     except (ValueError, OSError) as exc:
-        json.dump({"error": str(exc)}, sys.stdout)
+        error: dict[str, object] = {"error": str(exc)}
+        if isinstance(exc, PartialLogWriteError):
+            error["partial_files"] = [path.as_posix() for path in exc.partial_files]
+        json.dump(error, sys.stdout)
         sys.stdout.write("\n")
         return 1
 
@@ -182,4 +188,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # SystemExit unwinds through write_append, which restores the log.
+    signal.signal(signal.SIGTERM, lambda signum, _frame: sys.exit(128 + signum))
     sys.exit(main())

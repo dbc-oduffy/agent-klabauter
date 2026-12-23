@@ -60,6 +60,7 @@ from coordinator_core.hooks.support.session_hub import (
 )
 from coordinator_core.ipc import register_op
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core import request_cwd
 
 _KILL_SWITCH = "COORDINATOR_HOOK_PREUSE_SEARCH_DISPATCH_DISABLED"
 _SEARCH_TOOLS = frozenset({"Read", "Grep", "Glob"})
@@ -171,7 +172,7 @@ SHAPES: Tuple[SearchShape, ...] = (
 def _search_root(params: dict, tool_input: dict) -> Optional[str]:
     cwd = params.get("cwd")
     if not isinstance(cwd, str) or not cwd:
-        cwd = os.getcwd()
+        cwd = request_cwd.current()
     path = tool_input.get("path")
     if not isinstance(path, str) or not path:
         return cwd

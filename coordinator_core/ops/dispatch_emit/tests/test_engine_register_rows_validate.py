@@ -35,5 +35,5 @@ def test_every_engine_written_row_validates(tmp_path: Path, status) -> None:
     rl.revise(tmp_path, run, verbatim="a peer revision", sender="peer-1")
     doc = yaml.safe_load(path.read_text(encoding="utf-8"))
     rows = doc["requirement_register"]["rows"]
-    assert {r["anchor"].split("@")[0] for r in rows} >= {"pm_verbatims", "ask", "revision"}
+    assert {r["anchor"].split("@")[0].split(" turn ")[0] for r in rows} >= {"pm_verbatims", "ask", "revision"}
     assert validate_frontmatter(doc, rl._SIZING_SCHEMA) == []

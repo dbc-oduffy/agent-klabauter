@@ -46,11 +46,14 @@ Coordinator-content-repo/docs/contracts/distill-engine-scripts.md § 7 (binding 
 
 from __future__ import annotations
 
+import json
 import pytest
+import runpy
 from pathlib import Path
 
 pytestmark = pytest.mark.complete
 
+from coordinator_core.distill import log_append
 from coordinator_core.distill._common import parse_distillation_log
 from coordinator_core.distill.log_normalize import (
     AlreadyCanonicalError,
@@ -1038,3 +1041,51 @@ def test_three_column_row_before_any_run_header_is_skipped_not_dropped(tmp_path:
     result = normalize_log(log_path)
     assert result.rows_migrated == 0
     assert result.rows_skipped == 1
+
+
+@pytest.mark.parametrize(
+    "normalize,text",
+    [
+        (normalize_log, LEGACY_FIXTURE),
+        (normalize_arrow_dialects_log, "## Run r1\n- a.md -> DELETED gone\n"),
+    ],
+    ids=["legacy", "arrow"],
+)
+def test_normalizers_refuse_a_locked_log_and_run_once_it_is_free(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, normalize, text: str
+) -> None:
+    log_path = tmp_path / "distillation-log.md"
+    log_path.write_text(text, encoding="utf-8")
+    before = log_path.read_bytes()
+    real = log_append.held_lock
+    monkeypatch.setattr(
+        log_append, "held_lock", lambda target, **kw: real(target, **{**kw, "timeout": 0.2})
+    )
+
+    with real(log_path):
+        with pytest.raises(log_append.LogBusyError):
+            normalize(log_path)
+    assert [p.name for p in tmp_path.iterdir()] == [log_path.name]
+    assert log_path.read_bytes() == before
+
+    assert normalize(log_path).rows_migrated > 0
+
+
+def test_normalize_cli_reports_a_locked_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    log_path = tmp_path / "distillation-log.md"
+    log_path.write_text(LEGACY_FIXTURE, encoding="utf-8")
+    real = log_append.held_lock
+    monkeypatch.setattr(
+        log_append, "held_lock", lambda target, **kw: real(target, **{**kw, "timeout": 0.2})
+    )
+    cli = Path(__file__).resolve().parents[3] / "coordinator" / "bin" / "distill-log-normalize.py"
+    monkeypatch.syspath_prepend(str(cli.parent))
+    main = runpy.run_path(str(cli))["main"]
+
+    with real(log_path):
+        assert main(["--log-path", str(log_path)]) == 1
+
+    assert "log is busy" in json.loads(capsys.readouterr().out)["error"]
+    assert log_path.read_text(encoding="utf-8") == LEGACY_FIXTURE

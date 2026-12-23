@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import threading
+
 import pytest
 
+from coordinator_core import dispatch_abandon
+from coordinator_core.hooks import _preuse_phases as pp
 from coordinator_core.hooks import preuse_workflow_dispatch as pwd
+from coordinator_core.hooks.event_dispatch import dispatch_event
 
 _PRE = "PreToolUse"
 
@@ -139,6 +144,27 @@ def test_submission_answer_without_script_is_refused_with_its_words(monkeypatch)
 
     assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert "bad args" in out["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+@pytest.mark.deliberate_wall_clock(reason="the submit handler must outlast the hook deadline; blocked time burns no CPU")
+@pytest.mark.parametrize("name,op", [
+    ("coordinator:engine-ask", "hooks.submit_engine_ask"),
+    ("coordinator:bug-blitz", "hooks.submit_bug_blitz"),
+])
+def test_cut_off_submission_through_dispatch_event_is_the_unanswered_envelope(monkeypatch, name, op):
+    release = threading.Event()
+    _install(monkeypatch, {pwd._SUBMISSION_MODULES[op]: lambda _p: release.wait(3.0) and {}})
+    # The nested frame gets the later deadline, so the outer one stops first even on a coarse timer.
+    deadlines = iter([dispatch_abandon.REPLY_MARGIN_SECS + 0.6])
+    monkeypatch.setattr(pp, "_door_deadline_s", lambda: next(deadlines, dispatch_abandon.REPLY_MARGIN_SECS + 2.0))
+    try:
+        out = dispatch_event({"hook_event_name": _PRE, "tool_name": "Workflow", "tool_input": {"name": name}})
+    finally:
+        release.set()
+    own = pwd.unanswered(op, "hook timed out")
+    said = own.get("systemMessage") or own["hookSpecificOutput"]["permissionDecisionReason"]
+    assert out == {"systemMessage": said,
+                   "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": said}}
 
 
 def test_non_stub_call_never_reaches_a_submit_op(monkeypatch):

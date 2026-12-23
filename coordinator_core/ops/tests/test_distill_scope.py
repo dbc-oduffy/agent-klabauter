@@ -49,6 +49,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.distill.manifest_schema import canonical_manifest_bytes
+from coordinator_core.ops._distill_containment import DistillPathError
 from coordinator_core.ops import distill_scope as ds
 from coordinator_core.ops.distill_scope import (
     DR146_DATE_PREFIX_RE,
@@ -951,9 +952,174 @@ def test_the_handler_scopes_an_absent_log_repo(fixture_repo) -> None:
 def test_the_handler_scopes_params_repo_root_not_the_injected_repo(fixture_repo, tmp_path: Path) -> None:
     other = tmp_path / "other"
     (other / "archive" / "specs").mkdir(parents=True)
+    _write(fixture_repo / ".git" / "HEAD", "ref: refs/heads/main\n")
     result = _handler({"run_id": "r", "repo_root": str(fixture_repo / ".git")}, repo_root=other / ".git")
     assert (fixture_repo / result["input_json_path"]).is_file()
     assert not (other / "state").exists()
+
+
+# ---------------------------------------------------------------------------
+# Containment: a refused call reads, writes and deletes nothing outside the repo
+# ---------------------------------------------------------------------------
+
+_HOSTILE = ("absolute", "dotdot", "dot_git", "symlink")
+
+
+def _outside_bytes(root: Path) -> dict[str, bytes]:
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def _symlink(link: Path, target: Path) -> None:
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        link.symlink_to(target, target_is_directory=target.is_dir())
+    except (OSError, NotImplementedError):
+        pytest.skip("host cannot create a symlink")
+
+
+@pytest.fixture()
+def contained(fixture_repo: Path, tmp_path: Path) -> tuple[Path, Path, Path]:
+    """``(repo, outside dir, an old unconsumed scope dir a successful call would retire)``."""
+    outside = tmp_path / "outside"
+    _write(outside / "keep.md", "---\nstatus: implemented\n---\nkeep\n")
+    old = fixture_repo / "state" / "scratch" / "artifact-distillation" / "old-run"
+    for name in ("input.json", "workflow-input.json"):
+        _write(old / name, "{}")
+    stamp = time.time() - 3 * 24 * 3600
+    for path in (old / "input.json", old / "workflow-input.json", old):
+        os.utime(path, (stamp, stamp))
+    return fixture_repo, outside, old
+
+
+def _hostile(shape: str, repo: Path, outside: Path) -> str:
+    if shape == "symlink":
+        _symlink(repo / "escape", outside)
+        return "escape"
+    return {"absolute": str(outside), "dotdot": "../outside", "dot_git": ".git/x"}[shape]
+
+
+@pytest.mark.parametrize("shape", _HOSTILE)
+@pytest.mark.parametrize(
+    "param",
+    ["specs_dir", "plans_dir", "handoffs_dir", "memos_dir", "log_path", "wiki_dirs[1]", "cohort_specs[0].glob", "run_id"],
+)
+def test_handler_refuses_a_hostile_path_and_touches_nothing(contained, param: str, shape: str) -> None:
+    repo, outside, old = contained
+    if param == "run_id":
+        if shape == "symlink":
+            _symlink(repo / "state" / "scratch" / "artifact-distillation" / "linked", outside)
+            value: object = "linked"
+        else:
+            value = {"absolute": str(outside), "dotdot": "../../../../outside", "dot_git": ".git"}[shape]
+        params = {"run_id": value}
+    else:
+        value = _hostile(shape, repo, outside)
+        if param == "wiki_dirs[1]":
+            params = {"run_id": "r", "wiki_dirs": ["docs/wiki", value]}
+        elif param == "cohort_specs[0].glob":
+            params = {"run_id": "r", "cohort_specs": [{"name": "x", "glob": f"{value}/*.md"}]}
+        else:
+            params = {"run_id": "r", param: value}
+    before = _outside_bytes(outside)
+
+    with pytest.raises(DistillPathError) as caught:
+        _handler(params, repo_root=repo / ".git")
+
+    assert caught.value.param == param
+    assert _outside_bytes(outside) == before
+    assert old.is_dir()
+
+
+@pytest.mark.parametrize("param", ["specs_dir", "wiki_dirs[0]"])
+def test_handler_refuses_a_non_string_path(contained, param: str) -> None:
+    repo, _outside, old = contained
+    params = {"run_id": "r", "wiki_dirs": [7]} if param == "wiki_dirs[0]" else {"run_id": "r", "specs_dir": 7}
+    with pytest.raises(DistillPathError) as caught:
+        _handler(params, repo_root=repo / ".git")
+    assert caught.value.param == param
+    assert old.is_dir()
+
+
+def test_handler_accepted_call_retires_the_old_scope_dir(contained) -> None:
+    repo, _outside, old = contained
+    _handler({"run_id": "r"}, repo_root=repo / ".git")
+    assert not old.exists()
+
+
+@pytest.mark.parametrize("value", ["", "relative/repo", "{plain}"])
+def test_handler_refuses_a_repo_root_that_is_not_a_git_repo(contained, tmp_path: Path, value: str) -> None:
+    repo, _outside, old = contained
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    with pytest.raises(DistillPathError) as caught:
+        _handler({"run_id": "r", "repo_root": value.format(plain=plain)}, repo_root=repo / ".git")
+    assert caught.value.param == "repo_root"
+    assert not (plain / "state").exists()
+    assert old.is_dir()
+
+
+@pytest.mark.parametrize(
+    ("link", "param"),
+    [
+        ("archive/specs/2026-07-09-linked.md", "specs_dir"),
+        ("cross-repo/archive/2026-07-09-linked.md", "cohort_specs[0].glob"),
+        ("docs/wiki/linked.md", "wiki_dirs[0]"),
+        ("state/distillation-log/2026-07.md", "log_path"),
+        ("state/scratch/artifact-distillation/r/digest", "run_id"),
+    ],
+)
+def test_handler_refuses_a_symlink_found_inside_a_scanned_place(contained, link: str, param: str) -> None:
+    repo, outside, old = contained
+    _symlink(repo / link, outside if param == "run_id" else outside / "keep.md")
+    before = _outside_bytes(outside)
+    with pytest.raises(DistillPathError) as caught:
+        _handler({"run_id": "r"}, repo_root=repo / ".git")
+    assert caught.value.param == param
+    assert _outside_bytes(outside) == before
+    assert old.is_dir()
+
+
+@pytest.mark.parametrize("linked", ["run", "record"])
+def test_a_warp_run_leading_outside_is_refused_and_not_written(contained, linked: str) -> None:
+    repo, outside, _old = contained
+    _write(outside / "run.json", "{}")
+    if linked == "run":
+        _symlink(repo / "state" / "warp" / "linked", outside)
+    else:
+        _write(repo / "state" / "warp" / "linked" / "run.json", "{}")
+        _symlink(repo / "state" / "warp" / "linked" / "run-outcome.json", outside / "keep.md")
+    before = _outside_bytes(outside)
+    with pytest.raises(DistillPathError):
+        _handler({"run_id": "r"}, repo_root=repo / ".git")
+    assert _outside_bytes(outside) == before
+
+
+def test_direct_callers_are_checked_on_the_resolved_defaults(contained) -> None:
+    repo, outside, old = contained
+    shutil.rmtree(repo / "docs" / "wiki")
+    _symlink(repo / "docs" / "wiki", outside)
+    for call in (lambda: compute_scope(repo, run_id="r"), lambda: scannable_count(repo)):
+        with pytest.raises(DistillPathError):
+            call()
+    with pytest.raises(DistillPathError):
+        ds.retire_prior_scope_dirs(repo, "../x")
+    assert old.is_dir()
+
+
+def test_scannable_count_takes_an_absolute_log_path_only_inside_the_repo(contained) -> None:
+    repo, outside, _old = contained
+    relative = scannable_count(repo, log_path="state/distillation-log.md")
+    assert scannable_count(repo, log_path=str(repo / "state" / "distillation-log.md")) == relative
+    with pytest.raises(DistillPathError):
+        scannable_count(repo, log_path=str(outside / "log.md"))
+
+
+def test_the_documented_defaults_work_where_no_directory_exists(tmp_path: Path) -> None:
+    bare = tmp_path / "bare"
+    (bare / ".git").mkdir(parents=True)
+    _write(bare / ".git" / "HEAD", "ref: refs/heads/main\n")
+    result = _handler({"run_id": "r", "repo_root": str(bare)})
+    assert (bare / result["input_json_path"]).is_file()
 
 
 def test_the_handler_without_params_repo_root_scopes_the_injected_repo(fixture_repo, tmp_path: Path) -> None:

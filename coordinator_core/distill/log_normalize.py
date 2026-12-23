@@ -161,7 +161,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from coordinator_core.distill._common import _ROW_RE, DISPOSITIONS, parse_distillation_log
-from coordinator_core.distill.log_append import render_row
+from coordinator_core.distill.log_append import log_lock, render_row
 
 __all__ = [
     "CANONICAL_HEADER_MARKER",
@@ -406,6 +406,15 @@ def _row_round_trips(row_text: str, run_id: str, path: str, disposition: str, re
 
 
 def normalize_log(log_path: Path) -> NormalizeResult:
+    """`_normalize_log` under `log_lock`, so no append lands between the read and the replace.
+
+    Raises LogBusyError when the log is locked.
+    """
+    with log_lock(log_path):
+        return _normalize_log(log_path)
+
+
+def _normalize_log(log_path: Path) -> NormalizeResult:
     """Migrate the legacy pipe-table log at `log_path` to C1 canonical shape in place.
 
     Steps:
@@ -676,6 +685,16 @@ def _arrow_dialect_fate(token: str, rest: str) -> str:
 
 
 def normalize_arrow_dialects_log(log_path: Path) -> NormalizeResult:
+    """`_normalize_arrow_dialects_log` under `log_lock`, so no append lands between the read
+    and the replace.
+
+    Raises LogBusyError when the log is locked.
+    """
+    with log_lock(log_path):
+        return _normalize_arrow_dialects_log(log_path)
+
+
+def _normalize_arrow_dialects_log(log_path: Path) -> NormalizeResult:
     """Migrate the three arrow-edged non-canonical dialects (see module docstring) found
     in an already `## Run`-headered log at `log_path` to canonical rows, in place,
     line-by-line, preserving every other line (headers with trailing prose, comments,

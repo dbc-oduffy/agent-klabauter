@@ -466,6 +466,9 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     "hooks.session_start_thread_caps": OpClass.MUTATING,
     # MUTATING by DR-208's default: the first five write state, the last two are unaffirmed.
     "hooks.em_engine_nag": OpClass.MUTATING,
+    # Run a registered third-party script, and start the processes that run it.
+    "hooks.foreign_hook": OpClass.MUTATING,
+    "hooks.foreign_hook_warm": OpClass.MUTATING,
     "hooks.session_start_codex_windowsapps_heal": OpClass.MUTATING,
     "hooks.em_presubmit_advisory": OpClass.MUTATING,
     "hooks.guard_corpus_first": OpClass.MUTATING,

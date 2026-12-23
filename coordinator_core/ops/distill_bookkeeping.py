@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from coordinator_core.ipc import register_op
+from coordinator_core.ops._distill_containment import require_run_dir
 
 DEFAULT_PLAN_CAP = 25
 _DISPOSAL_MANIFEST_MISSING = "no disposal manifest for this run"
@@ -128,6 +129,8 @@ async def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
 
     common_dir = Path(repo_root)
     worktree = main_worktree_root(common_dir)
+    # Outside the steps: a refused run id must not reach the archive or scratch steps.
+    require_run_dir(worktree, "run_id", run_id)
 
     steps: dict[str, dict[str, Any]] = {}
     steps["disposal"] = await _disposal_step(common_dir, worktree, run_id, harvest)

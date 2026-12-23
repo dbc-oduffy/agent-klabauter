@@ -107,6 +107,8 @@ OP_MODULE_MAP: Dict[str, str] = {
     "hooks.session_start_group_em_autoenter": "coordinator_core.hooks.session_start_group_em_autoenter",
     "hooks.session_start_thread_caps":       "coordinator_core.hooks.session_start_thread_caps",
     "hooks.em_engine_nag":                    "coordinator_core.hooks.em_engine_nag",
+    "hooks.foreign_hook":                     "coordinator_core.hooks.foreign_hook",
+    "hooks.foreign_hook_warm":                "coordinator_core.hooks.foreign_hook",
     "hooks.session_start_codex_windowsapps_heal": "coordinator_core.hooks.session_start_codex_windowsapps_heal",
     "hooks.em_presubmit_advisory":            "coordinator_core.hooks.em_presubmit_advisory",
     "hooks.guard_corpus_first":               "coordinator_core.hooks.guard_corpus_first",

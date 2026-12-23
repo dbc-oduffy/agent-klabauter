@@ -92,8 +92,8 @@ def test_bind_seeds_the_register_in_order_and_is_idempotent(run):
     rl.bind(repo, RUN, REL, ask_text="a raw ask")
     rows = _rows(repo)
     assert [(r["id"], r["source_text"], r["anchor"], r["status"]) for r in rows] == [
-        ("R1", "build the op", "pm_verbatims", "open"),
-        ("R2", "keep it under 500ms", "pm_verbatims", "open"),
+        ("R1", "build the op", "pm_verbatims turn 1", "open"),
+        ("R2", "keep it under 500ms", "pm_verbatims turn 2", "open"),
         ("R3", "a raw ask", "ask", "open"),
     ]
     ledger = rl.read_ledger(repo, run[1])
@@ -570,7 +570,7 @@ def test_a_relayed_row_is_a_requirement_and_never_supersedes_a_pm_verbatim(repo)
 def test_a_relayed_bind_seeds_no_pm_verbatim_rows(repo):
     rl.start(repo, RUN, all_of_pm_ask=False)
     rl.bind(repo, RUN, REL, relayed_text="relayed words")
-    assert not [r for r in _rows(repo) if r["anchor"] == "pm_verbatims"]
+    assert not [r for r in _rows(repo) if r["anchor"].startswith("pm_verbatims")]
     assert len(rl.read_ledger(repo, repo / RECORD_DIR_ROOT / RUN).items) == 1
 
 

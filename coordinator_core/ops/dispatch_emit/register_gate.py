@@ -21,7 +21,7 @@ from coordinator_core.ops.dispatch_emit.plan_row_coding import yaml_load
 from coordinator_core.ops.dispatch_emit.worktree_snapshot import read_rel
 from coordinator_core.session.record_homes import home_dir
 
-RESOLUTION_RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$")
+RESOLUTION_RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}\Z")
 
 
 def sizing_file_rel(worktree_root: Path, cited: str) -> Optional[str]:

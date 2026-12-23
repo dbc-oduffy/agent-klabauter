@@ -99,7 +99,11 @@ def build(sample: dict, home: Optional[Path] = None, now: Optional[float] = None
         reason = sample.get("gpu_unavailable")
         record["gpu_unavailable"] = reason if isinstance(reason, str) and reason else GPU_NOT_SAMPLED
     jobs = sample.get("jobs")
-    record["jobs"] = [_pick(j, _JOB_KEYS) for j in jobs] if isinstance(jobs, list) else []
+    record["jobs"] = [
+        # A grant ledger row says nothing about a start, so its mark survives the stamp.
+        {**_pick(j, _JOB_KEYS), **({"granted": True} if isinstance(j, dict) and j.get("granted") is True else {})}
+        for j in jobs
+    ] if isinstance(jobs, list) else []
     return record
 
 

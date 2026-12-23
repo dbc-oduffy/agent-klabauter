@@ -8,6 +8,7 @@ where they are absent.
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 import json
 import math
@@ -72,6 +73,155 @@ def test_from_env_still_overrides_cache_total_cap():
     assert Policy.from_env({"COORDINATOR_DISK_BUDGET_CACHE_TOTAL_CAP": "123"}).cache_total_cap == 123
 
 
+# --- machine-local key, report-only and the session note ------------------------------------
+
+@pytest.fixture(autouse=True)
+def _isolated_registry(tmp_path, monkeypatch):
+    registry = tmp_path / "registry"
+    registry.mkdir()
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(registry))
+    monkeypatch.delenv("MACHINE_LOCAL_DISK_BUDGET_CAPS", raising=False)
+    return registry
+
+
+def _set_key(registry: Path, toml_value: str) -> None:
+    (registry / "registry.local.toml").write_text(f'"disk_budget.caps" = {toml_value}\n', encoding="utf-8")
+
+
+def test_no_variable_and_no_key_is_the_default_policy():
+    assert Policy.from_env({}) == Policy()
+
+
+def test_blank_key_is_no_key(_isolated_registry):
+    _set_key(_isolated_registry, '"  "')
+    assert Policy.from_env({}) == Policy()
+
+
+def test_key_field_is_used_and_the_environment_wins(_isolated_registry):
+    _set_key(_isolated_registry, '"uv_cap=1024, codex_keep=5,deadline_s=2.5"')
+    keyed = Policy.from_env({})
+    assert (keyed.uv_cap, keyed.codex_keep, keyed.deadline_s, keyed.report_only) == (1024, 5, 2.5, "")
+    mixed = Policy.from_env({"COORDINATOR_DISK_BUDGET_UV_CAP": "2048"})
+    assert (mixed.uv_cap, mixed.codex_keep, mixed.report_only) == (2048, 5, "")
+
+
+@pytest.mark.parametrize("value", [
+    '"uv_cap"', '"uv_cap=1,"', '"no_such=1"', '"report_only=1"', '"uv_cap=1,uv_cap=2"',
+    '"uv_cap=-1"', '"uv_cap=nan"', '"hf_cap=inf"', '"uv_cap=deadline"', "{ uv_cap = 1 }",
+])
+def test_malformed_key_is_report_only_and_keeps_defaults(_isolated_registry, value):
+    _set_key(_isolated_registry, value)
+    policy = Policy.from_env({})
+    assert "disk_budget.caps" in policy.report_only
+    assert "deadline" not in policy.report_only
+    assert dataclasses.replace(policy, report_only="") == Policy()
+
+
+@pytest.mark.parametrize("field,raw", [("codex_keep", "0.5"), ("uv_cap", "0.9")])
+def test_fractional_value_for_an_int_field_is_unreadable_never_zero(_isolated_registry, field, raw):
+    env_name = f"COORDINATOR_DISK_BUDGET_{field.upper()}"
+    by_env = Policy.from_env({env_name: raw})
+    assert getattr(by_env, field) == getattr(Policy(), field) and env_name in by_env.report_only
+    _set_key(_isolated_registry, f'"{field}={raw}"')
+    by_key = Policy.from_env({})
+    assert getattr(by_key, field) == getattr(Policy(), field) and "disk_budget.caps" in by_key.report_only
+
+
+def test_explicit_zero_is_a_zero_cap(_isolated_registry):
+    policy = Policy.from_env({"COORDINATOR_DISK_BUDGET_CODEX_KEEP": "0"})
+    assert (policy.codex_keep, policy.report_only) == (0, "")
+
+
+def test_unparseable_registry_file_is_report_only(_isolated_registry):
+    (_isolated_registry / "registry.local.toml").write_text("not = = toml", encoding="utf-8")
+    assert "cannot be read" in Policy.from_env({}).report_only
+
+
+def test_unimportable_resolver_is_report_only(monkeypatch):
+    monkeypatch.setitem(sys.modules, "coordinator_core.machine_resolver", None)
+    assert "cannot be read" in Policy.from_env({}).report_only
+
+
+@pytest.mark.parametrize("raw", ["junk", "nan", "inf", "-1"])
+def test_malformed_variable_keeps_the_default_and_is_report_only(_isolated_registry, raw):
+    _set_key(_isolated_registry, '"hf_cap=1"')
+    policy = Policy.from_env({"COORDINATOR_DISK_BUDGET_HF_CAP": raw})
+    assert policy.hf_cap == Policy().hf_cap
+    assert "COORDINATOR_DISK_BUDGET_HF_CAP" in policy.report_only
+
+
+def test_engine_report_only_variable_sets_the_reason():
+    policy = Policy.from_env({"COORDINATOR_DISK_BUDGET_REPORT_ONLY": "session set UV_CAP; deadline"})
+    assert policy.report_only == "session set UV_CAP; DEADLINE"
+
+
+def _session(monkeypatch, tmp_path, session_id="sess-1"):
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", session_id)
+    for name in [k for k in os.environ if k.startswith(disk_budget.ENV_PREFIX)]:
+        monkeypatch.delenv(name)
+    return home / ".claude" / "disk-budget"
+
+
+def test_no_argument_form_records_names_and_removes_the_note(monkeypatch, tmp_path):
+    state = _session(monkeypatch, tmp_path)
+    stale = state / "session-caps" / "old.json"
+    stale.parent.mkdir(parents=True)
+    stale.write_text('{"names": []}', encoding="utf-8")
+    then = time.time() - 31 * 24 * HOUR
+    os.utime(stale, (then, then))
+    monkeypatch.setenv("COORDINATOR_DISK_BUDGET_UV_CAP", "1024")
+    monkeypatch.setenv("COORDINATOR_DISK_BUDGET_HF_CAP", " ")
+    monkeypatch.setenv("COORDINATOR_DISK_BUDGET_REPORT_ONLY", "x")
+    Policy.from_env()
+    assert disk_budget.session_cap_names(state, "sess-1") == {"COORDINATOR_DISK_BUDGET_UV_CAP"}
+    assert [p.name for p in stale.parent.iterdir()] == ["sess-1.json"]
+    monkeypatch.delenv("COORDINATOR_DISK_BUDGET_UV_CAP")
+    monkeypatch.delenv("COORDINATOR_DISK_BUDGET_HF_CAP")
+    Policy.from_env()
+    assert disk_budget.session_cap_names(state, "sess-1") == frozenset()
+    assert list(stale.parent.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "raw, names",
+    [("uv_cap=1024", {"MACHINE_LOCAL_DISK_BUDGET_CAPS"}), (" ", frozenset())],
+)
+def test_note_names_the_key_override_only_when_non_blank(monkeypatch, tmp_path, raw, names):
+    state = _session(monkeypatch, tmp_path)
+    monkeypatch.setenv("MACHINE_LOCAL_DISK_BUDGET_CAPS", raw)
+    Policy.from_env()
+    assert disk_budget.session_cap_names(state, "sess-1") == names
+
+
+def test_explicit_mapping_and_unsafe_session_id_write_no_note(monkeypatch, tmp_path):
+    state = _session(monkeypatch, tmp_path, session_id="../escape")
+    monkeypatch.setenv("COORDINATOR_DISK_BUDGET_UV_CAP", "1024")
+    Policy.from_env()
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sess-1")
+    Policy.from_env(os.environ)
+    assert not state.exists()
+
+
+@pytest.mark.parametrize("body", ["not json", "{}", '{"names": [1]}', "[]"])
+def test_unreadable_session_note_raises(tmp_path, body):
+    note = tmp_path / "session-caps" / "sess-1.json"
+    note.parent.mkdir()
+    note.write_text(body, encoding="utf-8")
+    with pytest.raises(ValueError):
+        disk_budget.session_cap_names(tmp_path, "sess-1")
+
+
+def test_a_note_that_cannot_be_written_does_not_break_from_env(monkeypatch, tmp_path):
+    state = _session(monkeypatch, tmp_path)
+    state.parent.mkdir(parents=True)
+    state.write_text("", encoding="utf-8")
+    monkeypatch.setenv("COORDINATOR_DISK_BUDGET_UV_CAP", "1024")
+    assert Policy.from_env().uv_cap == 1024
+
+
 # --- spawn_detached -------------------------------------------------------------------------
 
 class _FakePopen:
@@ -99,8 +249,32 @@ def test_spawn_detached_windows_uses_detached_windowless_flags(monkeypatch):
     monkeypatch.setattr(disk_budget.sys, "platform", "win32")
     disk_budget.spawn_detached(["x"])
     _, kw = _FakePopen.calls[0]
-    assert kw["creationflags"] == 0x00000008 | 0x00000200 | 0x08000000
+    assert kw["creationflags"] == 0x00000200 | 0x08000000
     assert "start_new_session" not in kw
+
+
+@pytest.mark.parametrize("env", [{"COORDINATOR_PROBE_MARK": "session"}, {}, None])
+def test_spawn_detached_hands_env_to_child_or_inherits(monkeypatch, env):
+    _FakePopen.calls = []
+    monkeypatch.setattr(disk_budget.subprocess, "Popen", _FakePopen)
+    if env is None:
+        disk_budget.spawn_detached(["x"])
+    else:
+        disk_budget.spawn_detached(["x"], env=env)
+    _, kw = _FakePopen.calls[0]
+    assert kw["env"] == env
+
+
+def test_spawn_detached_starts_the_child_in_the_given_folder(tmp_path):
+    marker = tmp_path / "where"
+    disk_budget.spawn_detached(
+        [sys.executable, "-c", "import os, pathlib; pathlib.Path('where').write_text(os.getcwd())"],
+        cwd=str(tmp_path),
+    )
+    deadline = time.time() + 20
+    while time.time() < deadline and not (marker.exists() and marker.read_text()):
+        time.sleep(0.05)
+    assert os.path.samefile(marker.read_text(), tmp_path)
 
 
 def test_spawn_detached_child_really_outlives_call(tmp_path):
@@ -276,7 +450,7 @@ def _scheduler_offenders(repo, exempt):
                 except (OSError, UnicodeDecodeError):
                     continue
                 if any(w in text for w in _SCHEDULER_WORDS) and any(w in text for w in _DISK_BUDGET_WORDS):
-                    offenders.append(str(path.relative_to(repo)))
+                    offenders.append(path.relative_to(repo).as_posix())
     return offenders
 
 

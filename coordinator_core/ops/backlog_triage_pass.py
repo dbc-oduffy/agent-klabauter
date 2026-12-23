@@ -34,6 +34,7 @@ from coordinator_core.backlog.extract import extract_record
 from coordinator_core.backlog.record_schema import ArtifactRecord
 from coordinator_core.backlog.record_schema import FlaggedChange
 from coordinator_core.ipc import register_op
+from coordinator_core.ops._distill_containment import DistillPathError, require_run_dir
 from coordinator_core.ops.fleet._common import main_worktree_root
 from coordinator_core.session import claimed_write
 from coordinator_core.wire_paths import rel_id
@@ -182,9 +183,13 @@ def _handler(params: dict, repo_root: Path | None = None) -> dict:
         )
     run_id = params.get("run_id")
     if not run_id or not isinstance(run_id, str) or not _RUN_ID_RE.match(run_id) or ".." in run_id:
-        raise ValueError("backlog.triage_pass requires run_id: a plain token of letters, digits, '.', '_', '-'.")
+        raise DistillPathError(
+            "run_id", run_id,
+            "backlog.triage_pass requires run_id: a plain token of letters, digits, '.', '_', '-'",
+        )
 
     worktree_root = main_worktree_root(repo_root)
+    run_dir = require_run_dir(worktree_root, "run_id", run_id, base=OUT_DIR_REL)
     raw = params.get("source_repo")
     source_root = Path(raw).expanduser() if raw else worktree_root
     if not source_root.is_absolute():
@@ -194,7 +199,6 @@ def _handler(params: dict, repo_root: Path | None = None) -> dict:
         raise ValueError(f"backlog.triage_pass source_repo is not a directory: {source_root}")
 
     out = run_pass(source_root)
-    run_dir = worktree_root / OUT_DIR_REL / run_id
     digests_path = claimed_write.replace_bytes(run_dir / "digests.json", _dump(out["digests"]))
     ledger_path = claimed_write.replace_bytes(run_dir / "triage-ledger.json", _dump(out["ledger"]))
 

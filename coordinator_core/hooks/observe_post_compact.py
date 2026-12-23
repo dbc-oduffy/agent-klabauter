@@ -46,6 +46,7 @@ from coordinator_core.hooks._envelope import no_advisory, payload_of
 from coordinator_core.hooks.support.git_common_dir import resolve_git_common_dir
 from coordinator_core.ipc import register_op
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core import request_cwd
 
 _EVENT_NAME = "PostCompact"
 
@@ -91,7 +92,7 @@ def run(payload: Optional[dict]) -> None:
             "hook_event_name": _EVENT_NAME,
             "parse_error": True,
         }
-        cwd_hint = Path.cwd()
+        cwd_hint = Path(request_cwd.current())
     else:
         record = {
             "observed_at": observed_at,
@@ -99,7 +100,7 @@ def run(payload: Optional[dict]) -> None:
             "payload": payload,
         }
         cwd_value = payload.get("cwd") if isinstance(payload, dict) else None
-        cwd_hint = Path(cwd_value) if isinstance(cwd_value, str) and cwd_value else Path.cwd()
+        cwd_hint = Path(cwd_value) if isinstance(cwd_value, str) and cwd_value else Path(request_cwd.current())
 
     git_common_dir = _find_git_common_dir(cwd_hint)
     if git_common_dir is None:

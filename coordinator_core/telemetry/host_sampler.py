@@ -239,10 +239,10 @@ docs/plans/2026-09-27-load-aware-workflow-admission.md C1):
     reads real memory via ``ctypes`` ``sysctlbyname`` against the process's
     own namespace (``ctypes.CDLL(None)`` -- never
     ``ctypes.util.find_library``, which can spawn a subprocess on some
-    hosts): ``hw.memsize`` for total, ``kern.memorystatus_level`` (percent
-    free) for available, falling back to
-    ``(vm.page_free_count + vm.page_speculative_count) * hw.pagesize`` when
-    that key is unreadable. Never raises; ``(None, None, None)`` on total
+    hosts): ``hw.memsize`` for total, ``_darwin_avail_pages`` for available,
+    falling back to ``kern.memorystatus_level`` (percent) and then to
+    ``(vm.page_free_count + vm.page_speculative_count) * hw.pagesize``.
+    Never raises; ``(None, None, None)`` on total
     failure. macOS process counts (``_posix_process_counts``, also
     ``/proc``-based) are a KNOWN, separately-filed limit -- admission never
     reads them, and this addition does not fix them (see the plan's C1 body
@@ -641,16 +641,54 @@ def _sysctlbyname(name: str, out_ctype) -> Optional[int]:
         return None
 
 
-def _darwin_memory_mb(_sysctl=None) -> tuple:
+_HOST_VM_INFO64 = 4
+# external-constraint: 32-bit word offsets of `struct vm_statistics64` in <mach/vm_statistics.h>.
+_VM_FREE, _VM_PURGEABLE, _VM_SPECULATIVE, _VM_EXTERNAL = 0, 22, 23, 34
+_VM_WORDS = 64
+_mach_host: Optional[int] = None
+
+
+def _darwin_vm_words() -> Optional[list]:
+    """``host_statistics64(HOST_VM_INFO64)`` as 32-bit words; None when the call fails or is too short."""
+    global _mach_host
+    try:
+        libc = ctypes.CDLL(None)
+        if _mach_host is None:
+            # Each mach_host_self() adds a port reference that nothing returns; one per process.
+            libc.mach_host_self.restype = ctypes.c_uint32
+            _mach_host = int(libc.mach_host_self())
+        words = (ctypes.c_uint32 * _VM_WORDS)()
+        count = ctypes.c_uint32(_VM_WORDS)
+        if libc.host_statistics64(ctypes.c_uint32(_mach_host), _HOST_VM_INFO64, ctypes.byref(words), ctypes.byref(count)):
+            return None
+        return list(words) if count.value > _VM_EXTERNAL else None
+    except Exception:
+        return None
+
+
+def _darwin_avail_pages(_words=None) -> Optional[int]:
+    """Pages a new program can have without compressing or swapping another's: free, file-backed, purgeable.
+
+    The counterpart of ``MemAvailable`` and ``ullAvailPhys``. ``kern.memorystatus_level`` is not: it counts
+    the memory programs hold as free because it could be compressed (57 of 64 GB against 23 measured here).
+    Speculative pages are in both the free and the file-backed count, so they are taken off once.
+    """
+    words = (_words or _darwin_vm_words)()
+    if not words:
+        return None
+    return words[_VM_FREE] - words[_VM_SPECULATIVE] + words[_VM_EXTERNAL] + words[_VM_PURGEABLE]
+
+
+def _darwin_memory_mb(_sysctl=None, _words=None) -> tuple:
     """(used_mb, avail_mb, total_mb) via ctypes sysctlbyname, macOS only.
 
     See module docstring's "read_load()" section -- the macOS memory fix.
-    ``hw.memsize`` for total; ``kern.memorystatus_level`` (percent free) for
-    available, falling back to
-    ``(vm.page_free_count + vm.page_speculative_count) * hw.pagesize`` when
-    that key is unreadable. (None, None, None) on total failure; never
-    raises. ``_sysctl`` is an injectable ``(name, out_ctype) -> value|None``
-    seam so tests run on every host, not just macOS.
+    ``hw.memsize`` for total; ``_darwin_avail_pages`` for available, falling
+    back to ``kern.memorystatus_level`` (percent), then to
+    ``(vm.page_free_count + vm.page_speculative_count) * hw.pagesize``.
+    (None, None, None) on total failure; never raises. ``_sysctl``
+    ``(name, out_ctype) -> value|None`` and ``_words`` are injectable so tests
+    run on every host, not just macOS.
     """
     try:
         sysctl = _sysctl or _sysctlbyname
@@ -658,13 +696,16 @@ def _darwin_memory_mb(_sysctl=None) -> tuple:
         if total is None:
             return (None, None, None)
 
+        page_size = sysctl("hw.pagesize", ctypes.c_uint64)
+        pages = _darwin_avail_pages(_words)
         level = sysctl("kern.memorystatus_level", ctypes.c_uint32)
-        if level is not None:
+        if pages is not None and page_size is not None:
+            avail = min(total, pages * page_size)
+        elif level is not None:
             avail = (total * level) // 100
         else:
             page_free = sysctl("vm.page_free_count", ctypes.c_uint32)
             page_spec = sysctl("vm.page_speculative_count", ctypes.c_uint32)
-            page_size = sysctl("hw.pagesize", ctypes.c_uint64)
             if page_free is None or page_spec is None or page_size is None:
                 return (None, None, None)
             avail = (page_free + page_spec) * page_size
@@ -737,8 +778,8 @@ def _memory_triple(platform: Optional[str] = None) -> tuple:
 def avail_mb() -> tuple:
     """The one in-engine memory reader: (available_mb, total_mb), either may be None.
 
-    Field per platform: Windows ullAvailPhys (GlobalMemoryStatusEx), macOS
-    kern.memorystatus_level percent of hw.memsize (page-count fallback), Linux
+    Field per platform: Windows ullAvailPhys (GlobalMemoryStatusEx), macOS free plus
+    file-backed plus purgeable pages (``_darwin_avail_pages``), Linux
     /proc/meminfo MemAvailable. Never raises, never spawns. Every memory gate reads
     through this; none reads FreePhysicalMemory, Available MBytes or SC_PHYS_PAGES itself.
     """

@@ -404,6 +404,8 @@ def _origin(anchor: object) -> tuple[str, str]:
         return ORIGIN_REQUIREMENT, text[len(ORIGIN_REQUIREMENT) + 1:].partition(SENDER_SEP)[0]
     if text in (ORIGIN_PM_VERBATIMS, ORIGIN_ASK, ORIGIN_RELAYED):
         return text, ""
+    if re.fullmatch(ORIGIN_PM_VERBATIMS + r" turn [0-9]+", text):
+        return ORIGIN_PM_VERBATIMS, ""
     if text.startswith(PLAN_ROW_ANCHOR_PREFIX):
         return ORIGIN_PLAN_ROW, text[len(PLAN_ROW_ANCHOR_PREFIX):]
     return "", ""
@@ -2185,7 +2187,7 @@ def _append_rows(
                 pm_texts.add(t)
             elif method_step.split_anchor(anchor)[0] == ORIGIN_RELAYED and t in have:
                 continue
-            if not t or (method_step.split_anchor(anchor)[0] in (ORIGIN_PM_VERBATIMS, ORIGIN_ASK, ORIGIN_RELAYED) and t in have):
+            if not t or ((rr.pm_obligation(anchor) or method_step.split_anchor(anchor)[0] == ORIGIN_RELAYED) and t in have):
                 continue
             have.add(t)
             rows.append({
@@ -3077,8 +3079,8 @@ def register_shrinks(repo_root: Path, from_run: str, to_run: str) -> list[str]:
     ]
 
 
-def _seedable_words(sizing: Mapping, foreign: Mapping[int, str]) -> list[str]:
-    """`pm_words` minus the turns bind must not seed: a turn the sizing's register lists in
+def _seedable_words(sizing: Mapping, foreign: Mapping[int, str]) -> list[tuple[str, str]]:
+    """`(text, anchor)` for `pm_words` minus the turns bind must not seed: a turn the sizing's register lists in
     `unrelated_turns`, one proven foreign this bind, and one an existing register row covers
     (the `requirement_register.coverage_gaps` rule)."""
     register = (sizing.get(rr.REGISTER_KEY) if isinstance(sizing.get(rr.REGISTER_KEY), Mapping) else {}) or {}
@@ -3087,14 +3089,15 @@ def _seedable_words(sizing: Mapping, foreign: Mapping[int, str]) -> list[str]:
     needles = [n for r in register.get(rr.ROWS_KEY) or [] if isinstance(r, Mapping) and (n := _norm(r.get(rr.ROW_TEXT) or ""))]
     verbatims = [v for v in sizing.get("pm_verbatims") or [] if isinstance(v, Mapping)]
     if not any(isinstance(v.get("text"), str) and v["text"].strip() for v in verbatims):
-        return [t for t in pm_words(sizing) if not any(n in _norm(t) for n in needles)]
+        return [(t, ORIGIN_PM_VERBATIMS) for t in pm_words(sizing) if not any(n in _norm(t) for n in needles)]
     out = []
     for v in verbatims:
         text = v.get("text")
         if not (isinstance(text, str) and text.strip()) or _int_turn(v.get("turn")) in skip:
             continue
         if not any(n in _norm(text) for n in needles):
-            out.append(text.strip())
+            turn = _int_turn(v.get("turn"))
+            out.append((text.strip(), ORIGIN_PM_VERBATIMS if turn is None else f"{ORIGIN_PM_VERBATIMS} turn {turn}"))
     return out
 
 
@@ -3312,7 +3315,7 @@ def bind(
     elif relayed_text and relayed_text.strip():
         entries = []
     else:
-        entries = [(t, ORIGIN_PM_VERBATIMS) for t in _seedable_words(sizing, foreign)]
+        entries = _seedable_words(sizing, foreign)
     entries.extend(_lettered_entries(read_em_brief(sizing)))
     register = (sizing.get(rr.REGISTER_KEY) if isinstance(sizing.get(rr.REGISTER_KEY), Mapping) else {}) or {}
     rows_now = [r for r in register.get(rr.ROWS_KEY) or [] if isinstance(r, Mapping)]

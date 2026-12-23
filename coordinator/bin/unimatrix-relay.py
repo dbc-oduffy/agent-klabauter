@@ -3040,7 +3040,8 @@ def _ram_darwin():
     page = re.search(r"page size of (\d+) bytes", vm)
     size = int(page.group(1)) if page else 4096
     pages = 0
-    for label in ("Pages free", "Pages inactive", "Pages speculative"):
+    # What a program can have without compressing another's memory, as `host_sampler._darwin_avail_pages`.
+    for label in ("Pages free", "File-backed pages", "Pages purgeable"):
         match = re.search(rf"{label}:\s+(\d+)", vm)
         pages += int(match.group(1)) if match else 0
     return total, pages * size
@@ -3214,12 +3215,27 @@ def _read_top_cpu() -> list:
     return capacity_probe._top_cpu()
 
 
+def _read_engine_sample() -> dict | None:
+    """The engine's whole local row; None on a box without the engine."""
+    _place_engine()
+    try:
+        from coordinator_core.group_em import fleet_live
+    except ImportError:
+        return None
+    return fleet_live.sample_local()
+
+
 def probe_specs(platform=None) -> dict:
-    """This box's RAM, CPU, GPU and load as one record; any field the OS will not give is None (top_cpu: [])."""
+    """This box's RAM, CPU, GPU and load as one record; any field the OS will not give is None (top_cpu: []).
+    ``gpus``, ``growth`` and ``ability`` come from the engine and are None without it."""
     platform = platform or sys.platform
     ram = {"win32": _ram_windows, "darwin": _ram_darwin}.get(platform, _ram_linux)
     gpu = {"win32": _gpu_windows, "darwin": _gpu_darwin}.get(platform, _gpu_linux)
-    total, available = _safe(ram) or (None, None)
+    row = _safe(_read_engine_sample) or {}
+    if row.get("ram_total_mb") and row.get("ram_free_mb") is not None:
+        total, available = row["ram_total_mb"] * GIB / 1024, row["ram_free_mb"] * GIB / 1024
+    else:
+        total, available = _safe(ram) or (None, None)
     return {
         "box": local_box(),
         "os": {"win32": "Windows", "darwin": "Darwin"}.get(platform, "Linux"),
@@ -3228,8 +3244,12 @@ def probe_specs(platform=None) -> dict:
         "cpu_cores": os.cpu_count(),
         "cpu_pct": _safe(_read_cpu_pct),
         "load5": _safe(_read_load5),
-        "top_cpu": _safe(_read_top_cpu) or [],
+        # The row already holds the one process listing; a second would start another `ps`.
+        "top_cpu": (row["top_cpu"] if "top_cpu" in row else _safe(_read_top_cpu)) or [],
         "gpu": _safe(gpu),
+        "gpus": row.get("gpus"),
+        "growth": row.get("growth"),
+        "ability": row.get("ability"),
         "sampled_at": datetime.now().astimezone().isoformat(timespec="seconds"),
     }
 

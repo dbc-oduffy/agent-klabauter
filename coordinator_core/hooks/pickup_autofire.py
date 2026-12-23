@@ -92,6 +92,7 @@ from coordinator_core.hooks.support.skill_invocation import read_invocation
 from coordinator_core.ipc import register_op
 from coordinator_core.session_hub_path import hub_for_common
 from coordinator_core.temp_layout import managed_tempdir
+from coordinator_core import request_cwd
 
 
 _PICKUP_COMMAND_NAMES = frozenset({"pickup"})
@@ -268,7 +269,7 @@ def _unclaimed_summary(decisions: list, multi: bool, subagent_guard: bool = Fals
 
 def _resolve_repo_root() -> Optional[Path]:
     try:
-        cwd = Path.cwd()
+        cwd = Path(request_cwd.current())
     except OSError:
         return None
     try:

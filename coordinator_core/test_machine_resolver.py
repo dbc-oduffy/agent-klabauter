@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core import machine_local_spawn
 from coordinator_core import machine_resolver as mr
 
 # Spawns a real external process; runs at cadence gates, not per-commit.
@@ -56,6 +57,15 @@ def _clean_env(monkeypatch):
     mr.reset_git_user_email_cache()
     yield
     mr.reset_git_user_email_cache()
+
+
+@pytest.fixture(autouse=True)
+def _spawn_limits_clear_of_box_load(monkeypatch):
+    """Real ``machine-local`` writes here test write behaviour, so a loaded box must not fail them
+    on the production kill ceiling or the in-flight slot wait."""
+    real_run = machine_local_spawn._run
+    monkeypatch.setattr(machine_local_spawn, "_run", lambda argv, timeout, env=None: real_run(argv, 60.0, env))
+    monkeypatch.setattr(machine_local_spawn, "ML_WAIT_TIMEOUT_S", 60.0)
 
 
 def _write_registry(tmp_path, filename, key, value):
@@ -873,3 +883,76 @@ def test_registry_unset_removes_only_the_named_key_through_the_replace_verb(monk
 
     flat = mr.merged_flat_registry()
     assert "repos.a" not in flat and flat["repos.b"] == "/b"
+
+
+# --- registry_get_strict: unset is None, unreadable raises ---------------------
+
+_STRICT_KEY = "disk_budget.caps"
+
+
+def _strict_registry(monkeypatch, tmp_path, text):
+    reg = _empty_registry(monkeypatch, tmp_path)
+    (reg / "registry.local.toml").write_text(text, encoding="utf-8")
+    return reg
+
+
+@pytest.mark.parametrize("text", [None, "schema = 1\n", f"\"{_STRICT_KEY}\" = ''\n"])
+def test_registry_get_strict_unset_is_none(monkeypatch, tmp_path, text):
+    if text is None:
+        monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path / "no-such-dir"))
+    else:
+        _strict_registry(monkeypatch, tmp_path, text)
+    assert mr.registry_get_strict(_STRICT_KEY, environ={}) is None
+
+
+def test_registry_get_strict_set_follows_a_reference(monkeypatch, tmp_path):
+    _strict_registry(monkeypatch, tmp_path, f"\"{_STRICT_KEY}\" = '${{other.key}}'\n\"other.key\" = 'uv_cap=1'\n")
+    assert mr.registry_get_strict(_STRICT_KEY, environ={}) == "uv_cap=1"
+    assert mr.registry_get_strict(_STRICT_KEY, environ={}) == mr.registry_get(_STRICT_KEY, environ={})
+
+
+def test_registry_get_strict_unparseable_raises_and_is_not_memoized(monkeypatch, tmp_path):
+    reg = _strict_registry(monkeypatch, tmp_path, "not = = toml\n")
+    assert mr.registry_get(_STRICT_KEY, environ={}) is None
+    for _ in range(2):
+        with pytest.raises(mr.RegistryUnreadable):
+            mr.registry_get_strict(_STRICT_KEY, environ={})
+    (reg / "registry.local.toml").write_text(f"\"{_STRICT_KEY}\" = 'uv_cap=2'\n", encoding="utf-8")
+    assert mr.registry_get_strict(_STRICT_KEY, environ={}) == "uv_cap=2"
+
+
+def test_registry_get_strict_override_wins_before_any_file_is_read(monkeypatch, tmp_path):
+    _strict_registry(monkeypatch, tmp_path, "not = = toml\n")
+    env = {"MACHINE_LOCAL_DISK_BUDGET_CAPS": "uv_cap=3"}
+    assert mr.registry_get_strict(_STRICT_KEY, environ=env) == "uv_cap=3"
+
+
+def test_registry_get_strict_unreadable_file_raises(monkeypatch, tmp_path):
+    _strict_registry(monkeypatch, tmp_path, f"\"{_STRICT_KEY}\" = 'uv_cap=4'\n")
+
+    def _denied(path):
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(mr, "read_bytes_shared", _denied)
+    with pytest.raises(mr.RegistryUnreadable):
+        mr.registry_get_strict(_STRICT_KEY, environ={})
+
+
+def test_registry_get_strict_directory_where_a_file_belongs_raises(monkeypatch, tmp_path):
+    reg = _empty_registry(monkeypatch, tmp_path)
+    (reg / "registry.local.toml").mkdir()
+    with pytest.raises(mr.RegistryUnreadable):
+        mr.registry_get_strict(_STRICT_KEY, environ={})
+
+
+def test_registry_get_strict_table_shaped_key_raises(monkeypatch, tmp_path):
+    _strict_registry(monkeypatch, tmp_path, "[disk_budget.caps]\nuv_cap = 5\n")
+    with pytest.raises(mr.RegistryUnreadable):
+        mr.registry_get_strict(_STRICT_KEY, environ={})
+
+
+@pytest.mark.parametrize("ref", ["no.such.key", _STRICT_KEY])
+def test_registry_get_strict_dangling_or_cyclic_reference_raises(monkeypatch, tmp_path, ref):
+    _strict_registry(monkeypatch, tmp_path, f"\"{_STRICT_KEY}\" = '${{{ref}}}'\n")
+    with pytest.raises(mr.RegistryUnreadable):
+        mr.registry_get_strict(_STRICT_KEY, environ={})

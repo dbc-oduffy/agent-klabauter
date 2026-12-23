@@ -78,6 +78,7 @@ from coordinator_core.ipc import register_op
 from coordinator_core.machine_profile import apply_guard_level
 from coordinator_core.session.record_homes import is_sizing_path
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core import request_cwd
 
 GUARD_NAME = "guard-manufactured-blocker"
 
@@ -463,7 +464,7 @@ def _external_action_pending(text: str) -> bool:
 
 
 def _repo_root(payload: Mapping) -> "Optional[str]":
-    cwd = payload.get("cwd") or os.getcwd()
+    cwd = payload.get("cwd") or request_cwd.current()
     if not isinstance(cwd, str):
         return None
     probe = os.path.abspath(cwd)

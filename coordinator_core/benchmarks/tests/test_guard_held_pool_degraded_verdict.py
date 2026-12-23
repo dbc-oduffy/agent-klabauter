@@ -10,30 +10,34 @@ from pathlib import Path
 
 from coordinator_core.benchmarks import guard_held_pool_degraded_verdict as bench
 
-_TYPED_REPLY = {
+_NOT_RUN_REPLY = {
     "jsonrpc": "2.0",
     "id": 1,
     "result": {"systemMessage": "coordinator: guard did not run -- the engine is busy", "suppressOutput": False},
 }
 
 
-def _call(reply_ms: float = 10.0, typed: bool = True, connect_timeout: bool = False) -> bench.Call:
-    return bench.Call("hooks.preuse_bash_dispatch", "ok", reply_ms, typed, connect_timeout)
+def _call(reply_ms: float = 10.0, judged: bool = True, connect_timeout: bool = False) -> bench.Call:
+    return bench.Call("hooks.preuse_bash_dispatch", "ok", reply_ms, judged, connect_timeout)
 
 
 def _report(calls: list, guard_workers: int = 0, held_workers: int = 0) -> bench.Report:
     return bench.Report(calls=calls, guard_workers=guard_workers, held_workers=held_workers)
 
 
-def test_typed_reply_is_the_dr402_allow_that_says_the_guard_did_not_run() -> None:
-    assert bench.is_degraded_typed(_TYPED_REPLY)
-    assert bench.is_degraded_typed({"result": {"stderr": "hook-held"}})
+_JUDGED_REPLY = {"jsonrpc": "2.0", "id": 1, "result": {"hookSpecificOutput": {"permissionDecision": "allow"}}}
 
 
-def test_untyped_replies_are_not_the_degraded_verdict() -> None:
-    assert not bench.is_degraded_typed({"result": {"hookSpecificOutput": {"permissionDecision": "allow"}}})
-    assert not bench.is_degraded_typed({"error": {"code": -32004, "message": "guard did not run"}})
-    assert not bench.is_degraded_typed(None)
+def test_a_verdict_counts_as_judged() -> None:
+    assert bench.is_judged(_JUDGED_REPLY)
+    assert bench.is_judged({"result": {}})
+
+
+def test_the_dr402_allow_an_error_and_silence_do_not() -> None:
+    assert not bench.is_judged(_NOT_RUN_REPLY)
+    assert not bench.is_judged({"result": {"stderr": "hook-held"}})
+    assert not bench.is_judged({"error": {"code": -32007, "message": "runs cold"}})
+    assert not bench.is_judged(None)
 
 
 def test_connect_timeout_is_a_timeout_or_pipe_busy_only() -> None:
@@ -45,23 +49,23 @@ def test_connect_timeout_is_a_timeout_or_pipe_busy_only() -> None:
 
 
 def test_call_row_names_a_reply_or_the_exception_a_frame_raised() -> None:
-    ok = bench.call_row("hooks.x", _TYPED_REPLY, 12.0, None)
-    assert ok.typed and not ok.connect_timeout and ok.outcome == "ok"
+    ok = bench.call_row("hooks.x", _JUDGED_REPLY, 12.0, None)
+    assert ok.judged and not ok.connect_timeout and ok.outcome == "ok"
     failed = bench.call_row("hooks.x", None, 250.0, TimeoutError("no connect"))
-    assert failed.connect_timeout and not failed.typed and failed.outcome == "error:TimeoutError"
+    assert failed.connect_timeout and not failed.judged and failed.outcome == "error:TimeoutError"
 
 
-def test_verdict_holds_when_every_hook_is_answered_fast_and_typed() -> None:
+def test_verdict_holds_when_every_hook_is_answered_fast_and_judged() -> None:
     assert bench.verdict(_report([_call() for _ in range(20)], guard_workers=5, held_workers=5)) == []
 
 
 def test_verdict_refuses_each_clause_it_pins() -> None:
     slow = bench.verdict(_report([_call(), _call(reply_ms=4000.0)]))
     assert any("verdict_ms_p100" in r for r in slow)
-    timed_out = bench.verdict(_report([_call(connect_timeout=True, typed=False)]))
+    timed_out = bench.verdict(_report([_call(connect_timeout=True, judged=False)]))
     assert any("connect timeouts" in r for r in timed_out)
-    untyped = bench.verdict(_report([_call(), _call(typed=False)]))
-    assert any("degraded_typed 1/2" in r for r in untyped)
+    unjudged = bench.verdict(_report([_call(), _call(judged=False)]))
+    assert any("judged 1/2" in r for r in unjudged)
     assert any("no guard hook frame ran" in r for r in bench.verdict(_report([])))
     partial = bench.verdict(_report([_call()], guard_workers=5, held_workers=3))
     assert any("only 3 of 5 guard workers held" in r for r in partial)
@@ -73,11 +77,11 @@ def test_verdict_bar_is_inclusive_at_500_ms() -> None:
 
 
 def test_format_line_carries_every_field_the_falsifier_names() -> None:
-    report = _report([_call(reply_ms=42.0), _call(reply_ms=7.0, typed=False)])
+    report = _report([_call(reply_ms=42.0), _call(reply_ms=7.0, judged=False)])
     report.boot_threads = 97
     report.boot_cpu_s_60 = 32.5
     assert bench.format_line(report) == (
-        "verdict_ms_p100=42 connect_timeouts=0 degraded_typed=1/2 boot_threads=97 boot_cpu_s_60=32.50"
+        "verdict_ms_p100=42 connect_timeouts=0 judged=1/2 boot_threads=97 boot_cpu_s_60=32.50"
     )
     assert "boot_threads=n/a boot_cpu_s_60=n/a" in bench.format_line(_report([_call()]))
 
@@ -104,7 +108,7 @@ def test_real_run_holds_every_guard_worker_and_leaves_no_settings_home_or_scratc
     assert {c.op for c in report.calls} == set(bench.PROBE_OPS)
     assert report.boot_threads and report.boot_cpu_s_60 is not None
     assert re.fullmatch(
-        r"verdict_ms_p100=\d+ connect_timeouts=\d+ degraded_typed=\d+/4 boot_threads=\d+ boot_cpu_s_60=\d+\.\d\d",
+        r"verdict_ms_p100=\d+ connect_timeouts=\d+ judged=\d+/4 boot_threads=\d+ boot_cpu_s_60=\d+\.\d\d",
         bench.format_line(report),
     )
     assert os.environ.get("COORDINATOR_SETTINGS_HOME") == home_before

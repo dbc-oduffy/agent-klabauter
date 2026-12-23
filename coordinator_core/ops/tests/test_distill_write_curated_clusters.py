@@ -7,6 +7,7 @@ import pytest
 import coordinator_core.ops  # noqa: F401 -- registers every op
 from coordinator_core import ipc
 from coordinator_core.authz.classification import OP_CLASSIFICATION, OpClass
+from coordinator_core.ops._distill_containment import DistillPathError
 from coordinator_core.ops.distill_write_curated_clusters import _handler
 from pathlib import Path
 
@@ -66,9 +67,39 @@ def test_refuses_missing_or_unsafe_run_id_without_output_path(tmp_path: Path, ba
     params = {"tag_counts": _COUNTS}
     if bad is not None:
         params["run_id"] = bad
-    with pytest.raises(ValueError, match=r"run_id.*distill\.scope"):
+    with pytest.raises(ValueError, match="run_id"):
         _handler(params, repo_root=_common_dir(tmp_path))
     assert not (tmp_path / "state").exists()
+
+
+@pytest.mark.parametrize("shape", ["absolute", "dotdot", "dot_git", "symlink"])
+@pytest.mark.parametrize("param", ["output_path", "run_id", "invocation_a_file"])
+def test_hostile_paths_are_refused_and_touch_nothing_outside(tmp_path: Path, param: str, shape: str) -> None:
+    root, outside = tmp_path / "repo", tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    (outside / "keep.json").write_text("{}", encoding="utf-8")
+    if shape == "symlink":
+        link = root / ("state/scratch/artifact-distillation" if param == "run_id" else "state/scratch") / "escape"
+        link.parent.mkdir(parents=True)
+        try:
+            link.symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("host cannot create a symlink")
+        value = "escape" if param == "run_id" else "state/scratch/escape/keep.json"
+    else:
+        value = {"absolute": str(outside / "keep.json"), "dotdot": "../outside/keep.json", "dot_git": ".git"}[shape]
+    params = {"output_path": "state/scratch/out.json", param: value}
+    if param != "invocation_a_file":
+        params["tag_counts"] = _COUNTS
+
+    with pytest.raises(DistillPathError) as caught:
+        _handler(params, repo_root=_common_dir(root))
+
+    assert caught.value.param == param
+    assert (outside / "keep.json").read_text(encoding="utf-8") == "{}"
+    assert sorted(p.name for p in outside.iterdir()) == ["keep.json"]
+    assert not (root / "state/scratch/out.json").exists()
 
 
 def test_refuses_degraded_curation_and_writes_nothing(tmp_path: Path) -> None:

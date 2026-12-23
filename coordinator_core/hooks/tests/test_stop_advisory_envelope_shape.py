@@ -47,7 +47,7 @@ def test_stop_dispatch_aggregate_advisory_is_stop_valid(monkeypatch: pytest.Monk
     mod = importlib.import_module(_STOP_DISPATCH)
     for name in (
         "_runtime_tripwire_em_check_handler",
-        "_guard_manufactured_blocker_handler",
+        "_watchdog_undischarged_next_move_handler",
         "_guard_terminal_review_handler",
         "_guard_drive_root_new_dir_handler",
         "_stop_em_report_altitude_handler",
@@ -58,7 +58,7 @@ def test_stop_dispatch_aggregate_advisory_is_stop_valid(monkeypatch: pytest.Monk
         monkeypatch.setattr(mod, name, lambda _p: mod.no_advisory(), raising=True)
     monkeypatch.setattr(
         mod,
-        "_watchdog_undischarged_next_move_handler",
+        "_guard_manufactured_blocker_handler",
         lambda _p: mod.post_advisory("ALPHA-LEG-TEXT"),
         raising=True,
     )

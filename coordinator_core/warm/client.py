@@ -222,6 +222,11 @@ ENGINE_SKEW = -32002
 #: invariant: the server answers this before dispatch, so the op provably did not run.
 ENGINE_TOKEN_SKEW = -32011
 
+#: `ipc.ENTRYPOINT_NOT_WARM_LOADABLE_ERROR`, spelled here for the import budget.
+#: invariant: the server answers it only for a call that did not run or that only reads, so the
+#: caller may run it cold.
+RUNS_COLD = -32007
+
 #: `engine_root.current_engine_clone` is imported lazily, at call time,
 #: inside `_engine_clone_root()` and `_cli_main` -- never at this module's
 #: top level. `engine_root` imports `skew`, and `skew` re-exports
@@ -365,6 +370,7 @@ COLD_BUCKET_SPAWN_TRIGGERING_MISS = "spawn-triggering-miss"
 COLD_BUCKET_DRAIN_WINDOW_ZERO_BYTE_CLOSE = "drain-window-zero-byte-close"
 COLD_BUCKET_MUTATION_DEADLINE_COLD_REPLAY = "mutation-deadline-cold-replay"
 COLD_BUCKET_FOREIGN_ROOT = "foreign-engine-root"
+COLD_BUCKET_SERVER_ASKED = "server-asked-cold"
 
 #: MUTATING ops whose delivered-then-expired warm request may be re-run cold
 #: once. Admission invariant: the op's writes are content-addressed and a
@@ -2647,7 +2653,9 @@ def _try_warm_dispatch_inner(
         if not isinstance(reply, dict) or "jsonrpc" not in reply:
             return None
         reply_error = reply.get("error")
-        if isinstance(reply_error, dict) and reply_error.get("code") in (ENGINE_SKEW, ENGINE_TOKEN_SKEW, WARM_DISPATCH_INDETERMINATE):
+        if isinstance(reply_error, dict) and reply_error.get("code") in (
+            ENGINE_SKEW, ENGINE_TOKEN_SKEW, RUNS_COLD, WARM_DISPATCH_INDETERMINATE
+        ):
             return None
         resent_stderr = reply.pop("_stderr", None)
         if isinstance(resent_stderr, str) and resent_stderr.strip():
@@ -2929,6 +2937,10 @@ def _try_warm_dispatch_inner(
             if attempt == 0 and engine_token() != token:
                 continue
             _last_cold_bucket = COLD_BUCKET_SPAWN_TRIGGERING_MISS
+            return None
+        if isinstance(error, dict) and error.get("code") == RUNS_COLD:
+            # The server is alive, so this is no miss and starts none.
+            _last_cold_bucket = COLD_BUCKET_SERVER_ASKED
             return None
         return _with_reconcile_poll(response, dispatch_key)
 

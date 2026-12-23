@@ -33,6 +33,7 @@ from coordinator_core.protected_rm_target import (  # noqa: F401 -- re-exported 
     protected_target,
     settings_reason,
 )
+from coordinator_core import request_cwd
 
 
 def _abs_path(p: str, base: Optional[str] = None) -> str:
@@ -50,7 +51,7 @@ def _abs_path(p: str, base: Optional[str] = None) -> str:
     message) matches legacy byte-for-byte.
     """
     try:
-        resolved = str(Path(p if os.path.isabs(p) else os.path.join(base or os.getcwd(), p)).resolve())
+        resolved = str(Path(p if os.path.isabs(p) else os.path.join(base or request_cwd.current(), p)).resolve())
     except OSError:
         # Resolution failure (e.g. broken symlink loop, permission denied on an
         # ancestor dir) -- fall back to the raw input unresolved/unnormalized;

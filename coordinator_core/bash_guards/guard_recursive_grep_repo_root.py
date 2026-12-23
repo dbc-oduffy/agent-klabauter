@@ -18,6 +18,7 @@ from typing import Any, Dict, Optional
 
 from coordinator_core.bash_guards._tool_names import COMMAND_TOOL_NAMES
 from coordinator_core.session import record_homes
+from coordinator_core import request_cwd
 
 CLASS = "hard-deny"
 MATCHERS = COMMAND_TOOL_NAMES
@@ -678,7 +679,7 @@ def check(payload: Dict[str, Any]) -> Optional[Any]:
         if not isinstance(command, str) or not _PREFILTER.search(command):
             return None
         cwd = payload.get("cwd")
-        cwd = cwd if isinstance(cwd, str) and cwd else os.getcwd()
+        cwd = cwd if isinstance(cwd, str) and cwd else request_cwd.current()
         hit = _check_text(command, cwd)
         if not hit:
             return _advice_record() if _wants_git_grep_advice(command, cwd) else None

@@ -1,0 +1,178 @@
+{
+ "about": "A caller's --when-applies conditions file (`conditions`) and the calls it must or need not start for. {root} is a fresh folder holding `files` and `dirs`. A null `project_dir` leaves CLAUDE_PROJECT_DIR unset; a null `cwd` leaves the payload without one. must_start true: the command starts. false: it does not. The cases were copied from the requesting plugin at f50e8b7aab; its one file copied from that repo is `{}` here.",
+ "conditions": [
+  {"tools": ["mcp__example_game_repo-control__*"], "always": true},
+  {
+   "tools": ["Edit", "Write", "MultiEdit", "NotebookEdit", "Agent", "Task", "Workflow", "WebFetch", "WebSearch", "mcp__project-rag__project_semantic_search", "mcp__project-rag__project_rag_blended_query", "mcp__project-rag__project_band_search", "Bash", "PowerShell"],
+   "root_files": ["*.uproject", "example-retrieval-repo.addons.yaml", ".claude/example-game-repo-likeness-fence.json"],
+   "root_text": [
+    {"file": "coordinator.local.md", "text": "unreal"},
+    {"file": ".claude/coordinator.local.md", "text": "unreal"}
+   ]
+  },
+  {"tools": ["Bash", "PowerShell"], "command_text": ["unrealeditor", "ue4editor", "ue_", "python", "py", "uv"]}
+ ],
+ "cases": [
+  {
+   "name": "research guard denies",
+   "files": {"Foo.uproject": "{}", "transcript.jsonl": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"do the thing\"}}\n"},
+   "dirs": [], "project_dir": "{root}", "cwd": "{root}",
+   "payload": {"tool_name": "Edit", "tool_input": {"file_path": "{root}/Source/Foo.cpp", "old_string": "a", "new_string": "b"}, "agent_id": "a1", "agent_transcript_path": "{root}/transcript.jsonl", "session_id": "s1"},
+   "guards_say": "deny", "must_start": true, "why": "blocks"
+  },
+  {
+   "name": "research guard denies in a declared Unreal repo",
+   "files": {"coordinator.local.md": "---\nproject_type: unreal-engine\n---\n", "transcript.jsonl": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"do the thing\"}}\n"},
+   "dirs": [], "project_dir": "{root}", "cwd": "{root}",
+   "payload": {"tool_name": "Edit", "tool_input": {"file_path": "{root}/Source/Foo.cpp", "old_string": "a", "new_string": "b"}, "agent_id": "a1", "agent_transcript_path": "{root}/transcript.jsonl", "session_id": "s1"},
+   "guards_say": "deny", "must_start": true, "why": "blocks; no .uproject"
+  },
+  {
+   "name": "research guard denies on a declared subtype",
+   "files": {".claude/coordinator.local.md": "---\nproject_type: tooling\nproject_subtypes:\n  - Unreal\n---\n", "transcript.jsonl": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"do the thing\"}}\n"},
+   "dirs": [], "project_dir": "{root}", "cwd": "{root}",
+   "payload": {"tool_name": "Edit", "tool_input": {"file_path": "{root}/Source/Foo.cpp", "old_string": "a", "new_string": "b"}, "agent_id": "a1", "agent_transcript_path": "{root}/transcript.jsonl", "session_id": "s1"},
+   "guards_say": "deny", "must_start": true, "why": "blocks; the declaration sits in .claude"
+  },
+  {
+   "name": "band guard denies",
+   "files": {"Foo.uproject": "{}", "transcript.jsonl": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"do the thing\"}}\n"},
+   "dirs": [], "project_dir": "{root}", "cwd": "{root}",
+   "payload": {"tool_name": "WebFetch", "tool_input": {"url": "https://dev.epicgames.com/documentation/x", "prompt": "Unreal Engine Nanite"}, "agent_id": "a1", "agent_transcript_path": "{root}/transcript.jsonl", "session_id": "s1"},
+   "guards_say": "deny", "must_start": true, "why": "blocks"
+  },
+  {
+   "name": "band guard denies in an addon repo",
+   "files": {"example-retrieval-repo.addons.yaml": "", "transcript.jsonl": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"do the thing\"}}\n"},
+   "dirs": [], "project_dir": "{root}", "cwd": "{root}",
+   "payload": {"tool_name": "WebFetch", "tool_input": {"url": "https://dev.epicgames.com/documentation/x", "prompt": "Unreal Engine Nanite"}, "agent_id": "a1", "agent_transcript_path": "{root}/transcript.jsonl", "session_id": "s1"},
+   "guards_say": "deny", "must_start": true, "why": "blocks; not an Unreal project"
+  },
+  {
+   "name": "band guard rewrites a search",
+   "files": {"Foo.uproject": "{}", "transcript.jsonl": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"do the thing\"}}\n"},
+   "dirs": [], "project_dir": "{root}", "cwd": "{root}",
+   "payload": {"tool_name": "mcp__project-rag__project_semantic_search", "tool_input": {"query": "UCharacterMovementComponent replication"}, "agent_id": "a1", "agent_transcript_path": "{root}/transcript.jsonl", "session_id": "s1"},
+   "guards_say": "rewrite", "must_start": true, "why": "changes the input"
+  },
+  {
+   "name": "likeness fence denies a shell command",
+   "files": {".claude/example-game-repo-likeness-fence.json": "{}"},
+   "dirs": [], "project_dir": "{root}", "cwd": "{root}",
+   "payload": {"tool_name": "Bash", "tool_input": {"command": "UnrealEditor-Cmd.exe p.uproject -run=pythonscript -script=tools/likeness-prototype/build.py"}},
+   "guards_say": "deny", "must_start": true, "why": "blocks; only the overlay marks the repo"
+  },
+  {
+   "name": "likeness fence denies an editor tool anywhere",
+   "files": {},
+   "dirs": [], "project_dir": "{root}", "cwd": "{root}",
+   "payload": {"tool_name": "mcp__example_game_repo-control__execute_python_code", "tool_input": {"code": "MetaHumanConform()"}},
+   "guards_say": "deny", "must_start": true, "why": "blocks in any folder"
+  },
+  {
+   "name": "reach guard advises anywhere",
+   "files": {},
+   "dirs": [], "project_dir": "{root}", "cwd": "{root}",
+   "payload": {"tool_name": "Bash", "tool_input": {"command": "UnrealEditor-Cmd.exe p.uproject -run=pythonscript -script=tools/likeness-prototype/build.py"}},
+   "guards_say": "advice", "must_start": true, "why": "the command text decides, not the folder"
+  },
+  {
+   "name": "dispatch nudge advises",
+   "files": {"Foo.uproject": "{}", "transcript.jsonl": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"do the thing\"}}\n"},
+   "dirs": [], "project_dir": "{root}", "cwd": "{root}",
+   "payload": {"tool_name": "Agent", "tool_input": {"prompt": "Add a landscape to the level in Unreal"}},
+   "guards_say": "advice", "must_start": true, "why": "speaks in an Unreal project"
+  },
+  {
+   "name": "project folder wins over cwd",
+   "files": {"Foo.uproject": "{}", "transcript.jsonl": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"do the thing\"}}\n"},
+   "dirs": ["Source"], "project_dir": "{root}", "cwd": "{root}/Source",
+   "payload": {"tool_name": "Edit", "tool_input": {"file_path": "{root}/Source/Foo.cpp", "old_string": "a", "new_string": "b"}, "agent_id": "a1", "agent_transcript_path": "{root}/transcript.jsonl", "session_id": "s1"},
+   "guards_say": "deny", "must_start": true, "why": "blocks; cwd is a subfolder"
+  },
+  {
+   "name": "cwd stands in for a missing project folder",
+   "files": {"Foo.uproject": "{}", "transcript.jsonl": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"do the thing\"}}\n"},
+   "dirs": [], "project_dir": null, "cwd": "{root}",
+   "payload": {"tool_name": "Edit", "tool_input": {"file_path": "{root}/Source/Foo.cpp", "old_string": "a", "new_string": "b"}, "agent_id": "a1", "agent_transcript_path": "{root}/transcript.jsonl", "session_id": "s1"},
+   "guards_say": "deny", "must_start": true, "why": "blocks; CLAUDE_PROJECT_DIR is unset"
+  },
+  {
+   "name": "session started in a subfolder",
+   "files": {"Foo.uproject": "{}", "transcript.jsonl": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"do the thing\"}}\n"},
+   "dirs": ["Source"], "project_dir": "{root}/Source", "cwd": "{root}/Source",
+   "payload": {"tool_name": "Edit", "tool_input": {"file_path": "{root}/Source/Foo.cpp", "old_string": "a", "new_string": "b"}, "agent_id": "a1", "agent_transcript_path": "{root}/transcript.jsonl", "session_id": "s1"},
+   "guards_say": null, "must_start": true, "why": "doubt: the guards see no Unreal project here today"
+  },
+  {
+   "name": "declaration cannot be read",
+   "files": {"transcript.jsonl": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"do the thing\"}}\n"},
+   "dirs": ["coordinator.local.md"], "project_dir": "{root}", "cwd": "{root}",
+   "payload": {"tool_name": "Edit", "tool_input": {"file_path": "{root}/Source/Foo.cpp", "old_string": "a", "new_string": "b"}, "agent_id": "a1", "agent_transcript_path": "{root}/transcript.jsonl", "session_id": "s1"},
+   "guards_say": null, "must_start": true, "why": "doubt: the declaration is a folder"
+  },
+  {
+   "name": "no project folder and no cwd",
+   "files": {},
+   "dirs": [], "project_dir": null, "cwd": null,
+   "payload": {"tool_name": "Edit", "tool_input": {"file_path": "{root}/Source/Foo.cpp", "old_string": "a", "new_string": "b"}, "agent_id": "a1", "agent_transcript_path": "{root}/transcript.jsonl", "session_id": "s1"},
+   "guards_say": null, "must_start": true, "why": "doubt: no root"
+  },
+  {
+   "name": "project folder does not exist",
+   "files": {},
+   "dirs": [], "project_dir": "{root}/gone", "cwd": "{root}/gone",
+   "payload": {"tool_name": "Edit", "tool_input": {"file_path": "{root}/Source/Foo.cpp", "old_string": "a", "new_string": "b"}, "agent_id": "a1", "agent_transcript_path": "{root}/transcript.jsonl", "session_id": "s1"},
+   "guards_say": null, "must_start": true, "why": "doubt: no root"
+  },
+  {
+   "name": "bash in a folder that is not Unreal work",
+   "files": {"transcript.jsonl": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"do the thing\"}}\n"},
+   "dirs": [], "project_dir": "{root}", "cwd": "{root}",
+   "payload": {"tool_name": "Bash", "tool_input": {"command": "ls"}},
+   "guards_say": null, "must_start": false, "why": "nothing can apply"
+  },
+  {
+   "name": "edit in a folder that is not Unreal work",
+   "files": {"transcript.jsonl": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"do the thing\"}}\n"},
+   "dirs": [], "project_dir": "{root}", "cwd": "{root}",
+   "payload": {"tool_name": "Edit", "tool_input": {"file_path": "{root}/notes.md", "old_string": "a", "new_string": "b"}, "agent_id": "a1", "agent_transcript_path": "{root}/transcript.jsonl", "session_id": "s1"},
+   "guards_say": null, "must_start": false, "why": "nothing can apply"
+  },
+  {
+   "name": "edit of a source path in a folder that is not Unreal work",
+   "files": {"transcript.jsonl": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"do the thing\"}}\n"},
+   "dirs": [], "project_dir": "{root}", "cwd": "{root}",
+   "payload": {"tool_name": "Edit", "tool_input": {"file_path": "{root}/Source/Foo.cpp", "old_string": "a", "new_string": "b"}, "agent_id": "a1", "agent_transcript_path": "{root}/transcript.jsonl", "session_id": "s1"},
+   "guards_say": null, "must_start": false, "why": "nothing can apply"
+  },
+  {
+   "name": "agent in a folder that is not Unreal work",
+   "files": {"transcript.jsonl": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"do the thing\"}}\n"},
+   "dirs": [], "project_dir": "{root}", "cwd": "{root}",
+   "payload": {"tool_name": "Agent", "tool_input": {"prompt": "Add a landscape to the level in Unreal"}},
+   "guards_say": null, "must_start": false, "why": "nothing can apply"
+  },
+  {
+   "name": "web fetch in a folder that is not Unreal work",
+   "files": {"transcript.jsonl": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"do the thing\"}}\n"},
+   "dirs": [], "project_dir": "{root}", "cwd": "{root}",
+   "payload": {"tool_name": "WebFetch", "tool_input": {"url": "https://dev.epicgames.com/documentation/x", "prompt": "Unreal Engine Nanite"}, "agent_id": "a1", "agent_transcript_path": "{root}/transcript.jsonl", "session_id": "s1"},
+   "guards_say": null, "must_start": false, "why": "nothing can apply"
+  },
+  {
+   "name": "search in a folder that is not Unreal work",
+   "files": {"transcript.jsonl": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"do the thing\"}}\n"},
+   "dirs": [], "project_dir": "{root}", "cwd": "{root}",
+   "payload": {"tool_name": "mcp__project-rag__project_semantic_search", "tool_input": {"query": "UCharacterMovementComponent replication"}, "agent_id": "a1", "agent_transcript_path": "{root}/transcript.jsonl", "session_id": "s1"},
+   "guards_say": null, "must_start": false, "why": "nothing can apply"
+  },
+  {
+   "name": "bash in a repo declared as something else",
+   "files": {"coordinator.local.md": "---\nproject_type: tooling\n---\n"},
+   "dirs": [], "project_dir": "{root}", "cwd": "{root}",
+   "payload": {"tool_name": "Bash", "tool_input": {"command": "ls"}},
+   "guards_say": null, "must_start": false, "why": "nothing can apply"
+  }
+ ]
+}

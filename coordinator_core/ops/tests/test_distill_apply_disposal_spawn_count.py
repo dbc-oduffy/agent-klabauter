@@ -36,7 +36,9 @@ def _run(n: int, tmp_path: Path, monkeypatch, fail_log_add: bool) -> list[tuple[
         for p, c in zip(parents, tracked)
     ]
     plan = mod._log_append.AppendPlan(
-        writes=[(log_path, None, b"r"), (tmp_path / "shard.md", None, b"r")], results=[]
+        writes=[(log_path, None, b"r"), (tmp_path / "shard.md", None, b"r")],
+        results=[],
+        log_path=log_path,
     )
     monkeypatch.setattr(mod._log_append, "plan_append", lambda p, rows: plan)
     monkeypatch.setattr(

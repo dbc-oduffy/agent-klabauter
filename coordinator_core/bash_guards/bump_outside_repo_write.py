@@ -315,6 +315,7 @@ from coordinator_core.session import machinery_paths
 from coordinator_core.machine_profile import apply_guard_level, out_of_repo_write_blocked
 from coordinator_core.write_guards._case_fold_path import casefold_path
 from coordinator_core.write_guards.guard_memory_store_cap import bash_write_verdict
+from coordinator_core import request_cwd
 
 _STAND_DOWN_MARKER = "STAND-DOWN-OUTSIDE-REPO-WRITE"
 _STAND_DOWN_SINK = "outside-repo-write.log"
@@ -596,7 +597,7 @@ def _iter_write_sink_candidates(
     except Exception:  # noqa: BLE001 -- fail open, never let a parse crash reach the dispatcher
         return
 
-    effective_cwd = cwd or os.getcwd()
+    effective_cwd = cwd or request_cwd.current()
     cwd_unknown = False
     for rc in resolved_segments:
         if rc.confidence == ResolutionConfidence.UNRESOLVED or not rc.tokens:
@@ -1074,7 +1075,7 @@ def _check_bump_outside_repo_write_powershell(
     if segments is None:
         return None
 
-    effective_cwd = cwd or os.getcwd()
+    effective_cwd = cwd or request_cwd.current()
     matched_any_cmdlet = False
     cwd_unresolved = False
     # APPLICABILITY BEFORE ROOT RESOLUTION (C3) -- collected here, from the

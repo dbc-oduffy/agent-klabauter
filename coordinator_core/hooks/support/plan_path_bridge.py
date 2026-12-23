@@ -40,6 +40,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Optional
 
 from coordinator_core.session.claimed_write import replace_text
+from coordinator_core import request_cwd
 
 #: Queue leaf under `state/subagent-share/<session_id>/`, sibling of the
 #: telemetry `*.jsonl` rows already written there.
@@ -122,7 +123,7 @@ def _repo_root(cwd: Optional[str]) -> Optional[Path]:
     same contract as `_git_root_walk.git_root_walk`, which cannot be reused
     here because it walks from the process cwd rather than a supplied start."""
     try:
-        start = Path(cwd).resolve() if cwd else Path.cwd().resolve()
+        start = Path(cwd).resolve() if cwd else Path(request_cwd.current()).resolve()
         for candidate in (start, *start.parents):
             if (candidate / ".git").exists():
                 return candidate

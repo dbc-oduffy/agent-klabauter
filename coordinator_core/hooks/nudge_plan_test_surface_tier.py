@@ -104,6 +104,7 @@ from coordinator_core.hooks.support.message_envelope import compose, render
 from coordinator_core.hooks.support.sentinel_write_guard import extract_target_path
 from coordinator_core.ipc import register_op
 from coordinator_core.write_guards._sentinel_write_guard import reconstruct_after
+from coordinator_core import request_cwd
 
 _GUARDED_TOOLS = ("Write", "Edit", "MultiEdit")
 
@@ -233,7 +234,7 @@ def _classify(text: str, cwd: "str | None") -> "list[Any]":
         return []
 
     try:
-        return list(classify_text(text, cwd=cwd or os.getcwd()))
+        return list(classify_text(text, cwd=cwd or request_cwd.current()))
     except Exception:
         return []
 

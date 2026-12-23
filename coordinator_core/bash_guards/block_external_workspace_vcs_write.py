@@ -26,6 +26,7 @@ from coordinator_core.bash_guards._command_tokenizer import (
     token_matches_binary,
 )
 from coordinator_core.bash_guards._tool_names import COMMAND_TOOL_NAMES
+from coordinator_core import request_cwd
 
 CLASS = "hard-deny"
 MATCHERS = COMMAND_TOOL_NAMES
@@ -82,7 +83,7 @@ def _abs(base: Optional[str], tok: str) -> str:
     from coordinator_core.bash_guards._write_bump_sink_shapes import translate_msys_path
 
     tok = os.path.expanduser(translate_msys_path(tok) or tok)
-    return tok if os.path.isabs(tok) else os.path.join(base or os.getcwd(), tok)
+    return tok if os.path.isabs(tok) else os.path.join(base or request_cwd.current(), tok)
 
 
 def _cd_target(cwd: Optional[str], args: List[str]) -> Tuple[Optional[str], bool]:
@@ -184,7 +185,7 @@ def _git_write(
     """(verb, directories the write lands in, a directory was hidden) for a git write, else None."""
     if not tokens or not token_matches_binary(tokens[0], "git"):
         return None
-    eff = cwd or os.getcwd()
+    eff = cwd or request_cwd.current()
     extra: List[str] = list(carried or [])
     hidden = False
     for t in raw_tokens:

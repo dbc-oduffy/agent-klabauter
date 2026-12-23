@@ -63,7 +63,7 @@ def test_posix_door_gate_precedes_engine_root_resolution_and_the_transport():
     main_at = source.index("int main")
     gate_at = source.index("door_env_warm_is_falsy()", main_at)
     engine_root_at = source.index("resolve_engine_root(&engine_root", main_at)
-    connect_at = source.index("connect_socket(sock_path)", main_at)
+    connect_at = source.index("door_connect_engine(", main_at)
     assert gate_at < engine_root_at, (
         "door_posix.c consults the COORDINATOR_WARM escape hatch only after "
         "engine-root resolution -- a falsy value should short-circuit before "
@@ -80,7 +80,8 @@ def test_posix_door_gate_excludes_hook_mode():
     invocation's fall-through is a deny envelope, not a cold spawn, so the
     escape hatch must not fire there."""
     source = _read(_DOOR_POSIX_C)
-    match = re.search(r"if\s*\([^)]*door_env_warm_is_falsy\(\)\s*\)", source)
+    match = re.compile(r"if\s*\([^)]*door_env_warm_is_falsy\(\)\s*\)").search(
+        source, source.index("int main"))
     assert match, "the escape-hatch gate call site was not found verbatim"
     assert "!g_door_hook_mode" in match.group(0), (
         "the escape-hatch gate is not conditioned on !g_door_hook_mode -- it "
@@ -128,7 +129,7 @@ def test_windows_door_gate_precedes_engine_root_resolution_and_the_transport():
     main_at = source.index("int main")
     gate_at = source.index("door_env_warm_is_falsy()", main_at)
     engine_root_at = source.index("resolve_engine_root(&engine_root_w", main_at)
-    connect_at = source.index("CreateFileW(pipe_name", main_at)
+    connect_at = source.index("door_open_pipe(pipe_name", main_at)
     assert gate_at < engine_root_at, (
         "door.c consults the COORDINATOR_WARM escape hatch only after "
         "engine-root resolution -- a falsy value should short-circuit before "
@@ -145,7 +146,8 @@ def test_windows_door_gate_excludes_hook_mode():
     invocation's fall-through is a deny envelope, not a cold spawn, so the
     escape hatch must not fire there."""
     source = _read(_DOOR_WINDOWS_C)
-    match = re.search(r"if\s*\([^)]*door_env_warm_is_falsy\(\)\s*\)", source)
+    match = re.compile(r"if\s*\([^)]*door_env_warm_is_falsy\(\)\s*\)").search(
+        source, source.index("int main"))
     assert match, "the escape-hatch gate call site was not found verbatim"
     assert "!g_door_hook_mode" in match.group(0), (
         "the escape-hatch gate is not conditioned on !g_door_hook_mode -- it "

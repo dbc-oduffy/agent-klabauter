@@ -23,7 +23,7 @@ STALL_BOUND_SECONDS = 1200
 STALL_HORIZON_SECONDS = 24 * 3600
 
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
-_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+\Z")
 _STAGED_TWIN_SUFFIX_RE = re.compile(r"\.staged-[0-9a-f]{64}$")
 
 

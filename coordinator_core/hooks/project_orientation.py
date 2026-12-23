@@ -131,6 +131,7 @@ from coordinator_core.hooks.scratch_size_probe import (
 )
 from coordinator_core.ipc import register_op
 from coordinator_core.timestamps import with_age
+from coordinator_core import request_cwd
 
 _GENERATED_AT_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 _CURRENCY_BANNER_STALE_HOURS = 24
@@ -659,7 +660,7 @@ def _tier_currency_banner(out: List[str], env: Mapping[str, Any], repo_root: Opt
     if _env_get(env, "COORDINATOR_CURRENCY_STATUS_OFF"):
         return
 
-    root = Path(repo_root).resolve() if repo_root else Path.cwd()
+    root = Path(repo_root).resolve() if repo_root else Path(request_cwd.current())
     module = _load_tier_last_run_module()
     if module is None:
         return

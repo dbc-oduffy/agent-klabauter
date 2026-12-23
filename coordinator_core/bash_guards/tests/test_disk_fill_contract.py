@@ -126,6 +126,31 @@ def test_target_volume_walks_to_existing_ancestor_and_uses_cwd(tmp_path: Path) -
     assert c.target_volume("a/b/c", cwd=str(tmp_path)) == tmp_path
 
 
+@pytest.fixture(autouse=True)
+def _isolated_registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    registry = tmp_path / "registry"
+    registry.mkdir()
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(registry))
+    monkeypatch.delenv("MACHINE_LOCAL_DISK_BUDGET_CAPS", raising=False)
+    return registry
+
+
+def test_load_policy_reads_the_key_and_writes_no_session_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _isolated_registry: Path
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sess-1")
+    monkeypatch.setenv("COORDINATOR_DISK_BUDGET_UV_CAP", "1024")
+    monkeypatch.delenv("COORDINATOR_DISK_BUDGET_VOLUME_FREE_FLOOR", raising=False)
+    (_isolated_registry / "registry.local.toml").write_text(
+        '"disk_budget.caps" = "volume_free_floor=77"\n', encoding="utf-8"
+    )
+    assert c.load_policy().volume_free_floor == 77
+    assert not (home / ".claude" / "disk-budget").exists()
+
+
 def test_floor_env_override_honoured(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("COORDINATOR_DISK_BUDGET_VOLUME_FREE_FLOOR", "1000")
     pol = c.load_policy()

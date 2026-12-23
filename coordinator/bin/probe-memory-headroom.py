@@ -37,7 +37,7 @@ cross-referenced if either's contract changes.
 
 Output (stdout) — stable key=value lines, always all four keys, value is an integer or
 the literal `unknown`:
-    ram_available_mb=<int|unknown>   # host_sampler.avail_mb: MemAvailable (Linux) / ullAvailPhys (Win) / memorystatus_level (mac)
+    ram_available_mb=<int|unknown>   # host_sampler.avail_mb: MemAvailable (Linux) / ullAvailPhys (Win) / free, file-backed and purgeable pages (mac)
     ram_total_mb=<int|unknown>
     vram_free_mb=<int|unknown>       # summed across NVIDIA GPUs; unknown if no nvidia-smi
     vram_total_mb=<int|unknown>

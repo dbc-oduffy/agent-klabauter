@@ -117,15 +117,11 @@ def _pid_gone(pid: int, start_ts: Optional[float]) -> bool:
 
 
 def _readback(ledgers: list[Path], names: set, is_local: bool, now: float) -> tuple[list[dict], dict]:
-    remaining: list[dict] = []
+    held: list[dict] = []
     for path in ledgers:
-        for line in _read_lines(path):
-            row = _parse(line)
-            if row is None or not _on_box(row.get("box_id"), names, is_local):
-                continue
-            unexpired = (ca._num(row.get("granted_at")) or 0.0) + (ca._num(row.get("ttl_s")) or ca.GRANT_TTL_S) > now
-            if unexpired or (is_local and ca._is_booked(row) and ca._booked_alive(row)):
-                remaining.append({k: row.get(k) for k in _ROW_KEYS if k in row})
+        rows = [row for line in _read_lines(path) if (row := _parse(line)) is not None]
+        held += ca.retained([r for r in rows if _on_box(r.get("box_id"), names, is_local)], {}, now, path.with_name("admission.jsonl"))
+    remaining = [{k: r.get(k) for k in _ROW_KEYS if k in r} for r in held]
     totals = {a: sum(ca._num(r.get(a)) or 0.0 for r in remaining) for a in _AXES}
     return remaining, totals
 
@@ -201,8 +197,8 @@ def release(
     requester, the Group EM, or, for a row naming neither, the START line's session). A repeat is ``ok`` True, ``released`` False, ``reason``
     ``already_absent``. A refusal keeps the ledger bytes: ``not_authorized``, ``started``, ``start_unknown``,
     ``pid_alive``, ``pid_mismatch``, ``end_unverified``, ``owner_mismatch``, ``remote_unverified``,
-    ``unknown_box``, ``bad_param`` or ``ledger_unavailable``. ``remaining`` re-reads the box's unexpired
-    reservations after the write. ``holder`` is the caller's already-read Group EM record (``{}`` none);
+    ``unknown_box``, ``bad_param`` or ``ledger_unavailable``. ``remaining`` re-reads the box's reservations
+    whose job has not ended after the write. ``holder`` is the caller's already-read Group EM record (``{}`` none);
     None looks it up, only when a row matched and the caller is not its owner or requester. ``lock_timeout`` bounds the wait per
     ledger. Never raises.
     """

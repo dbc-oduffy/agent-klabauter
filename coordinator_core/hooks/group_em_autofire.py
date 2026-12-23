@@ -64,6 +64,7 @@ from coordinator_core.hooks._envelope import context_only, no_advisory
 from coordinator_core.hooks.support.skill_invocation import normalize_command_name
 from coordinator_core.ipc import register_op
 from coordinator_core.warm.entry_seam import reentrant_dispatch
+from coordinator_core import request_cwd
 
 _GROUP_EM_COMMAND_NAMES = {"group-em"}
 _CONTEXT_BUDGET_CHARS = 10_000
@@ -184,7 +185,7 @@ def compute_context(payload: dict) -> Optional[str]:
         return None
 
     cwd = payload.get("cwd")
-    repo_root = cwd if isinstance(cwd, str) and cwd else os.getcwd()
+    repo_root = cwd if isinstance(cwd, str) and cwd else request_cwd.current()
 
     try:
         entered = reentrant_dispatch(

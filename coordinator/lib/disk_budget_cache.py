@@ -130,6 +130,7 @@ def _prune_uv(policy: Policy, deadline: float, roots: Roots, runner: Runner, app
         return
     if not apply:
         report.log.append(f"uv: {before} bytes over cap {policy.uv_cap} (dry-run, prune/clean skipped)")
+        report.still_over = True
         return
     # `--cache-dir` is a global uv option, so the subcommand stays argv[-1].
     for sub in ("prune", "clean"):
@@ -194,6 +195,7 @@ def _prune_hf(policy: Policy, deadline: float, roots: Roots, apply: bool, embedd
         return
     if not apply:
         report.log.append(f"huggingface: {before} bytes over cap {policy.hf_cap} (dry-run)")
+        report.still_over = True
         return
     protected = _model_dir_name(embedder_model)
     try:
@@ -370,7 +372,11 @@ def prune_cache(
     what it freed so far. `still_over` is set when uv or huggingface remain over their caps or
     the whole `~/.cache` exceeds `cache_total_cap`, AND a volume holding those roots has fewer
     free bytes than `policy.volume_free_floor` (`free_probe(path) -> bytes`).
+
+    With `policy.report_only` set nothing is deleted or reported as freed, and uv is not run.
     """
+    if policy.report_only:
+        apply = False
     roots = roots or resolve_roots()
     runner = runner or _default_runner
     report = SweepReport(deletion_log=roots.deletion_log)
@@ -380,7 +386,8 @@ def prune_cache(
         _prune_codex(policy, deadline, roots, apply, report)
         _prune_cache_total(policy, deadline, roots, apply, report)
     except _DeadlineExceeded:
-        report.log.append("deadline reached; sweep resumes next boot")
+        limit = "time limit" if policy.report_only else "deadline"  # see disk_budget_projects
+        report.log.append(f"{limit} reached; sweep resumes next boot")
     if report.still_over and not under_volume_pressure(
         policy, [roots.cache, roots.uv_cache, roots.huggingface], free_probe
     ):

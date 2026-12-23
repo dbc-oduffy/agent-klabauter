@@ -111,6 +111,7 @@ from typing import Mapping, NamedTuple, Optional, Sequence
 
 from coordinator_core.telemetry import spawn_counter
 from coordinator_core.win_portability import leaf_spawn_creationflags, no_console_creationflags
+from coordinator_core import request_cwd
 
 LOCAL_PLUMBING_BUDGET_SECS: float = 2.0
 
@@ -726,7 +727,7 @@ def run_git(
                 else:
                     io_kwargs = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, **mode_kwargs}
                 proc = subprocess.Popen(
-                    [_git_exe(), *_GC_AUTO_OFF, *args], cwd=cwd,
+                    [_git_exe(), *_GC_AUTO_OFF, *args], cwd=request_cwd.or_bound(cwd),
                     env=_remote_env(env) if remote else (dict(env) if env is not None else None),
                     **io_kwargs,
                     **spawn_flags,
@@ -826,7 +827,7 @@ def run_git_stream(
     try:
         with subprocess.Popen(
             [_git_exe(), *_GC_AUTO_OFF, *args],
-            cwd=cwd,
+            cwd=request_cwd.or_bound(cwd),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL if stderr is None else stderr,

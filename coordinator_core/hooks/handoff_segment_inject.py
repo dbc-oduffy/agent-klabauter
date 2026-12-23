@@ -79,6 +79,7 @@ import os
 import subprocess
 from pathlib import Path
 from typing import List, Optional, Set
+from coordinator_core import request_cwd
 
 try:
     import yaml
@@ -155,7 +156,7 @@ def _resolve_repo_root(payload_cwd: Optional[str]) -> Optional[Path]:
     toplevel = show_toplevel(start) if start else None
     if not toplevel:
         try:
-            toplevel = show_toplevel(os.getcwd())
+            toplevel = show_toplevel(request_cwd.current())
         except OSError:
             toplevel = None
     return Path(toplevel) if toplevel else None

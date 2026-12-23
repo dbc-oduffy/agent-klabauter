@@ -95,6 +95,7 @@ from coordinator_core.hooks.dispatch_escape import (
 from coordinator_core.session import general_work_scope
 from coordinator_core.session.mode_resolution import resolve_mode
 from coordinator_core.warp_fire import nag_text
+from coordinator_core import request_cwd
 
 GENERATES: list = []
 
@@ -474,7 +475,7 @@ def _edit_paths(tool_input: dict, cwd: object) -> tuple[str, ...]:
     edits = tool_input.get("edits")
     if isinstance(edits, list):
         raw.extend((e.get("file_path") or e.get("Path")) for e in edits if isinstance(e, dict))
-    base = cwd if isinstance(cwd, str) and cwd else os.getcwd()
+    base = cwd if isinstance(cwd, str) and cwd else request_cwd.current()
     return tuple(
         p if os.path.isabs(p) else os.path.join(base, p)
         for p in raw

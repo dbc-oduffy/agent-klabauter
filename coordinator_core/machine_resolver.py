@@ -454,6 +454,105 @@ def _registry_get_in_dir(key: str, reg_dir: Path) -> Optional[str]:
     return _non_empty(_flatten(registry), key)
 
 
+class RegistryUnreadable(LookupError):
+    """The registry cannot say whether ``.key`` is set, or to what."""
+
+    code = "registry-unreadable"
+
+    def __init__(self, key: str, detail: str) -> None:
+        self.key = key
+        super().__init__(f"registry key '{key}' cannot be read: {detail}")
+
+
+#: path -> ((mtime_ns, size), parsed), good parses only. Separate from ``_TOML_MEMO``, which
+#: holds a failed parse as ``{}``.
+_STRICT_TOML_MEMO: dict = {}
+
+
+def _load_toml_strict(key: str, path: Path) -> dict:
+    """The parsed file, ``{}`` only when it is missing; RegistryUnreadable otherwise."""
+    try:
+        st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode):
+            raise RegistryUnreadable(key, f"{path} is not a regular file")
+        stamp = (st.st_mtime_ns, st.st_size)
+        held = _STRICT_TOML_MEMO.get(str(path))
+        if held is not None and held[0] == stamp:
+            return held[1]
+        parsed = _parse_toml_text_strict(read_bytes_shared(path).decode("utf-8"))
+    except (FileNotFoundError, NotADirectoryError):
+        return {}
+    except RegistryUnreadable:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- every other failure is "unreadable", never "unset"
+        raise RegistryUnreadable(key, f"{path}: {type(exc).__name__}") from exc
+    _STRICT_TOML_MEMO[str(path)] = (stamp, parsed)
+    return parsed
+
+
+def _strict_hit(key: str, flat: dict, path: Path) -> Optional[str]:
+    found = _non_empty(flat, key)
+    if found is None and any(k.startswith(f"{key}.") for k in flat):
+        raise RegistryUnreadable(key, f"{path} writes it as a table")
+    return found
+
+
+def _registry_get_in_dir_strict(key: str, reg_dir: Path) -> Optional[str]:
+    """``_registry_get_in_dir``'s layer order over strict reads."""
+    registry_path = reg_dir / "registry.toml"
+    registry = _load_toml_strict(key, registry_path)
+    concerns = registry.get("concerns", [])
+    concerns = [str(c) for c in concerns] if isinstance(concerns, list) else []
+
+    first_seg = key.split(".")[0]
+    if first_seg in concerns:
+        for fname in (f"{first_seg}.local.toml", f"{first_seg}.toml"):
+            path = reg_dir / fname
+            found = _strict_hit(key, _flatten_concern(first_seg, _load_toml_strict(key, path)), path)
+            if found is not None:
+                return found
+    if first_seg.lower() in {c.lower() for c in concerns}:
+        return None
+
+    local_path = reg_dir / "registry.local.toml"
+    found = _strict_hit(key, _flatten(_load_toml_strict(key, local_path)), local_path)
+    if found is not None:
+        return found
+    return _strict_hit(key, _flatten(registry), registry_path)
+
+
+def registry_get_strict(key: str, *, environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """``registry_get`` that separates unset from unreadable.
+
+    Same precedence and result. None means unset (missing directory or file, absent key, empty
+    string). Raises ``RegistryUnreadable`` when a consulted layer file exists but cannot be read
+    or parsed, when the key is written as a table, or when a ``${ref}`` does not resolve.
+    """
+
+    def _resolve(name: str, chain: tuple) -> Optional[str]:
+        val = (os.environ if environ is None else environ).get(_env_override_key(name)) or None
+        if val is None:
+            for reg_dir in registry_dirs_checked():
+                val = _registry_get_in_dir_strict(name, reg_dir)
+                if val is not None:
+                    break
+        m = _KEYREF_RE.match(val) if val is not None else None
+        if m is None:
+            return val
+        ref, tail = m.group(1), m.group(2)
+        chain = chain + (name,)
+        base = None
+        if ref not in chain and len(chain) < _KEYREF_MAX_DEPTH:
+            base = _resolve(ref, chain)
+        if not base:
+            raise RegistryUnreadable(key, f"reference ${{{ref}}} does not resolve")
+        if not tail:
+            return base
+        return base.rstrip("/\\") + "/" + tail.lstrip("/\\")
+
+    return _resolve(key, ())
+
+
 # Legacy alias — retained for the pre-existing internal callers in this module
 # (``compute_machine``/``compute_contributor``) that predate the DR-071 public
 # promotion. New external callers should import ``registry_get`` directly.

@@ -356,16 +356,21 @@ def _door_refresh_names(bin_dst: Path, door_root: "Optional[Path]", target_map: 
 def _refresh_drifted_door(bin_dst: Path, door_root: Path, names: "list[str]", native_written: "set[str]") -> None:
     """Re-cuts each name over to the native door once per engine stamp, records
     the attempted stamp, and prints one ADVISORY when the drift survives it."""
-    from coordinator_core.install.door_install import launcher_engine_stamp_drift
+    from coordinator_core.install.door_install import install_door, launcher_engine_stamp_drift
     from coordinator_core.install.substrate import _NO_LAUNCHER_FOR_THIS_NAME, _cut_over_to_native_door
 
     try:
         _refresh_attempt_path(bin_dst).write_text(_engine_stamp_text(door_root) + "\n", encoding="utf-8")
     except OSError:
         pass
+    # invariant: the image is installed once, not per name; each install starts it to probe it.
+    try:
+        source = install_door(bin_dst, door_root)
+    except (Exception, SystemExit):  # noqa: BLE001 -- no image, so no name can be cut over
+        names = []
     for name in names:
         try:
-            cutover = _cut_over_to_native_door(name, bin_dst, False, engine_root=door_root)
+            cutover = _cut_over_to_native_door(name, bin_dst, False, engine_root=door_root, source=source)
         except (Exception, SystemExit):  # noqa: BLE001 -- a failed compile exits via SystemExit
             break
         if cutover is not _NO_LAUNCHER_FOR_THIS_NAME and cutover is not None:

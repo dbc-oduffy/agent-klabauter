@@ -40,6 +40,7 @@ from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Se
 from coordinator_core._settings_home import settings_home
 from coordinator_core.session import harness_registry
 from coordinator_core.session import reachability
+from coordinator_core import request_cwd
 
 
 ROLE_EM = "em"
@@ -717,7 +718,7 @@ def build_roster(
             )
         return []
 
-    effective_root = repo_root if repo_root else os.getcwd()
+    effective_root = repo_root if repo_root else request_cwd.current()
 
     try:
         self_sid = reachability._canonical_self_sid()

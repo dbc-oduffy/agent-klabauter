@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Callable, Iterator, Mapping, Optional, Sequence
 
 __all__ = [
+    "CAPS_KEY",
     "ENV_PREFIX",
     "CHILD_MAX_WALL_S",
     "DELETION_LOG_NAME",
@@ -40,6 +41,7 @@ __all__ = [
     "prune_cache",
     "prune_projects",
     "resolve_roots",
+    "session_cap_names",
     "spawn_detached",
     "sweep_due",
     "sweep_lock",
@@ -65,17 +67,123 @@ DELETION_LOG_NAME = "deletions.log"
 
 ENV_PREFIX = "COORDINATOR_DISK_BUDGET_"
 
+# Machine-local key holding caps as comma-separated `field=number` pairs over `Policy` field names.
+CAPS_KEY = "disk_budget.caps"
+# The resolver's own environment override of CAPS_KEY.
+_KEY_OVERRIDE_ENV = "MACHINE_LOCAL_DISK_BUDGET_CAPS"
+
+_REPORT_ONLY_ENV = ENV_PREFIX + "REPORT_ONLY"
+_SESSION_CAPS_DIR = "session-caps"
+_SESSION_NOTE_MAX_AGE_S = 30 * 24 * 3600
+
 # A workflow run file whose top-level `status` is in this set is resolved and deleted on
 # resolution. Missing, unreadable or unrecognised status is non-terminal (fail closed). The
 # harness run-file schema is not a documented contract; this is the one place to update.
 TERMINAL_RUN_STATUSES = frozenset({"completed", "failed", "cancelled"})
 
 
+def _engine_on_path() -> None:
+    """Make `coordinator_core` importable from this checkout."""
+    root = str(Path(__file__).resolve().parents[2])
+    if root not in sys.path:
+        sys.path.append(root)
+
+
+def _parse_number(raw: str, f: "dataclasses.Field") -> Optional[float]:
+    """`raw` as the field's number, or None when it is not finite, non-negative and numeric, or is
+    fractional for an int field (truncating would turn 0.5 into a zero cap)."""
+    try:
+        number = float(raw)
+    except ValueError:
+        return None
+    if not math.isfinite(number) or number < 0:
+        return None
+    if f.type not in (int, "int"):
+        return number
+    return int(number) if number.is_integer() else None
+
+
+def _key_caps(env: Mapping[str, str], fields: dict) -> tuple:
+    """`(values, "")` from `CAPS_KEY`, or `({}, reason)` when it cannot be known. Never echoes key text."""
+    try:
+        _engine_on_path()
+        from coordinator_core.machine_resolver import registry_get_strict
+
+        text = registry_get_strict(CAPS_KEY, environ=env)
+    except Exception as exc:  # noqa: BLE001 -- any import or read failure means "cannot know"
+        return {}, f"machine-local key {CAPS_KEY} cannot be read ({type(exc).__name__})"
+    values: dict = {}
+    if text is None or not text.strip():
+        return values, ""
+    for position, pair in enumerate(text.split(","), 1):
+        name, _, raw = pair.partition("=")
+        name = name.strip()
+        number = _parse_number(raw, fields[name]) if name in fields and name not in values else None
+        if number is None:
+            return {}, f"machine-local key {CAPS_KEY} is malformed at pair {position}"
+        values[name] = number
+    return values, ""
+
+
+def _write_session_note(env: Mapping[str, str]) -> None:
+    """Record which cap variable names this session set (names only); best-effort."""
+    try:
+        session_id = env.get("CLAUDE_CODE_SESSION_ID")
+        if not session_id:
+            return
+        _engine_on_path()
+        from coordinator_core.session.machinery_paths import safe_session_id
+
+        if not safe_session_id(session_id):
+            return
+        notes = resolve_roots(environ=env).state_dir / _SESSION_CAPS_DIR
+        note = notes / f"{session_id}.json"
+        names = sorted(
+            k
+            for k, v in env.items()
+            if (k.startswith(ENV_PREFIX) or k == _KEY_OVERRIDE_ENV) and k != _REPORT_ONLY_ENV and v.strip()
+        )
+        if names:
+            notes.mkdir(parents=True, exist_ok=True)
+            tmp = notes / f"{session_id}.{os.getpid()}.tmp"
+            tmp.write_text(json.dumps({"names": names}), encoding="utf-8")
+            os.replace(tmp, note)
+        else:
+            note.unlink(missing_ok=True)
+        if notes.is_dir():
+            cutoff = time.time() - _SESSION_NOTE_MAX_AGE_S
+            for old in notes.iterdir():
+                if old.stat().st_mtime < cutoff:
+                    old.unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001 -- a note must never break policy loading
+        pass
+
+
+def session_cap_names(state_dir: Path, session_id: str) -> frozenset:
+    """Variable names in `session_id`'s note; empty when it has none, ValueError when unreadable."""
+    try:
+        _engine_on_path()
+        from coordinator_core.session.machinery_paths import safe_session_id
+
+        if not safe_session_id(session_id):
+            return frozenset()
+        path = Path(state_dir) / _SESSION_CAPS_DIR / f"{session_id}.json"
+        names = json.loads(path.read_text(encoding="utf-8"))["names"]
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+            raise ValueError("names is not a list of strings")
+    except FileNotFoundError:
+        return frozenset()
+    except Exception as exc:  # noqa: BLE001 -- every other failure is "cannot know"
+        raise ValueError(f"session cap note cannot be read ({type(exc).__name__})") from exc
+    return frozenset(names)
+
+
 @dataclass(frozen=True)
 class Policy:
     """Caps and ages. Each field's docstring-comment names the question it answers.
 
-    Every field is overridable by env `COORDINATOR_DISK_BUDGET_<FIELD upper-case>`.
+    Every numeric field is overridable by env `COORDINATOR_DISK_BUDGET_<FIELD upper-case>`, else by
+    the machine-local key `CAPS_KEY`.
     """
 
     # How many bytes may ~/.claude/projects hold in total after a sweep?
@@ -102,24 +210,39 @@ class Policy:
     deadline_s: Optional[float] = 25
     # How many bytes must stay free on a volume after a bulk write or copy lands?
     volume_free_floor: int = 10 * GiB
+    # Why may this sweep delete nothing? Empty means deletion is allowed.
+    report_only: str = ""
 
     @classmethod
     def from_env(cls, environ: Optional[Mapping[str, str]] = None) -> "Policy":
-        """Defaults overlaid by `COORDINATOR_DISK_BUDGET_<FIELD>`; a malformed value is ignored."""
+        """Per field: `COORDINATOR_DISK_BUDGET_<FIELD>`, then `CAPS_KEY`, then the default.
+
+        Never raises. A cap that cannot be known sets `report_only`. Only the no-argument form, a
+        session reading its own environment, also records that session's variable names.
+        """
         env = os.environ if environ is None else environ
-        values = {}
-        for f in dataclasses.fields(cls):
-            raw = env.get(ENV_PREFIX + f.name.upper())
+        if environ is None:
+            _write_session_note(env)
+        numeric = {f.name: f for f in dataclasses.fields(cls) if f.name != "report_only"}
+        reasons = []
+        # "deadline" in a log line reads as an unfinished sweep to the child.
+        forced = " ".join(str(env.get(_REPORT_ONLY_ENV) or "").split()).replace("deadline", "DEADLINE")
+        if forced:
+            reasons.append(forced)
+        values, key_reason = _key_caps(env, numeric)
+        if key_reason:
+            reasons.append(key_reason)
+        for name, f in numeric.items():
+            raw = env.get(ENV_PREFIX + name.upper())
             if raw is None or not raw.strip():
                 continue
-            try:
-                number = float(raw)
-            except ValueError:
+            number = _parse_number(raw, f)
+            if number is None:
+                values.pop(name, None)
+                reasons.append(f"{ENV_PREFIX}{name.upper()} is not a finite non-negative number (whole for a count or byte cap)")
                 continue
-            if number < 0:
-                continue
-            values[f.name] = int(number) if f.type in (int, "int") else number
-        return cls(**values)
+            values[name] = number
+        return cls(**values, report_only="; ".join(reasons))
 
     def deadline_at(self, start: Optional[float] = None) -> float:
         """Absolute `time.monotonic()` deadline for a sweep starting at `start`; `math.inf` when unbounded."""
@@ -226,9 +349,14 @@ def under_volume_pressure(policy: Policy, paths: Sequence[Path], free_probe: Opt
     return False
 
 
-def spawn_detached(argv: Sequence[str]) -> int:
-    """Start `argv` as a detached child that outlives the caller, with no console; returns its pid."""
+def spawn_detached(
+    argv: Sequence[str], env: "Mapping[str, str] | None" = None, cwd: "str | None" = None
+) -> int:
+    """Start `argv` as a detached child that outlives the caller, with no console; returns its pid.
+    ``env`` and ``cwd`` replace the inherited environment and folder when given."""
     kwargs: dict = {
+        "env": None if env is None else dict(env),
+        "cwd": cwd,
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
         "stderr": subprocess.DEVNULL,

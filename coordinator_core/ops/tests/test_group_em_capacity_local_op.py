@@ -62,9 +62,18 @@ def test_a_sampler_failure_is_an_error_reply_not_a_raise(monkeypatch: pytest.Mon
     assert _call({}) == {"error": "RuntimeError: no sampler"}
 
 
+_ADDED = {"ability": {"cuda": False}, "growth": {"ram_mb": 0.0}}
+
+
+def _fix_added_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(fleet_live, "local_ability", lambda gpus: _ADDED["ability"])
+    monkeypatch.setattr(fleet_live, "local_growth", lambda gpus: _ADDED["growth"])
+
+
 def test_non_dict_params_are_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(capacity_probe, "sample", lambda *a, **k: {"box": "b"})
-    assert op._groupem_capacity_local(None) == {"row": {"box": "b"}}
+    _fix_added_fields(monkeypatch)
+    assert op._groupem_capacity_local(None) == {"row": {"box": "b", **_ADDED}}
 
 
 _REPORT = "groupem.file_cache_report"
@@ -120,8 +129,9 @@ def test_real_sample_has_the_fields() -> None:
 
 def test_a_declared_split_rides_the_reply_and_an_undeclared_box_adds_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(capacity_probe, "sample", lambda *a, **k: {"box": "b", "cores": 3})
+    _fix_added_fields(monkeypatch)
     monkeypatch.setattr(fleet_live, "read_core_classes", lambda home=None: None)
-    assert _call({}) == {"row": {"box": "b", "cores": 3}}
+    assert _call({}) == {"row": {"box": "b", "cores": 3, **_ADDED}}
     monkeypatch.setattr(fleet_live, "read_core_classes", lambda home=None: {"p": [0], "e": [1, 2]})
     monkeypatch.setattr(fleet_live, "read_core_busy_pct", lambda: [0.0, 90.0, 0.0])
     row = _call({})["row"]

@@ -29,6 +29,7 @@ from typing import Any, List, Optional, Sequence
 from coordinator_core.bash_guards import check_test_suite_invocation as _suite
 from coordinator_core.bash_guards import guard_subagent_heavy_ue_launch as _ue
 from coordinator_core.bash_guards._heavy_admission_contract import Classification, HeavyClass
+from coordinator_core import request_cwd
 
 #: A command containing none of these (lowercased) is light without tokenizing.
 _PREFILTER = (
@@ -634,7 +635,7 @@ def classify(
         if _ue.launches_heavy(command, wide=dispatched):
             return Classification(HeavyClass.UE, False, background)
         if not isinstance(cwd, str) or not cwd:
-            cwd = ti.get("cwd") if isinstance(ti.get("cwd"), str) else os.getcwd()
+            cwd = ti.get("cwd") if isinstance(ti.get("cwd"), str) else request_cwd.current()
         found: List[Any] = []
         _scan(command, _suite._read_testpaths(cwd), cwd, 0, found, vitest_worker_cap)
     except Exception:

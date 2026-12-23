@@ -88,6 +88,7 @@ from coordinator_core.git.repo_root import show_toplevel
 from coordinator_core.hooks.support.git_common_dir import resolve_git_common_dir as _resolve_git_common_dir
 from coordinator_core.hooks.support.session_hub import session_id_is_real
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core import request_cwd
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -162,7 +163,7 @@ def _read_stdin(timeout: float = 2.0) -> str:
 
 def _git_root() -> str:
     try:
-        return show_toplevel(os.getcwd()) or ""
+        return show_toplevel(request_cwd.current()) or ""
     except Exception:
         return ""
 

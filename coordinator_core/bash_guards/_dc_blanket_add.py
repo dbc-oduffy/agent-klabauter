@@ -45,6 +45,7 @@ from coordinator_core.bash_guards._rewrite_support import _alt_record, _crlf_str
 from coordinator_core.git import repo_root
 from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.session_hub_path import hub_for_common, session_dir_for
+from coordinator_core import request_cwd
 
 
 def _awk_quote_aware_split(cmd: str) -> List[str]:
@@ -135,11 +136,11 @@ def _bt_blanket_add_dash_c_cwd(cmd: str) -> str:
         if found:
             dash_c_val = found[-1]
     if not dash_c_val:
-        return os.getcwd()
+        return request_cwd.current()
     dash_c_val = dash_c_val.strip("'\"")
     if os.path.isabs(dash_c_val):
         return dash_c_val
-    return os.path.normpath(os.path.join(os.getcwd(), dash_c_val))
+    return os.path.normpath(os.path.join(request_cwd.current(), dash_c_val))
 
 
 _BT_PAREN_CD_SEGMENT_RE = re.compile(r"^\s*\(*\s*cd\s")
@@ -205,7 +206,7 @@ def _blanket_add_candidate_cwds(cmd: str) -> List[str]:
                 closed = any(s.rstrip().endswith(")") for s in outer[:idx])
                 if cd_count == 1 and not closed:
                     base = leading
-        cwd = base or os.getcwd()
+        cwd = base or request_cwd.current()
         for opts_blob in _GIT_ADD_INVOCATION_OPTS_RE.findall(seg):
             for option in re.finditer(_GIT_ADD_GLOBAL_OPT_RE, opts_blob):
                 dash_c = _GIT_ADD_DASH_C_VALUE_RE.fullmatch(option[0])
@@ -791,7 +792,7 @@ def _bt_add_resolve_subtree_dir_token(
     if os.path.isabs(tok_slashed) or re.match(r"^[A-Za-z]:[\\/]", tok):
         abs_tok = os.path.normpath(tok_slashed.rstrip("/")) or tok_slashed
     else:
-        abs_tok = os.path.normpath(os.path.join(cwd or os.getcwd(), tok_slashed))
+        abs_tok = os.path.normpath(os.path.join(cwd or request_cwd.current(), tok_slashed))
     if _paths_match(abs_tok, git_root):
         return None
     if not os.path.isdir(abs_tok):
@@ -888,7 +889,7 @@ def _bt_add_subtree_foreign_paths_and_churn(
             continue
         raw = m.group(1)
         raw_abs = raw if os.path.isabs(raw) else os.path.normpath(
-            os.path.join(cwd or os.getcwd(), raw)
+            os.path.join(cwd or request_cwd.current(), raw)
         )
         try:
             rel = os.path.relpath(raw_abs, git_root).replace(os.sep, "/")

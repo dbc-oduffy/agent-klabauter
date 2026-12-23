@@ -192,9 +192,9 @@ def test_admitted_run_is_pid_booked_and_booking_outlives_ttl_while_pid_lives() -
         assert rows[0]["pid"] == os.getpid() and rows[0]["owner_sid"] == "a"
     rows = capacity_admit.read_booked()
     assert rows and capacity_admit._booked_alive(rows[0])
-    stale_now = rows[0]["granted_at"] + capacity_admit.GRANT_TTL_S + 60
+    much_later = rows[0]["granted_at"] + capacity_admit.GRANT_TTL_S + 60
     assert rows[0]["pid"] == os.getpid()
-    assert capacity_admit.live_held(rows, {}, stale_now) == []
+    assert capacity_admit.retained(rows, {}, much_later) == rows
     assert capacity_admit.read_booked()
 
 
@@ -559,12 +559,11 @@ def test_cores_above_85_percent_with_memory_fitting_admits_and_books() -> None:
         assert [r["run"] for r in capacity_admit.read_booked()] == ["a:cpu-res"]
 
 
-def test_cores_peak_above_total_cores_is_still_refused() -> None:
+def test_a_recorded_cores_peak_is_not_an_admission_axis() -> None:
     _stamp_load(10.0)
     assert job_peaks.record(JOB, {"ram_mb": 100.0, "cores": 64.0})
     with _held("a", ["cpu-res3"]) as got:
-        assert not got.admitted
-        assert sa.holder_for(["cpu-res3"]) is None
+        assert got.admitted
 
 
 def test_real_ram_shortfall_still_refuses_even_when_cores_are_also_short() -> None:

@@ -68,6 +68,7 @@ from coordinator_core.hooks.support.message_envelope import compose, render
 from coordinator_core.hooks.support.session_hub import ensure_session_dir, session_id_is_real
 from coordinator_core.ipc import register_op
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core import request_cwd
 
 _EXEMPT_TARGETS = {"explore", "plan"}
 
@@ -145,7 +146,7 @@ def _is_read_only_shaped(prompt: Any) -> bool:
 
 def _git_root(start: str) -> str:
     try:
-        base = start if isinstance(start, str) and start else os.getcwd()
+        base = start if isinstance(start, str) and start else request_cwd.current()
         if not base:
             return ""
         cur = os.path.abspath(base)

@@ -96,7 +96,7 @@ RETENTION_SECONDS = 7 * 24 * 3600
 #: The record fields every receipt (retired, spent, halted) copies from the record it replaces.
 _RECEIPT_KEYS = ("run_id", "sha256", "script_path", "minted_at", _PRIOR)
 _RETIRED_IDENTITY_KEYS = ("session_id", "sizing_rel", "kind", "ask_sha256")
-_RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$")
+_RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}\Z")
 TOKEN_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
@@ -577,7 +577,7 @@ def _fresh(record: dict) -> bool:
     return isinstance(minted, (int, float)) and time.time() - minted <= TTL_SECONDS
 
 
-_ASK_RUN_ID_RE = re.compile(r"^ask-\d{8}T\d{6}-[0-9a-f]{6}$")
+_ASK_RUN_ID_RE = re.compile(r"^ask-\d{8}T\d{6}-[0-9a-f]{6}\Z")
 
 
 def new_ask_run_id() -> str:

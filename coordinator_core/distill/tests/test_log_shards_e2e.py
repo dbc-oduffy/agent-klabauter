@@ -155,7 +155,7 @@ def test_reader_between_two_replacements_sees_a_prefix(
 
     def observe(path: Path, data: bytes) -> None:
         real_write(path, data)
-        if not seen_between:
+        if path.suffix == ".md" and not seen_between:
             seen_between.append(read_log_text(log_path) or "")
 
     monkeypatch.setattr(log_append, "atomic_write_bytes", observe)

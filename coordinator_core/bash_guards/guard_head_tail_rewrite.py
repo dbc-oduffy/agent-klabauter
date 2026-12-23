@@ -57,6 +57,7 @@ from coordinator_core.bash_guards._shape_classifier import (
     classify_command as _bt_classify_command,
 )
 from coordinator_core.bash_guards import _dialect
+from coordinator_core import request_cwd
 
 
 def _bt_head_tail_count(tokens_rest: List[str]) -> Optional[int]:
@@ -354,7 +355,7 @@ def _python_slice_offer(binary: str) -> Any:
 
 
 def _bt_session_cwd(payload: Optional[Dict[str, Any]]) -> str:
-    return (payload or {}).get("cwd") or os.getcwd()
+    return (payload or {}).get("cwd") or request_cwd.current()
 
 
 def _bt_root_exists(path: str, payload: Optional[Dict[str, Any]]) -> bool:

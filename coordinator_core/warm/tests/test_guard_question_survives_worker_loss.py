@@ -35,12 +35,12 @@ def _slow_init(*_args) -> None:
 
 
 def _fake_worker(msg, caller, dispatch_key=None, claim_dir=None, stall_secs=0.0):
-    """Appends one byte to the frame's `ran` file per run; dies when the frame carries `die`."""
+    """Appends one byte to the frame's `ran` file per run; dies on a `die` frame, or on a `die_once` frame's first run."""
     params = msg.get("params") or {}
     if params.get("ran"):
         with open(params["ran"], "a", encoding="ascii") as handle:
             handle.write("x")
-    if params.get("die"):
+    if params.get("die") or (params.get("die_once") and os.path.getsize(params["ran"]) == 1):
         os._exit(1)
     return {"jsonrpc": "2.0", "id": msg.get("id"), "result": {"pid": os.getpid()}}
 
@@ -253,15 +253,39 @@ def test_a_place_is_given_back_when_no_thread_can_start(ctx, here, monkeypatch):
 
 
 @pytest.mark.parametrize("shape", _SHAPES)
-def test_a_question_whose_worker_died_answering_is_sent_cold_never_run_here(ctx, tmp_path, here, shape):
-    """It may be what ended the worker; run in the server process it would end the engine."""
+def test_a_question_whose_worker_died_answering_is_answered_by_a_fresh_worker(ctx, tmp_path, here, shape):
+    _boot(ctx, True)
+    ran = tmp_path / "ran"
+
+    out = ctx._pool_dispatch(_question(shape, ran=str(ran), die_once=True))
+
+    assert out.get("result", {}).get("pid"), out
+    assert ran.read_text() == "xx" and not here
+
+
+@pytest.mark.parametrize("shape", _SHAPES)
+def test_a_question_that_ends_two_workers_is_sent_cold_never_run_here(ctx, tmp_path, here, shape):
+    """It may be what ended them; run in the server process it would end the engine."""
     _boot(ctx, True)
     ran = tmp_path / "ran"
 
     out = ctx._pool_dispatch(_question(shape, ran=str(ran), die=True))
 
     assert out["error"]["code"] == _ASK_COLD, out
-    assert ran.read_text() == "x" and not here
+    assert ran.read_text() == "xx" and not here
+
+
+def test_a_question_asked_again_stays_inside_the_hook_budget(ctx, tmp_path, here, monkeypatch):
+    """The replacement is slow to start: no waiting past the budget, and no run here either."""
+    _boot(ctx, True)
+    monkeypatch.setattr(server, "_worker_process_init", _slow_init)
+    monkeypatch.setattr(server, "_HOOK_LANE_BUDGET_SECS", 2.0)
+
+    began = time.monotonic()
+    out = ctx._pool_dispatch(_question("door", ran=str(tmp_path / "ran"), die_once=True))
+
+    assert out["error"]["code"] == _ASK_COLD, out
+    assert time.monotonic() - began < 2.0 and not here
 
 
 @pytest.mark.parametrize("fault", ["wedged", "raises"])
@@ -379,9 +403,9 @@ def test_the_answer_does_not_wait_for_the_post_mortem(ctx, here, monkeypatch):
 
 
 def test_questions_do_not_wait_behind_a_replacement_still_starting(ctx, here, monkeypatch):
-    _boot(ctx, True)
+    _break_idle(ctx, True)
     monkeypatch.setattr(server, "_worker_process_init", _slow_init)
-    ctx._pool_dispatch(_question("door", die=True))
+    ctx._pool_dispatch(_question("door"))
     healing = ctx._pool_healing[server._LANE_GUARD]
 
     out = ctx._pool_dispatch(_question("direct"))

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.ops._distill_containment import DistillPathError
 from coordinator_core.ops.distill_bookkeeping import _derive_harvest_sha, _handler
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -187,3 +188,32 @@ def test_run_id_and_repo_root_are_required(tmp_path: Path) -> None:
         _run(_handler({"run_id": _RUN}, repo_root=None))
     with pytest.raises(ValueError, match="plan_cap"):
         _run(_handler({"run_id": _RUN, "plan_cap": 0}, repo_root=tmp_path / ".git"))
+
+
+@pytest.mark.parametrize("shape", ["absolute", "dotdot", "git", "symlink"])
+def test_hostile_run_id_runs_no_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    link = repo / "state" / "scratch" / "artifact-distillation" / "link"
+    link.parent.mkdir(parents=True)
+    if shape == "symlink":
+        try:
+            link.symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("cannot create a symlink on this host")
+
+    def no_step(*_args, **_kwargs):
+        raise AssertionError("a step ran for a refused call")
+
+    for name in ("_disposal_step", "_spec_archive_step", "_scratch_step"):
+        monkeypatch.setattr(f"coordinator_core.ops.distill_bookkeeping.{name}", no_step)
+    value = {"absolute": str(outside), "dotdot": "../outside", "git": ".git", "symlink": "link"}[shape]
+
+    with pytest.raises(DistillPathError) as excinfo:
+        _run(_handler({"run_id": value}, repo_root=repo / ".git"))
+
+    assert excinfo.value.param == "run_id"
+    assert value in str(excinfo.value)
+    assert list(outside.iterdir()) == []

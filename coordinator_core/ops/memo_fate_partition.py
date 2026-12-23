@@ -19,9 +19,10 @@ This op is MUTATING (DR-208 default; DR-228 scratch-tier admission, D6): it writ
 one JSON shard, whole, to
 ``state/scratch/artifact-distillation/<run_id>/fate-partition.json`` and stops — no delete,
 no in-place mutation of an existing file, no commit (DR-228 § D6(ii)-(iv)). ``run_id`` is a
-caller-supplied path segment (never op-generated), validated via ``_path_guard.safe_id``
-before being interpolated into the write path (DR-228 § D6(i) write-confinement — the shard
-is written ONLY under its own run-id subdirectory, never a sibling run's).
+caller-supplied path segment (never op-generated), validated via
+``_distill_containment.require_run_dir`` before being interpolated into the write path
+(DR-228 § D6(i) write-confinement — the shard is written ONLY under its own run-id
+subdirectory, never a sibling run's).
 
 Well-formed-path reuse (F1): the ratification/in_repo_capture format check is NOT
 reimplemented here — it composes
@@ -56,7 +57,7 @@ Negative-spec:
     overwrite of its own run-scoped shard, full stop (DR-228 § D6).
   - Does NOT write outside ``state/scratch/artifact-distillation/<run_id>/`` — a sibling
     run-id's directory, or any other ``state/`` path, is out of scope by construction
-    (``safe_id`` gate on ``run_id`` before path interpolation).
+    (``require_run_dir`` gate on ``run_id`` before path interpolation).
   - Does NOT re-derive the ratification/in_repo_capture format rule — composes
     ``schema_validate._memo_cf_distill_fate`` (F1 reuse) rather than re-implementing it.
 
@@ -80,7 +81,13 @@ from coordinator_core.distill.manifest_schema import SCHEMA_VERSION
 from coordinator_core.frontmatter.schema_validate import _memo_cf_distill_fate
 from coordinator_core.ipc import register_op
 from coordinator_core.memo_corpus import memo_corpus_root
-from coordinator_core.ops._path_guard import contained_path, safe_id
+from coordinator_core.ops._distill_containment import (
+    require_contained,
+    require_match,
+    require_run_dir,
+    require_run_id,
+)
+from coordinator_core.ops._path_guard import contained_path
 
 __all__ = [
     "partition_memos",
@@ -149,6 +156,8 @@ def collect_memo_records(archive_dir: Path, worktree_root: Path) -> Tuple[List[d
         if not entry.name.endswith(".md"):
             continue
         fpath = Path(entry.path)
+        if entry.is_symlink():
+            require_match(worktree_root, "archive_dir", fpath)
         try:
             raw = fpath.read_text(encoding="utf-8").replace("\r\n", "\n")
         except OSError as exc:
@@ -356,10 +365,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     run_id = params.get("run_id")
     if not isinstance(run_id, str) or not run_id:
         raise ValueError("memo.fate_partition requires a non-empty string param: run_id")
-    if not safe_id(run_id):
-        raise ValueError(
-            f"memo.fate_partition: run_id is not a safe path segment: {run_id!r}"
-        )
+    require_run_id("run_id", run_id)
 
     if repo_root is None:
         raise ValueError(
@@ -370,19 +376,20 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
 
     worktree_root = main_worktree_root(repo_root)
 
+    shard_dir = require_run_dir(worktree_root, "run_id", run_id)
+
     archive_override = params.get("archive_dir")
-    archive_dir = (
-        Path(archive_override)
-        if isinstance(archive_override, str) and archive_override
-        else Path(memo_corpus_root(str(worktree_root))) / "archive"
-    )
+    if archive_override is None or archive_override == "":
+        archive_dir = Path(memo_corpus_root(str(worktree_root))) / "archive"
+        require_match(worktree_root, "archive_dir", archive_dir)
+    else:
+        archive_dir = require_contained(worktree_root, "archive_dir", archive_override)
 
     records, degraded = collect_memo_records(archive_dir, worktree_root)
     outcome = partition_memos(
         records, worktree_root=worktree_root, run_id=run_id, degraded=degraded
     )
 
-    shard_dir = worktree_root / "state" / "scratch" / "artifact-distillation" / run_id
     shard_path = shard_dir / "fate-partition.json"
     _atomic_write_json(shard_path, outcome)
 

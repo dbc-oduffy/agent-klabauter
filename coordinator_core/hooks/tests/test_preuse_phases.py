@@ -226,6 +226,56 @@ def test_hold_verdict_outside_run_phased_is_a_no_op():
     pp.hold_verdict(DENY)
 
 
+@pytest.mark.deliberate_wall_clock(reason="the outer deadline must expire on a blocked inner frame; blocked time burns no CPU")
+@pytest.mark.parametrize("popped", [False, True])
+def test_outer_stop_reads_the_inner_frames_verdict_until_it_is_popped(monkeypatch, popped):
+    release = threading.Event()
+
+    def inner(_params):
+        pp._HELD.get()["verdict"] = DENY
+        if popped:
+            pp._HELD.get().pop("verdict")
+        release.wait(3.0)
+        return no_advisory()
+
+    # The nested frame gets the later deadline, so the outer one stops first even on a coarse timer.
+    deadlines = iter([0.4])
+    monkeypatch.setattr(pp, "_door_deadline_s", lambda: next(deadlines, 2.0))
+    out, _ = _run(lambda p: pp.run_phased("inner", p, inner))
+    release.set()
+    if popped:
+        assert out == no_advisory()
+    else:
+        assert "permissionDecision" not in out["hookSpecificOutput"]
+        assert out["systemMessage"] == DENY["hookSpecificOutput"].get("permissionDecisionReason", "")
+
+
+@pytest.mark.deliberate_wall_clock(reason="the outer deadline must expire on a blocked inner frame; blocked time burns no CPU")
+def test_outer_stop_keeps_a_deny_the_inner_frame_held(monkeypatch):
+    release = threading.Event()
+
+    def inner(_params):
+        pp.hold_verdict(DENY)
+        release.wait(3.0)
+        return no_advisory()
+
+    deadlines = iter([0.4])
+    monkeypatch.setattr(pp, "_door_deadline_s", lambda: next(deadlines, 2.0))
+    out, _ = _run(lambda p: pp.run_phased("inner", p, inner))
+    release.set()
+    assert out == DENY
+
+
+def test_a_returned_inner_frame_is_unlinked(monkeypatch):
+    def chain(params):
+        pp.run_phased("inner", params, lambda _p: pp.hold_verdict(DENY))
+        time.sleep(0.2)
+        pp.check_deadline("render")
+
+    out, _ = _run(chain, door_s=dispatch_abandon.REPLY_MARGIN_SECS + 0.1, monkeypatch=monkeypatch)
+    assert out == no_advisory()
+
+
 def test_chain_finishing_inside_deadline_is_returned_whole(monkeypatch):
     out, fields = _run(lambda _p: {"ok": 1}, door_s=0.4, monkeypatch=monkeypatch)
     assert out == {"ok": 1}

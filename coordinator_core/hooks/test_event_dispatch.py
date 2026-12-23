@@ -162,7 +162,7 @@ def test_every_registered_event_resolves_to_an_op():
 def test_session_start_rows_match_on_source_not_tool_name(monkeypatch):
     ran = []
     ops = ed.ops_for("SessionStart", "compact")
-    assert ops == ("hooks.sessionstart_dispatch", "hooks.assert_em_role")
+    assert ops == ("hooks.sessionstart_dispatch", "hooks.assert_em_role", "hooks.foreign_hook_warm")
     _stub_ops(monkeypatch, {op: (lambda e, op=op: ran.append(op)) for op in ops})
     ed.dispatch_event({"hook_event_name": "SessionStart", "source": "compact"})
     assert ran == list(ops)

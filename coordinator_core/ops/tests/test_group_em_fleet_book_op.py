@@ -108,11 +108,10 @@ def test_booking_needs_no_priority_or_peak_and_lists_every_box(home: Path, fleet
     local = box_registry.local_box_id(home)
     assert out["booked"] is True and out["recorded"] is True
     assert out["basis"] == "unmeasured"
-    assert out["box_id"] == "mini"
     ids = [b["box_id"] for b in out["boxes"]]
     assert sorted(ids) == sorted([local, "hetero", "mini"]) and len(set(ids)) == 3
     rows = [r for r in _ledger(home) if r["run"] == out["run"]]
-    assert len(rows) == 1 and rows[0]["box_id"] == "mini" and rows[0]["basis"] == "unmeasured"
+    assert len(rows) == 1 and rows[0]["box_id"] == out["box_id"] and rows[0]["basis"] == "unmeasured"
     assert rows[0]["job_type"] == "x" and rows[0]["ram_mb"] is None
 
 
@@ -127,12 +126,29 @@ def test_heterogeneous_box_reports_classes_and_homogeneous_a_count(home: Path, f
     assert local["gpu_util_pct"] == 90.0 and local["idle"] is False
 
 
-def test_default_pick_is_the_box_with_most_free_cores(home: Path, fleet: dict) -> None:
-    out = _call({"job_type": "x"})
-    assert out["box_id"] == "mini" and not out.get("class_fallback")
+def test_default_pick_ranks_by_the_memory_the_job_needs(home: Path, fleet: dict) -> None:
+    ram = _call({"job_type": "x", "declared": {"ram_mb": 1}})
+    free = {b["box_id"]: b["ram_free_mb"] or 0 for b in ram["boxes"] if b["state"] == "ok"}
+    assert free[ram["box_id"]] >= max(free.values()) - 1
+    card = {"job_type": "x", "declared": {"vram_mib": 1, "cores": 60}}
+    out = _call(card)
+    assert out["box_id"] == box_registry.local_box_id(home) and not out.get("class_fallback")
+    full = _local_sample()
+    full["gpus"][0]["vram_used_mib"] = 24000
+    assert capacity_record.stamp(full, home)
+    assert _call(card)["box_id"] == "hetero"
 
 
-def test_core_class_picks_by_that_classes_free_cores(home: Path, fleet: dict) -> None:
+def test_a_booking_keeps_older_live_grants(home: Path, fleet: dict) -> None:
+    _call({"job_type": "x", "run": "old", "box_id": "mini", "declared": {"ram_mb": 10000}})
+    path = capacity_admit.grants_path(home)
+    path.write_text(json.dumps({**_ledger(home)[0], "granted_at": time.time() - 1200}) + "\n", encoding="utf-8")
+    out = _call({"job_type": "x", "run": "new", "box_id": "mini"})
+    assert [r["run"] for r in _ledger(home)] == ["old", "new"] and not any("ttl_s" in r for r in _ledger(home))
+    assert _by_id(out)["mini"]["ram_free_mb"] == 40000 - 10000
+
+
+def test_core_class_picks_only_a_box_with_that_class(home: Path, fleet: dict) -> None:
     out = _call({"job_type": "x", "declared": {"core_class": "p"}})
     assert out["box_id"] == "hetero"
     assert [r for r in _ledger(home) if r["run"] == out["run"]][0]["core_class"] == "p"
@@ -140,7 +156,7 @@ def test_core_class_picks_by_that_classes_free_cores(home: Path, fleet: dict) ->
 
 def test_core_class_no_box_carries_falls_back_to_a_usable_box(home: Path, fleet: dict) -> None:
     out = _call({"job_type": "x", "declared": {"core_class": "q"}})
-    assert out["class_fallback"] is True and out["box_id"] in {"hetero", "mini"}
+    assert out["class_fallback"] is True and out["box_id"] in {b["box_id"] for b in out["boxes"]}
 
 
 def test_stale_and_unreachable_boxes_are_listed_never_picked_and_never_idle(home: Path) -> None:

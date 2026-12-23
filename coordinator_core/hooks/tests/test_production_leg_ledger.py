@@ -246,7 +246,7 @@ def test_native_op_resolves(leg, op):
 
 
 _KNOWN_FIELDS = {"", "command", "file_path", "tool_input"}
-_KNOWN_PROBES = {"", "em-only", "split-dir", "external-workspace"}
+_KNOWN_PROBES = {"", "em-only", "split-dir", "external-workspace", "python-launch"}
 
 
 def test_every_reason_only_leg_has_a_rule_and_no_native_op_leg_has_one():

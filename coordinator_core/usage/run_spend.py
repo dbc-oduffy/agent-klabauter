@@ -32,7 +32,7 @@ _STEM_TABLE: tuple[tuple[str, str], ...] = (
     ("research", "research"),
 )
 _EXTENSIONS = (".workflow.js", ".workflow.mjs", ".js", ".mjs")
-_SAFE_ID = re.compile(r"^[A-Za-z0-9._-]+$")
+_SAFE_ID = re.compile(r"^[A-Za-z0-9._-]+\Z")
 
 
 def script_stem(script_path: Optional[str]) -> Optional[str]:

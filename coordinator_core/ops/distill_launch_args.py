@@ -11,9 +11,11 @@ dir. The reply is
 
 Wire params:
     workflow_script (str, REQUIRED) — absolute path of an existing distill-harvest script, nested by the launcher.
-    manifest (dict, REQUIRED) — the scope manifest (input.json), or the distill.scope result, whose
+    manifest (dict, REQUIRED unless ``run_id`` is given) — the scope manifest (input.json), or the distill.scope result, whose
         ``input_json_path`` (repo-relative, under ``state/scratch/``) is loaded; any other shape
         raises ValueError naming the wanted keys.
+    run_id (str, optional on leg 1) — alone, names that run's input.json; beside a manifest it must equal
+        the manifest's ``run_id``, else ValueError naming both and nothing is written.
     repo_root (str, REQUIRED), format_hints, backlog_run_id — as for
         distill.workflow_input.
     curated_file (str, optional) — repo-relative, confined to ``state/scratch/``; default
@@ -59,6 +61,13 @@ from typing import Any
 from coordinator_core.distill.launch_args import ARGS_FILE_NAME, INLINED_KEY, build, chunk_arrays, unchunk
 from coordinator_core.distill.launch_script import LAUNCHER_FILE_NAME, write_launcher
 from coordinator_core.ipc import register_op
+from coordinator_core.ops._distill_containment import (
+    DistillPathError,
+    require_absolute_root,
+    require_contained,
+    require_match,
+    require_run_dir,
+)
 from coordinator_core.ops.distill_scope import RUN_DIR_REL
 from coordinator_core.ops.distill_workflow_input import _handler as _workflow_input
 
@@ -86,9 +95,16 @@ def curated_default_rel(run_id: str) -> str:
     return f"{RUN_DIR_REL}/{run_id}/curated.json"
 
 
+def _require_write_target(root: Path, param: str, path: Path) -> None:
+    """Refuse a write target that is a symlink (a write would follow it) or that leaves the repo."""
+    require_match(root, param, path)
+    if path.is_symlink():
+        raise DistillPathError(param, str(path), "write target is a symlink")
+
+
 def _scratch_target(root: Path, rel: str, label: str) -> Path:
     scratch = (root / _SCRATCH_REL).resolve()
-    target = (root / rel).resolve()
+    target = require_contained(root, label, rel).resolve()
     if target == scratch or scratch not in target.parents:
         raise ValueError(f"distill.launch_args: {label} {rel!r} must be under {_SCRATCH_REL}/")
     return target
@@ -104,14 +120,15 @@ def _handler(params: dict, repo_root: Any = None) -> dict:
 
     Returns ``{"scriptPath", "sha256", "launcher_bytes", "args_path", "args_sha256"}`` with no ``args``:
     ``scriptPath`` is the written launcher (sha256 over its bytes), ``args_path`` the ``launch-args.json``
-    beside it. Raises ValueError on a missing manifest/repo_root/workflow_script or a curated_file
-    outside ``state/scratch/``.
+    beside it. Raises ValueError on a missing manifest/repo_root/workflow_script, a ``run_id`` that
+    differs from the manifest's, or a curated_file outside ``state/scratch/``. Raises DistillPathError on a
+    relative ``repo_root``, an unsafe ``run_id``, or a path or write target leaving the repo.
     The ``repo_root`` handler arg is unused; the param names the root, as in distill.workflow_input.
     """
     root_param = params.get("repo_root")
     if not root_param:
         raise ValueError("distill.launch_args requires a non-empty 'repo_root' param")
-    root = Path(root_param)
+    root = require_absolute_root("repo_root", root_param)
     if params.get("leg") is not None:
         return _leg2(params, root)
     payload = _workflow_input(_with_scope_manifest(params, root), None)
@@ -133,6 +150,7 @@ def _handler(params: dict, repo_root: Any = None) -> dict:
         payload,
         _workflow_script(params),
         _sharded(LAUNCHER_FILE_NAME, suffix),
+        root=root,
         file_name=_sharded(ARGS_FILE_NAME, suffix),
     )
 
@@ -161,9 +179,9 @@ def _leg2(params: dict, root: Path) -> dict:
     if not isinstance(run_id, str) or not run_id:
         raise ValueError("distill.launch_args: leg 2 requires 'run_id'")
     script = _workflow_script(params)
-    run_dir = _scratch_target(root, f"{RUN_DIR_REL}/{run_id}", "run_id")
+    run_dir = require_run_dir(root, "run_id", run_id)
     suffix = _shard_suffix(params)
-    leg1 = run_dir / _sharded(ARGS_FILE_NAME, suffix)
+    leg1 = require_contained(root, "run_id", f"{RUN_DIR_REL}/{run_id}/{_sharded(ARGS_FILE_NAME, suffix)}")
     try:
         args = json.loads(leg1.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -179,6 +197,7 @@ def _leg2(params: dict, root: Path) -> dict:
         {**payload, "promoted": promoted, "spliceReport": splice},
         script,
         _sharded(LEG2_LAUNCHER_NAME, suffix),
+        root=root,
         run_dir=run_dir,
         file_name=_sharded(LEG2_FILE_NAME, suffix),
     )
@@ -193,9 +212,13 @@ def _workflow_script(params: dict) -> str:
     return script
 
 
-def _launch(payload: dict, script: str, launcher_name: str, **build_kw: Any) -> dict:
-    run_dir = Path(build_kw.get("run_dir") or Path(payload["repoRoot"]) / RUN_DIR_REL / payload["runId"]).resolve()
+def _launch(payload: dict, script: str, launcher_name: str, *, root: Path | None = None, **build_kw: Any) -> dict:
+    root = Path(payload["repoRoot"]) if root is None else root
+    run_dir = Path(build_kw.get("run_dir") or require_run_dir(root, "run_id", payload["runId"])).resolve()
     nested = run_dir / Path(script).name
+    _require_write_target(root, "workflow_script", nested)
+    for name in (launcher_name, f"{launcher_name}.emitted.json", build_kw.get("file_name", ARGS_FILE_NAME)):
+        _require_write_target(root, "run_id", run_dir / name)
     launcher = write_launcher(
         chunk_arrays({**payload, INLINED_KEY: True}), workflow_script=nested.as_posix(), run_dir=run_dir, file_name=launcher_name
     )
@@ -208,8 +231,9 @@ def _launch(payload: dict, script: str, launcher_name: str, **build_kw: Any) -> 
 def _scratch_json(root: Path, rel: Any, label: str) -> Any:
     if not isinstance(rel, str) or not rel:
         raise ValueError(f"distill.launch_args: leg 2 requires '{label}'")
+    target = _scratch_target(root, rel, label)
     try:
-        return json.loads(_scratch_target(root, rel, label).read_text(encoding="utf-8"))
+        return json.loads(target.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise ValueError(f"distill.launch_args: {label} {rel} is unreadable or not JSON: {exc}") from exc
 
@@ -231,7 +255,9 @@ def _prepared(root: Path, rel: Any) -> dict:
 def _with_scope_manifest(params: dict, root: Path) -> dict:
     manifest = params.get("manifest")
     run_id = params.get("run_id")
-    if manifest is None and isinstance(run_id, str) and run_id:
+    if run_id is not None:
+        require_run_dir(root, "run_id", run_id)
+    if manifest is None and run_id is not None:
         # distill.scope always writes input.json at this path, so run_id alone names the manifest.
         manifest = {"input_json_path": f"{RUN_DIR_REL}/{run_id}/input.json"}
     if not isinstance(manifest, dict):
@@ -252,6 +278,11 @@ def _with_scope_manifest(params: dict, root: Path) -> dict:
         raise ValueError(
             f"distill.launch_args: manifest must be the scope manifest (input.json) with keys {sorted(_MANIFEST_KEYS)}, "
             "or the distill.scope result carrying its 'input_json_path'"
+        )
+    if run_id is not None and run_id != manifest["run_id"]:
+        raise ValueError(
+            f"distill.launch_args: run_id {run_id!r} differs from the manifest's run_id {manifest['run_id']!r}; "
+            "nothing written"
         )
     return {**params, "manifest": manifest}
 

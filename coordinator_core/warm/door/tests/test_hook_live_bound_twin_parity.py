@@ -70,7 +70,10 @@ def test_a_bug_blitz_submit_is_answered_by_its_advisory_before_any_spool_or_allo
     assert post.index("hook_op_is_submit_bug_blitz()") < post.index("spool_submit_ask(")
     assert post.index("emit_submit_bug_blitz_advisory()") < post.index("door_engine_failure_allow_envelope(")
     spool = text[text.index("static int spool_submit_ask("):]
-    assert "DOOR_SUBMIT_ASK_OP" in spool[: spool.index("\n}\n")]
+    assert "hook_op_is_submit_ask()" in spool[: spool.index("\n}\n")]
+    for predicate, kind in (("ask", "DOOR_SUBMISSION_ASK"), ("bug_blitz", "DOOR_SUBMISSION_BUG_BLITZ")):
+        body = text[text.index(f"static int hook_op_is_submit_{predicate}(void) {{"):]
+        assert kind in body[: body.index("\n}\n")]
 
 
 def test_the_twins_answer_the_identical_bug_blitz_advisory():
@@ -91,7 +94,8 @@ def test_the_twins_answer_identical_static_submit_envelopes():
         return "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', block[: block.index("\n\n")]))
 
     win, posix = _text(DOOR_WINDOWS_C), _text(DOOR_POSIX_C)
-    for name in ("DOOR_SUBMIT_UNSPOOLED_ADVISORY", "DOOR_SUBMIT_SPOOLED_ADVISORY"):
+    for name in ("DOOR_SUBMIT_UNSPOOLED_ADVISORY", "DOOR_SUBMIT_SPOOLED_ADVISORY", "DOOR_SUBMIT_UNSPOOLED_TOLD",
+                 "DOOR_SUBMIT_SPOOLED_TOLD", "DOOR_SUBMIT_CUT_OFF_ADVISORY"):
         assert macro(win, name) == macro(posix, name) != ""
 
 

@@ -64,6 +64,7 @@ Governing DR: docs/decisions/DR-228-distill-disposal-substrate-writer-category.m
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import shutil
 import subprocess
@@ -74,6 +75,7 @@ import pytest
 
 from coordinator_core.distill import log_append as _log_append
 from coordinator_core.distill import manifest_schema as _schema
+from coordinator_core.ops._distill_containment import DistillPathError
 from coordinator_core.ops.distill_apply_disposal import (
     MASS_THROTTLE_ACK_MARKER,
     MASS_THROTTLE_HARD_CAP,
@@ -1897,3 +1899,297 @@ def test_a_log_that_cannot_take_the_rows_deletes_nothing(
 
     assert (tmp_path / _CANDIDATE).exists() and untracked.exists()
     assert (tmp_path / _OLD_LOG).read_bytes() == old
+
+
+# ---------------------------------------------------------------------------
+# Containment: nothing outside the repo is read, written or deleted
+# ---------------------------------------------------------------------------
+
+_SIBLING = "archive/handoffs/sibling.md"
+_UNTRACKED = "archive/handoffs/untracked.md"
+_ELIGIBLE_BODY = (
+    "---\nshipped_in: 68b27420\nstatus: consumed\ndeployment_state: shipped\n"
+    "realized_by: inline\ndistill_fate: ephemeral\n---\nbody\n"
+)
+
+
+def _hostile_repo(tmp_path: Path) -> tuple[Path, Path, str]:
+    """A made-up repo, a directory beside it that must stay untouched, and the harvest sha."""
+    repo, outside = tmp_path / "repo", tmp_path / "outside"
+    repo.mkdir()
+    outside.mkdir()
+    (outside / "victim.md").write_text(_ELIGIBLE_BODY, encoding="utf-8")
+    return repo, outside, _init_repo_with_commits(repo)["harvest"]
+
+
+def _add_candidate(repo: Path, rel: str, *, tracked: bool = True, body: str = _ELIGIBLE_BODY) -> Path:
+    path = repo / rel
+    path.write_text(body, encoding="utf-8")
+    if tracked:
+        _git("add", "--", rel, cwd=repo)
+        _git("commit", "-q", "-m", f"add {rel}", cwd=repo)
+    return path
+
+
+def _apply_rows(repo: Path, harvest: str, rows: list[dict], run_id: str = "2026-07-23-01h00"):
+    stamped = _stamped(_manifest(rows, run_id=run_id))
+    return _run(apply_disposal_manifest(repo, stamped, harvest_committed_sha=harvest))
+
+
+def _assert_nothing_happened(repo: Path, outside: Path, head: str) -> None:
+    assert (repo / _CANDIDATE).exists()
+    assert (outside / "victim.md").read_text(encoding="utf-8") == _ELIGIBLE_BODY
+    assert _git("rev-parse", "HEAD", cwd=repo) == head
+
+
+def _hostile_row_path(shape: str, repo: Path, outside: Path) -> str:
+    if shape == "absolute":
+        return str(outside / "victim.md")
+    if shape == "dotdot":
+        return "../outside/victim.md"
+    if shape == "symlink":
+        (repo / "archive" / "link").symlink_to(outside, target_is_directory=True)
+        return "archive/link/victim.md"
+    return ".git/config"
+
+
+@pytest.mark.parametrize("eligible", [True, False])
+@pytest.mark.parametrize("shape", ["absolute", "dotdot", "symlink", "dotgit"])
+def test_one_hostile_row_refuses_the_whole_manifest(tmp_path: Path, shape: str, eligible: bool) -> None:
+    repo, outside, harvest = _hostile_repo(tmp_path)
+    head = _git("rev-parse", "HEAD", cwd=repo)
+    hostile = _eligible_row(_hostile_row_path(shape, repo, outside))
+    hostile["eligible"] = eligible
+    if not eligible:
+        hostile["retention_reason"] = "kept"
+
+    with pytest.raises(DistillPathError, match=r"rows\[1\]\.path"):
+        _apply_rows(repo, harvest, [_eligible_row(_CANDIDATE), hostile])
+
+    _assert_nothing_happened(repo, outside, head)
+    assert (repo / ".git" / "config").exists()
+
+
+def _hostile_run_id(shape: str, repo: Path, outside: Path) -> str:
+    if shape == "symlink":
+        base = repo / "state" / "scratch" / "artifact-distillation"
+        base.mkdir(parents=True)
+        (base / "linked").symlink_to(outside, target_is_directory=True)
+        return "linked"
+    return {"absolute": str(outside), "dotdot": "../../../../outside", "dotgit": ".git"}[shape]
+
+
+@pytest.mark.parametrize("via", ["manifest", "param"])
+@pytest.mark.parametrize("shape", ["absolute", "dotdot", "symlink", "dotgit"])
+def test_hostile_run_id_is_refused(tmp_path: Path, shape: str, via: str) -> None:
+    repo, outside, harvest = _hostile_repo(tmp_path)
+    head = _git("rev-parse", "HEAD", cwd=repo)
+    run_id = _hostile_run_id(shape, repo, outside)
+
+    with pytest.raises(DistillPathError, match="run_id"):
+        if via == "manifest":
+            _apply_rows(repo, harvest, [_eligible_row(_CANDIDATE)], run_id=run_id)
+        else:
+            _run(_handler({"run_id": run_id, "harvest_committed_sha": harvest}, repo_root=repo / ".git"))
+
+    _assert_nothing_happened(repo, outside, head)
+    assert sorted(p.name for p in outside.iterdir()) == ["victim.md"]
+
+
+def test_manifest_run_id_differing_from_the_param_is_refused(tmp_path: Path) -> None:
+    repo, outside, harvest = _hostile_repo(tmp_path)
+    head = _git("rev-parse", "HEAD", cwd=repo)
+    path = manifest_path_for_run(repo, "run-a")
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        json.dumps(_stamped(_manifest([_eligible_row(_CANDIDATE)], run_id="run-b"))), encoding="utf-8"
+    )
+
+    with pytest.raises(DistillPathError, match="differs"):
+        _run(_handler({"run_id": "run-a", "harvest_committed_sha": harvest}, repo_root=repo / ".git"))
+
+    _assert_nothing_happened(repo, outside, head)
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "state/distillation-log.md",
+        "state/distillation-log",
+        "state/distillation-log/2026-07.md",
+        "state/ceremony/distill-apply-disposal",
+    ],
+)
+def test_a_fixed_write_target_leading_outside_is_refused(tmp_path: Path, target: str) -> None:
+    repo, outside, harvest = _hostile_repo(tmp_path)
+    head = _git("rev-parse", "HEAD", cwd=repo)
+    link = repo / target
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.unlink(missing_ok=True)
+    link.symlink_to(outside / ("log.md" if target.endswith(".md") else ""))
+
+    with pytest.raises(DistillPathError):
+        _apply_rows(repo, harvest, [_eligible_row(_CANDIDATE)])
+
+    _assert_nothing_happened(repo, outside, head)
+    assert sorted(p.name for p in outside.iterdir()) == ["victim.md"]
+
+
+def _swap_for_outside_link(path: Path, outside: Path) -> None:
+    path.unlink()
+    path.symlink_to(outside / "victim.md")
+
+
+def _log_text(repo: Path) -> str:
+    return (repo / _OLD_LOG).read_text(encoding="utf-8")
+
+
+@_requires_rg
+def test_path_swapped_before_unlink_is_not_deleted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops import distill_apply_disposal as mod
+
+    repo, outside, harvest = _hostile_repo(tmp_path)
+    swapped = _add_candidate(repo, _UNTRACKED, tracked=False)
+    real_is_tracked = mod._is_tracked
+
+    async def swapping_is_tracked(root, path):
+        status = await real_is_tracked(root, path)
+        _swap_for_outside_link(swapped, outside)
+        return status
+
+    monkeypatch.setattr(mod, "_is_tracked", swapping_is_tracked)
+
+    result = _apply_rows(repo, harvest, [_eligible_row(_CANDIDATE), _eligible_row(_UNTRACKED)])
+
+    assert swapped.is_symlink()
+    assert (outside / "victim.md").exists()
+    assert result.deleted_untracked == [] and result.deleted_tracked == [_CANDIDATE]
+    assert any(f["path"] == _UNTRACKED and "outside the repo" in f["reason"] for f in result.failed)
+    assert _UNTRACKED not in _log_text(repo)
+
+
+@_requires_rg
+@pytest.mark.parametrize("batch_fails", [False, True])
+def test_path_swapped_before_git_rm_is_not_deleted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch_fails: bool
+) -> None:
+    from coordinator_core.ops import distill_apply_disposal as mod
+
+    repo, outside, harvest = _hostile_repo(tmp_path)
+    swapped = _add_candidate(repo, _SIBLING)
+    real_run_git = mod._run_git
+
+    async def swapping_run_git(*args, **kwargs):
+        if not batch_fails and args[0] == "read-tree":
+            _swap_for_outside_link(swapped, outside)
+        if batch_fails and args[0] == "rm" and len(args) > 3:
+            _swap_for_outside_link(swapped, outside)
+            return 1, b"", b"simulated batch failure"
+        return await real_run_git(*args, **kwargs)
+
+    monkeypatch.setattr(mod, "_run_git", swapping_run_git)
+
+    result = _apply_rows(repo, harvest, [_eligible_row(_CANDIDATE), _eligible_row(_SIBLING)])
+
+    assert swapped.is_symlink()
+    assert (outside / "victim.md").exists()
+    assert result.deleted_tracked == [_CANDIDATE]
+    assert any(f["path"] == _SIBLING and "outside the repo" in f["reason"] for f in result.failed)
+    log = _log_text(repo)
+    assert f"{_CANDIDATE} -> EPHEMERAL" in log and _SIBLING not in log
+
+
+@_requires_rg
+def test_parent_edge_leading_outside_is_skipped_and_left_alone(tmp_path: Path) -> None:
+    repo, outside, harvest = _hostile_repo(tmp_path)
+    victim = outside / "victim.md"
+    _add_candidate(
+        repo, _SIBLING,
+        body=_ELIGIBLE_BODY.replace("---\n", f"---\npredecessor: {victim}\n", 1),
+    )
+
+    result = _apply_rows(repo, harvest, [_eligible_row(_SIBLING)])
+
+    assert result.deleted_tracked == [_SIBLING]
+    assert [s["reason"] for s in result.denorm_skipped] == ["parent-outside-repo"]
+    assert victim.read_text(encoding="utf-8") == _ELIGIBLE_BODY
+
+
+def test_a_parent_outside_the_repo_is_never_written(tmp_path: Path) -> None:
+    from coordinator_core.ops.distill_apply_disposal import _write_denormalizations
+
+    repo, outside, _harvest = _hostile_repo(tmp_path)
+    victim = outside / "victim.md"
+    parent = "archive/handoffs/parent.md"
+    (repo / parent).symlink_to(victim)
+    entry = {"parent": parent, "child": _CANDIDATE, "successor_ref": "x", "provenance_comment": "# x"}
+
+    _t, _u, applied, failed = _run(_write_denormalizations(repo, [entry]))
+
+    assert applied == [] and "resolves outside the repo" in failed[0]["reason"]
+    assert victim.read_text(encoding="utf-8") == _ELIGIBLE_BODY
+
+
+@_requires_rg
+def test_commit_failure_keeps_another_writers_rows_and_names_the_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.ops import distill_apply_disposal as mod
+
+    repo, _outside, harvest = _hostile_repo(tmp_path)
+    real_run_git = mod._run_git
+
+    async def commit_after_peer_append(*args, **kwargs):
+        if "commit" in args:
+            _log_append.append_row(repo / _OLD_LOG, "peer.md", "SKIP", "peer", "peer-run")
+            return 1, b"", b"boom"
+        return await real_run_git(*args, **kwargs)
+
+    monkeypatch.setattr(mod, "_run_git", commit_after_peer_append)
+
+    result = _apply_rows(repo, harvest, [_eligible_row(_CANDIDATE)])
+
+    assert "peer.md" in _log_text(repo)
+    [failure] = result.failed
+    assert "revert-also-failed" in failure["reason"] and "distillation-log.md" in failure["reason"]
+    assert (repo / _CANDIDATE).exists()
+
+
+def test_a_cancelled_commit_undoes_the_append(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops import distill_apply_disposal as mod
+
+    repo, _outside, harvest = _hostile_repo(tmp_path)
+    before = _log_text(repo)
+    real_run_git = mod._run_git
+
+    async def cancelled_commit(*args, **kwargs):
+        if "commit" in args:
+            raise asyncio.CancelledError
+        return await real_run_git(*args, **kwargs)
+
+    monkeypatch.setattr(mod, "_run_git", cancelled_commit)
+
+    with pytest.raises(asyncio.CancelledError):
+        _apply_rows(repo, harvest, [_eligible_row(_CANDIDATE)])
+
+    assert _log_text(repo) == before
+
+
+def test_a_leftover_partial_batch_refuses_before_any_delete(tmp_path: Path) -> None:
+    repo, _outside, harvest = _hostile_repo(tmp_path)
+    untracked = _add_candidate(repo, _UNTRACKED, tracked=False)
+    shards = repo / "state" / "distillation-log"
+    shards.mkdir()
+    written = b"## Run s\n- a -> SKIP, f (run: s)\n"
+    (shards / "2000-01.md").write_bytes(written)
+    digest = hashlib.sha256(written).hexdigest()
+    files = [
+        {"name": "2000-01.md", "prior": None, "new": digest},
+        {"name": "2000-02.md", "prior": None, "new": digest},
+    ]
+    (shards / ".pending-append.json").write_text(json.dumps({"files": files}), encoding="utf-8")
+
+    with pytest.raises(ApplyDisposalError, match="nothing deleted"):
+        _apply_rows(repo, harvest, [_eligible_row(_CANDIDATE), _eligible_row(_UNTRACKED)])
+
+    assert untracked.exists() and (repo / _CANDIDATE).exists()

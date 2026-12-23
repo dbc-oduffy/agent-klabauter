@@ -35,7 +35,7 @@ from coordinator_core._settings_home import settings_home
 from coordinator_core.group_em import box_registry, capacity_admit, capacity_record, idle_capacity, job_peaks, placement
 from coordinator_core.ipc import register_op
 
-_PEAK_AXES = ("ram_mb", "vram_mib", "cores")
+_PEAK_AXES = ("ram_mb", "vram_mib")
 _PER_BOX_TIMEOUT_S = 8.0
 
 
@@ -63,7 +63,7 @@ def _os_param(p: dict) -> tuple:
 
 
 def _declared(p: dict) -> tuple:
-    """``(declared axes or None, error)``: only ram_mb, vram_mib, cores, each a non-negative number."""
+    """``(declared axes or None, error)``: ram_mb and vram_mib, each a non-negative number; any other key is ignored."""
     v = p.get("declared")
     if v is None:
         return None, None
@@ -237,18 +237,23 @@ def _groupem_capacity_admit(params: dict, repo_root: Optional[Path] = None) -> d
         run (str, optional) -- the run label the grant is held under; minted when absent.
         box_id (str, optional) -- admit on this box only; absent, the capable box with most headroom.
         os (str | list, optional), requirement (dict, optional) -- restrict the candidate boxes.
-        declared (dict, optional) -- ram_mb / vram_mib / cores used only when no peak is measured;
+        declared (dict, optional) -- ram_mb / vram_mib used only when no peak is measured;
             the reply labels the basis ``declared``.
-        requester_sid (str, optional), priority (str | number | bool, optional) -- recorded on a wait row.
+        requester_sid (str, optional) -- recorded on the row; without ``owner_sid`` it owns the grant.
+        priority (str | number | bool, optional) -- recorded on a wait row.
         pid (int > 0), pid_started_at (number), owner_sid (str), window_s (number > 0),
         expected_rate (number >= 0), rate_unit (str), all optional -- book the grant to a process;
         recorded on the grant row only when given (the grant's ``run`` is its GO id).
 
     Returns:
-        {grant, run, job_type, box_id, headroom, short, peak_basis, gpu_index, recorded} plus, on
+        {grant, run, job_type, box_id, headroom, short, held_by, peak_basis, gpu_index, recorded} plus, on
         a refusal, ``capable_elsewhere`` (``placement.candidates`` minus the refused box); or
         {"error": str}. ``short`` holds {resource, need, free} per axis, or
-        {resource: "measurement", reason}.
+        {resource: "measurement", reason}; ``held_by`` names the runs charged on a short axis as
+        {run, basis ("running" | "not-started"), ram_mb, vram_mib}. A grant counts until its job ends:
+        its process exits, its run posts END, its owner session ends before it was seen running, or
+        ``groupem.job_progress`` sends ``done``. One that shows no start and names no live owner
+        session lapses after 30 minutes.
     """
     p = params if isinstance(params, dict) else {}
     job_type = _str(p, "job_type")
@@ -307,24 +312,69 @@ def _groupem_capacity_admit(params: dict, repo_root: Optional[Path] = None) -> d
 
 @register_op("groupem.job_progress")
 def _groupem_job_progress(params: dict, repo_root: Optional[Path] = None) -> dict:
-    """JSON-RPC "groupem.job_progress" handler: record a booked job's progress on its grant row.
+    """JSON-RPC "groupem.job_progress" handler: record a granted job's progress, its process or its end.
 
     Params:
         run (str) -- the GO id the grant is held under.
-        progress (number >= 0) -- units done so far, in the booking's ``rate_unit``.
+        progress (number >= 0) -- units done so far, in the booking's ``rate_unit``; optional with ``pid`` or ``done``.
+        pid (int > 0, optional) -- the started process: on this box the grant then counts for as long as it lives.
+        done (true, optional) -- the job is over: the grant is removed.
+        box_id (str, optional) -- the box the grant was made on (registry id or alias); absent, this box.
 
     Returns:
-        {updated, run} (``updated: false`` carries ``reason`` ``no_grant`` or ``ledger_unavailable``)
-        or {"error": str}. Updates this box's grant ledger.
+        {updated, run} (``updated: false`` carries ``reason`` ``no_grant``, ``pid_not_running`` or
+        ``ledger_unavailable``) or {"error": str}. Updates the grant ledger of ``box_id``, else this
+        box's, where ``groupem.fleet_book`` books every box.
     """
     p = params if isinstance(params, dict) else {}
-    run, progress = _str(p, "run"), p.get("progress")
+    run, progress, pid, done, box_id = _str(p, "run"), p.get("progress"), p.get("pid"), p.get("done"), p.get("box_id")
     if run is None:
         return {"error": "run (non-empty str) is required"}
-    if isinstance(progress, bool) or not isinstance(progress, (int, float)) or progress < 0:
+    if done is not None and done is not True:
+        return {"error": "done must be true when given"}
+    if pid is not None and (isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0):
+        return {"error": "pid must be a positive int"}
+    if box_id is not None and not (isinstance(box_id, str) and box_id):
+        return {"error": "box_id must be a non-empty str"}
+    if progress is None and pid is None and done is None:
+        return {"error": "one of progress, pid or done is required"}
+    if progress is not None and (isinstance(progress, bool) or not isinstance(progress, (int, float)) or progress < 0):
         return {"error": "progress must be a non-negative number"}
     try:
-        return capacity_admit.record_progress(run, progress, home=settings_home())
+        home = settings_home()
+        roots, here = [home], True
+        if box_id is not None:
+            from coordinator_core.ops.group_em_fleet_book import _resolve
+
+            box = _resolve(_boxes(home), box_id)
+            if box is None:
+                return {"error": f"box_id {box_id!r} is not registered"}
+            here = box["box_id"] == box_registry.local_box_id(home)
+            root = Path(box["root"])
+            # trap: a far box's root is not on this disk; its bookings are in this box's ledger.
+            if not here and root.is_absolute() and capacity_admit.grants_path(root).is_file():
+                roots.insert(0, root)
+        started_at = None
+        if pid is not None and box_id is None:
+            # A booking made here for another box carries that box's pid, which this one cannot check.
+            rows = [r for r in capacity_admit._rows(capacity_admit.grants_path(home)) if r.get("run") == run]
+            here = all(map(capacity_admit._LocalEvidence().covers, rows))
+        if pid is not None and here and done is None:
+            from coordinator_core.ask_spool.record import pid_create_time
+            from coordinator_core.group_em.session_registry import pid_alive
+
+            if not pid_alive(pid):
+                return {"updated": False, "run": run, "reason": "pid_not_running"}
+            started_at = pid_create_time(pid)
+        first = None
+        for root in roots:
+            reply = capacity_admit.record_progress(
+                run, progress, home=root, pid=pid, pid_started_at=started_at, done=done is True
+            )
+            if reply["updated"]:
+                return reply
+            first = first or reply
+        return first
     except Exception as exc:  # noqa: BLE001 -- degrade-never-raise
         return {"error": f"{type(exc).__name__}: {exc}"}
 

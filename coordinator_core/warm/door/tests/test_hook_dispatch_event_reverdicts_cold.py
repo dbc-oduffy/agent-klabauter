@@ -21,6 +21,7 @@ from coordinator_core.warm.door.tests.test_hook_post_delivery_reverdicts_cold im
     repo,
     runtime_base,
 )
+from coordinator_core.warm.tests.test_guard_question_survives_worker_loss import _question
 from coordinator_core.warm.tests.test_worker_loss_self_heals_without_hook_stall import (
     _boot_guard_workers,
     _ctx,
@@ -105,9 +106,24 @@ def test_the_engine_answers_the_frame_this_door_sends(
     assert ("deny" in answer["result"]["stdout"]) is denied, answer
 
 
+def test_the_frames_the_server_tests_use_are_the_doors(built_door, tmp_path, runtime_base, repo, monkeypatch) -> None:
+    """The unit tests build their question by hand; this is what fails when the door's own frame moves away from it."""
+    monkeypatch.setattr(harness, "_OP", _OP)
+    root = harness._engine_root(tmp_path)
+    proc = harness._run_door(built_door, root, runtime_base, "answers-32004", "ls", repo, "--stdin-hook")
+    sent, ours = json.loads(proc.request), _question("door", command="ls", cwd=repo)
+
+    assert sent["method"] == ours["method"]
+    assert set(ours["params"]) <= set(sent["params"])
+    assert {k: sent["params"][k] for k in ("entrypoint", "argv")} == {k: ours["params"][k] for k in ("entrypoint", "argv")}
+    assert Path(sent["params"]["cwd"]).samefile(ours["params"]["cwd"])
+    assert set(json.loads(ours["params"]["stdin"])) == set(json.loads(sent["params"]["stdin"]))
+
+
+@pytest.mark.parametrize("lost", [True, False], ids=["killed-workers", "held-workers"])
 @pytest.mark.parametrize("tool, denied", [("Bash", True), ("Workflow", False)])
-def test_a_real_doors_question_after_a_killed_worker(
-    built_door, tmp_path, runtime_base, repo, monkeypatch, tool, denied
+def test_a_real_doors_question_no_worker_can_take(
+    built_door, tmp_path, runtime_base, repo, monkeypatch, tool, denied, lost
 ) -> None:
     """A Bash question is denied by the engine itself; a Workflow question, which can mint a run, starts nothing there."""
     body = {**json.loads(harness._payload("git reset --hard", repo)), "tool_name": tool}
@@ -129,11 +145,15 @@ def test_a_real_doors_question_after_a_killed_worker(
         try:
             _boot_guard_workers(ctx)
             pool = ctx._guard_pool
-            for proc in list(pool._processes.values()):
-                proc.kill()
-            deadline = time.monotonic() + 30
-            while not pool._broken and time.monotonic() < deadline:
-                time.sleep(0.01)
+            if lost:
+                for proc in list(pool._processes.values()):
+                    proc.kill()
+                deadline = time.monotonic() + 30
+                while not pool._broken and time.monotonic() < deadline:
+                    time.sleep(0.01)
+            else:
+                for i in range(server._guard_pool_workers()):
+                    ctx._track_pool_task(pool.submit(time.sleep, 5), _OP, f"held{i}", guard=True)
             answer = ctx._pool_dispatch(frame)
         finally:
             _shutdown(ctx)

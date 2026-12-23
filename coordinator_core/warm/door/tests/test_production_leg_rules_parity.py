@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.hooks.production_leg_ledger import PRODUCTION_LEG_LEDGER, PRODUCTION_LEG_RULES
+from coordinator_core.hooks.tests.test_runaway_probe_covers_guard import MENTIONS, REFUSED, TABLE, door_starts
 from coordinator_core.warm.tests.door_test_support import DOOR_CORE_C
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -139,6 +140,13 @@ def test_each_stateless_case_gives_the_stated_answer(applies, leg, payload, want
     assert applies(leg, payload) == want
 
 
+def test_the_c_probe_answers_the_runaway_table_as_the_python_copy_does(applies):
+    wrong = [(t, c) for t, c in TABLE if applies(_SPAWN, _bash(c, t)) != int(door_starts(c))]
+    assert not wrong
+    assert [applies(_SPAWN, _bash(c, t)) for t, c in MENTIONS] == [0] * len(MENTIONS)
+    assert [applies(_SPAWN, _bash(c, t)) for t, c in REFUSED] == [1] * len(REFUSED)
+
+
 def test_a_duplicate_key_takes_the_last_value(applies):
     raw = b'{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"python x","command":"ls"}}'
     assert applies(_SPAWN, raw) == 0
@@ -162,6 +170,13 @@ def test_an_unknown_leg_or_an_empty_name_starts_the_command(applies):
     assert applies(f"{_SPAWN},,{_FAMILY}", bash_ls) == 1
     assert applies(f"{_SPAWN},{_FAMILY}", bash_ls) == 0
     assert applies(f"{_SPAWN},{_FAMILY}", _bash("codex x")) == 1
+
+
+def test_retired_legs_are_dropped_unless_the_payload_is_a_submission(applies):
+    retired = "guard-corpus-first,em-presubmit-advisory"
+    assert applies(retired, _bash("ls")) == 0
+    assert applies(f"{retired},{_FAMILY}", _bash("codex x")) == 1
+    assert applies(retired, _call("Workflow", {"name": "engine-ask"})) == 1
 
 
 def test_a_payload_over_one_mebibyte_starts_the_command(applies):

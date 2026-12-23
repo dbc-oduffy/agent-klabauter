@@ -56,6 +56,7 @@ from coordinator_core.bash_guards.block_subagent_destructive_action import (
     _strip_leading_subshell_and_env,
     _tokenize_full_command,
 )
+from coordinator_core import request_cwd
 
 CLASS = "hard-deny"
 MATCHERS = COMMAND_TOOL_NAMES
@@ -517,7 +518,7 @@ def _gate(payload: dict, subject: str):
     from coordinator_core.session.dispatch_nudge_sentinel import sentinel_path
 
     session_id = nd._resolve_session_id_op(payload)
-    repo_root = sizing._repo_root({"cwd": payload.get("cwd") or os.getcwd()})
+    repo_root = sizing._repo_root({"cwd": payload.get("cwd") or request_cwd.current()})
     sid = payload.get("session_id")
     if not repo_root or not (isinstance(sid, str) and sid.strip()):
         return session_id, repo_root, "exempt"

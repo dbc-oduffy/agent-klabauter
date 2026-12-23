@@ -105,6 +105,7 @@ from typing import Dict, Iterable, Iterator, List, Optional
 from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.git.run import run_git
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core import request_cwd
 
 
 def _hub_dir(git_root: str) -> str:
@@ -528,7 +529,7 @@ def _default_git_root() -> str:
     from coordinator_core.git.repo_root import show_toplevel
 
     resolved = show_toplevel()
-    return resolved if resolved else os.getcwd()
+    return resolved if resolved else request_cwd.current()
 
 
 def main(argv: Optional[List[str]] = None) -> int:

@@ -290,3 +290,88 @@ def test_original_pm_obligation_survives_unverified_amendment(repo, overlay):
     result = _run(repo, overlay, amend=True)
     assert result["exit_code"] == 1 and "R1" in result["error"]
     assert path.read_bytes() == before
+
+
+_TURN_1, _TURN_2 = "fix the coverage check", "add retry to the uploader"
+_QUOTED = f'"{_TURN_1}" is another ask; rule-out:T2'
+
+
+def _seed_swept(repo: Path, *turns: str) -> Path:
+    path = _seed(repo)
+    numbered = list(enumerate(turns or (_TURN_1, _TURN_2), start=1))
+    path.write_text(
+        path.read_text(encoding="utf-8")
+        + "pm_verbatims:\n" + "".join(f"- turn: {n}\n  text: {t}\n" for n, t in numbered),
+        encoding="utf-8",
+    )
+    rows = [_row(f"R{n}", source_text=t, anchor=f"pm_verbatims turn {n}") for n, t in numbered]
+    assert _run(repo, _register(*rows))["applied"]
+    return path
+
+
+@pytest.mark.parametrize("overlay", [
+    {"drop": ["R1"]},
+    {"drop": ["R1"], "unrelated_turns": [{"turn": 1, "reason": "another ask; rule-out:T2"}]},
+    {"drop": ["R1"], "unrelated_turns": [{"turn": 2, "reason": f'"{_TURN_2}" is another ask; rule-out:T1'}]},
+    {"drop": ["R1", "R2"], "unrelated_turns": [{"turn": 1, "reason": _QUOTED}]},
+], ids=["no_entry", "no_quote", "other_turn", "one_named_one_not"])
+def test_pm_row_drop_without_a_backed_entry_is_refused(repo, overlay):
+    path = _seed_swept(repo)
+    before = path.read_bytes()
+    result = _run(repo, overlay, amend=True)
+    assert result["exit_code"] == 1 and result["applied"] is False, result
+    assert path.read_bytes() == before
+
+
+def test_pm_row_of_a_backed_unrelated_turn_is_dropped_and_the_entry_stays(repo):
+    path = _seed_swept(repo)
+    entry = {"turn": 1, "reason": _QUOTED}
+    result = _run(repo, {"drop": ["R1"], "unrelated_turns": [entry]}, amend=True)
+    assert result["exit_code"] == 0 and result["applied"] is True, result
+    register = _doc(path)["requirement_register"]
+    assert [r["id"] for r in register["rows"]] == ["R2"] and register["unrelated_turns"] == [entry]
+
+
+_TURN_3 = "rename the export button"
+
+
+def _entry(turn: int, out: int) -> dict:
+    return {"turn": turn, "reason": f'"{(_TURN_1, _TURN_2, _TURN_3)[turn - 1]}" is another ask; rule-out:T{out}'}
+
+
+@pytest.mark.parametrize("turns, outs", [
+    ((_TURN_1, _TURN_2), ((1, 2), (2, 1))),
+    ((_TURN_1, _TURN_2, _TURN_3), ((1, 2), (2, 3), (3, 1))),
+    ((_TURN_1, _TURN_2, _TURN_3), ((1, 2), (2, 3))),
+], ids=["pair", "ring", "chain"])
+def test_turns_that_rule_each_other_out_keep_their_rows(repo, turns, outs):
+    path = _seed_swept(repo, *turns)
+    before = path.read_bytes()
+    overlay = {
+        "drop": [f"R{t}" for t, _ in outs], "unrelated_turns": [_entry(t, o) for t, o in outs],
+        "rows": [_row("R9", anchor="em_brief a")],
+    }
+    result = _run(repo, overlay, amend=True)
+    assert result["exit_code"] == 1 and result["applied"] is False, result
+    assert path.read_bytes() == before
+
+
+def test_a_turn_an_earlier_drop_was_ruled_out_by_cannot_be_dropped_later(repo):
+    path = _seed_swept(repo, _TURN_1, _TURN_2, _TURN_3)
+    assert _run(repo, {"drop": ["R1"], "unrelated_turns": [_entry(1, 2)]}, amend=True)["applied"]
+    before = path.read_bytes()
+    result = _run(repo, {"drop": ["R2"], "unrelated_turns": [_entry(2, 3)]}, amend=True)
+    assert result["exit_code"] == 1 and "R2" in result["error"], result
+    assert path.read_bytes() == before
+
+
+def test_a_turn_ruled_out_by_one_without_a_row_keeps_its_row(repo):
+    path = _seed(repo)
+    path.write_text(
+        path.read_text(encoding="utf-8") + f"pm_verbatims:\n- turn: 1\n  text: {_TURN_1}\n- turn: 2\n  text: {_TURN_2}\n",
+        encoding="utf-8",
+    )
+    rows = [_row("R1", source_text=_TURN_1, anchor="pm_verbatims turn 1"), _row("R2", source_text=_TURN_2, anchor="em_brief a")]
+    assert _run(repo, _register(*rows))["applied"]
+    result = _run(repo, {"drop": ["R1"], "unrelated_turns": [_entry(1, 2)]}, amend=True)
+    assert result["exit_code"] == 1 and "R1" in result["error"], result

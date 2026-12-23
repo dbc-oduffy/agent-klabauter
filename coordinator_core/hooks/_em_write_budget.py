@@ -33,6 +33,7 @@ from coordinator_core.session import general_work_scope, record_homes
 from coordinator_core.session.engine_route_state import session_sizing_state as _session_sizing_state
 from coordinator_core.session.skill_engine_role import engine_free_in_force
 from coordinator_core.warp_fire import fire_command, staged_pending, staged_step
+from coordinator_core import request_cwd
 
 _EXT_EXECUTOR_MAP: dict[str, str] = {
     ".py": "python-executor",
@@ -319,7 +320,7 @@ def unfired_sizings(payload: dict, session_id: str) -> tuple[list[str], list[str
     try:
         from coordinator_core.hooks import nudge_unrouted_sizing as sizing
 
-        cwd = payload.get("cwd") or os.getcwd()
+        cwd = payload.get("cwd") or request_cwd.current()
         root = sizing._repo_root({"cwd": cwd}) if isinstance(cwd, str) else None
         if not root:
             return [], []
@@ -692,7 +693,7 @@ def recovery_checkout_assigned(file_path: str, payload: dict, session_id: str | 
         scratch = _configured_scratch_root()
         if not scratch:
             return False
-        anchored = file_path if os.path.isabs(file_path) else os.path.join(str(payload.get("cwd") or os.getcwd()), file_path)
+        anchored = file_path if os.path.isabs(file_path) else os.path.join(str(payload.get("cwd") or request_cwd.current()), file_path)
         abs_path = os.path.abspath(anchored)
         checkout = _enclosing_repo_root(abs_path)
         if not checkout:

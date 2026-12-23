@@ -15,6 +15,7 @@ import os
 import time
 from pathlib import Path
 from typing import Dict, FrozenSet, Optional, Tuple
+from coordinator_core import request_cwd
 
 _VERDICT_FILE = "rag-nudge-server.json"
 _POINTER_FILE = "rag-state-dir"
@@ -93,7 +94,7 @@ def serves_repo(cwd: Optional[str] = None) -> bool:
     sources = _served_sources()
     if not sources:
         return False
-    root = _repo_root(cwd or os.getcwd())
+    root = _repo_root(cwd or request_cwd.current())
     return root is not None and root.name.lower() in sources
 
 
@@ -125,7 +126,7 @@ def rag_repo_key(cwd: Optional[str] = None) -> Optional[str]:
     try:
         if not serves_repo(cwd):
             return None
-        root = _repo_root(cwd or os.getcwd())
+        root = _repo_root(cwd or request_cwd.current())
         if root is None:
             return None
         from coordinator_core import machine_resolver

@@ -77,6 +77,7 @@ from coordinator_core.bash_guards.destructive_rm_support import (
     _rm_flush_touch,
     _rm_is_rm_segment,
 )
+from coordinator_core import request_cwd
 
 _REGENERABLE_CACHE_DIRS = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"})
 
@@ -154,7 +155,7 @@ def check_destructive_rm(
     rm_override = _override("COORDINATOR_ALLOW_RM", payload=payload)
     # A relative target is relative to the session's cwd: on the warm engine the process
     # cwd is wherever the server booted, and an unresolved target is silently skipped.
-    _rm_session_cwd = (payload or {}).get("cwd") or os.getcwd()
+    _rm_session_cwd = (payload or {}).get("cwd") or request_cwd.current()
     # Roots, home, settings home, repository ancestors and their contents globs: judged
     # from the path strings, ahead of every leg that needs the target to exist.
     # An unwrapped `sh -c` text was already followed from the outer command's directory,

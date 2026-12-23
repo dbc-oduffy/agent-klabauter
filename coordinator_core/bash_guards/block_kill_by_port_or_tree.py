@@ -39,6 +39,7 @@ from typing import Any, Callable, Dict
 from coordinator_core.bash_guards._gem_standing_kill import gem_standing
 from coordinator_core.bash_guards._rewrite_support import _override
 from coordinator_core.bash_guards._tool_names import COMMAND_TOOL_NAMES
+from coordinator_core import request_cwd
 
 CLASS = "hard-deny"
 MATCHERS = COMMAND_TOOL_NAMES
@@ -853,7 +854,7 @@ def check(payload: Dict[str, Any]) -> Any:
     if _override(OVERRIDE_ENV, payload=payload):
         return None
     cwd = payload.get("cwd")
-    hit = _decide(command, cwd if isinstance(cwd, str) and cwd else os.getcwd())
+    hit = _decide(command, cwd if isinstance(cwd, str) and cwd else request_cwd.current())
     if not hit:
         return None
     if gem_standing(payload):

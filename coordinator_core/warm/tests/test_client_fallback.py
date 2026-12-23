@@ -720,6 +720,26 @@ def test_engine_skew_error_goes_cold(monkeypatch: pytest.MonkeyPatch) -> None:
     assert client.try_warm_dispatch(_MSG) is None
 
 
+@pytest.mark.parametrize("msg_name", ["_MSG", "_MUTATING_MSG"])
+def test_a_call_the_server_wants_run_cold_goes_cold_and_starts_no_server(
+    monkeypatch: pytest.MonkeyPatch, msg_name: str
+) -> None:
+    from coordinator_core import ipc
+
+    payload = json.dumps(
+        {"jsonrpc": "2.0", "id": 1, "error": {"code": ipc.ENTRYPOINT_NOT_WARM_LOADABLE_ERROR, "message": "runs cold"}}
+    ).encode("utf-8") + b"\n"
+    opened, spawns = [], []
+    monkeypatch.setattr(client, "_open_pipe", lambda pipe: opened.append(pipe) or _FakePipe(read_result=payload))
+    monkeypatch.setattr(client, "spawn_detached", lambda *args, **kwargs: spawns.append(args) or True)
+
+    assert client.try_warm_dispatch(globals()[msg_name]) is None
+    assert len(opened) == 1
+    assert spawns == []
+    assert not client.spawn_wanted()
+    assert client._last_cold_bucket == client.COLD_BUCKET_SERVER_ASKED
+
+
 def test_read_deadline_expiry_goes_cold(monkeypatch: pytest.MonkeyPatch) -> None:
     import threading
 
