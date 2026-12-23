@@ -62,7 +62,10 @@ from coordinator_core.bash_guards.block_subagent_destructive_action import (
     _ps_resolve_head_verb,
 )
 from coordinator_core.bash_guards.destructive_rm_support import (
+    _CMD_SWITCH_RE,
+    _CMD_SWITCH_VERBS,
     _STATUS_UNKNOWN,
+    _protected_rm_target,
     _abs_path,
     _attribute_porcelain_z,
     _expand_home_var,
@@ -104,6 +107,7 @@ def check_destructive_rm(
     cmd: str,
     session_id: str = "",
     payload: Optional[Dict[str, Any]] = None,
+    _unwrapped: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """F0-b (2026-08-05, spawn-count defect): the per-TARGET loop below
     resolves `git -C <parent-dir> rev-parse --show-toplevel` (scratch-
@@ -143,7 +147,7 @@ def check_destructive_rm(
     # check still requires a real rm segment, an existing target and
     # uncommitted work under it.
     _has_bash_rm_word = _word_present(r"\brm\b", cmd)
-    _has_ps_remove_word = _word_present(r"(?i)\b(remove-item|ri|rd|del|erase)\b", cmd)
+    _has_ps_remove_word = _word_present(r"(?i)\b(remove-item|ri|rd|rmdir|del|erase)\b", cmd)
     if not _has_bash_rm_word and not _has_ps_remove_word:
         return None
 
@@ -151,6 +155,22 @@ def check_destructive_rm(
     # A relative target is relative to the session's cwd: on the warm engine the process
     # cwd is wherever the server booted, and an unresolved target is silently skipped.
     _rm_session_cwd = (payload or {}).get("cwd") or os.getcwd()
+    # Roots, home, settings home, repository ancestors and their contents globs: judged
+    # from the path strings, ahead of every leg that needs the target to exist.
+    # An unwrapped `sh -c` text was already followed from the outer command's directory,
+    # so its relative operands are not judged again against the session's.
+    _protected = (
+        None if rm_override
+        else _protected_rm_target(cmd, _rm_session_cwd, None) if _unwrapped
+        else _protected_rm_target(cmd, _rm_session_cwd)
+    )
+    if _protected:
+        _text = "BLOCKED: recursive delete of '%s' %s. Delete a named folder inside it instead." % _protected
+        return _alt_record(
+            "deny", "destructive-rm", _text, (),
+            report="the removal you need", authorize="deleting a protected directory",
+            em_text=_text,
+        )
     # A leading `cd <dir> &&` moves the executed command's cwd, and with it the repo.
     _rm_cwd = _bt_leading_cd_prefix_cwd(cmd, _rm_session_cwd) or _rm_session_cwd
 
@@ -248,14 +268,20 @@ def check_destructive_rm(
                     continue
                 _ps_clean = [_ps_normalize_verb_token(t) for t in _ps_tokens]
                 _ps_verb, _ps_rest = _ps_resolve_head_verb(_ps_clean)
-                if _ps_verb not in _PS_REMOVE_VERBS:
+                if _ps_verb not in _PS_REMOVE_VERBS and _ps_verb != "rmdir":
                     continue
                 # `-rf` is stamped only when recursion was declared: any
                 # PowerShell flag CONTAINING an `r` (`-Force`) would otherwise
                 # re-match the bash short-flag scan below and refuse a
                 # single-file `Remove-Item -Force` as a recursive delete. A
                 # `.git`/repo-root target is denied on `tgt_is_dir`, not this flag.
-                _ps_recurse = _ps_recurse_flag(_ps_rest)
+                _cmd_verb = _ps_verb in _CMD_SWITCH_VERBS
+                _ps_recurse = _ps_recurse_flag(_ps_rest, cmd_switches=_cmd_verb)
+                # A bare `rmdir` removes only an empty directory.
+                if _ps_verb == "rmdir" and _ps_recurse is None:
+                    continue
+                if _cmd_verb:
+                    _ps_rest = [t for t in _ps_rest if not _CMD_SWITCH_RE.match(t)]
                 _ps_seg = ("rm -rf " if _ps_recurse else "rm ") + " ".join(_ps_rest)
                 _rm_segments.append(_ps_seg)
                 _parsed_recursion[_ps_seg] = _ps_recurse
@@ -808,7 +834,7 @@ def check_destructive_rm(
     #: re-scanned with caller context dropped and `_override` fell back to ambient
     #: process env. Forward the parameter explicitly (C14c).
     for unwrapped_cmd in _shell_c_unwrap_payloads(cmd):
-        result = check_destructive_rm(unwrapped_cmd, session_id, payload=payload)
+        result = check_destructive_rm(unwrapped_cmd, session_id, payload=payload, _unwrapped=True)
         if result is not None:
             return result
 
