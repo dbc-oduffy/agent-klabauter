@@ -226,7 +226,7 @@ def test_zero_spawns(env, monkeypatch):
 
 def test_single_scandir(env, monkeypatch):
     plans, _, root = env
-    emit(plans, "gone")
+    emit(plans, "2026-01-02-gone")
     calls = []
     real = os.scandir
     monkeypatch.setattr(os, "scandir", lambda p: (calls.append(str(p)), real(p))[1])
@@ -259,3 +259,52 @@ def test_hundred_units_under_budget(env):
     res = run(root)
     assert time.process_time() - t0 < 0.5
     assert len(res["candidates"]) == 200
+
+
+def _month(plans, name="2026-01"):
+    folder = plans / name
+    folder.mkdir()
+    return folder
+
+
+def test_a_script_in_a_month_folder_is_pruned(env):
+    plans, _, root = env
+    month = _month(plans)
+    plan(month, "2026-01-02-p.md", "implemented")
+    files = emit(month, "2026-01-02-p")
+    res = run(root, dry=False)
+    assert res["pruned"] == [f"docs/plans/2026-01/{f.name}" for f in files]
+    assert not any(f.exists() for f in files)
+
+
+@pytest.mark.parametrize("moved_script", [False, True])
+@pytest.mark.parametrize("name", ["2026-01-02-p", "undated"])
+def test_a_running_plan_in_a_month_folder_keeps_its_script(env, moved_script, name):
+    plans, _, root = env
+    month = _month(plans)
+    plan(month, f"{name}.md", "executing")
+    files = emit(month if moved_script else plans, name)
+    assert reasons(run(root, dry=False), "retained")[f"{name}.workflow.mjs"] == "plan-executing"
+    assert all(f.exists() for f in files)
+
+
+def test_a_tracked_script_in_a_month_folder_is_kept(env, monkeypatch):
+    plans, _, root = env
+    files = emit(_month(plans), "2026-01-02-gone")
+    monkeypatch.setattr(pe, "read_tree_spine", lambda repo, paths: {
+        "": {}, "docs/plans": {}, "docs/plans/2026-01": {files[0].name: (0o100644, "sha")}})
+    assert reasons(run(root, dry=False), "retained")[files[0].name] == "tracked-at-head"
+    assert all(f.exists() for f in files)
+
+
+def test_a_state_receipt_finds_its_open_plan_in_a_month_folder(env):
+    plans, _, root = env
+    plan(_month(plans), "2026-01-02-p.md", "executing")
+    folder = root / "state" / "x"
+    folder.mkdir(parents=True)
+    receipt = folder / "fire-0-1.mjs.emitted.json"
+    receipt.write_text(json.dumps({"plan": "2026-01-02-p.md"}))
+    old = time.time() - 30 * 86400
+    os.utime(receipt, (old, old))
+    assert reasons(run(root, dry=False), "retained")[receipt.name] == "owner-open"
+    assert receipt.exists()

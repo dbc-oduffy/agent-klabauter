@@ -147,6 +147,13 @@ for _gmodel, _ginput, _goutput, _gcache_mult, _gbasis in (
         "verified_at": "2026-11-23", "basis": _gbasis, "effective_from": None,
     }
 
+PRICES["gemini-helium"] = {"input": 1.5, "output": 7.5, "cache_read_mult": 0.05, "cache_write_mult": 1.0}
+RATE_PROVENANCE["gemini-helium"] = {
+    "source": "https://ai.google.dev/gemini-api/docs/pricing#gemini-helium",
+    "verified_at": "2026-12-23", "basis": "API list prices, Standard paid tier, per 1M tokens; output includes thinking",
+    "effective_from": None,
+}
+
 _GEMINI_EFFORT = r"-(?:minimal|low|medium|high|xhigh|max)"
 # A claude id matches its row only bare, `[1m]`, dated, or dated then `[1m]`.
 _CLAUDE_SUFFIX = r"(-\d{8})?(\[1m\])?"
@@ -165,6 +172,7 @@ def model_family(model: str | None) -> str | None:
         return None
     if model.lower().startswith("gemini"):
         model = re.sub(r"\s*\([^)]*\)\s*$", "", model).strip().lower().replace(" ", "-")
+        model = re.sub(r"^gemini-(carbon|neon|hydrogen)(?=-|$)", r"gemini-4-\1", model)
     for key in PRICES:
         if model.startswith(key):
             rest = model[len(key):]

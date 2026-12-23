@@ -85,7 +85,7 @@ def test_muse_worker_argv_is_unattended_with_the_executor_model_and_effort() -> 
 
 def test_agy_worker_argv_carries_the_executor_model() -> None:
     argv = wm.WORKER_ARGV["agy"]
-    assert argv[argv.index("--model") + 1] == "gemini-4-hydrogen"
+    assert argv[argv.index("--model") + 1] == "gemini-helium"
     assert "--add-dir" not in argv
 
 

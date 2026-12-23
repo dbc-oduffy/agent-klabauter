@@ -97,6 +97,7 @@ _EXPLICIT_STANDARD = frozenset({
     ("codex", "gpt-6.1-sol"),
     ("codex", "gpt-6-sol"), ("codex", "gpt-5.6-sol"), ("codex", "gpt-5.6-luna"),
     ("agy", "gemini-3.8-flash"), ("agy", "gemini-3.8-flash-medium"), ("agy", "gemini-4-neon"),
+    ("agy", "gemini-4-hydrogen"),
     # Previous generation. Selectable, not a routing tier.
     ("grok", "grok-4.6"),
     ("muse", "muse-wonder-1.0"),

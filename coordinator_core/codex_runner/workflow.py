@@ -964,7 +964,8 @@ _AGY_PAREN_EFFORT = re.compile(r"\(([^)]+)\)\s*$")
 
 def _normalize_agy_model(model: str) -> str:
     base = re.sub(r"\s*\([^)]*\)\s*$", "", model).strip().lower().replace(" ", "-")
-    return _AGY_EFFORT_SUFFIX.sub("", base)
+    # external-constraint: agy 1.6.3 display names drop the 4 these slugs keep; Helium's slug has none.
+    return re.sub(r"^gemini-(carbon|neon|hydrogen)$", r"gemini-4-\1", _AGY_EFFORT_SUFFIX.sub("", base))
 
 
 def _agy_model_effort(model: str | None) -> str | None:

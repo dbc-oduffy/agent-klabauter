@@ -2,7 +2,7 @@
 coordinator_core.ops.fleet.prune_emitted — fleet.prune_emitted_output op.
 
 Purpose: delete untracked `<plan>[.<variant>].workflow.mjs` scripts and their
-`.emitted.json` receipts from docs/plans/ when their plan is missing or not
+`.emitted.json` receipts from docs/plans/ and its month folders when their plan is missing or not
 `executing`. Also sweeps `state/**/fire-*.mjs` and `state/**/*.mjs.emitted.json`
 older than 24h whose owning plan (the receipt's `plan` field, resolved in
 docs/plans/, or every plan in its `plans` list) is implemented or abandoned. An unresolvable
@@ -12,7 +12,8 @@ spawns, no YAML parse; tracked-at-HEAD comes from one `read_tree_spine` call
 (object store). Fails closed: an unreadable HEAD tree deletes nothing.
 
 Negative-spec: never touches a tracked file, a live-claim plan, a stranded run
-or a file inside the fresh-emission grace window; never recurses; commits nothing.
+or a file inside the fresh-emission grace window; reads no plan folder below a month folder;
+commits nothing.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from coordinator_core.git.git_state import read_tree_spine
 from coordinator_core.ipc import register_op
 from coordinator_core.ops.fleet._common import main_worktree_root
 from coordinator_core.ops.fleet.archive_plans import _is_claim_live, _primary_for_sidecar
+from coordinator_core.session.output_tree_layout import is_month_dir, locate
 
 _LOG = logging.getLogger(__name__)
 
@@ -169,6 +171,37 @@ def _read_plan(path: Path) -> _PlanFacts:
     return _PlanFacts(status.strip(), stamp.strip() not in _EMPTY_SCALARS, False)
 
 
+def _plan_path(worktree_root: Path, plan_name: str) -> Path:
+    """Where the plan is now. invariant: a plan moved to a month folder is never read as missing."""
+    path = Path(worktree_root) / locate(str(worktree_root), f"{_PLANS_REL}/{plan_name}")
+    if os.path.lexists(path):
+        return path
+    # locate knows no month for an undated name; only a look in each month folder proves the plan gone.
+    plans_dir = Path(worktree_root) / _PLANS_REL
+    try:
+        months = [m for m in os.listdir(plans_dir) if is_month_dir(m)]
+    except FileNotFoundError:
+        months = []
+    return next((p for m in months if os.path.lexists(p := plans_dir / m / plan_name)), path)
+
+
+def _plan_members(plans_dir: Path) -> Dict[str, os.DirEntry]:
+    """{path under docs/plans: entry} for each emitted script and receipt there or in a month folder."""
+    members: Dict[str, os.DirEntry] = {}
+    folders = [""]
+    for prefix in folders:
+        try:
+            with os.scandir(plans_dir / prefix) as it:
+                for entry in it:
+                    if entry.name.endswith((_SCRIPT_SUFFIX, _RECEIPT_SUFFIX)):
+                        members[prefix + entry.name] = entry
+                    elif not prefix and is_month_dir(entry.name) and entry.is_dir(follow_symlinks=False):
+                        folders.append(f"{entry.name}/")
+        except OSError:
+            continue
+    return members
+
+
 def prune_emitted_output(worktree_root: Path, common_dir: Path, *, dry_run: bool) -> dict:
     """Classify (and, unless dry_run, delete) prunable emitted output.
 
@@ -186,14 +219,7 @@ def prune_emitted_output(worktree_root: Path, common_dir: Path, *, dry_run: bool
         "tracked_state_unknown": False,
     }
 
-    members: Dict[str, os.DirEntry] = {}
-    try:
-        with os.scandir(plans_dir) as it:
-            for entry in it:
-                if entry.name.endswith((_SCRIPT_SUFFIX, _RECEIPT_SUFFIX)):
-                    members[entry.name] = entry
-    except OSError:
-        pass
+    members = _plan_members(plans_dir)
     state_dirs = _scan_state(Path(worktree_root) / _STATE_REL)
     if not members and not state_dirs:
         return result
@@ -206,8 +232,7 @@ def prune_emitted_output(worktree_root: Path, common_dir: Path, *, dry_run: bool
         return f"{_PLANS_REL}/{name}"
 
     spine_paths = [f"{d}/_" for d in sorted(state_dirs)]
-    if members:
-        spine_paths.append(f"{_PLANS_REL}/_")
+    spine_paths.extend(sorted({f"{rel(n).rpartition('/')[0]}/_" for n in members}))
     spine = read_tree_spine(worktree_root, spine_paths)
     if spine is None:
         result["tracked_state_unknown"] = True
@@ -217,12 +242,7 @@ def prune_emitted_output(worktree_root: Path, common_dir: Path, *, dry_run: bool
             for name in sorted(state_dirs[d]):
                 result["retained"].append({"path": f"{d}/{name}", "reason": "tracked-state-unknown"})
         return result
-    tracked_dir = spine.get(_PLANS_REL, {})
-    if members and _PLANS_REL not in spine:
-        result["tracked_state_unknown"] = True
-        for name in sorted(members):
-            result["retained"].append({"path": rel(name), "reason": "tracked-state-unknown"})
-        units = {}
+    receipts = {n.rpartition("/")[2] for n in members}
 
     plan_cache: Dict[str, Optional[_PlanFacts]] = {}
     live_cache: Dict[str, bool] = {}
@@ -234,7 +254,13 @@ def prune_emitted_output(worktree_root: Path, common_dir: Path, *, dry_run: bool
             result["retained"].append({"path": rel(n), "reason": reason})
 
     for key, names in units.items():
-        if any(n in tracked_dir for n in names):
+        folder = rel(key).rpartition("/")[0]
+        # A month folder HEAD does not hold has no tracked file; docs/plans itself absent is an unknown.
+        if folder not in spine and _PLANS_REL not in spine:
+            result["tracked_state_unknown"] = True
+            retain(names, "tracked-state-unknown")
+            continue
+        if any(n.rpartition("/")[2] in spine.get(folder, {}) for n in names):
             retain(names, "tracked-at-head")
             continue
 
@@ -247,7 +273,7 @@ def prune_emitted_output(worktree_root: Path, common_dir: Path, *, dry_run: bool
             plan_name = _primary_for_sidecar(plans_dir / names[0]).name
 
         if plan_name not in plan_cache:
-            plan_path = plans_dir / plan_name
+            plan_path = _plan_path(worktree_root, plan_name)
             plan_cache[plan_name] = _read_plan(plan_path) if os.path.lexists(plan_path) else None
         facts = plan_cache[plan_name]
 
@@ -261,7 +287,7 @@ def prune_emitted_output(worktree_root: Path, common_dir: Path, *, dry_run: bool
                 retain(names, "plan-executing")
                 continue
             if plan_name not in live_cache:
-                live_cache[plan_name] = _is_claim_live(common_dir, plans_dir / plan_name)
+                live_cache[plan_name] = _is_claim_live(common_dir, _plan_path(worktree_root, plan_name))
             if live_cache[plan_name]:
                 retain(names, "live-claim")
                 continue
@@ -269,7 +295,7 @@ def prune_emitted_output(worktree_root: Path, common_dir: Path, *, dry_run: bool
             if (
                 not facts.stamped
                 and facts.status != "implemented"
-                and f"{stem}{_RECEIPT_SUFFIX}" in members
+                and f"{stem}{_RECEIPT_SUFFIX}" in receipts
             ):
                 retain(names, "stranded-run")
                 continue
@@ -293,7 +319,7 @@ def prune_emitted_output(worktree_root: Path, common_dir: Path, *, dry_run: bool
     to_delete_state: List[str] = []
     for d in sorted(state_dirs):
         _classify_state_dir(
-            d, state_dirs[d], spine.get(d) or {}, plans_dir, common_dir, now,
+            d, state_dirs[d], spine.get(d) or {}, Path(worktree_root), common_dir, now,
             plan_cache, live_cache, result, to_delete_state,
         )
 
@@ -317,7 +343,7 @@ def _classify_state_dir(
     rel_dir: str,
     entries: Dict[str, os.DirEntry],
     tracked: Dict[str, object],
-    plans_dir: Path,
+    worktree_root: Path,
     common_dir: Path,
     now: float,
     plan_cache: Dict[str, Optional[_PlanFacts]],
@@ -368,7 +394,7 @@ def _classify_state_dir(
         owner_facts: List[Optional[_PlanFacts]] = []
         for owner in owners:
             if owner not in plan_cache:
-                plan_path = plans_dir / owner
+                plan_path = _plan_path(worktree_root, owner)
                 plan_cache[owner] = _read_plan(plan_path) if os.path.lexists(plan_path) else None
             owner_facts.append(plan_cache[owner])
         if any(f is not None and f.unreadable for f in owner_facts):
@@ -386,7 +412,7 @@ def _classify_state_dir(
             closed_reason = f"plan-{facts.status}"
         if closed_reason is None and rel_dir.startswith(_BLITZ_DIR_PREFIX):
             if landings is None:
-                landings = _blitz_landings(plans_dir.parent.parent / rel_dir)
+                landings = _blitz_landings(worktree_root / rel_dir)
             try:
                 mtime = entries[names[0]].stat().st_mtime
             except OSError:
@@ -406,7 +432,7 @@ def _classify_state_dir(
             if f is None:
                 continue
             if owner not in live_cache:
-                live_cache[owner] = _is_claim_live(common_dir, plans_dir / owner)
+                live_cache[owner] = _is_claim_live(common_dir, _plan_path(worktree_root, owner))
             live = live or live_cache[owner]
         if live:
             retain("live-claim")

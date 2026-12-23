@@ -1479,6 +1479,15 @@ def test_child_birth_reads_live_pid_and_is_none_for_a_missing_one() -> None:
     ("gemini-3.8-flash", "Gemini 3.8 Flash (Medium)", True),
     ("gemini-4-neon", "Gemini 4 Carbon (High)", False),
     ("gemini-3.8-flash", "gemini-3.8-flash-lite", False),
+    ("gemini-4-carbon", "Gemini Carbon (Medium)", True),
+    ("gemini-4-neon", "Gemini Neon (High)", True),
+    ("gemini-4-hydrogen", "Gemini Hydrogen (Low)", True),
+    ("gemini-4-carbon", "gemini-4-carbon-xhigh", True),
+    ("gemini-helium", "Gemini Helium (High)", True),
+    ("gemini-helium", "gemini-helium-high", True),
+    ("gemini-4-neon", "Gemini Carbon (High)", False),
+    ("gemini-helium", "Gemini Hydrogen (High)", False),
+    ("gemini-4-carbon", "gemini-carbon-lite", False),
 ])
 def test_agy_model_matches_display_and_effort_forms(resolved: str, observed: str, expected: bool) -> None:
     assert workflow._model_matches("agy", resolved, observed) is expected
@@ -1629,7 +1638,7 @@ def test_agy_worker_home_end_to_end_layout_transcript_hooks_and_cleanup(
         f"conv_id = {conv_id!r}\n"
         "transcript = gemini / 'antigravity-cli' / 'brain' / conv_id / '.system_generated' / 'logs' / 'transcript.jsonl'\n"
         "transcript.parent.mkdir(parents=True, exist_ok=True)\n"
-        "transcript.write_text(json.dumps({'step_index': 1, 'type': 'PLANNER_RESPONSE', 'model': 'gemini-4-hydrogen-low', 'input_tokens': 9971, 'output_tokens': 123, 'cache_read_tokens': 0}) + '\\n', encoding='utf-8')\n"
+        "transcript.write_text(json.dumps({'step_index': 1, 'type': 'PLANNER_RESPONSE', 'model': 'gemini-helium-low', 'input_tokens': 9971, 'output_tokens': 123, 'cache_read_tokens': 0}) + '\\n', encoding='utf-8')\n"
         "snapshot = {\n"
         "    'home': str(home),\n"
         "    'settings_home': os.environ.get('COORDINATOR_SETTINGS_HOME'),\n"
@@ -1648,7 +1657,7 @@ def test_agy_worker_home_end_to_end_layout_transcript_hooks_and_cleanup(
         encoding="utf-8",
     )
     monkeypatch.setattr(workflow, "resolve_agy", lambda: [sys.executable, str(fake_agy)])
-    monkeypatch.setattr(workflow, "_resolved_stamp", lambda backend, options: (2, "gemini-4-hydrogen"))
+    monkeypatch.setattr(workflow, "_resolved_stamp", lambda backend, options: (2, "gemini-helium"))
     monkeypatch.setattr(workflow, "_persona", lambda _agent_type: "")
 
     out = workflow.run_agent(

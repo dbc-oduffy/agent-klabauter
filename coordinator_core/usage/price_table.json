@@ -478,6 +478,18 @@
         "basis": "API list prices, Standard paid tier flat across 1M context, per 1M tokens; output includes thinking",
         "effective_from": null
       }
+    },
+    "gemini-helium": {
+      "input": 1.5,
+      "output": 7.5,
+      "cache_read": 0.075,
+      "cache_creation": 1.5,
+      "provenance": {
+        "source": "https://ai.google.dev/gemini-api/docs/pricing#gemini-helium",
+        "verified_at": "2026-12-23",
+        "basis": "API list prices, Standard paid tier, per 1M tokens; output includes thinking",
+        "effective_from": null
+      }
     }
   }
 }

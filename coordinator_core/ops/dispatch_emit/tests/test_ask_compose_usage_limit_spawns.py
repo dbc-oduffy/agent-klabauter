@@ -123,7 +123,7 @@ def test_run_agent_agy_429_stderr_tail_halts_as_usage_limit_in_ask_compose(tmp_p
     )
     monkeypatch.setattr(workflow, "resolve_agy", lambda: [sys.executable, str(fake_agy)])
     monkeypatch.setattr(workflow, "shape_agy_child", lambda *a, **kw: None)
-    monkeypatch.setattr(workflow, "_resolved_stamp", lambda backend, options: (2, "gemini-4-hydrogen"))
+    monkeypatch.setattr(workflow, "_resolved_stamp", lambda backend, options: (2, "gemini-helium"))
     monkeypatch.setattr(workflow, "_persona", lambda _agent_type: "")
 
     with pytest.raises(workflow.AgentFailed) as exc_info:

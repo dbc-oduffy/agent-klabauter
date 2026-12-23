@@ -111,7 +111,7 @@ def test_agent_tier_is_the_installed_definitions_declared_tier(monkeypatch, tmp_
     }
     assert model_tiers.model_for_agent("grok", "coordinator:code-reviewer") == "grok-4.7-build-fast"
     assert model_tiers.model_for_agent("codex", "coordinator:staff-eng") == "gpt-6.2-sol"
-    assert model_tiers.model_for_agent("agy", "coordinator:executor") == "gemini-4-hydrogen"
+    assert model_tiers.model_for_agent("agy", "coordinator:executor") == "gemini-helium"
     assert model_tiers.model_for_agent("agy", "coordinator:plan-author") == "gemini-4-carbon"
     assert model_tiers.model_for_agent("agy", "coordinator:staff-eng") == "gemini-4-carbon"
     assert model_tiers.model_for_agent("grok", "coordinator:scout") == "grok-4.5"
@@ -165,8 +165,8 @@ def test_retired_role_symbols_are_gone():
         assert not hasattr(model_tiers, name), name
 
 
-def test_agy_executor_is_the_verified_hydrogen_slot():
-    assert model_tiers.model_for_agent("agy", "coordinator:executor", "---\nmodel: sonnet\n---\n") == "gemini-4-hydrogen"
+def test_agy_executor_is_the_verified_helium_slot() -> None:
+    assert model_tiers.model_for_agent("agy", "coordinator:executor", "---\nmodel: sonnet\n---\n") == "gemini-helium"
     assert "gemini-4-hydrogen" in model_tiers.MODEL_SOURCES["agy"]
     assert "gemini-4-neon" in model_tiers.MODEL_SOURCES["agy"]
     assert "antigravity.google/docs/cli/headless" in model_tiers.MODEL_SOURCES["agy"]
@@ -233,14 +233,16 @@ def test_resolve_mistral_model_reads_the_vibe_home_catalog(tmp_path, monkeypatch
     assert resolve_mistral_model() == "zai-glm-6"  # newest non-flash wins, never -flash
 
 
-def test_catalogued_agy_gemini4_roles_and_legacy_attribution():
+def test_catalogued_agy_roles_and_explicit_attribution():
     assert model_for_tier("agy", "opus") == "gemini-4-carbon"
-    assert model_for_tier("agy", "sonnet") == "gemini-4-hydrogen"
-    assert model_for_tier("agy", "haiku") == "gemini-4-hydrogen"
-    assert model_tiers.resolve("agy", 2) == (2, "gemini-4-hydrogen")
+    assert model_for_tier("agy", "sonnet") == "gemini-helium"
+    assert model_for_tier("agy", "haiku") == "gemini-helium"
+    assert model_tiers.resolve("agy", 2) == (2, "gemini-helium")
     assert model_tiers.resolve("agy", 3) == (3, "gemini-4-carbon")
-    assert all(row["agy"] != "gemini-4-neon" for row in model_tiers._TABLE["tiers"].values())
+    assert all(row["agy"] not in ("gemini-4-neon", "gemini-4-hydrogen") for row in model_tiers._TABLE["tiers"].values())
     assert ("agy", "gemini-4-neon") in model_tiers._EXPLICIT_STANDARD
+    assert ("agy", "gemini-4-hydrogen") in model_tiers._EXPLICIT_STANDARD
+    assert model_tier("agy", "gemini-helium") == "standard"
     assert model_tier("agy", "gemini-4-carbon") == "frontier"
     assert model_tier("agy", "gemini-4-neon") == "standard"
     assert model_tier("agy", "gemini-4-hydrogen") == "standard"

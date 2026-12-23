@@ -303,6 +303,39 @@ def test_gpt_63_astra_provenance_and_json_twin(pt):
     assert m['long_prompt_tier']['cache_creation_12h_standard'] == 40.0
 
 
+@pytest.mark.parametrize("name", ["gemini-helium", "gemini-helium-high", "Gemini Helium (Medium)"])
+def test_gemini_helium_rates(pt, name):
+    million = 1_000_000
+    assert pt.model_family(name) == "gemini-helium"
+    for field, rate in (
+        ("input_tokens", 1.5), ("output_tokens", 7.5),
+        ("cache_read_input_tokens", 0.075), ("cache_creation_input_tokens", 1.5),
+    ):
+        assert pt.estimate_usd(name, {field: million}) == pytest.approx(rate)
+
+
+def test_gemini_helium_provenance_and_json_twin(pt):
+    prov = pt.RATE_PROVENANCE["gemini-helium"]
+    assert prov["source"] == "https://ai.google.dev/gemini-api/docs/pricing#gemini-helium"
+    assert prov["verified_at"] == "2026-12-23"
+    m = _json_table()["models"]["gemini-helium"]
+    assert m["provenance"] == prov
+    assert (m["input"], m["output"], m["cache_read"], m["cache_creation"]) == (1.5, 7.5, 0.075, 1.5)
+
+
+@pytest.mark.parametrize("name", ["carbon", "neon", "hydrogen"])
+def test_gemini_names_with_and_without_the_4_share_a_family(pt, name):
+    family = f"gemini-4-{name}"
+    display = name.title()
+    for raw in (
+        family, f"{family}-high", f"Gemini 4 {display} (Medium)",
+        f"gemini-{name}", f"gemini-{name}-xhigh", f"Gemini {display} (Medium)", f"Gemini {display}",
+    ):
+        assert pt.model_family(raw) == family, raw
+    for other in (f"gemini-{name}-lite", f"Gemini {display} TTS", f"gemini-{name}x"):
+        assert pt.model_family(other) is None, other
+
+
 def test_gemini_4_family_prices_efforts_and_provenance(pt):
     u = {"input_tokens": 1_000_000, "output_tokens": 1_000_000}
     assert pt.estimate_usd("gemini-4-carbon", u) == pytest.approx(24.0)
