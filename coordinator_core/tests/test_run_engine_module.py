@@ -75,10 +75,42 @@ def test_missing_args_usage():
 
 @pytest.mark.parametrize("splits", [1, 2])
 def test_command_invariant_under_extra_bash_split(root, splits):
-    command = " ".join(shlex.quote(p) for p in [sys.executable, str(SCRIPT), str(root), "enginepkg.probe", "x"])
+    paths = [Path(p).as_posix() for p in (sys.executable, SCRIPT, root)]
+    command = " ".join(shlex.quote(p) for p in [*paths, "enginepkg.probe", "x"])
     for _ in range(splits - 1):
         command = " ".join(shlex.split(command))
     done = subprocess.run(["bash", "-lc", command], capture_output=True, text=True, env=_env())
     assert done.returncode == 0, done.stderr
     assert "NameError" not in done.stderr
     assert json.loads(done.stdout.strip().splitlines()[-1])[0] == "__main__"
+
+
+@pytest.mark.parametrize("reader", [None, "raise SystemExit(2)\n"])
+def test_an_unusable_reader_beside_machine_local_starts_the_program(reader, tmp_path, monkeypatch):
+    import subprocess
+    import types
+
+    from coordinator_core import run_engine_module as rem
+
+    if reader:
+        (tmp_path / "_machine_local.py").write_text(reader, encoding="utf-8")
+    monkeypatch.setattr(rem.shutil, "which", lambda _name: str(tmp_path / "machine-local"))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "no-settings-home"))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout="from-program\n"))
+    assert rem._registered_root() == "from-program"
+
+
+def test_a_hung_machine_local_is_refused_by_name(tmp_path, monkeypatch):
+    import subprocess
+
+    from coordinator_core import run_engine_module as rem
+
+    monkeypatch.setattr(rem.shutil, "which", lambda _name: str(tmp_path / "machine-local"))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "no-settings-home"))
+
+    def hang(argv, **kw):
+        raise subprocess.TimeoutExpired(argv, kw["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", hang)
+    with pytest.raises(SystemExit, match="gave no answer"):
+        rem._registered_root()

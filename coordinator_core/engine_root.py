@@ -16,11 +16,11 @@ Resolution chain (rung 1 renamed by C14; the rest unchanged from the bash oracle
   1. COORDINATOR_ENGINE_ROOT env var — if already set, return it unchanged. The
      retired AGENT_KLABAUTER_ROOT is read at this rung only to report itself as retired
      (see `coordinator_engine_root_env`); it never supplies a value.
-  2. `machine-local get repos.agent_klabauter` (CLI, PATH-resolved) — delegates to the
-     §4c four-rung discovery ladder (explicit env override -> OS-keyed search-root
-     marker autodiscovery -> path-exceptions -> registry.local.toml fallback). Does NOT
-     reimplement those rungs here — shells out exactly like the bash oracle's Rung 2, so
-     the registry-merge logic has exactly one implementation.
+  2. `repos.agent_klabauter` from registry.local.toml, read in-process
+     (`_registry_file_root`), when the program would answer with that same value.
+     Otherwise `machine-local get repos.agent_klabauter` (CLI, PATH-resolved), which
+     owns the discovery ladder (env override, path-exceptions, registry.local.toml,
+     search-root autodiscovery).
   3. Hard error (RuntimeError) with actionable remediation, mirroring the bash oracle's
      stderr message verbatim (module-level constant so callers can print it themselves).
 
@@ -33,9 +33,9 @@ Public API:
         os.environ["AGENT_KLABAUTER_ROOT"] themselves after a successful call.
 
 Negative-spec:
-    - Does NOT reimplement the machine-local registry.toml/registry.local.toml parser —
-      shells out to the `machine-local` CLI (PATH-resolved), exactly like the bash
-      oracle's Rung 2 and the pointer generator's Tier 2.
+    - Does NOT reimplement the registry parser or the discovery ladder: the file
+      read goes through `machine_resolver`, and everything it cannot answer goes to
+      the `machine-local` CLI.
     - Does NOT export AGENT_KLABAUTER_ROOT to os.environ as a side effect (the bash oracle does,
       per its own §4b idempotency-gate docstring) — a pure resolver is safer to import
       from a long-lived process (e.g. a future op) where implicit env mutation on
@@ -47,7 +47,7 @@ Negative-spec:
       tests and into every subprocess child's inherited env. Its
       re-resolution guard became an explicit module-scope memo with a reset
       seam, the same choice this module made.
-    - Does NOT spawn a subprocess for Rung 1 — only Rung 2 shells out.
+    - Does NOT spawn a subprocess for Rung 1 — only Rung 2's CLI fallback shells out.
     - The bash oracle's `set -uo pipefail` / BASH_VERSINFO guard notes have no meaning
       here — this is a pure-Python module. Omitted intentionally.
 """
@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -133,6 +134,50 @@ def _self_located_root() -> Optional[str]:
     return None
 
 
+_ENGINE_REPO_KEY = "repos.agent_klabauter"
+
+
+def _registry_file_root() -> Optional[str]:
+    """`machine-local get <engine repo key>`'s answer read in-process, or None
+    when only the program can give it.
+
+    The program reads `REPO_<SLUG>`, path-exceptions.toml, then the primary
+    registry.local.toml; never registry.toml or `MACHINE_LOCAL_<KEY>`. A value
+    held by any of those other sources, or one that is not a directory, is None.
+    """
+    from coordinator_core import machine_resolver
+
+    slug = _ENGINE_REPO_KEY.partition(".")[2]
+    if "REPO_" + slug.upper() in os.environ:
+        return None
+    if os.environ.get("MACHINE_LOCAL_" + _ENGINE_REPO_KEY.upper().replace(".", "_")):
+        return None
+
+    reg_dir = machine_resolver.registry_dir()
+    try:
+        import tomllib
+
+        for name in ("registry.toml", "path-exceptions.toml", "registry.local.toml"):
+            if (reg_dir / name).exists():
+                tomllib.loads((reg_dir / name).read_text(encoding="utf-8"))
+    except (ImportError, OSError, ValueError):
+        return None  # the program reports a broken file; never answer past one
+    if machine_resolver.load_flat_registry_file(reg_dir / "registry.toml").get(_ENGINE_REPO_KEY):
+        return None
+    exceptions = machine_resolver.load_flat_registry_file(reg_dir / "path-exceptions.toml")
+    if f"{sys.platform}.{slug}" in exceptions:
+        return None
+
+    value = machine_resolver.load_flat_registry_file(reg_dir / "registry.local.toml").get(_ENGINE_REPO_KEY)
+    if not isinstance(value, str) or not value:
+        return None
+    resolved = Path(value).as_posix()
+    drive = re.match(r"^/(?:cygdrive/)?([A-Za-z])(/.*)?$", resolved) if os.name == "nt" else None
+    if drive:
+        resolved = drive.group(1).upper() + ":" + (drive.group(2) or "/")
+    return resolved if os.path.isdir(os.path.expanduser(resolved)) else None
+
+
 def coordinator_engine_root() -> str:
     """Resolve the agent-klabauter sibling-repo root via the documented chain.
 
@@ -169,6 +214,11 @@ def coordinator_engine_root() -> str:
     cached = _ROOT_MEMO.get(memo_key)
     if cached is not None:
         return cached
+
+    from_file = _registry_file_root()
+    if from_file:
+        _ROOT_MEMO[memo_key] = from_file
+        return from_file
 
     ml_bin = shutil.which("machine-local")
     if ml_bin is not None:

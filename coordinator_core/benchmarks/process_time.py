@@ -182,6 +182,7 @@ import select
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 from ctypes import wintypes
@@ -204,17 +205,6 @@ if IS_WINDOWS:
             ("TotalProcesses", wintypes.DWORD),
             ("ActiveProcesses", wintypes.DWORD),
             ("TotalTerminatedProcesses", wintypes.DWORD),
-        ]
-
-    class _ThreadEntry32(ctypes.Structure):
-        _fields_ = [
-            ("dwSize", wintypes.DWORD),
-            ("cntUsage", wintypes.DWORD),
-            ("th32ThreadID", wintypes.DWORD),
-            ("th32OwnerProcessID", wintypes.DWORD),
-            ("tpBasePri", wintypes.LONG),
-            ("tpDeltaPri", wintypes.LONG),
-            ("dwFlags", wintypes.DWORD),
         ]
 
     _JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION = 1
@@ -266,8 +256,7 @@ if IS_WINDOWS:
     _CREATE_NO_WINDOW = 0x08000000
     _PROCESS_SET_QUOTA = 0x0100
     _PROCESS_TERMINATE = 0x0001
-    _TH32CS_SNAPTHREAD = 0x00000004
-    _THREAD_SUSPEND_RESUME = 0x0002
+    _PROCESS_SUSPEND_RESUME = 0x0800
 
 
 if IS_DARWIN:
@@ -373,18 +362,16 @@ def _resume_all_threads(pid: int) -> None:
     """Resumes every thread of `pid` -- the child is spawned
     `CREATE_SUSPENDED` so it can be assigned to the job object BEFORE it
     executes anything chargeable; without this it never runs at all."""
-    snap = _k32.CreateToolhelp32Snapshot(_TH32CS_SNAPTHREAD, 0)
-    entry = _ThreadEntry32()
-    entry.dwSize = ctypes.sizeof(_ThreadEntry32)
-    found = _k32.Thread32First(snap, ctypes.byref(entry))
-    while found:
-        if entry.th32OwnerProcessID == pid:
-            handle = _k32.OpenThread(_THREAD_SUSPEND_RESUME, False, entry.th32ThreadID)
-            if handle:
-                _k32.ResumeThread(handle)
-                _k32.CloseHandle(handle)
-        found = _k32.Thread32Next(snap, ctypes.byref(entry))
-    _k32.CloseHandle(snap)
+    # Not a Toolhelp thread snapshot: that walks every thread on the box and charges the caller.
+    handle = _k32.OpenProcess(_PROCESS_SUSPEND_RESUME, False, pid)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        status = ctypes.WinDLL("ntdll").NtResumeProcess(wintypes.HANDLE(handle))
+        if status:
+            raise OSError(f"NtResumeProcess({pid}) failed: NTSTATUS {status & 0xFFFFFFFF:#x}")
+    finally:
+        _k32.CloseHandle(wintypes.HANDLE(handle))
 
 
 def _windows_query_job_accounting(job) -> "_JobObjectBasicAccountingInformation":
@@ -433,12 +420,14 @@ def _windows_spawn_into_job(
     stdout=subprocess.DEVNULL,
     stderr=subprocess.DEVNULL,
     timeout_s: Optional[float] = None,
+    stdin=None,
 ) -> int:
     """Spawns `cmd` CREATE_SUSPENDED, assigns it to `job` before it can
     execute anything chargeable, resumes it, and waits. Returns its rc.
 
     The wait is bounded by `timeout_s` (default `SPAWN_WAIT_TIMEOUT_S`); on
-    expiry the whole job is terminated and `TimeoutError` is raised.
+    expiry the whole job is terminated and `TimeoutError` is raised, its
+    `process_time_ms` the CPU the job had spent.
 
     The single Windows spawn mechanism in this module: both the k-batched
     external-command path and the single-invocation tree path below go
@@ -449,6 +438,7 @@ def _windows_spawn_into_job(
         list(cmd),
         env=env,
         cwd=cwd,
+        stdin=stdin,
         stdout=stdout,
         stderr=stderr,
         creationflags=_CREATE_SUSPENDED | _CREATE_NO_WINDOW,
@@ -464,10 +454,13 @@ def _windows_spawn_into_job(
     except subprocess.TimeoutExpired:
         _k32.TerminateJobObject(wintypes.HANDLE(job), 1)
         proc.wait()
-        raise TimeoutError(
+        error = TimeoutError(
             f"process_time: {list(cmd)!r} still running after {limit}s; "
             "job terminated"
-        ) from None
+        )
+        info = _windows_query_job_accounting(job)
+        error.process_time_ms = (info.TotalUserTime + info.TotalKernelTime) / 10000.0
+        raise error from None
 
 
 class LiveTreeAccountant:
@@ -669,6 +662,8 @@ def _windows_batched_process_time_ms(
     env: Optional[dict],
     cwd: Optional[str],
     name_processes: bool = False,
+    stdin: Optional[bytes] = None,
+    timeout_s: Optional[float] = None,
 ) -> dict:
     job = _windows_create_kill_on_close_job()
     namer = _JobImageNamer(job) if name_processes else None
@@ -678,7 +673,14 @@ def _windows_batched_process_time_ms(
         rc = 0
         t0 = time.perf_counter()
         for _ in range(k):
-            rc = _windows_spawn_into_job(job, cmd, env, cwd)
+            if stdin is None:
+                rc = _windows_spawn_into_job(job, cmd, env, cwd, timeout_s=timeout_s)
+                continue
+            # A file, not a pipe: the child is suspended while we would be writing.
+            with tempfile.TemporaryFile() as feed:
+                feed.write(stdin)
+                feed.seek(0)
+                rc = _windows_spawn_into_job(job, cmd, env, cwd, timeout_s=timeout_s, stdin=feed)
         wall_ms = (time.perf_counter() - t0) * 1000.0 / k
         images = namer.stop() if namer else None
         namer = None
@@ -1443,12 +1445,18 @@ def batched_process_time_ms(
     env: Optional[dict] = None,
     cwd: Optional[str] = None,
     name_processes: bool = False,
+    stdin: Optional[bytes] = None,
+    timeout_s: Optional[float] = None,
 ) -> dict:
     """Runs `cmd` `k` times and returns the per-invocation process time,
     amortised over `k`. On Windows this beats the ~15.6ms scheduler-tick
     quantisation a single sample cannot; on Darwin, where accounting is
     already microsecond-precise, `k` amortises run-to-run jitter instead
     (module docstring, trap 2).
+
+    `stdin` bytes are fed to each invocation and `timeout_s` bounds each one
+    (job terminated, `TimeoutError`); both are Windows only and raise
+    `NotImplementedError` elsewhere.
 
     Returns:
         {
@@ -1512,11 +1520,16 @@ def batched_process_time_ms(
             f"(job-object pid list); no naming path for {sys.platform!r}"
         )
 
+    if not IS_WINDOWS and (stdin is not None or timeout_s is not None):
+        raise NotImplementedError(
+            f"batched_process_time_ms: stdin/timeout_s are Windows-only, not {sys.platform!r}"
+        )
+
     child_env = _env_with_benchmark_origin(env)
 
     if IS_WINDOWS:
         return _windows_batched_process_time_ms(
-            cmd, k, child_env, cwd, name_processes
+            cmd, k, child_env, cwd, name_processes, stdin, timeout_s
         )
     if IS_DARWIN:
         return _darwin_batched_process_time_ms(cmd, k, child_env, cwd)

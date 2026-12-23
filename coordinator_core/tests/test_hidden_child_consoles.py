@@ -1,6 +1,7 @@
 """Every child a agent-klabauter process spawns on Windows is windowless and raises no busy cursor."""
 from __future__ import annotations
 
+import ctypes
 import subprocess
 import sys
 
@@ -25,8 +26,15 @@ def _spawn_kwargs(monkeypatch, **kwargs) -> dict:
 
 
 def test_a_bare_spawn_is_windowless_and_cursor_quiet(monkeypatch):
+    kernel32 = ctypes.windll.kernel32
+    hidden = not kernel32.GetConsoleWindow() and kernel32.GetConsoleProcessList((ctypes.c_uint32 * 1)(), 1) > 0
     seen = _spawn_kwargs(monkeypatch)
-    assert seen["flags"] & subprocess.CREATE_NO_WINDOW
+    if hidden and not coordinator_core._console_private:  # inherits the hidden console
+        assert seen["flags"] & subprocess.CREATE_NEW_PROCESS_GROUP
+        assert not seen["flags"] & subprocess.CREATE_NO_WINDOW
+    else:
+        assert seen["flags"] & subprocess.CREATE_NO_WINDOW
+        assert not seen["flags"] & subprocess.CREATE_NEW_PROCESS_GROUP
     assert seen["startupinfo"].dwFlags & 0x80
 
 

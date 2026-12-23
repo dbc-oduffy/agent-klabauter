@@ -174,7 +174,11 @@ def _launch_in_job(job, argv, env, cwd) -> subprocess.Popen:
         err = ctypes.get_last_error()
         proc.kill()
         raise ctypes.WinError(err)
-    pt._resume_all_threads(proc.pid)
+    try:
+        pt._resume_all_threads(proc.pid)
+    except BaseException:
+        proc.kill()
+        raise
     return proc
 
 

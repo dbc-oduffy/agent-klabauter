@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import sys
+import types
 from pathlib import Path
 import pytest
 
@@ -304,6 +305,26 @@ def test_read_content_root_pointer_falls_back_to_claude_home_then_pre_rename_nam
 def test_read_content_root_pointer_returns_empty_when_nothing_resolves(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _pointer_env(monkeypatch, tmp_path)
     assert mlir.read_content_root_pointer() == ""
+
+
+@pytest.mark.parametrize("source", ["", "raise SystemExit(2)\n", "this is not python\n"])
+def test_read_registry_key_starts_a_reader_it_cannot_load(source: str, tmp_path: Path) -> None:
+    reader = tmp_path / "_machine_local.py"
+    reader.write_text(source, encoding="utf-8")
+    seen = []
+
+    def run(argv, **kwargs):
+        seen.append(argv)
+        return types.SimpleNamespace(returncode=0, stdout="value\n", stderr="")
+
+    assert mlir.read_registry_key("a.b", reader, lambda: "python", 2.0, run) == (0, "value\n", "")
+    assert seen == [["python", str(reader), "get", "a.b"]]
+
+
+def test_read_registry_key_never_returns_an_error_message_as_the_value(tmp_path: Path) -> None:
+    reader = tmp_path / "_machine_local.py"
+    reader.write_text("def resolve_one(key, layers=None):\n    return 4, 'timed out'\n", encoding="utf-8")
+    assert mlir.read_registry_key("a.b", reader, None, 2.0, None) == (4, "", "timed out\n")
 
 
 def test_read_content_root_pointer_returns_empty_without_a_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

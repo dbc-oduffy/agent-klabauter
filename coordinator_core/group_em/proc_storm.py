@@ -10,7 +10,7 @@ import os
 import re
 import struct
 import time
-from typing import Optional
+from typing import Callable, Optional
 
 from coordinator_core.group_em import box_load
 
@@ -24,7 +24,22 @@ _STATUS_INFO_LENGTH_MISMATCH = 0xC0000004
 _GIT_VALUE_OPTIONS = ("-c", "-C", "--git-dir", "--work-tree", "--namespace")
 _GIT_SUBCOMMAND = re.compile(r"^[a-z][a-z0-9-]*$")
 _SCRIPT_SUFFIXES = (".py", ".pyw", ".js", ".mjs", ".cjs", ".ts", ".sh", ".ps1", ".cmd", ".bat")
+_PYTHON = re.compile(r"^(python[\d.]*w?|py)$")
+_SHELLS = ("bash", "sh")
+_POWERSHELLS = ("pwsh", "powershell")
+_LAUNCHERS = ("node", "hook-run", "cmd", *_SHELLS, *_POWERSHELLS)
+#: Options whose value is the next argument, by launcher family.
+_VALUE_OPTIONS = {
+    "python": ("-W", "-X"),
+    "node": ("-r", "--require", "--import", "--loader", "--experimental-loader", "--title"),
+    "bash": ("-o", "-O", "--rcfile", "--init-file"),
+    "pwsh": ("-executionpolicy", "-ep", "-ex", "-windowstyle", "-w", "-workingdirectory", "-wd",
+             "-inputformat", "-outputformat", "-configurationname", "-version", "-v"),
+}
 _ARG = re.compile(r'(?:"[^"]*"|[^\s"])+')
+_MODULE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
+_CHAIN_DEPTH = 6
+_EXITED = "(exited)"
 
 
 def _parse_table(buf, base: int, names: dict) -> list:
@@ -138,6 +153,50 @@ def _basename(arg: str) -> str:
     return arg.replace("\\", "/").rsplit("/", 1)[-1]
 
 
+def _inline_code(family: str, option: str) -> bool:
+    """True for a combined or abbreviated spelling after which the arguments are code, not a script."""
+    if family == "pwsh":
+        return option.startswith("-com")
+    if option.startswith(("--", "-W", "-X", "-O", "-o")) or not option.startswith("-"):
+        return False
+    letters = {"bash": "cs", "python": "cm"}.get(family, "")
+    return any(letter in option[1:] for letter in letters)
+
+
+def _script(program: str, args: list) -> Optional[str]:
+    """The argument in `program`'s script position, or None; only interpreters and launchers have one.
+
+    `program` is the lower-cased image name without `.exe`.
+    """
+    if _PYTHON.match(program):
+        family, ends = "python", ("-c", "-m", "-")
+    elif program in _SHELLS:
+        family, ends = "bash", ("-c", "-s")
+    elif program in _POWERSHELLS:
+        family, ends = "pwsh", ("-c", "-command", "-commandwithargs", "-cwa", "-encodedcommand", "-enc", "-e")
+    elif program in _LAUNCHERS:
+        family, ends = program, ("-e", "-p", "--eval", "--print", "-") if program == "node" else ()
+    else:
+        return None
+    rest = iter(args)
+    for arg in rest:
+        option = arg.lower() if family in ("pwsh", "cmd") else arg
+        if family == "cmd":
+            if option in ("/c", "/k"):
+                return next(rest, None)
+            if not option.startswith("/"):
+                return None
+        elif family == "pwsh" and option in ("-file", "-f"):
+            return next(rest, None)
+        elif option in ends or _inline_code(family, option):
+            return None
+        elif option in _VALUE_OPTIONS.get(family, ()):
+            next(rest, None)
+        elif not arg.startswith("-"):
+            return arg
+    return None
+
+
 def _kind(image: str, cmdline: Optional[str]) -> str:
     """Image name plus the git subcommand or the script basename; never the command line itself."""
     name = image or "?"
@@ -152,55 +211,111 @@ def _kind(image: str, cmdline: Optional[str]) -> str:
             else:
                 return f"{name} {arg}" if _GIT_SUBCOMMAND.match(arg) else name
         return name
-    for arg in args:
-        base = _basename(arg)
-        # A base holding whitespace is a quoted command string (`cmd /c "... run.cmd"`), not a script.
-        if base.lower().endswith(_SCRIPT_SUFFIXES) and not any(c.isspace() for c in base):
-            return f"{name} {base}"
+    base = _basename(_script(name.lower().removesuffix(".exe"), args) or "")
+    # Whitespace or a shell operator marks a command string (`cmd /c echo>x.cmd`), not a script.
+    if base.lower().endswith(_SCRIPT_SUFFIXES) and not any(c.isspace() or c in "<>|&" for c in base):
+        return f"{name} {base}"
     return name
 
 
-def _sample(window_s: float, poll_s: float, cpu_budget_s: float, r: dict, seen: Optional[list]) -> dict:
+def _label(image: str, cmdline: Optional[str]) -> str:
+    """An ancestor's name: `<image> -m <module>` for a Python run of a plain module, else its kind."""
+    if image.lower().startswith("python"):
+        args = iter([a.strip('"') for a in _ARG.findall(cmdline or "")][1:])
+        for arg in args:
+            if arg == "-m":
+                module = next(args, "")
+                if _MODULE.match(module):
+                    return f"{image} -m {module}"
+                break
+            if arg in ("-W", "-X"):
+                next(args, None)
+            elif arg == "-" or _inline_code("python", arg) or not arg.startswith("-"):
+                break  # what follows belongs to the script, not the interpreter
+    return _kind(image, cmdline)
+
+
+def _sample(
+    window_s: float, poll_s: float, cpu_budget_s: float, r: dict, seen: Optional[list],
+    kinds_max: Optional[int], short_s: float, chains: Optional[Callable[[str], bool]],
+) -> dict:
     cpu0 = r["thread_clock"]()
     handles: list = []
-    new: dict = {}  # (pid, create_s) -> {"pid", "handle", "kind", "cpu"}
+    new: dict = {}  # (pid, create_s) -> {"pid", "handle", "kind", "cpu", "first", "last"}
     base: dict = {}  # (pid, create_s) -> [first cpu_s, last cpu_s]
-    parents: dict = {}  # pid -> (create_s, ppid), latest holder of the pid
+    parents: dict = {}  # pid -> (create_s, ppid, image), latest holder of the pid
+    labels: dict = {}  # (pid, create_s) -> ancestor name; only filled when `chains` is set
+    lineages: dict = {}  # (kind, chain) -> count
     try:
         t0 = r["clock"]()
         sys0 = r["system_times"]()
-        for pid, ppid, create, cpu, _image in r["table"]():
+        for pid, ppid, create, cpu, image in r["table"]():
             if pid:
                 base[(pid, create)] = [cpu, cpu]
-                parents[pid] = (create, ppid)
+                parents[pid] = (create, ppid, image)
+
+        def open_read(pid: int, create: float) -> tuple:
+            """`(handle, command line)` of the process `(pid, create)`; `(None, None)` if it is not there."""
+            handle = r["open"](pid)
+            if handle is None:
+                return None, None
+            handles.append(handle)
+            opened = r["times"](handle)
+            if opened is None or abs(opened[0] - create) > 0.001:
+                return None, None  # the pid was reused before the open
+            return handle, r["cmdline"](handle)
+
+        def ancestors(create: float, ppid: int) -> tuple:
+            """Names of the processes above a child born at `create`, nearest first."""
+            chain: list = []
+            while ppid and len(chain) < _CHAIN_DEPTH:
+                held = parents.get(ppid)
+                if held is None or held[0] > create:
+                    chain.append(_EXITED)
+                    break
+                create, up, image = held
+                key = (ppid, create)
+                if key not in labels:
+                    labels[key] = _label(image, open_read(ppid, create)[1])
+                chain.append(labels[key])
+                ppid = up
+            return tuple(chain)
 
         def poll() -> set:
             present = set()
+            born = []
+            now = r["clock"]()
             for pid, ppid, create, cpu, image in r["table"]():
                 if not pid:
                     continue
                 key = (pid, create)
                 present.add(key)
-                parents[pid] = (create, ppid)
+                parents[pid] = (create, ppid, image)
                 if key in base:
                     base[key][1] = cpu
                     continue
                 entry = new.get(key)
                 if entry is not None:
                     entry["cpu"] = cpu
+                    entry["last"] = now
                     continue
+                born.append((key, ppid, cpu, image))
+            for key, ppid, cpu, image in born:
+                pid, create = key
                 if seen is not None:
                     seen.append(key)
-                line = None
-                handle = r["open"](pid)
-                if handle is not None:
-                    handles.append(handle)
-                    opened = r["times"](handle)
-                    if opened is None or abs(opened[0] - create) > 0.001:
-                        handle = None  # the pid was reused before the open
-                    else:
-                        line = r["cmdline"](handle)
-                new[key] = {"pid": pid, "handle": handle, "kind": _kind(image, line), "cpu": cpu}
+                handle, line = open_read(pid, create)
+                if chains is not None:
+                    labels[key] = _label(image, line)
+                new[key] = {
+                    "pid": pid, "handle": handle, "kind": _kind(image, line), "cpu": cpu, "first": now, "last": now}
+            # A second pass: a parent born in the same poll must be named before its child looks it up.
+            if chains is not None:
+                for key, ppid, _cpu, _image in born:
+                    kind = new[key]["kind"]
+                    if chains(kind):
+                        lineage = (kind, ancestors(key[1], ppid))
+                        lineages[lineage] = lineages.get(lineage, 0) + 1
             return present
 
         polls = 0
@@ -229,16 +344,20 @@ def _sample(window_s: float, poll_s: float, cpu_budget_s: float, r: dict, seen: 
 
         observed = sum(max(0.0, last - first) for first, last in base.values())
         short_lived = 0.0
+        short_lived_starts = 0
         for key, entry in new.items():
             final = r["times"](entry["handle"]) if entry["handle"] is not None else None
             if final is None:
                 ended = key not in present
+                life = entry["last"] - entry["first"]  # unopenable: only the observed span is known
             else:
                 ended = final[1] != 0
+                life = final[1] - final[0]
                 entry["cpu"] = final[2]
             observed += entry["cpu"]
-            if ended:
+            if ended and life <= short_s:
                 short_lived += entry["cpu"]
+                short_lived_starts += 1
     finally:
         for handle in handles:
             try:
@@ -256,7 +375,7 @@ def _sample(window_s: float, poll_s: float, cpu_budget_s: float, r: dict, seen: 
 
     ppid_map = {
         pid: ppid
-        for pid, (create, ppid) in parents.items()
+        for pid, (create, ppid, _image) in parents.items()
         if ppid not in parents or parents[ppid][0] <= create
     }
     groups: dict = {}
@@ -264,22 +383,35 @@ def _sample(window_s: float, poll_s: float, cpu_budget_s: float, r: dict, seen: 
         group = groups.setdefault((proc["kind"], proc["session"], proc["repo"]), [0, 0.0])
         group[0] += 1
         group[1] += proc["cpu"]
-    top = sorted(groups.items(), key=lambda g: (g[1][1], g[1][0]), reverse=True)[:_KINDS_MAX]
+    top = sorted(groups.items(), key=lambda g: (g[1][1], g[1][0]), reverse=True)[:kinds_max]
     kinds = [
         {"kind": kind, "count": count, "cpu_pct": pct(cpu), "session": session, "repo": repo}
         for (kind, session, repo), (count, cpu) in top
     ]
-    return {
+    out = {
         "window_s": round(window, 2),
         "polls": polls,
         "starts": len(new),
         "starts_per_s": round(len(new) / window, 1),
         "short_lived_pct": pct(short_lived),
+        "short_lived_starts": short_lived_starts,
+        "busy_pct": pct(busy),
         "kernel_pct": pct(kernel),
         "unattributed_pct": pct(max(0.0, busy - observed)),
         "probe_cpu_s": round(r["thread_clock"]() - cpu0, 3),
         "kinds": kinds,
     }
+    if chains is not None:
+        out["chains"] = [
+            {"kind": kind, "chain": list(chain), "count": count}
+            for (kind, chain), count in sorted(lineages.items(), key=lambda row: row[1], reverse=True)
+        ]
+    return out
+
+
+def live_pids() -> set:
+    """Pids running now; Windows only, raises on failure."""
+    return {row[0] for row in _windows_readers()["table"]()}
 
 
 def sample(
@@ -289,15 +421,25 @@ def sample(
     *,
     readers: Optional[dict] = None,
     seen: Optional[list] = None,
+    kinds_max: Optional[int] = _KINDS_MAX,
+    short_s: float = 3.0,
+    chains: Optional[Callable[[str], bool]] = None,
 ) -> Optional[dict]:
     """Watch process starts for `window_s` and report what they cost; None off Windows or on failure.
 
-    Returns `{"window_s", "polls", "starts", "starts_per_s", "short_lived_pct", "kernel_pct",
-    "unattributed_pct", "probe_cpu_s", "kinds": [{"kind", "count", "cpu_pct", "session", "repo"}]}`.
+    Returns `{"window_s", "polls", "starts", "starts_per_s", "short_lived_pct", "short_lived_starts",
+    "busy_pct", "kernel_pct", "unattributed_pct", "probe_cpu_s",
+    "kinds": [{"kind", "count", "cpu_pct", "session", "repo"}]}`. `kinds` holds the `kinds_max`
+    costliest groups, all of them when None. A process is short-lived when it has ended and its
+    exit minus create (its observed span when it could not be opened) is at most `short_s`.
     Percentages are shares of the whole box (cores x window). `starts` is a lower bound: a process
     living between two polls is missed. Polling stops early once it has used `cpu_budget_s` of
     thread CPU, and `window_s` in the result is the elapsed time. `seen`, when a list, receives
     `(pid, create time in epoch seconds)` for each new process.
+
+    `chains`, when set, is a predicate over kind names and adds `"chains": [{"kind", "chain", "count"}]`
+    to the result: for each new process of a matching kind, up to 6 ancestor names nearest first,
+    `(exited)` where an ancestor was never seen or its pid was reused. Names only, no command line.
 
     `readers` overrides any of: `table() -> [(pid, ppid, create_s, cpu_s, image)]`,
     `open(pid) -> handle|None`, `times(handle) -> (create_s, exit_s or 0, cpu_s)|None`,
@@ -310,6 +452,6 @@ def sample(
     try:
         merged = _windows_readers() if _IS_WINDOWS else {}
         merged.update(readers or {})
-        return _sample(window_s, poll_s, cpu_budget_s, merged, seen)
+        return _sample(window_s, poll_s, cpu_budget_s, merged, seen, kinds_max, short_s, chains)
     except Exception:
         return None

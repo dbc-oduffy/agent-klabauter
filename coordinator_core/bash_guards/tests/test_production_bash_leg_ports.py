@@ -17,6 +17,9 @@ from coordinator_core.bash_guards import dispatch
 from coordinator_core.guard_messages.alternative_record import AlternativeRecord
 
 
+PROCESS_LOAD_STOP_FOR = {"recursive-grep": "test_an_unguarded_recursive_grep_put_back_turns_the_check_red"}
+
+
 def _payload(command, tool="Bash", cwd=None):
     out = {"tool_name": tool, "tool_input": {"command": command}}
     if cwd is not None:
@@ -68,6 +71,12 @@ def test_scoped_and_non_recursive_searches_are_allowed(tmp_path):
 
 def test_recursive_grep_ignores_non_command_tools(tmp_path):
     assert grep_guard.check(_payload("grep -rn needle .", "Read", _repo(tmp_path))) is None
+
+
+def test_an_unguarded_recursive_grep_put_back_turns_the_check_red(tmp_path, monkeypatch):
+    monkeypatch.setattr(grep_guard, "check", lambda payload: None)
+    with pytest.raises(AssertionError):
+        test_recursive_grep_over_a_repo_root_is_denied(tmp_path, "Bash")
 
 
 # quoted redirect characters -----------------------------------------------

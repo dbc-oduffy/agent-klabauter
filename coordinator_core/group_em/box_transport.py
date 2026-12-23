@@ -375,7 +375,7 @@ def ssh_host(box: dict) -> Optional[str]:
 
 def _remote_invoke(
     box: dict, op: str, params: dict, runner: Optional[Runner], timeout: float,
-    stdin_bytes: Optional[bytes] = None,
+    stdin_bytes: Optional[bytes] = None, memory: Optional[dict] = None,
 ) -> dict:
     host = ssh_host(box)
     if host is None:
@@ -410,6 +410,18 @@ def _remote_invoke(
     head = [ssh_bin] + (["-i", identity, "-o", "IdentitiesOnly=yes"] if identity else [])
     head += ["-o", "BatchMode=yes", "-o", f"ConnectTimeout={connect_s}"]
     hosts = [host] + ([tunnel] if tunnel and tunnel != host else [])
+    if memory is not None:
+        # Starts with the host that last answered; the other is dialled after ssh failed or timed out.
+        first = int(memory.get("host_index") or 0) % len(hosts)
+        for step in range(len(hosts)):
+            at = (first + step) % len(hosts)
+            res = _invoke_once(box["box_id"], head + [hosts[at], remote], runner, timeout, stdin_bytes)
+            if res.get("reason") not in ("ssh_exit_255", "ssh_timeout"):
+                # A local refusal (lock, rate cap, spawn failure) reached no host, so it pins none.
+                if res.get("ok") or box_answered(res):
+                    memory["host_index"] = at
+                break
+        return res
     for attempt, target in enumerate(hosts):
         res = _invoke_once(box["box_id"], head + [target, remote], runner, timeout, stdin_bytes)
         # LAN first; the tunnel is tried once, only after ssh itself failed (exit 255) on host.
@@ -464,8 +476,11 @@ def invoke_remote(
     runner: Optional[Runner] = None,
     *,
     timeout: float,
+    memory: Optional[dict] = None,
 ) -> dict:
     """Run ``op`` on the far box's engine through ``_remote_invoke`` under the caller's ``timeout``.
+    With ``memory`` (the caller's per-box dict) one ssh starts per call, a second only when the first
+    host's ssh failed or timed out and the row names a tunnel host.
 
     ``timeout`` has no default: the caller sets the budget (``DEFAULT_TIMEOUT_S`` is too long for a
     fallback). Never raises; returns ``{"ok": True, "reply": {...}}`` or ``{"ok": False, "state":
@@ -482,7 +497,7 @@ def invoke_remote(
     ):
         return _unknown("bad_invoke_args")
     try:
-        return _remote_invoke(box, op, params, runner, float(timeout))
+        return _remote_invoke(box, op, params, runner, float(timeout), memory=memory)
     except Exception as exc:  # noqa: BLE001 - contract: never raises
         return _unknown(f"invoke_failed:{type(exc).__name__}:{exc}")
 
@@ -724,8 +739,12 @@ def query_specs_member(
     runner: Optional[Runner] = None,
     timeout: float = DEFAULT_TIMEOUT_S,
     skip: Any = (),
+    memory: Optional[dict] = None,
 ) -> dict:
     """Relay ``specs`` to a signature-verified Unimatrix member over its relay key; never raises.
+
+    With ``memory`` (the caller's per-box dict) at most one route is dialled per call: the one that last
+    answered, else the next one not yet tried; ``memory["more"]`` says an untried route remains.
 
     Host and key come only from ``member_box.member_routes(names)``; any ``transport`` on ``box`` is ignored and
     ``box["box_id"]`` only keys the lock and rate window. ``skip`` holds ``(host, key)`` pairs already tried.
@@ -734,9 +753,52 @@ def query_specs_member(
     the box answered (``box_answered``), else the last. Returns ``{"ok": True, "reply", "names"}`` or the unknown
     reply, with ``no_member_route:<why>`` when no route could be tried."""
     try:
+        if memory is not None:
+            return _dial_member_once(box, names, runner, timeout, memory)
         return _query_specs_member(box, names, runner, timeout, skip)
     except Exception as exc:  # noqa: BLE001 - contract: never raises
         return _unknown(f"specs_failed:{type(exc).__name__}:{exc}")
+
+
+def _dial_member_once(box: dict, names: list, runner: Optional[Runner], timeout: float, memory: dict) -> dict:
+    from coordinator_core.group_em import member_box
+
+    memory["more"] = False
+    if runner is None and shutil.which("ssh") is None:
+        return _unknown("ssh_absent")
+    try:
+        # The remembered route is only a preference: it is dialled only while the membership still yields it.
+        routes = {
+            (r["host"], r["key"]): list(r["names"])
+            for r in member_box.member_routes(names)
+            if _safe_arg(r["host"]) is not None and member_box._usable_key(r["key"])
+        }
+    except LookupError as exc:
+        return _unknown(f"no_member_route:{exc}")
+    if not routes:
+        return _unknown("no_member_route:no_route")
+    tried = {tuple(p) for p in memory.get("tried") or ()} & set(routes)
+    pick = tuple(memory.get("route") or ())
+    if pick not in routes:
+        pick = next((r for r in routes if r not in tried), None)
+        if pick is None:
+            tried, pick = set(), next(iter(routes))
+    res = _specs_result(*_relay_ssh(
+        box["box_id"], pick[0], pick[1], "ssh", "specs", "", runner, float(timeout), MEMBER_CONNECT_CAP_S))
+    if res.get("reason") in ("ssh_exit_255", "ssh_timeout"):
+        tried.add(pick)
+        memory.pop("route", None)
+        memory["tried"] = [list(r) for r in sorted(tried)]
+        memory["more"] = len(tried) < len(routes)
+        # As in the multi-route call: a route on which the box answered outranks a later silent one.
+        if box_answered(res):
+            memory["member_answer"] = res
+        if not memory["more"]:
+            res = memory.pop("member_answer", res)
+    elif res.get("reason") not in ("box_busy", "rate_limited", "box_lock_unavailable"):
+        memory["route"], memory["tried"] = list(pick), []
+        memory.pop("member_answer", None)
+    return {**res, "names": routes[pick]} if res.get("ok") else res
 
 
 def _query_specs_member(box: dict, names: list, runner: Optional[Runner], timeout: float, skip: Any) -> dict:
@@ -750,14 +812,15 @@ def _query_specs_member(box: dict, names: list, runner: Optional[Runner], timeou
         return _unknown("bad_invoke_args")
     if runner is None and shutil.which("ssh") is None:
         return _unknown("ssh_absent")
-    deadline = time.monotonic() + float(timeout)
+    # perf_counter: the Windows monotonic tick (~15ms) lets a smaller budget read as unspent.
+    deadline = time.perf_counter() + float(timeout)
     skipped = {tuple(pair) for pair in skip}
     failures: list = []
     expired = False
     why = "no_route"
     routes = member_box.member_routes(names)
     while True:
-        if deadline - time.monotonic() <= 0:
+        if deadline - time.perf_counter() <= 0:
             expired = True
             break
         try:
@@ -770,7 +833,7 @@ def _query_specs_member(box: dict, names: list, runner: Optional[Runner], timeou
         host, key = route["host"], route["key"]
         if (host, key) in skipped:
             continue
-        remaining = deadline - time.monotonic()
+        remaining = deadline - time.perf_counter()
         if remaining <= 0:
             expired = True
             break

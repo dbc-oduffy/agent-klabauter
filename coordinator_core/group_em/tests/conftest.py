@@ -15,6 +15,14 @@ def _low_disk_probe_is_silent(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _process_load_check_is_off(monkeypatch):
+    """A tick never starts this box's real hooks; the PROCESS-LOAD cases turn the check back on."""
+    from coordinator_core.group_em import watch
+
+    monkeypatch.setattr(watch, "_process_load_is_windows", lambda: False)
+
+
+@pytest.fixture(autouse=True)
 def _claimant_session_is_real(monkeypatch):
     """`claim` refuses a sid the harness doesn't know; fixture sids are made up. The refusal
     itself is pinned in test_nomination, which restores the real check per test."""

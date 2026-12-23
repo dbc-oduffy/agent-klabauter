@@ -103,3 +103,11 @@ def test_codex_footer_is_the_one_list_and_title_keeps_user_entries(drift, tmp_pa
     tui = tomllib.loads(cfg.read_text())["tui"]
     assert tui["status_line"] == ["thread-name"]
     assert tui["terminal_title"] == CODEX_DRIFT[drift]
+
+
+PROCESS_LOAD_STOP_FOR = {"status-line": "test_a_python_status_line_put_back_fails_the_door_check"}
+
+
+def test_a_python_status_line_put_back_fails_the_door_check(box, tmp_path):
+    with pytest.raises(AssertionError):
+        _assert_door("claude", box, DRIFT["bare-module"].format(host="claude"), tmp_path)

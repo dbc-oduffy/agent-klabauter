@@ -465,9 +465,13 @@ _DELIVERED_RESERVED = frozenset({"_STAGED_INLINE", "_STAGED_RESUME", "_RUN_TOKEN
 _DECL_LINE = re.compile(r"\s*const (?:_PFC?\d+|_BB\d+) = ")
 
 
+#: external-constraint: `grind-row check --manifest` parses these two constants out of the delivered script as JSON.
+_JSON_CONSTS = ("const QUEUE_GRIND_MANIFEST = ", "const BATCHES = ")
+
+
 def _delivered_protected(line: str) -> bool:
-    """A line the delivery compaction returns verbatim: the staged-inline slot and the tier hook's one-line function."""
-    return line.rstrip("\r\n") == STAGED_INLINE_SLOT or "function __agentTier(" in line
+    """A line the delivery compaction returns verbatim: the staged-inline slot, the tier hook's one-line function and the grind script's JSON constants."""
+    return line.rstrip("\r\n") == STAGED_INLINE_SLOT or "function __agentTier(" in line or line.startswith(_JSON_CONSTS)
 
 
 _MANIFEST_MARKER = "// coordinator:ask-run-manifest v1 "

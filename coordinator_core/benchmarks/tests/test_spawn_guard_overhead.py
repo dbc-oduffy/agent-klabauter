@@ -52,6 +52,43 @@ def test_run_reports_capped_tree_and_zero_survivors_after_one_close():
     assert result["setup_ms"] >= 0
 
 
+@pytest.mark.parametrize("resume_fails", [True, False])
+def test_launch_in_job_kills_the_child_only_when_resume_raises(monkeypatch, resume_fails):
+    killed = []
+
+    class Child:
+        pid = 4321
+        _handle = 1
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def kill(self):
+            killed.append(self.pid)
+
+    class Kernel:
+        def AssignProcessToJobObject(self, job, handle):
+            return 1
+
+    def resume(pid):
+        if resume_fails:
+            raise OSError("resume failed")
+
+    monkeypatch.setattr(sgo.subprocess, "Popen", Child)
+    monkeypatch.setattr(sgo, "_k", Kernel(), raising=False)
+    monkeypatch.setattr(sgo.pt, "_CREATE_SUSPENDED", 0x4, raising=False)
+    monkeypatch.setattr(sgo.pt, "_CREATE_NO_WINDOW", 0x08000000, raising=False)
+    monkeypatch.setattr(sgo.pt, "_resume_all_threads", resume, raising=False)
+
+    if resume_fails:
+        with pytest.raises(OSError, match="resume failed"):
+            sgo._launch_in_job(object(), ["x"], {}, ".")
+        assert killed == [Child.pid]
+    else:
+        assert sgo._launch_in_job(object(), ["x"], {}, ".").pid == Child.pid
+        assert killed == []
+
+
 def test_non_windows_reports_unsupported(monkeypatch):
     monkeypatch.setattr(sgo, "IS_WINDOWS", False)
     assert sgo.run() == {"supported": False, "platform": sys.platform}

@@ -1172,14 +1172,14 @@ def _write_json(path: Path, obj: dict) -> None:
 def _machine_local_set(key: str, value: str) -> StepResult:
     """Set `key` through the machine-local forwarder: the installer's interpreter cannot import coordinator_core.
 
-    The forwarder resolves the engine itself, so neither the read-back nor the write needs the engine on sys.path.
-    A registry value already equal to `value` is INHERITED with no write.
+    The forwarder resolves the engine itself, so the write does not need the engine on sys.path.
+    A registry-file value already equal to `value` is INHERITED with no write.
     """
     fwd = forwarder("machine-local")
     if not fwd:
         return _fail("artifact", "machine-local forwarder absent (run the substrate step first)")
-    rc, current = run([fwd, "get", key], timeout=60)
-    if rc == 0 and current.strip() == value:
+    current = _registry_flat().get(key)
+    if current is not None and str(current).strip() == value:
         return StepResult(INHERITED, f"{key} already {value}")
     rc, out = run([fwd, "set", key, value], timeout=60)
     if isinstance(rc, SpawnFailure):

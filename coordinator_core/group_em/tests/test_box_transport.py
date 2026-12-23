@@ -952,3 +952,21 @@ def test_relay_roll_call_reply_transport_failures_never_raise(monkeypatch):
         raise RuntimeError("x")
 
     assert box_transport.relay_roll_call_reply(RELAY_BOX, ROLL_CALL_PARAMS, runner=boom)["ok"] is False
+
+
+def test_a_timed_out_tunnel_is_not_pinned_and_the_next_call_dials_lan(monkeypatch):
+    box = {"box_id": "box-mac", "transport": {**BOX["transport"], "tunnel_host": "10.8.0.2"}}
+    monkeypatch.setattr(box_registry, "read_boxes", lambda directory=None: [dict(box)])
+    dialled = []
+
+    def run(argv, timeout):
+        dialled.append(argv[-2])
+        if argv[-2] == "box.example":
+            return subprocess.CompletedProcess(argv, 255, "", "no route to host")
+        raise subprocess.TimeoutExpired(argv, timeout)
+
+    memory = {}
+    for _ in range(2):
+        box_transport.invoke_remote(box, "groupem.box_send", {}, runner=run, timeout=5.0, memory=memory)
+    assert dialled == ["box.example", "10.8.0.2"] * 2
+    assert "host_index" not in memory

@@ -59,6 +59,9 @@ def _slotted(command, *, cwd=None, agent: bool = True):
     return (_rewrite(out) or "").startswith("with-tier-t-slot -- ")
 
 
+PROCESS_LOAD_STOP_FOR = {"test-and-script-runs-outside-budget": "test_an_unslotted_run_put_back_turns_the_check_red"}
+
+
 @pytest.fixture
 def repo(tmp_path: Path) -> str:
     (tmp_path / "pyproject.toml").write_text(
@@ -73,7 +76,6 @@ def repo(tmp_path: Path) -> str:
     "python3 -m pytest tests/test_a.py",
     "python3 -m pytest tests/test_a.py::test_case",
     "pytest tests/test_a.py",
-    "pytest -k some_expression",
 ])
 def test_subagent_scoped_run_is_routed_through_the_slot_wrapper(command, repo) -> None:
     assert _slotted(command, cwd=repo)
@@ -85,9 +87,12 @@ def test_this_leg_never_denies(repo) -> None:
     If this ever fails, the leg has become a refusal and DR-088's Tier-T
     carve-out has moved -- which is not this repo's call to make.
     """
-    for command in ("pytest tests/test_a.py", "pytest -k expr",
-                    "cd sub && pytest tests/test_a.py"):
+    for command in ("pytest tests/test_a.py", "cd sub && pytest tests/test_a.py"):
         assert _decision(_verdict(command, cwd=repo)) != "deny"
+
+
+def test_a_subagent_run_naming_no_test_file_is_left_to_the_admission_deny(repo) -> None:
+    assert _decision(_verdict("pytest -k expr", cwd=repo)) == "deny"
 
 
 def test_the_rewrite_preserves_the_callers_command_exactly(repo) -> None:
@@ -170,3 +175,10 @@ def test_powershell_dialect_is_classified_too(repo) -> None:
     assert _slotted("pytest tests/test_a.py", cwd=repo)
     p = _payload("pytest tests/test_a.py", cwd=repo, tool="PowerShell")
     assert _enveloped(guard.check)(p) is not None
+
+
+def test_an_unslotted_run_put_back_turns_the_check_red(repo, monkeypatch) -> None:
+    """Without the slot leg a dispatched run goes unbounded, and the routing check sees it."""
+    monkeypatch.setattr(guard, "_tier_t_slot_verdict", lambda *a, **k: None)
+    with pytest.raises(AssertionError):
+        test_subagent_scoped_run_is_routed_through_the_slot_wrapper("pytest tests/test_a.py", repo)

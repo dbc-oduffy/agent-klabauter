@@ -9777,6 +9777,9 @@ def main() -> int:
             pass
         return 2
     _boot_stage = "run-guarded"
+    from coordinator_core import keep_console_private
+
+    keep_console_private()
     try:
         return _run_guarded()
     except Exception as exc:  # noqa: BLE001 -- log, then re-raise; see docstring's STEP 0

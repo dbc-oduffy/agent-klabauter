@@ -120,18 +120,25 @@ def console_python():
     return _interp().resolve_console_python()
 
 
-def pin_key_value(roster, run=subprocess.run):
+def _read_key(roster, reader, key, exe, timeout, run) -> "tuple[int, str, str]":
+    """(rc, stdout, stderr) of `get <key>` on `reader`; `exe` and `run` serve only an unloadable reader."""
+    spec = importlib.util.spec_from_file_location("unimatrix_ml_resolve", HERE / "lib" / "machine_local_impl_resolve.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.read_registry_key(key, reader, exe, timeout, run, creationflags=roster.no_window())
+
+
+def pin_key_value(roster, run=subprocess.run) -> "str | None":
     """The machine-local `unimatrix.python` value, or None when unset or unreadable."""
     reader = _home(roster) / "bin" / "_machine_local.py"
     exe = console_python()
     if not reader.is_file() or not exe:
         return None
     try:
-        r = run([exe, str(reader), "get", PYTHON_KEY], capture_output=True, text=True, timeout=2.0,
-                creationflags=roster.no_window())
+        rc, out, _ = _read_key(roster, reader, PYTHON_KEY, lambda: exe, 2.0, run)
     except (OSError, subprocess.SubprocessError):
         return None
-    val = r.stdout.strip() if not r.returncode else ""
+    val = out.strip() if not rc else ""
     return os.path.expanduser(val) if val else None
 
 
@@ -400,22 +407,22 @@ def pull_membership(roster, remote, key, run=subprocess.run):
 NO_ALIAS_REASON = "no unimatrix.far_boxes configured; no supervisors started"
 
 
-def far_boxes_status(roster, guard=False):
+def far_boxes_status(roster, guard=False) -> "tuple[list, str | None]":
     """(aliases, reason): reason names why `aliases` is empty, and is None when it is not.
     `guard` refuses a real alias under a test home; the read-only doctor diagnosis leaves it off."""
     reader = _home(roster) / "bin" / "_machine_local.py"
     if not reader.is_file():
         return [], f"{REGISTRY_KEY} unreadable (machine-local reader missing: {reader}); no supervisors started"
     try:
-        r = subprocess.run([pinned_python(roster), str(reader), "get", REGISTRY_KEY],
-                           capture_output=True, text=True, timeout=FAR_BOXES_READ_TIMEOUT_S, creationflags=roster.no_window())
+        rc, out, stderr = _read_key(roster, reader, REGISTRY_KEY, lambda: pinned_python(roster),
+                                    FAR_BOXES_READ_TIMEOUT_S, subprocess.run)
     except (OSError, subprocess.SubprocessError, InterpreterPinError) as ex:
         return [], f"{REGISTRY_KEY} unreadable ({type(ex).__name__}); no supervisors started"
-    unset = r.returncode == 1 and (not (r.stderr or "").strip() or "not found in registry" in r.stderr)
-    if r.returncode and not unset:  # an uncaught reader crash also exits 1, hence the stderr check above
-        err = " ".join((r.stderr or "").split())[:200] or "none"
-        return [], f"{REGISTRY_KEY} read failed (reader rc={r.returncode}, stderr: {err}); no supervisors started"
-    raw = r.stdout.strip() if not r.returncode else ""
+    unset = rc == 1 and (not stderr.strip() or "not found in registry" in stderr)
+    if rc and not unset:  # an uncaught reader crash also exits 1, hence the stderr check above
+        err = " ".join(stderr.split())[:200] or "none"
+        return [], f"{REGISTRY_KEY} read failed (reader rc={rc}, stderr: {err}); no supervisors started"
+    raw = out.strip() if not rc else ""
     if not raw:
         return [], NO_ALIAS_REASON
     seen = []
@@ -929,17 +936,16 @@ def link_peer(roster, alias, key, say, spawn=detached, probe_fn=probe, stable_fn
             pass
 
 
-def machine_local_key(roster, alias, run=subprocess.run):
+def machine_local_key(roster, alias, run=subprocess.run) -> "str | None":
     """The machine-local `unimatrix.keys.<alias>` path, or None when unset or unreadable."""
     reader = _home(roster) / "bin" / "_machine_local.py"
     if not reader.is_file():
         return None
     try:
-        r = run([pinned_python(roster), str(reader), "get", f"{KEYS_PREFIX}{alias}"],
-                capture_output=True, text=True, timeout=2.0, creationflags=roster.no_window())
+        rc, out, _ = _read_key(roster, reader, f"{KEYS_PREFIX}{alias}", lambda: pinned_python(roster), 2.0, run)
     except (OSError, subprocess.SubprocessError, InterpreterPinError):
         return None
-    val = r.stdout.strip() if not r.returncode else ""
+    val = out.strip() if not rc else ""
     return os.path.expanduser(val) if val else None
 
 
@@ -949,11 +955,10 @@ def machine_local_value(roster, name, run=subprocess.run) -> str:
     if not reader.is_file():
         return ""
     try:
-        r = run([pinned_python(roster), str(reader), "get", name],
-                capture_output=True, text=True, timeout=2.0, creationflags=roster.no_window())
+        rc, out, _ = _read_key(roster, reader, name, lambda: pinned_python(roster), 2.0, run)
     except (OSError, subprocess.SubprocessError, InterpreterPinError):
         return ""
-    return r.stdout.strip() if not r.returncode else ""
+    return out.strip() if not rc else ""
 
 
 _FAR = []
@@ -1539,23 +1544,45 @@ def pull_new_epoch(roster, sdir, liveness, say, key_fn, agent_fn, pull_fn, looku
     return adopted
 
 
+def _ssh_include_files(val):
+    """The files an `Include` value names, or None when this parser cannot be sure which ssh would read."""
+    if val.count('"') % 2:
+        return None
+    found = []
+    for quoted, bare in re.findall(r'"([^"]*)"|(\S+)', val):
+        pat = os.path.expanduser(os.path.expandvars(quoted or bare))
+        if "%" in pat or "$" in pat:
+            return None
+        target = Path(pat) if os.path.isabs(pat) else Path(os.path.expanduser("~/.ssh")) / pat
+        try:
+            found += sorted(Path(target.anchor).glob(str(target.relative_to(target.anchor))))
+        except (OSError, ValueError, NotImplementedError):
+            return None
+    return found
+
+
 def _ssh_config_lines(path, depth=0):
-    """`(keyword, value)` of each non-comment line of an ssh config file, `Include`s expanded in place."""
+    """`(keyword, value)` of each non-comment line of an ssh config file, `Include`s expanded in place.
+
+    An `Include` that cannot be followed for sure yields `("unsure", <why>)`."""
     try:
         text = Path(path).read_text(encoding="utf-8", errors="replace")
     except OSError:
+        if depth:
+            yield "unsure", str(path)
         return
     for raw in text.splitlines():
         m = re.match(r"(\S+?)(?:\s*=\s*|\s+)(.*)$", raw.split("#", 1)[0].strip())
         if not m:
             continue
         key, val = m.group(1).lower(), m.group(2).strip()
-        if key == "include" and depth < 4:
-            for pat in val.split():
-                pat = os.path.expanduser(pat)
-                pat = pat if os.path.isabs(pat) else str(Path(os.path.expanduser("~/.ssh")) / pat)
-                for inc in sorted(Path(pat).parent.glob(Path(pat).name)):
-                    yield from _ssh_config_lines(inc, depth + 1)
+        if key == "include":
+            found = _ssh_include_files(val) if depth < 4 else None
+            if found is None:
+                yield "unsure", val
+                continue
+            for inc in found:
+                yield from _ssh_config_lines(inc, depth + 1)
         else:
             yield key, val
 

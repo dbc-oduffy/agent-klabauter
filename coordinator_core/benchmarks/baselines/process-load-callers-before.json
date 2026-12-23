@@ -1,0 +1,5670 @@
+[
+ {
+  "window_s": 59.67,
+  "starts": 6376,
+  "starts_per_s": 106.9,
+  "short_lived_starts": 5961,
+  "short_lived_starts_per_s": 99.9,
+  "starts_per_s_per_session": 6.29,
+  "short_lived_pct": 20.2,
+  "busy_pct": 96.8,
+  "short_lived_of_busy_pct": 20.9,
+  "kernel_pct": 42.7,
+  "unattributed_pct": 4.5,
+  "probe_cpu_s": 9.078,
+  "polls": 553,
+  "sessions": 17,
+  "kinds": [
+   {
+    "kind": "python3.exe",
+    "count": 14,
+    "cpu_pct": 4.7
+   },
+   {
+    "kind": "python.exe",
+    "count": 107,
+    "cpu_pct": 4.3
+   },
+   {
+    "kind": "python3.exe hook-dispatch.py",
+    "count": 294,
+    "cpu_pct": 2.4
+   },
+   {
+    "kind": "conhost.exe",
+    "count": 2474,
+    "cpu_pct": 1.6
+   },
+   {
+    "kind": "git.exe status",
+    "count": 76,
+    "cpu_pct": 1.6
+   },
+   {
+    "kind": "grep.exe",
+    "count": 25,
+    "cpu_pct": 1.6
+   },
+   {
+    "kind": "git.exe init",
+    "count": 428,
+    "cpu_pct": 1.5
+   },
+   {
+    "kind": "python.exe project_rag_cli.py",
+    "count": 10,
+    "cpu_pct": 1.5
+   },
+   {
+    "kind": "git.exe pack-objects",
+    "count": 18,
+    "cpu_pct": 1.4
+   },
+   {
+    "kind": "git.exe add",
+    "count": 222,
+    "cpu_pct": 1.3
+   },
+   {
+    "kind": "git.exe checkout--worker",
+    "count": 32,
+    "cpu_pct": 1.2
+   },
+   {
+    "kind": "git.exe commit",
+    "count": 116,
+    "cpu_pct": 1.1
+   },
+   {
+    "kind": "clang++.exe",
+    "count": 20,
+    "cpu_pct": 1.1
+   },
+   {
+    "kind": "python.exe test_declared_hold_release.py",
+    "count": 1,
+    "cpu_pct": 0.7
+   },
+   {
+    "kind": "git.exe config",
+    "count": 281,
+    "cpu_pct": 0.6
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 35,
+    "cpu_pct": 0.6
+   },
+   {
+    "kind": "bash.exe",
+    "count": 429,
+    "cpu_pct": 0.5
+   },
+   {
+    "kind": "git.exe rev-parse",
+    "count": 208,
+    "cpu_pct": 0.5
+   },
+   {
+    "kind": "<other repo program>",
+    "count": 32,
+    "cpu_pct": 0.5
+   },
+   {
+    "kind": "git.exe grep",
+    "count": 9,
+    "cpu_pct": 0.5
+   },
+   {
+    "kind": "python.exe test_publish_ignore_reap_selection.py",
+    "count": 1,
+    "cpu_pct": 0.5
+   },
+   {
+    "kind": "python.exe driver.py",
+    "count": 25,
+    "cpu_pct": 0.4
+   },
+   {
+    "kind": "git.exe repack",
+    "count": 6,
+    "cpu_pct": 0.4
+   },
+   {
+    "kind": "git.exe restore",
+    "count": 50,
+    "cpu_pct": 0.3
+   },
+   {
+    "kind": "git.exe diff",
+    "count": 46,
+    "cpu_pct": 0.3
+   },
+   {
+    "kind": "pwsh.exe",
+    "count": 10,
+    "cpu_pct": 0.3
+   },
+   {
+    "kind": "python.exe close_background.py",
+    "count": 6,
+    "cpu_pct": 0.3
+   },
+   {
+    "kind": "pythonw.exe extract_structural_index.py",
+    "count": 4,
+    "cpu_pct": 0.3
+   },
+   {
+    "kind": "python.exe plan-spine-check.py",
+    "count": 3,
+    "cpu_pct": 0.3
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 2,
+    "cpu_pct": 0.3
+   },
+   {
+    "kind": "cl.exe",
+    "count": 1,
+    "cpu_pct": 0.3
+   },
+   {
+    "kind": "python.exe coordinator-publish.py",
+    "count": 1,
+    "cpu_pct": 0.3
+   },
+   {
+    "kind": "git.exe clone",
+    "count": 20,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "git.exe index-pack",
+    "count": 6,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "python.exe publish-repo-bundle-at-ceremony.py",
+    "count": 5,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "python.exe scoped-pytest.py",
+    "count": 5,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "python.exe test_commit_refuses_mid_sequence_repo.py",
+    "count": 1,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "python.exe retest_targeted.py",
+    "count": 1,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "python.exe test_nudge_em_code_dispatch_presizing_sandbox_replay.py",
+    "count": 1,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "python3.exe session-start-prune-system-temp.py",
+    "count": 1,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "python.exe ensure_project_rag_server.py",
+    "count": 1,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "git.exe remote",
+    "count": 80,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "git.exe ls-files",
+    "count": 70,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "git.exe",
+    "count": 62,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "git.exe log",
+    "count": 40,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 38,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "git.exe cat-file",
+    "count": 25,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "git.exe checkout",
+    "count": 19,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "clang.exe",
+    "count": 9,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "sha256sum.exe",
+    "count": 3,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "python.exe backlog-grind-assemble.py",
+    "count": 2,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "python.exe build_reference_corpus.py",
+    "count": 2,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "python.exe halt_resume_build.py",
+    "count": 1,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "python3.exe sessionstart-async-dispatch.py",
+    "count": 1,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "python.exe coordinator-safe-commit.py",
+    "count": 1,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "pwsh.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "sh.exe",
+    "count": 86,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "statusline.exe",
+    "count": 63,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "machine-local.exe",
+    "count": 53,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe maintenance",
+    "count": 38,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe rev-list",
+    "count": 34,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "coordinator-invoke.exe",
+    "count": 28,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe show",
+    "count": 27,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 27,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "hook-run.exe hook-dispatch.py",
+    "count": 27,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe fetch",
+    "count": 26,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git-upload-pack.exe",
+    "count": 26,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe push",
+    "count": 24,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "hook-run.exe",
+    "count": 23,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git-receive-pack.exe",
+    "count": 22,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "sshd.exe",
+    "count": 19,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 15,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "py.exe",
+    "count": 15,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe hash-object",
+    "count": 14,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe ls-tree",
+    "count": 13,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "head.exe",
+    "count": 12,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe _machine_local.py",
+    "count": 11,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe branch",
+    "count": 11,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "py.exe coordinator-invoke.py",
+    "count": 11,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "cat.exe",
+    "count": 11,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 10,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "project-rag-cli.exe",
+    "count": 10,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe coordinator-invoke.py",
+    "count": 9,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe ls-remote",
+    "count": 9,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe unpack-objects",
+    "count": 9,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "py.exe server.py",
+    "count": 9,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe write-tree",
+    "count": 8,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "lld-link.exe",
+    "count": 7,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe server.py",
+    "count": 7,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe commit-graph",
+    "count": 7,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "ssh.exe",
+    "count": 6,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe read-tree",
+    "count": 6,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 6,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe check-ignore",
+    "count": 6,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "sleep.exe",
+    "count": 6,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "cut.exe",
+    "count": 6,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 5,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe close_review.py",
+    "count": 5,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe _machine_local.py",
+    "count": 5,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe statusline.py",
+    "count": 5,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 5,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe checkout-index",
+    "count": 5,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "bash.exe <other repo script>",
+    "count": 5,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe symbolic-ref",
+    "count": 5,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe for-each-ref",
+    "count": 5,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "gh.exe",
+    "count": 4,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git-remote-https.exe",
+    "count": 4,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe multi-pack-index",
+    "count": 4,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "timeout.exe <other repo script>",
+    "count": 4,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "timeout.exe <other repo script>",
+    "count": 4,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe remote-https",
+    "count": 4,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "timeout.exe scoped-pytest.py",
+    "count": 4,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe maintenance_tick.py",
+    "count": 3,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe read_claude_pin.py",
+    "count": 3,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe gc",
+    "count": 3,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe prune",
+    "count": 3,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe diff-tree",
+    "count": 3,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe merge-base",
+    "count": 3,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe commit-tree",
+    "count": 3,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "py.exe read_claude_pin.py",
+    "count": 3,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "tail.exe",
+    "count": 3,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "cmd.exe",
+    "count": 3,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "bash.exe <other repo script>",
+    "count": 3,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "node.exe index.js",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "powershell.exe",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe reconcile-addon-skills.py",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "tasklist.exe",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "find.exe",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe ensure-server.py",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "cp.exe",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe diagnostics-guard.py",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "pythonw.exe scip-python.py",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "ls.exe",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe diff-index",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe venv_guard.py",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe rerere",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe send-pack",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "taskkill.exe",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "node.exe",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "sh.exe <other repo script>",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "timeout.exe <other repo script>",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "scoped-pytest.exe <other repo script>",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "timeout.exe test_nudge_em_code_dispatch_presizing_sandbox_replay.py",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "env.exe",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe pack-refs",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "timeout.exe",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe worktree",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "backlog-grind-assemble.exe",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "dirname.exe",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "timeout.exe <other repo script>",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "wc.exe",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "mkdir.exe",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "pythonw.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe reconcile_addon_commands_hook.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe unimatrix-send.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe sweep-boot.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "cp.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe cadence-push-job.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "pythonw.exe unimatrix-autolink.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe reconcile-addon-skills.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe ensure-server.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "claude.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe reconcile-addon-commands.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe reconcile-addon-commands.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe plugin_review_signals.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "diff.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "pythonw.exe _machine_local.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "diff.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "diff.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "ty.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe example-retrieval-repo-nudge.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe sessions_janitor.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe archive",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "diff.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "diff.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe apply",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe _claude_home.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe mv",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe update-index",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "unimatrix-send.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "du.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe pull",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe plan_scaffold_markers.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "coordinator-prepare-commit-msg.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe interpret-trailers",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "coordinator-safe-commit.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "cmd.exe claude-home.cmd",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "tr.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "expr.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe clean",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "coordinator-invoke.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "stat.exe test_nudge_em_code_dispatch_presizing_sandbox_replay.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "date.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "sed.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "sed.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "grep.exe publish.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe reflog",
+    "count": 1,
+    "cpu_pct": 0.0
+   }
+  ],
+  "unregistered": [],
+  "callers": [
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "machine-local.exe",
+    "chain": [
+     "pythonw.exe extract_structural_index.py",
+     "python.exe build_reference_corpus.py",
+     "python.exe",
+     "python.exe -m pytest",
+     "bash.exe",
+     "bash.exe"
+    ],
+    "count": 37
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "<other repo program>",
+    "chain": [
+     "python.exe <other repo script>",
+     "timeout.exe <other repo script>",
+     "timeout.exe <other repo script>",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe"
+    ],
+    "count": 24
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "coordinator-invoke.exe",
+    "chain": [
+     "python.exe -m pytest",
+     "timeout.exe test_submit_bug_blitz.py",
+     "timeout.exe test_submit_bug_blitz.py",
+     "(exited)"
+    ],
+    "count": 19
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "python.exe -m pytest",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py"
+    ],
+    "count": 16
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe <other repo script>",
+    "chain": [
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe",
+     "pwsh.exe",
+     "WindowsTerminal.exe"
+    ],
+    "count": 15
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "machine-local.exe",
+    "chain": [
+     "python.exe",
+     "python.exe -m pytest",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe"
+    ],
+    "count": 15
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "python.exe",
+     "project-rag-cli.exe",
+     "python.exe publish-repo-bundle-at-ceremony.py",
+     "python.exe close_background.py",
+     "python.exe close_background.py",
+     "python.exe -m pytest"
+    ],
+    "count": 14
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe"
+    ],
+    "count": 9
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "project-rag-cli.exe",
+     "python.exe publish-repo-bundle-at-ceremony.py",
+     "python.exe close_background.py",
+     "python.exe close_background.py",
+     "python.exe -m pytest",
+     "python.exe scoped-pytest.py"
+    ],
+    "count": 8
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "python.exe -m pytest",
+     "python.exe scoped-pytest.py",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe"
+    ],
+    "count": 8
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "coordinator-invoke.exe",
+    "chain": [
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe"
+    ],
+    "count": 8
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "py.exe",
+     "python.exe",
+     "python.exe -m pytest",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe"
+    ],
+    "count": 8
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "pwsh.exe",
+     "sshd.exe",
+     "sshd.exe",
+     "sshd.exe",
+     "services.exe",
+     "wininit.exe"
+    ],
+    "count": 6
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "python.exe -m pytest",
+     "python.exe retest_targeted.py",
+     "python.exe",
+     "python.exe server.py",
+     "(exited)"
+    ],
+    "count": 6
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python3.exe",
+    "chain": [
+     "python3.exe <other repo script>",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py"
+    ],
+    "count": 5
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python3.exe _machine_local.py",
+    "chain": [
+     "python3.exe <other repo script>",
+     "python3.exe <other repo script>",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe"
+    ],
+    "count": 5
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "<other repo program>",
+    "chain": [
+     "python.exe -m pytest",
+     "timeout.exe <other repo script>",
+     "timeout.exe <other repo script>",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe"
+    ],
+    "count": 5
+   },
+   {
+    "group": "polling-watches-and-waiters",
+    "kind": "sleep.exe",
+    "chain": [
+     "(exited)"
+    ],
+    "count": 4
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "python.exe close_background.py",
+     "python.exe -m pytest",
+     "python.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "(exited)"
+    ],
+    "count": 4
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python.exe _machine_local.py",
+    "chain": [
+     "python.exe close_background.py",
+     "python.exe close_background.py",
+     "python.exe -m pytest",
+     "python.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py"
+    ],
+    "count": 4
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "python.exe",
+     "project-rag-cli.exe",
+     "python.exe publish-repo-bundle-at-ceremony.py",
+     "python.exe close_background.py",
+     "python.exe",
+     "python.exe -m pytest"
+    ],
+    "count": 4
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "python.exe",
+     "python.exe -m pytest",
+     "python.exe scoped-pytest.py",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe"
+    ],
+    "count": 4
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python.exe _machine_local.py",
+    "chain": [
+     "python.exe -m pytest",
+     "python.exe baseline.py",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe"
+    ],
+    "count": 4
+   },
+   {
+    "group": "polling-watches-and-waiters",
+    "kind": "ssh.exe",
+    "chain": [
+     "python.exe unimatrix-roster.py",
+     "(exited)"
+    ],
+    "count": 4
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "pythonw.exe extract_structural_index.py",
+    "chain": [
+     "python.exe build_reference_corpus.py",
+     "python.exe",
+     "python.exe -m pytest",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe"
+    ],
+    "count": 4
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python.exe maintenance_tick.py",
+    "chain": [
+     "python.exe server.py",
+     "(exited)"
+    ],
+    "count": 3
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "project-rag-cli.exe",
+     "python.exe publish-repo-bundle-at-ceremony.py",
+     "python.exe close_background.py",
+     "python.exe",
+     "python.exe -m pytest",
+     "python.exe scoped-pytest.py"
+    ],
+    "count": 2
+   },
+   {
+    "group": "polling-watches-and-waiters",
+    "kind": "ssh.exe",
+    "chain": [
+     "(exited)"
+    ],
+    "count": 2
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "node.exe",
+    "chain": [
+     "python.exe -m pytest",
+     "python.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "(exited)"
+    ],
+    "count": 2
+   },
+   {
+    "group": "polling-watches-and-waiters",
+    "kind": "sleep.exe",
+    "chain": [
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe"
+    ],
+    "count": 2
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python3.exe",
+    "chain": [
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe",
+     "pwsh.exe",
+     "WindowsTerminal.exe",
+     "(exited)"
+    ],
+    "count": 2
+   },
+   {
+    "group": "polling-watches-and-waiters",
+    "kind": "gh.exe",
+    "chain": [
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe",
+     "pwsh.exe",
+     "WindowsTerminal.exe",
+     "(exited)"
+    ],
+    "count": 2
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "timeout.exe <other repo script>",
+    "chain": [
+     "(exited)"
+    ],
+    "count": 2
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "timeout.exe <other repo script>",
+    "chain": [
+     "timeout.exe <other repo script>",
+     "(exited)"
+    ],
+    "count": 2
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "scoped-pytest.exe <other repo script>",
+    "chain": [
+     "timeout.exe <other repo script>",
+     "timeout.exe <other repo script>",
+     "(exited)"
+    ],
+    "count": 2
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe scoped-pytest.py",
+    "chain": [
+     "scoped-pytest.exe <other repo script>",
+     "timeout.exe <other repo script>",
+     "timeout.exe <other repo script>",
+     "(exited)"
+    ],
+    "count": 2
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe build_reference_corpus.py",
+    "chain": [
+     "python.exe",
+     "python.exe -m pytest",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe"
+    ],
+    "count": 2
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe <other repo script>",
+    "chain": [
+     "python.exe scoped-pytest.py",
+     "scoped-pytest.exe <other repo script>",
+     "timeout.exe <other repo script>",
+     "timeout.exe <other repo script>",
+     "(exited)"
+    ],
+    "count": 2
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python.exe _machine_local.py",
+    "chain": [
+     "python.exe -m pytest",
+     "python.exe scoped-pytest.py",
+     "scoped-pytest.exe <other repo script>",
+     "timeout.exe <other repo script>",
+     "timeout.exe <other repo script>",
+     "(exited)"
+    ],
+    "count": 2
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "python.exe retest_targeted.py",
+     "python.exe",
+     "python.exe server.py",
+     "(exited)"
+    ],
+    "count": 2
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python3.exe",
+    "chain": [
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe",
+     "pwsh.exe"
+    ],
+    "count": 2
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "python3.exe ensure-server.py",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe",
+     "pwsh.exe",
+     "WindowsTerminal.exe"
+    ],
+    "count": 2
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "python3.exe reconcile-addon-commands.py",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe",
+     "pwsh.exe",
+     "WindowsTerminal.exe"
+    ],
+    "count": 2
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "python3.exe reconcile-addon-skills.py",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe",
+     "pwsh.exe",
+     "WindowsTerminal.exe"
+    ],
+    "count": 2
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "python.exe ensure-server.py",
+     "python.exe ensure-server.py",
+     "python3.exe ensure-server.py",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe"
+    ],
+    "count": 2
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "<other repo program>",
+    "chain": [
+     "python.exe <other repo script>",
+     "timeout.exe <other repo script>",
+     "timeout.exe <other repo script>",
+     "(exited)"
+    ],
+    "count": 2
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python.exe _machine_local.py",
+    "chain": [
+     "python.exe close_background.py",
+     "python.exe",
+     "python.exe -m pytest",
+     "python.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python3.exe",
+    "chain": [
+     "hook-run.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe",
+     "pwsh.exe",
+     "WindowsTerminal.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "unimatrix-send.exe",
+    "chain": [
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python.exe unimatrix-send.py",
+    "chain": [
+     "unimatrix-send.exe",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "python.exe -m pytest",
+     "python.exe baseline.py",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "py.exe server.py",
+     "coordinator-invoke.exe",
+     "python.exe -m pytest",
+     "timeout.exe test_submit_bug_blitz.py",
+     "timeout.exe test_submit_bug_blitz.py",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "py.exe coordinator-invoke.py",
+     "coordinator-invoke.exe",
+     "python.exe -m pytest",
+     "timeout.exe test_submit_bug_blitz.py",
+     "timeout.exe test_submit_bug_blitz.py",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python3.exe",
+    "chain": [
+     "python.exe -m pytest",
+     "python.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "py.exe",
+     "python.exe -m pytest",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "pythonw.exe _machine_local.py",
+    "chain": [
+     "python.exe <other repo script>",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe <other repo script>",
+    "chain": [
+     "python.exe -m pytest",
+     "python.exe scoped-pytest.py",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python.exe cadence-push-job.py",
+    "chain": [
+     "python.exe server.py",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "polling-watches-and-waiters",
+    "kind": "gh.exe",
+    "chain": [
+     "sh.exe",
+     "git-remote-https.exe",
+     "git.exe remote-https",
+     "git.exe push",
+     "python.exe cadence-push-job.py",
+     "python.exe server.py"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "timeout.exe test_nudge_em_code_dispatch_presizing_sandbox_replay.py",
+    "chain": [
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "timeout.exe test_nudge_em_code_dispatch_presizing_sandbox_replay.py",
+    "chain": [
+     "timeout.exe test_nudge_em_code_dispatch_presizing_sandbox_replay.py",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe test_nudge_em_code_dispatch_presizing_sandbox_replay.py",
+    "chain": [
+     "timeout.exe test_nudge_em_code_dispatch_presizing_sandbox_replay.py",
+     "timeout.exe test_nudge_em_code_dispatch_presizing_sandbox_replay.py",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python3.exe",
+    "chain": [
+     "env.exe",
+     "env.exe",
+     "git.exe commit",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python3.exe <other repo script>",
+    "chain": [
+     "python3.exe",
+     "env.exe",
+     "env.exe",
+     "git.exe commit",
+     "bash.exe",
+     "bash.exe"
+    ],
+    "count": 4
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe scoped-pytest.py",
+    "chain": [
+     "timeout.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "sh.exe",
+     "sh.exe <other repo script>",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe test_declared_hold_release.py",
+    "chain": [
+     "python.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "sh.exe",
+     "sh.exe <other repo script>",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "coordinator-prepare-commit-msg.exe",
+    "chain": [
+     "sh.exe",
+     "git.exe commit",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe scoped-pytest.py",
+    "chain": [
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "polling-watches-and-waiters",
+    "kind": "gh.exe",
+    "chain": [
+     "sh.exe",
+     "git-remote-https.exe",
+     "git.exe remote-https",
+     "git.exe push",
+     "bash.exe",
+     "bash.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "pythonw.exe unimatrix-autolink.py",
+    "chain": [
+     "svchost.exe",
+     "services.exe",
+     "wininit.exe",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe test_publish_ignore_reap_selection.py",
+    "chain": [
+     "python.exe scoped-pytest.py",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "timeout.exe <other repo script>",
+    "chain": [
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "timeout.exe <other repo script>",
+    "chain": [
+     "timeout.exe <other repo script>",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe <other repo script>",
+    "chain": [
+     "timeout.exe <other repo script>",
+     "timeout.exe <other repo script>",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "node.exe index.js",
+     "pythonw.exe scip-python.py",
+     "python.exe -m pytest",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python3.exe",
+    "chain": [
+     "hook-run.exe hook-dispatch.py",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe",
+     "pwsh.exe",
+     "WindowsTerminal.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "coordinator-invoke.exe",
+    "chain": [
+     "pwsh.exe",
+     "cmd.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe",
+     "pwsh.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "machine-local.exe",
+    "chain": [
+     "python.exe build_reference_corpus.py",
+     "python.exe",
+     "python.exe -m pytest",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "python.exe -m pytest",
+     "python.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "pwsh.exe <other repo script>",
+    "chain": [
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe scoped-pytest.py",
+    "chain": [
+     "timeout.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe test_commit_refuses_mid_sequence_repo.py",
+    "chain": [
+     "python.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "python.exe server.py",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "timeout.exe",
+     "timeout.exe",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "<other repo program>",
+    "chain": [
+     "python.exe",
+     "timeout.exe",
+     "timeout.exe",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python3.exe",
+    "chain": [
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe",
+     "pwsh.exe",
+     "WindowsTerminal.exe"
+    ],
+    "count": 1
+   }
+  ],
+  "callers_total": {
+   "polling-watches-and-waiters": 16,
+   "cli-and-background-jobs": 114,
+   "test-and-script-runs-outside-budget": 196
+  }
+ },
+ {
+  "window_s": 59.67,
+  "starts": 6249,
+  "starts_per_s": 104.7,
+  "short_lived_starts": 5931,
+  "short_lived_starts_per_s": 99.4,
+  "starts_per_s_per_session": 6.16,
+  "short_lived_pct": 16.5,
+  "busy_pct": 95.4,
+  "short_lived_of_busy_pct": 17.3,
+  "kernel_pct": 44.9,
+  "unattributed_pct": 5.2,
+  "probe_cpu_s": 9.016,
+  "polls": 524,
+  "sessions": 17,
+  "kinds": [
+   {
+    "kind": "python3.exe",
+    "count": 12,
+    "cpu_pct": 4.2
+   },
+   {
+    "kind": "python3.exe hook-dispatch.py",
+    "count": 303,
+    "cpu_pct": 2.6
+   },
+   {
+    "kind": "git.exe commit",
+    "count": 144,
+    "cpu_pct": 2.1
+   },
+   {
+    "kind": "python.exe",
+    "count": 31,
+    "cpu_pct": 1.9
+   },
+   {
+    "kind": "conhost.exe",
+    "count": 2421,
+    "cpu_pct": 1.7
+   },
+   {
+    "kind": "git.exe init",
+    "count": 388,
+    "cpu_pct": 1.5
+   },
+   {
+    "kind": "git.exe status",
+    "count": 54,
+    "cpu_pct": 1.2
+   },
+   {
+    "kind": "pwsh.exe",
+    "count": 43,
+    "cpu_pct": 1.2
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 1.2
+   },
+   {
+    "kind": "git.exe add",
+    "count": 211,
+    "cpu_pct": 1.1
+   },
+   {
+    "kind": "git.exe grep",
+    "count": 33,
+    "cpu_pct": 0.7
+   },
+   {
+    "kind": "python.exe probe.py",
+    "count": 1,
+    "cpu_pct": 0.7
+   },
+   {
+    "kind": "python.exe test_eviction_sibling_hunks_two_run_e2e.py",
+    "count": 1,
+    "cpu_pct": 0.7
+   },
+   {
+    "kind": "git.exe rev-parse",
+    "count": 252,
+    "cpu_pct": 0.6
+   },
+   {
+    "kind": "git.exe config",
+    "count": 244,
+    "cpu_pct": 0.6
+   },
+   {
+    "kind": "git.exe checkout--worker",
+    "count": 16,
+    "cpu_pct": 0.6
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.6
+   },
+   {
+    "kind": "bash.exe",
+    "count": 425,
+    "cpu_pct": 0.5
+   },
+   {
+    "kind": "git.exe log",
+    "count": 162,
+    "cpu_pct": 0.5
+   },
+   {
+    "kind": "pythonw.exe extract_structural_index.py",
+    "count": 6,
+    "cpu_pct": 0.5
+   },
+   {
+    "kind": "python.exe test_reachability_fix_keeps_met_judge_met.py",
+    "count": 1,
+    "cpu_pct": 0.5
+   },
+   {
+    "kind": "git.exe rm",
+    "count": 151,
+    "cpu_pct": 0.4
+   },
+   {
+    "kind": "python.exe test_subagent_test_run_block_e2e.py",
+    "count": 1,
+    "cpu_pct": 0.4
+   },
+   {
+    "kind": "git.exe pack-objects",
+    "count": 17,
+    "cpu_pct": 0.3
+   },
+   {
+    "kind": "python.exe group-em-watch.py",
+    "count": 2,
+    "cpu_pct": 0.3
+   },
+   {
+    "kind": "python.exe test_nudge_em_code_dispatch_xs_lane_edit_parity.py",
+    "count": 1,
+    "cpu_pct": 0.3
+   },
+   {
+    "kind": "python.exe test_invoke_form_powershell.py",
+    "count": 1,
+    "cpu_pct": 0.3
+   },
+   {
+    "kind": "git.exe",
+    "count": 67,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "git.exe cat-file",
+    "count": 35,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "git.exe diff",
+    "count": 24,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "python.exe unimatrix-send.py",
+    "count": 6,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "python.exe scoped-pytest.py",
+    "count": 3,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "python.exe test_nudge_em_code_dispatch_presizing_sandbox_replay.py",
+    "count": 1,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "machine-local.exe",
+    "count": 123,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "git.exe fetch",
+    "count": 26,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "git.exe checkout",
+    "count": 23,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "python.exe _machine_local.py",
+    "count": 20,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "git.exe check-ignore",
+    "count": 20,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "git.exe clone",
+    "count": 18,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 12,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "python.exe worker.py",
+    "count": 11,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "python.exe unimatrix-doctrine-seed.py",
+    "count": 9,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "graze.exe",
+    "count": 7,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "python.exe unimatrix-muse-hook-drain.py",
+    "count": 6,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "python.exe backlog-grind-assemble.py",
+    "count": 3,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "grep.exe <other repo script>",
+    "count": 2,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "python.exe halt_resume_build.py",
+    "count": 1,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "taskhostw.exe",
+    "count": 1,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "node.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "git.exe index-pack",
+    "count": 1,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "grep.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "python.exe build_reference_corpus.py",
+    "count": 1,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "sh.exe",
+    "count": 63,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "statusline.exe",
+    "count": 49,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe rev-list",
+    "count": 46,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe maintenance",
+    "count": 36,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe ls-files",
+    "count": 32,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe push",
+    "count": 26,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git-upload-pack.exe",
+    "count": 25,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe for-each-ref",
+    "count": 24,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 23,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git-receive-pack.exe",
+    "count": 22,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "hook-run.exe hook-dispatch.py",
+    "count": 22,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "grep.exe",
+    "count": 22,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "sleep.exe",
+    "count": 22,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 21,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "ssh.exe",
+    "count": 21,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 19,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "sshd.exe",
+    "count": 19,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "hook-run.exe",
+    "count": 19,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe remote",
+    "count": 17,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe ls-tree",
+    "count": 15,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe ls-remote",
+    "count": 13,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "coordinator-invoke.exe",
+    "count": 13,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe hash-object",
+    "count": 12,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "head.exe",
+    "count": 11,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe archive",
+    "count": 10,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe show",
+    "count": 10,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe write-tree",
+    "count": 10,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "bash.exe <other repo script>",
+    "count": 10,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 9,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "bash.exe <other repo script>",
+    "count": 9,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "pythonw.exe _machine_local.py",
+    "count": 8,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe repack",
+    "count": 8,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe read-tree",
+    "count": 8,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe gc",
+    "count": 7,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe commit-tree",
+    "count": 7,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe update-index",
+    "count": 7,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe merge",
+    "count": 7,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe reflog",
+    "count": 7,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "clang.exe",
+    "count": 7,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe unpack-objects",
+    "count": 7,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "tail.exe",
+    "count": 7,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 7,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "cat.exe",
+    "count": 7,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe branch",
+    "count": 6,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe restore",
+    "count": 6,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "timeout.exe scoped-pytest.py",
+    "count": 6,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe _machine_local.py",
+    "count": 5,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe pack-refs",
+    "count": 5,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "cut.exe",
+    "count": 5,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe unimatrix-inbound-gate.py",
+    "count": 4,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe unimatrix-hook-run.py",
+    "count": 4,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe merge-base",
+    "count": 4,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "bash.exe <other repo script>",
+    "count": 4,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "unimatrix-send.exe",
+    "count": 4,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "sed.exe",
+    "count": 4,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "ls.exe",
+    "count": 4,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe unimatrix-codex-hook-mcp.py",
+    "count": 3,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe statusline.py",
+    "count": 3,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "taskkill.exe",
+    "count": 3,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "svchost.exe",
+    "count": 3,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "bash.exe test_disk_budget_projects.py",
+    "count": 3,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe worktree",
+    "count": 3,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe run_engine_module.py",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe worker.py",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "backgroundTaskHost.exe",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "codex-code-mode-host.exe",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe checkout-index",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe fsck",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe prune",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "timeout.exe test_invoke_form_powershell.py",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "py.exe",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "timeout.exe",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "backlog-grind-assemble.exe",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "sh.exe <other repo script>",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "timeout.exe <other repo script>",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "timeout.exe <other repo script>",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "timeout.exe test_nudge_em_code_dispatch_xs_lane_edit_parity.py",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "awk.exe",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "wc.exe",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "group-em-watch.exe",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "cmd.exe",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "date.exe",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "timeout.exe probe.py",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "codex.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "powershell.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "tasklist.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "pythonw.exe unimatrix-autolink.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "sppsvc.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe detached_emit.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe maintenance_tick.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe multi-pack-index",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git-remote-https.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "StoreDesktopExtension.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "node.exe runtime.mjs",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe venv_guard.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe rerere",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "BraveUpdate.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "node.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe remote-https",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "node_repl.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "NETSTAT.EXE",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "ps.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe refs",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "comm.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "rm.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe commit-graph",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "backlog-grind-assemble.exe test_nudge_em_code_dispatch_presizing_sandbox_replay.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "cygpath.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "rg.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "grep.exe invoke_form.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "ls.exe group-em-watch-cli.cmd",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "review-findings-ledger.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "WerFault.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "env.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "RuntimeBroker.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   }
+  ],
+  "unregistered": [],
+  "callers": [
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "machine-local.exe",
+    "chain": [
+     "pythonw.exe extract_structural_index.py",
+     "python.exe build_reference_corpus.py",
+     "python.exe",
+     "python.exe -m pytest",
+     "bash.exe",
+     "bash.exe"
+    ],
+    "count": 79
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "machine-local.exe",
+    "chain": [
+     "python3.exe -m pytest",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py"
+    ],
+    "count": 21
+   },
+   {
+    "group": "polling-watches-and-waiters",
+    "kind": "sleep.exe",
+    "chain": [
+     "(exited)"
+    ],
+    "count": 18
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python.exe _machine_local.py",
+    "chain": [
+     "python.exe group-em-watch.py",
+     "group-em-watch.exe",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe"
+    ],
+    "count": 16
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "machine-local.exe",
+    "chain": [
+     "python.exe -m pytest",
+     "timeout.exe <other repo script>",
+     "timeout.exe <other repo script>",
+     "(exited)"
+    ],
+    "count": 22
+   },
+   {
+    "group": "polling-watches-and-waiters",
+    "kind": "ssh.exe",
+    "chain": [
+     "python.exe group-em-watch.py",
+     "group-em-watch.exe",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe"
+    ],
+    "count": 14
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "python.exe -m pytest",
+     "python.exe scoped-pytest.py",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe"
+    ],
+    "count": 11
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe <other repo script>",
+    "chain": [
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe",
+     "pwsh.exe",
+     "WindowsTerminal.exe"
+    ],
+    "count": 8
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "coordinator-invoke.exe",
+    "chain": [
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe"
+    ],
+    "count": 7
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "pythonw.exe extract_structural_index.py",
+    "chain": [
+     "python.exe build_reference_corpus.py",
+     "python.exe",
+     "python.exe -m pytest",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe"
+    ],
+    "count": 6
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python3.exe",
+    "chain": [
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe",
+     "pwsh.exe",
+     "WindowsTerminal.exe",
+     "(exited)"
+    ],
+    "count": 5
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe"
+    ],
+    "count": 5
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "pwsh.exe",
+     "sshd.exe",
+     "sshd.exe",
+     "sshd.exe",
+     "services.exe",
+     "wininit.exe"
+    ],
+    "count": 5
+   },
+   {
+    "group": "polling-watches-and-waiters",
+    "kind": "sleep.exe",
+    "chain": [
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe"
+    ],
+    "count": 4
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "coordinator-invoke.exe",
+    "chain": [
+     "pwsh.exe",
+     "codex.exe",
+     "(exited)"
+    ],
+    "count": 4
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "pythonw.exe _machine_local.py",
+    "chain": [
+     "node.exe <other repo script>",
+     "codex.exe",
+     "python.exe <other repo script>",
+     "python.exe",
+     "python.exe server.py",
+     "(exited)"
+    ],
+    "count": 4
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "python.exe project_rag_server.py",
+     "python.exe run_daemon_supervisor.py",
+     "(exited)"
+    ],
+    "count": 4
+   },
+   {
+    "group": "polling-watches-and-waiters",
+    "kind": "ssh.exe",
+    "chain": [
+     "python.exe unimatrix-roster.py",
+     "(exited)"
+    ],
+    "count": 4
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python3.exe",
+    "chain": [
+     "python3.exe <other repo script>",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py"
+    ],
+    "count": 3
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python3.exe _machine_local.py",
+    "chain": [
+     "python3.exe <other repo script>",
+     "python3.exe <other repo script>",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe"
+    ],
+    "count": 3
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python.exe _machine_local.py",
+    "chain": [
+     "python.exe -m pytest",
+     "python.exe scoped-pytest.py",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe"
+    ],
+    "count": 3
+   },
+   {
+    "group": "polling-watches-and-waiters",
+    "kind": "ssh.exe",
+    "chain": [
+     "python.exe unimatrix-peer-router.py",
+     "(exited)"
+    ],
+    "count": 2
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "unimatrix-send.exe",
+    "chain": [
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe"
+    ],
+    "count": 2
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python.exe unimatrix-send.py",
+    "chain": [
+     "unimatrix-send.exe",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py"
+    ],
+    "count": 2
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python3.exe",
+    "chain": [
+     "python3.exe -m pytest",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py"
+    ],
+    "count": 2
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python3.exe _machine_local.py",
+    "chain": [
+     "python3.exe -m pytest",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py"
+    ],
+    "count": 2
+   },
+   {
+    "group": "polling-watches-and-waiters",
+    "kind": "group-em-watch.exe",
+    "chain": [
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe"
+    ],
+    "count": 2
+   },
+   {
+    "group": "polling-watches-and-waiters",
+    "kind": "python.exe group-em-watch.py",
+    "chain": [
+     "group-em-watch.exe",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py"
+    ],
+    "count": 2
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "pythonw.exe _machine_local.py",
+    "chain": [
+     "python.exe -m pytest",
+     "timeout.exe <other repo script>",
+     "timeout.exe <other repo script>",
+     "(exited)"
+    ],
+    "count": 3
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python.exe unimatrix-send.py",
+    "chain": [
+     "pwsh.exe",
+     "codex.exe",
+     "(exited)"
+    ],
+    "count": 2
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "py.exe",
+     "python.exe",
+     "python.exe -m pytest",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe scoped-pytest.py",
+    "chain": [
+     "timeout.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe test_subagent_test_run_block_e2e.py",
+    "chain": [
+     "python.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "polling-watches-and-waiters",
+    "kind": "ssh.exe",
+    "chain": [
+     "timeout.exe",
+     "timeout.exe",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "python.exe",
+     "python.exe server.py",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "node.exe <other repo script>",
+    "chain": [
+     "codex.exe",
+     "python.exe <other repo script>",
+     "python.exe",
+     "python.exe server.py",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "python.exe -m pytest",
+     "python.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe",
+     "pwsh.exe",
+     "WindowsTerminal.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "unimatrix-send.exe",
+    "chain": [
+     "bash.exe <other repo script>",
+     "bash.exe <other repo script>",
+     "bash.exe <other repo script>",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python.exe unimatrix-send.py",
+    "chain": [
+     "unimatrix-send.exe",
+     "bash.exe <other repo script>",
+     "bash.exe <other repo script>",
+     "bash.exe <other repo script>",
+     "claude.exe",
+     "python.exe claude-coordinator.py"
+    ],
+    "count": 1
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "coordinator-invoke.exe",
+    "chain": [
+     "pwsh.exe",
+     "codex.exe",
+     "python.exe <other repo script>",
+     "python.exe",
+     "python.exe server.py",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe scoped-pytest.py",
+    "chain": [
+     "timeout.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "sh.exe <other repo script>",
+     "sh.exe <other repo script>",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "timeout.exe <other repo script>",
+    "chain": [
+     "(exited)"
+    ],
+    "count": 2
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "timeout.exe <other repo script>",
+    "chain": [
+     "timeout.exe <other repo script>",
+     "(exited)"
+    ],
+    "count": 2
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe <other repo script>",
+    "chain": [
+     "timeout.exe <other repo script>",
+     "timeout.exe <other repo script>",
+     "(exited)"
+    ],
+    "count": 2
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe test_eviction_sibling_hunks_two_run_e2e.py",
+    "chain": [
+     "python.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "sh.exe <other repo script>",
+     "sh.exe <other repo script>",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python.exe _machine_local.py",
+    "chain": [
+     "python.exe -m pytest",
+     "timeout.exe <other repo script>",
+     "timeout.exe <other repo script>",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe build_reference_corpus.py",
+    "chain": [
+     "python.exe",
+     "python.exe -m pytest",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "timeout.exe test_nudge_em_code_dispatch_xs_lane_edit_parity.py",
+    "chain": [
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "timeout.exe test_nudge_em_code_dispatch_xs_lane_edit_parity.py",
+    "chain": [
+     "timeout.exe test_nudge_em_code_dispatch_xs_lane_edit_parity.py",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe test_nudge_em_code_dispatch_xs_lane_edit_parity.py",
+    "chain": [
+     "timeout.exe test_nudge_em_code_dispatch_xs_lane_edit_parity.py",
+     "timeout.exe test_nudge_em_code_dispatch_xs_lane_edit_parity.py",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "machine-local.exe",
+    "chain": [
+     "python.exe build_reference_corpus.py",
+     "python.exe",
+     "python.exe -m pytest",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "pythonw.exe unimatrix-autolink.py",
+    "chain": [
+     "svchost.exe",
+     "services.exe",
+     "wininit.exe",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "timeout.exe test_invoke_form_powershell.py",
+    "chain": [
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "timeout.exe test_invoke_form_powershell.py",
+    "chain": [
+     "timeout.exe test_invoke_form_powershell.py",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe test_invoke_form_powershell.py",
+    "chain": [
+     "timeout.exe test_invoke_form_powershell.py",
+     "timeout.exe test_invoke_form_powershell.py",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "pwsh.exe",
+     "codex.exe",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe scoped-pytest.py",
+    "chain": [
+     "timeout.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe test_reachability_fix_keeps_met_judge_met.py",
+    "chain": [
+     "python.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python.exe maintenance_tick.py",
+    "chain": [
+     "python.exe server.py",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python3.exe",
+    "chain": [
+     "env.exe",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe test_nudge_em_code_dispatch_presizing_sandbox_replay.py",
+    "chain": [
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "pythonw.exe _machine_local.py",
+    "chain": [
+     "python.exe -m pytest",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py"
+    ],
+    "count": 1
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "coordinator-invoke.exe",
+    "chain": [
+     "pwsh.exe",
+     "cmd.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe",
+     "pwsh.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe <other repo script>",
+    "chain": [
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe",
+     "pwsh.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "unimatrix-send.exe",
+    "chain": [
+     "pwsh.exe",
+     "codex.exe",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python.exe unimatrix-send.py",
+    "chain": [
+     "unimatrix-send.exe",
+     "pwsh.exe",
+     "codex.exe",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python3.exe",
+    "chain": [
+     "python.exe -m pytest",
+     "python.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "bash.exe",
+     "bash.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "python.exe server.py",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "node.exe",
+    "chain": [
+     "python.exe -m pytest",
+     "python.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "bash.exe",
+     "bash.exe"
+    ],
+    "count": 1
+   }
+  ],
+  "callers_total": {
+   "polling-watches-and-waiters": 47,
+   "cli-and-background-jobs": 187,
+   "test-and-script-runs-outside-budget": 74
+  }
+ },
+ {
+  "window_s": 59.73,
+  "starts": 6058,
+  "starts_per_s": 101.4,
+  "short_lived_starts": 5795,
+  "short_lived_starts_per_s": 97.0,
+  "starts_per_s_per_session": 5.97,
+  "short_lived_pct": 14.2,
+  "busy_pct": 89.0,
+  "short_lived_of_busy_pct": 16.0,
+  "kernel_pct": 41.0,
+  "unattributed_pct": 5.5,
+  "probe_cpu_s": 9.0,
+  "polls": 569,
+  "sessions": 17,
+  "kinds": [
+   {
+    "kind": "python3.exe",
+    "count": 33,
+    "cpu_pct": 3.7
+   },
+   {
+    "kind": "git.exe pack-objects",
+    "count": 27,
+    "cpu_pct": 2.2
+   },
+   {
+    "kind": "git.exe init",
+    "count": 551,
+    "cpu_pct": 1.9
+   },
+   {
+    "kind": "python3.exe hook-dispatch.py",
+    "count": 241,
+    "cpu_pct": 1.9
+   },
+   {
+    "kind": "conhost.exe",
+    "count": 2399,
+    "cpu_pct": 1.5
+   },
+   {
+    "kind": "git.exe rev-list",
+    "count": 66,
+    "cpu_pct": 1.2
+   },
+   {
+    "kind": "python.exe",
+    "count": 27,
+    "cpu_pct": 1.0
+   },
+   {
+    "kind": "git.exe status",
+    "count": 64,
+    "cpu_pct": 0.9
+   },
+   {
+    "kind": "python.exe test_agent_sidecar.py",
+    "count": 1,
+    "cpu_pct": 0.9
+   },
+   {
+    "kind": "git.exe config",
+    "count": 266,
+    "cpu_pct": 0.7
+   },
+   {
+    "kind": "git.exe checkout--worker",
+    "count": 16,
+    "cpu_pct": 0.6
+   },
+   {
+    "kind": "pwsh.exe",
+    "count": 19,
+    "cpu_pct": 0.5
+   },
+   {
+    "kind": "pythonw.exe extract_structural_index.py",
+    "count": 7,
+    "cpu_pct": 0.5
+   },
+   {
+    "kind": "python.exe test_land_run_refire_union.py",
+    "count": 1,
+    "cpu_pct": 0.5
+   },
+   {
+    "kind": "bash.exe",
+    "count": 357,
+    "cpu_pct": 0.4
+   },
+   {
+    "kind": "git.exe add",
+    "count": 114,
+    "cpu_pct": 0.4
+   },
+   {
+    "kind": "git.exe commit",
+    "count": 91,
+    "cpu_pct": 0.4
+   },
+   {
+    "kind": "git.exe repack",
+    "count": 9,
+    "cpu_pct": 0.4
+   },
+   {
+    "kind": "python.exe test_host_path_identity_tripwire.py",
+    "count": 1,
+    "cpu_pct": 0.4
+   },
+   {
+    "kind": "git.exe diff",
+    "count": 95,
+    "cpu_pct": 0.3
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.3
+   },
+   {
+    "kind": "python.exe test_nudge_em_code_dispatch_xs_lane_edit_parity.py",
+    "count": 1,
+    "cpu_pct": 0.3
+   },
+   {
+    "kind": "sh.exe",
+    "count": 124,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "git.exe rev-parse",
+    "count": 119,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "node.exe",
+    "count": 74,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "git.exe push",
+    "count": 58,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "git.exe",
+    "count": 56,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "git.exe checkout",
+    "count": 38,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "git.exe clone",
+    "count": 29,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "git.exe grep",
+    "count": 15,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 14,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "python.exe unimatrix-send.py",
+    "count": 6,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "python.exe scoped-pytest.py",
+    "count": 3,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 2,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "python.exe project_rag_cli.py",
+    "count": 2,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "python.exe percolate-round.py",
+    "count": 1,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "python.exe test_machine_resolver.py",
+    "count": 1,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.2
+   },
+   {
+    "kind": "python.exe _machine_local.py",
+    "count": 53,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "git-receive-pack.exe",
+    "count": 53,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "git.exe show",
+    "count": 46,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "git.exe fetch",
+    "count": 36,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "git.exe check-ignore",
+    "count": 28,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "git.exe hash-object",
+    "count": 26,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "git.exe update-ref",
+    "count": 25,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "git.exe log",
+    "count": 24,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "git.exe write-tree",
+    "count": 15,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "git.exe reset",
+    "count": 5,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "git.exe index-pack",
+    "count": 3,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "python.exe build_reference_corpus.py",
+    "count": 2,
+    "cpu_pct": 0.1
+   },
+   {
+    "kind": "machine-local.exe",
+    "count": 134,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git-upload-pack.exe",
+    "count": 40,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "statusline.exe",
+    "count": 34,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "sshd.exe",
+    "count": 27,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe maintenance",
+    "count": 24,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe ls-files",
+    "count": 22,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "sleep.exe",
+    "count": 22,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe ls-remote",
+    "count": 21,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe cat-file",
+    "count": 19,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "ssh.exe",
+    "count": 18,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe diff-tree",
+    "count": 17,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe unpack-objects",
+    "count": 16,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe merge",
+    "count": 15,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe remote",
+    "count": 15,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe update-index",
+    "count": 15,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "hook-run.exe hook-dispatch.py",
+    "count": 15,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "head.exe",
+    "count": 14,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "tail.exe",
+    "count": 13,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe merge-base",
+    "count": 12,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 12,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "grep.exe",
+    "count": 12,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe commit-tree",
+    "count": 11,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe for-each-ref",
+    "count": 11,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe read-tree",
+    "count": 10,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 10,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 10,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "hook-run.exe",
+    "count": 10,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 9,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe ls-tree",
+    "count": 7,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 7,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe branch",
+    "count": 7,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git-remote-https.exe",
+    "count": 7,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe remote-https",
+    "count": 7,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "cat.exe",
+    "count": 7,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "gh.exe",
+    "count": 6,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe pack-refs",
+    "count": 6,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "clang.exe",
+    "count": 6,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe _machine_local.py",
+    "count": 5,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "pythonw.exe _machine_local.py",
+    "count": 5,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe gc",
+    "count": 5,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "unimatrix-send.exe",
+    "count": 5,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "cut.exe",
+    "count": 5,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe worker.py",
+    "count": 4,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe multi-pack-index",
+    "count": 4,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "bash.exe emit.py",
+    "count": 4,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe rm",
+    "count": 4,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe symbolic-ref",
+    "count": 4,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "timeout.exe scoped-pytest.py",
+    "count": 4,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe maintenance_tick.py",
+    "count": 3,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe statusline.py",
+    "count": 3,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe diff-index",
+    "count": 3,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 3,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe reflog",
+    "count": 3,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 3,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "bash.exe <other repo script>",
+    "count": 3,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe stash",
+    "count": 3,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 3,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "wc.exe",
+    "count": 3,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "coordinator-invoke.exe",
+    "count": 3,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe close_background.py",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "cp.exe",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe backlog-grind-assemble.py",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "codex.exe",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe cadence-push-job.py",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "ls.exe",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe coordinator-state-root.py",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe fsck",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe archive",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe venv_guard.py",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe mv",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe interpret-trailers",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe worktree",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "bash.exe <other repo script>",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "timeout.exe",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "env.exe",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "timeout.exe test_nudge_em_code_dispatch_xs_lane_edit_parity.py",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "coordinator-prepare-commit-msg.exe",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe send-pack",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "timeout.exe test_land_run_refire_union.py",
+    "count": 2,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe commit-graph",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe coordinator-safe-commit.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "pythonw.exe unimatrix-autolink.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe coordinator_install.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "grep.exe __init__.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe close_review.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe sync-shared-index.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe unimatrix-inbound-gate.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "BraveUpdate.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "diff.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe checkout-index",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python3.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe prune",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "provision-sidecar.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "python.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "scoped-pytest.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "grep.exe machine_resolver.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "coordinator-doc-new.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "coordinator-invoke.exe process_load.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "bash.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "sizing-assemble.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "codex-computer-use.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "sed.exe _alternative_liveness.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "git.exe refs",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "backlog-grind-assemble.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "coordinator-safe-commit.exe <other repo script>",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "svchost.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "df.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "sed.exe",
+    "count": 1,
+    "cpu_pct": 0.0
+   },
+   {
+    "kind": "backlog-grind-assemble.exe test_nudge_em_code_dispatch_xs_lane_edit_parity.py",
+    "count": 1,
+    "cpu_pct": 0.0
+   }
+  ],
+  "unregistered": [],
+  "callers": [
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "machine-local.exe",
+    "chain": [
+     "pythonw.exe extract_structural_index.py",
+     "python.exe build_reference_corpus.py",
+     "python.exe",
+     "python.exe -m pytest",
+     "bash.exe",
+     "bash.exe"
+    ],
+    "count": 80
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "node.exe",
+    "chain": [
+     "python.exe -m pytest",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py"
+    ],
+    "count": 74
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python.exe _machine_local.py",
+    "chain": [
+     "python.exe -m pytest",
+     "python.exe scoped-pytest.py",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe"
+    ],
+    "count": 41
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "machine-local.exe",
+    "chain": [
+     "python.exe <other repo script>",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py"
+    ],
+    "count": 28
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python3.exe",
+    "chain": [
+     "python3.exe -m pytest",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py"
+    ],
+    "count": 21
+   },
+   {
+    "group": "polling-watches-and-waiters",
+    "kind": "sleep.exe",
+    "chain": [
+     "(exited)"
+    ],
+    "count": 19
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "machine-local.exe",
+    "chain": [
+     "python.exe -m pytest",
+     "timeout.exe <other repo script>",
+     "timeout.exe <other repo script>",
+     "(exited)"
+    ],
+    "count": 19
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe <other repo script>",
+    "chain": [
+     "python.exe -m pytest",
+     "python.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "(exited)"
+    ],
+    "count": 14
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "pwsh.exe",
+     "sshd.exe",
+     "sshd.exe",
+     "sshd.exe",
+     "services.exe",
+     "wininit.exe"
+    ],
+    "count": 8
+   },
+   {
+    "group": "polling-watches-and-waiters",
+    "kind": "ssh.exe",
+    "chain": [
+     "python.exe group-em-watch.py",
+     "group-em-watch.exe",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe"
+    ],
+    "count": 8
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "pythonw.exe extract_structural_index.py",
+    "chain": [
+     "python.exe build_reference_corpus.py",
+     "python.exe",
+     "python.exe -m pytest",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe"
+    ],
+    "count": 7
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe <other repo script>",
+    "chain": [
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe",
+     "pwsh.exe",
+     "WindowsTerminal.exe"
+    ],
+    "count": 6
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python.exe _machine_local.py",
+    "chain": [
+     "python.exe group-em-watch.py",
+     "group-em-watch.exe",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe"
+    ],
+    "count": 6
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "python.exe -m pytest",
+     "python.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "(exited)"
+    ],
+    "count": 5
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "machine-local.exe",
+    "chain": [
+     "python3.exe -m pytest",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py"
+    ],
+    "count": 5
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python.exe _machine_local.py",
+    "chain": [
+     "python.exe -m pytest",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py"
+    ],
+    "count": 5
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "pythonw.exe _machine_local.py",
+    "chain": [
+     "python.exe -m pytest",
+     "python.exe scoped-pytest.py",
+     "scoped-pytest.exe <other repo script>",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe"
+    ],
+    "count": 4
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python3.exe",
+    "chain": [
+     "python3.exe <other repo script>",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py"
+    ],
+    "count": 4
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python3.exe _machine_local.py",
+    "chain": [
+     "python3.exe <other repo script>",
+     "python3.exe <other repo script>",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe"
+    ],
+    "count": 4
+   },
+   {
+    "group": "polling-watches-and-waiters",
+    "kind": "ssh.exe",
+    "chain": [
+     "python.exe unimatrix-roster.py",
+     "(exited)"
+    ],
+    "count": 4
+   },
+   {
+    "group": "polling-watches-and-waiters",
+    "kind": "ssh.exe",
+    "chain": [
+     "(exited)"
+    ],
+    "count": 4
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "coordinator-invoke.exe",
+    "chain": [
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe"
+    ],
+    "count": 3
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python.exe maintenance_tick.py",
+    "chain": [
+     "python.exe server.py",
+     "(exited)"
+    ],
+    "count": 3
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python3.exe",
+    "chain": [
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe",
+     "pwsh.exe",
+     "WindowsTerminal.exe",
+     "(exited)"
+    ],
+    "count": 3
+   },
+   {
+    "group": "polling-watches-and-waiters",
+    "kind": "sleep.exe",
+    "chain": [
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe"
+    ],
+    "count": 3
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "unimatrix-send.exe",
+    "chain": [
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe"
+    ],
+    "count": 3
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python.exe unimatrix-send.py",
+    "chain": [
+     "unimatrix-send.exe",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py"
+    ],
+    "count": 3
+   },
+   {
+    "group": "polling-watches-and-waiters",
+    "kind": "gh.exe",
+    "chain": [
+     "sh.exe",
+     "git-remote-https.exe",
+     "git.exe remote-https",
+     "git.exe push",
+     "python.exe cadence-push-job.py",
+     "python.exe server.py"
+    ],
+    "count": 3
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "unimatrix-send.exe",
+    "chain": [
+     "pwsh.exe",
+     "codex.exe",
+     "(exited)"
+    ],
+    "count": 2
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python.exe unimatrix-send.py",
+    "chain": [
+     "unimatrix-send.exe",
+     "pwsh.exe",
+     "codex.exe",
+     "(exited)"
+    ],
+    "count": 2
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe build_reference_corpus.py",
+    "chain": [
+     "python.exe",
+     "python.exe -m pytest",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe"
+    ],
+    "count": 2
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "machine-local.exe",
+    "chain": [
+     "python.exe build_reference_corpus.py",
+     "python.exe",
+     "python.exe -m pytest",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe"
+    ],
+    "count": 2
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "python.exe -m pytest",
+     "python.exe scoped-pytest.py",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe"
+    ],
+    "count": 2
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe scoped-pytest.py",
+    "chain": [
+     "timeout.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "(exited)"
+    ],
+    "count": 2
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python3.exe",
+    "chain": [
+     "hook-run.exe hook-dispatch.py",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe",
+     "pwsh.exe",
+     "WindowsTerminal.exe"
+    ],
+    "count": 2
+   },
+   {
+    "group": "polling-watches-and-waiters",
+    "kind": "gh.exe",
+    "chain": [
+     "sh.exe",
+     "git-remote-https.exe",
+     "git.exe remote-https",
+     "git.exe push",
+     "bash.exe",
+     "bash.exe"
+    ],
+    "count": 2
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python.exe cadence-push-job.py",
+    "chain": [
+     "python.exe server.py",
+     "(exited)"
+    ],
+    "count": 2
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "pwsh.exe",
+     "codex.exe",
+     "(exited)"
+    ],
+    "count": 2
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "python.exe project_rag_cli.py",
+     "python.exe <other repo script>",
+     "python.exe server.py",
+     "(exited)"
+    ],
+    "count": 2
+   },
+   {
+    "group": "polling-watches-and-waiters",
+    "kind": "ssh.exe",
+    "chain": [
+     "python.exe unimatrix-peer-router.py",
+     "(exited)"
+    ],
+    "count": 2
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "python.exe project_rag_server.py",
+     "python.exe run_daemon_supervisor.py",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "scoped-pytest.exe <other repo script>",
+    "chain": [
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe scoped-pytest.py",
+    "chain": [
+     "scoped-pytest.exe <other repo script>",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe <other repo script>",
+    "chain": [
+     "python.exe scoped-pytest.py",
+     "scoped-pytest.exe <other repo script>",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python3.exe",
+    "chain": [
+     "env.exe",
+     "env.exe",
+     "git.exe commit",
+     "bash.exe <other repo script>",
+     "bash.exe <other repo script>",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python3.exe <other repo script>",
+    "chain": [
+     "python3.exe",
+     "env.exe",
+     "env.exe",
+     "git.exe commit",
+     "bash.exe <other repo script>",
+     "bash.exe <other repo script>"
+    ],
+    "count": 4
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "coordinator-prepare-commit-msg.exe",
+    "chain": [
+     "sh.exe",
+     "git.exe commit",
+     "bash.exe <other repo script>",
+     "bash.exe <other repo script>",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "python.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "timeout.exe scoped-pytest.py",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe <other repo script>",
+    "chain": [
+     "sh.exe",
+     "git.exe commit",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "coordinator-prepare-commit-msg.exe",
+    "chain": [
+     "sh.exe",
+     "git.exe commit",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "pythonw.exe unimatrix-autolink.py",
+    "chain": [
+     "svchost.exe",
+     "services.exe",
+     "wininit.exe",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "polling-watches-and-waiters",
+    "kind": "gh.exe",
+    "chain": [
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe",
+     "pwsh.exe",
+     "WindowsTerminal.exe",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python3.exe",
+    "chain": [
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe",
+     "pwsh.exe",
+     "WindowsTerminal.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "bash.exe",
+     "python.exe -m pytest",
+     "python.exe scoped-pytest.py",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "pwsh.exe",
+     "python.exe -m pytest",
+     "python.exe scoped-pytest.py",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe test_agent_sidecar.py",
+    "chain": [
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "timeout.exe test_land_run_refire_union.py",
+    "chain": [
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "timeout.exe test_land_run_refire_union.py",
+    "chain": [
+     "timeout.exe test_land_run_refire_union.py",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe test_land_run_refire_union.py",
+    "chain": [
+     "timeout.exe test_land_run_refire_union.py",
+     "timeout.exe test_land_run_refire_union.py",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python.exe unimatrix-send.py",
+    "chain": [
+     "pwsh.exe",
+     "codex.exe",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "pythonw.exe _machine_local.py",
+    "chain": [
+     "python.exe -m pytest",
+     "timeout.exe <other repo script>",
+     "timeout.exe <other repo script>",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python.exe _machine_local.py",
+    "chain": [
+     "python.exe <other repo script>",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe <other repo script>",
+    "chain": [
+     "python.exe -m pytest",
+     "timeout.exe test_land_run_refire_union.py",
+     "timeout.exe test_land_run_refire_union.py",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "python.exe server.py",
+     "(exited)"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "timeout.exe test_nudge_em_code_dispatch_xs_lane_edit_parity.py",
+    "chain": [
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "timeout.exe test_nudge_em_code_dispatch_xs_lane_edit_parity.py",
+    "chain": [
+     "timeout.exe test_nudge_em_code_dispatch_xs_lane_edit_parity.py",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe test_nudge_em_code_dispatch_xs_lane_edit_parity.py",
+    "chain": [
+     "timeout.exe test_nudge_em_code_dispatch_xs_lane_edit_parity.py",
+     "timeout.exe test_nudge_em_code_dispatch_xs_lane_edit_parity.py",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe <other repo script>",
+    "chain": [
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe"
+    ],
+    "count": 2
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "python.exe close_background.py",
+     "python.exe -m pytest",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe test_host_path_identity_tripwire.py",
+    "chain": [
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "cli-and-background-jobs",
+    "kind": "python3.exe _machine_local.py",
+    "chain": [
+     "python3.exe -m pytest",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python3.exe",
+    "chain": [
+     "python.exe -m pytest",
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe",
+    "chain": [
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe",
+     "pwsh.exe",
+     "WindowsTerminal.exe"
+    ],
+    "count": 1
+   },
+   {
+    "group": "test-and-script-runs-outside-budget",
+    "kind": "python.exe test_machine_resolver.py",
+    "chain": [
+     "bash.exe",
+     "bash.exe",
+     "bash.exe",
+     "claude.exe",
+     "python.exe claude-coordinator.py",
+     "claude-coordinator.exe"
+    ],
+    "count": 1
+   }
+  ],
+  "callers_total": {
+   "polling-watches-and-waiters": 46,
+   "cli-and-background-jobs": 230,
+   "test-and-script-runs-outside-budget": 174
+  }
+ }
+]

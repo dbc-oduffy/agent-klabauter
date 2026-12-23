@@ -7,8 +7,10 @@ materialised through ``box_registry.register`` so ``box_transport._relay_registe
 
 from __future__ import annotations
 
+import fnmatch
 import importlib.util
 import ipaddress
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -205,6 +207,47 @@ def _is_ip_literal(host: str) -> bool:
     return True
 
 
+def _system_ssh_config() -> Path:
+    if os.name == "nt":
+        return Path(os.environ.get("ProgramData", "C:/ProgramData")) / "ssh" / "ssh_config"
+    return Path("/etc/ssh/ssh_config")
+
+
+def _config_identity_file(al, alias: str, ask=None) -> Optional[str]:
+    """``al.ssh_identity_file`` read from the ssh config files, without ``ssh -G``.
+
+    ``ask()`` (the ``ssh -G`` read) answers instead wherever the files alone cannot give its answer:
+    a ``Match`` block, a system-wide ``IdentityFile``, an ``Include`` not followed for sure, or a token or
+    variable not expanded here."""
+    def ssh_answer() -> Optional[str]:
+        return ask() if ask else None
+
+    if any(k in ("match", "identityfile", "unsure") for k, _ in al._ssh_config_lines(_system_ssh_config())):
+        return ssh_answer()
+    host = alias.rpartition("@")[2]
+    live, hostname, declared = True, None, []
+    for key, val in al._ssh_config_lines(Path(os.path.expanduser("~/.ssh")) / "config"):
+        if key == "host":
+            pats = val.split()
+            live = any(fnmatch.fnmatchcase(host, p) for p in pats if not p.startswith("!")) and not any(
+                fnmatch.fnmatchcase(host, p[1:]) for p in pats if p.startswith("!"))
+        elif key in ("match", "unsure"):
+            return ssh_answer()
+        elif key == "hostname" and live and hostname is None:
+            hostname = val.strip('"').replace("%h", host)
+        elif key == "identityfile" and live:
+            declared.append(val.strip('"'))
+    for raw in declared:
+        text = raw.replace("%d", "~").replace("%h", hostname or host)
+        if "%" in text or "$" in text:
+            return ssh_answer()
+        path = Path(os.path.expanduser(text))
+        if (path.name not in al.SSH_DEFAULT_IDENTITIES and path.suffix.lower() != ".pub"
+                and not al.hands_on_key(path) and path.is_file()):
+            return str(path)
+    return None
+
+
 def member_routes(names, home=None, run=None) -> Iterator[dict]:
     """Lazily yield ``{host, key, names}`` for the first verified member that any of ``names`` matches.
 
@@ -232,6 +275,9 @@ def member_routes(names, home=None, run=None) -> Iterator[dict]:
     user, host = member["user"], member["host"]
     local_fn = lambda r, a: al.machine_local_key(r, a, run=run)  # noqa: E731
     ssh_fn = lambda r, a: al.ssh_identity_file(r, a, run=run)  # noqa: E731
+    if run is subprocess.run and hasattr(al, "_ssh_config_lines"):
+        ssh_g = ssh_fn
+        ssh_fn = lambda r, a: _config_identity_file(al, a, ask=lambda: ssh_g(r, a))  # noqa: E731
     seen: set = set()
 
     def route(target: str, alias: str) -> Optional[dict]:

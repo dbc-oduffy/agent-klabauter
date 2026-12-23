@@ -1,0 +1,13 @@
+{
+ "windows": {
+  "units": {
+   "hook-bash": 10,
+   "hook-write": 8,
+   "hook-stop": 2,
+   "statusline": 6,
+   "shell": 3,
+   "pytest-git": 340,
+   "read-ops": 2
+  }
+ }
+}

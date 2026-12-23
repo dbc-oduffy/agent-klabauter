@@ -26,6 +26,11 @@ OTHER = "T"
 RELEASE = "the example-retrieval-repo tool gap closes"
 
 
+@pytest.fixture(autouse=True)
+def _no_real_process_load_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(watch, "_process_load_is_windows", lambda: False)
+
+
 def _run_hold_op(root: Path, session: str, **params) -> dict:
     """`run.hold` through the op registry, as a caller outside the process would reach it."""
     return ipc.dispatch_from_hook(

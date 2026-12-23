@@ -188,6 +188,52 @@ def machine_local_impl_path(env_override: "str | None" = "MACHINE_LOCAL_IMPL") -
     return os.path.join(claude_home(), "bin", "_machine_local.py")
 
 
+def _load_reader(reader: str) -> "object | None":
+    """A fresh module of the reader file, or None when it cannot be loaded or has no `resolve_one`."""
+    import importlib.util
+
+    try:
+        spec = importlib.util.spec_from_file_location("_machine_local_in_process", reader)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    except (Exception, SystemExit):  # the reader exits at import on a version-guard trip
+        return None
+    return module if hasattr(module, "resolve_one") else None
+
+
+def read_registry_key(key, reader, exe, timeout, run, **run_kwargs) -> "tuple[int, str, str]":
+    """`<reader> get <key>` as ``(rc, stdout, stderr)``, answered in-process by the reader's own code.
+
+    ``exe`` is a zero-argument callable naming the interpreter; it and ``run`` are used only when the
+    reader file cannot be loaded or has no ``resolve_one``, and their errors propagate. On a nonzero
+    ``rc`` stdout is empty. The reader file and registry files are read on every call.
+    ``timeout`` bounds only a started reader; in-process, the reader's ``_SCAN_BUDGET_S`` bounds its
+    repo scan and nothing bounds a stalled file read.
+    """
+    module = _load_reader(str(reader))
+    if module is None:
+        done = run([exe(), str(reader), "get", key], capture_output=True, text=True, timeout=timeout,
+                   **run_kwargs)
+        return done.returncode, done.stdout or "", done.stderr or ""
+    # Only the reader's own CLI entry arms the repo-scan limit.
+    if hasattr(module, "_scan_budget_s") and hasattr(module, "_SCAN_BUDGET_S"):
+        module._scan_budget_s = module._SCAN_BUDGET_S
+    try:
+        rc, value = module.resolve_one(key, layers=None)
+        dead = getattr(module, "_dead_repo_path", None)
+        if rc == 0 and value is not None and dead is not None and dead(key, value):
+            return 1, "", f"machine-local: {key} is registered as {value!r}, which is not a directory\n"
+    except (Exception, SystemExit):  # a malformed registry file exits inside the read
+        return 2, "", f"machine-local: registry read failed for key '{key}'\n"
+    if rc == 0 and value is not None:
+        return 0, f"{value}\n", ""
+    if rc == 1 or rc == 0:
+        return 1, "", f"machine-local: key '{key}' not found in registry\n"
+    return rc, "", f"{value}\n"
+
+
 def windows_cmd_first_candidates(bases: "list[str]") -> "list[str]":
     if os.name == "nt":
         candidates: "list[str]" = []

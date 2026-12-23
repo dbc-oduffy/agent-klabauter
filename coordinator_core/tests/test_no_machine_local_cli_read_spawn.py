@@ -88,6 +88,8 @@ from coordinator_core.spawn_policy.detect import DEFAULT_EXCLUDE, discover_sourc
 
 pytestmark = [pytest.mark.cadence]
 
+PROCESS_LOAD_STOP_FOR = {"cli-and-background-jobs": "test_collector_fires_on_the_pre_conversion_shape"}
+
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 _SPAWN_FUNCS = {"run", "Popen", "check_output", "check_call", "getoutput"}
@@ -123,17 +125,15 @@ KNOWN_UNCONVERTED_SITES: frozenset[str] = frozenset(
         "coordinator/bin/claude-author.py::_resolve_doe_clone",
         "coordinator/bin/claude-author.py::_resolve_doe_clone#2",
         "coordinator/bin/coordinator-lesson-add.py::_machine_local_get",
-        "coordinator/bin/fan-out-dispatch.py::_machine_local_get",
         "coordinator/bin/lib/coordinator_registry.py::_load_manifest",
         "coordinator/bin/lib/coordinator_registry.py::_registry_machine_local_get",
         "coordinator/bin/lib/engine_bootstrap.py::_machine_local_get",
         "coordinator/bin/lib/git_hook_install.py::_ml_get",
         "coordinator/bin/tests/test_claude_machine_local.py::_cli_get",
-        "coordinator/bin/workday-start-step0.py::_slug_self_heal",
         "coordinator/lib/resolve-coordinator-clone.py::_registry_content_root",
         "coordinator_core/_agent_klabauter_root.py::_machine_local_get",
+        # A fallback: the start happens only when `_registry_file_root` cannot answer.
         "coordinator_core/engine_root.py::coordinator_engine_root",
-        "coordinator_core/ops/gen_claude_author_shim.py::main",
         "coordinator_core/ops/repo_bootstrap.py::_machine_local_registry_get",
     }
 )

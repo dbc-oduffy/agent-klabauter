@@ -39,8 +39,16 @@ def _hide_child_consoles() -> None:
     coordinator python draws to nothing. Only the feedback cursor is suppressed.
 
     Leaf git: a windowless spawner's allowlisted plumbing call (`_is_leaf_git_spawn`) gets
-    DETACHED_PROCESS instead, because CREATE_NO_WINDOW still allocates a conhost per child. It
-    replaces a caller-supplied CREATE_NO_WINDOW too, and needs stdout and stderr captured."""
+    DETACHED_PROCESS instead, because CREATE_NO_WINDOW still allocates a conhost per child. Console
+    inheritance (below) takes precedence over it; otherwise it
+    replaces a caller-supplied CREATE_NO_WINDOW too, and needs stdout and stderr captured.
+
+    Hidden console: a spawner attached to a console with no window lets a waited, captured child
+    (`_is_waited_captured`) inherit it, dropping CREATE_NO_WINDOW. CREATE_NEW_PROCESS_GROUP keeps
+    that console's Ctrl+C from the child, as before. Every other call keeps its flags: a child
+    that outlives its spawner must not end when the console closes. A process marked by
+    `keep_console_private`, and everything started under it, never shares: a child on a shared
+    console can signal every process there."""
     import sys
 
     if sys.platform != "win32":
@@ -52,11 +60,24 @@ def _hide_child_consoles() -> None:
         return
     own_console = subprocess.CREATE_NEW_CONSOLE | subprocess.DETACHED_PROCESS
 
+    keeps = own_console | subprocess.CREATE_NEW_PROCESS_GROUP | 0x01000000  # CREATE_BREAKAWAY_FROM_JOB
+    waiters = (subprocess.run.__code__, subprocess.call.__code__)
+
     def init(self, *args, **kwargs) -> None:
+        frame = sys._getframe(1)
+        while frame.f_back is not None and frame.f_locals.get("self") is self:
+            frame = frame.f_back  # another Popen.__init__ wrapper
+        caller = frame.f_code
         flags = kwargs.get("creationflags", 0) or 0
         if not flags & own_console:
             windowless = not _spawner_has_console()
-            if windowless:
+            inherits = (
+                windowless and not flags & keeps and caller in waiters
+                and _is_waited_captured(args, kwargs) and _spawner_on_console()
+            )
+            if inherits:
+                kwargs["creationflags"] = (flags & ~subprocess.CREATE_NO_WINDOW) | subprocess.CREATE_NEW_PROCESS_GROUP
+            elif windowless:
                 if _is_leaf_git_spawn(args, kwargs):
                     kwargs["creationflags"] = (flags & ~subprocess.CREATE_NO_WINDOW) | subprocess.DETACHED_PROCESS
                 else:
@@ -118,6 +139,42 @@ def _is_leaf_git_spawn(args, kwargs) -> bool:
         return True
     except Exception:  # noqa: BLE001 - classification must never break a spawn
         return False
+
+
+def _is_waited_captured(args, kwargs) -> bool:
+    """True for a `subprocess.run`/`call` child whose stdout and stderr the caller redirects. An
+    uncaptured child would write to the console it inherits, so it keeps its own."""
+    return (
+        len(args) <= 1
+        and kwargs.get("stdout") is not None
+        and kwargs.get("stderr") is not None
+    )
+
+
+_CONSOLE_PRIVATE_ENV = "COORDINATOR_CONSOLE_PRIVATE"
+_console_private = bool(_os.environ.get(_CONSOLE_PRIVATE_ENV))
+_console_process_list = None
+
+
+def keep_console_private() -> None:
+    """Stop this process, and every process started under it, from sharing its console with a
+    child. The warm server calls it: a console control event reaches every process on a console."""
+    global _console_private
+    _console_private = True
+    _os.environ[_CONSOLE_PRIVATE_ENV] = "1"
+
+
+def _spawner_on_console() -> bool:
+    """Is this process attached to a console, hidden ones included, that a child may share?"""
+    global _console_process_list
+    if _console_private:
+        return False
+    if _console_process_list is None:
+        import ctypes
+
+        _console_process_list = (ctypes.windll.kernel32.GetConsoleProcessList, (ctypes.c_uint32 * 1)())  # type: ignore[attr-defined]
+    query, buffer = _console_process_list
+    return query(buffer, 1) > 0
 
 
 _get_console_window = None

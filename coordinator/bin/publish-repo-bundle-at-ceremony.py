@@ -103,21 +103,20 @@ def _resolve_registry_key(key: str) -> tuple[str | None, str | None]:
     reader = _settings_home() / "bin" / "_machine_local.py"
     if not reader.is_file():
         return None, f"machine-local reader not found at {reader}"
+    bin_lib = str(_THIS.parent / "lib")
+    if bin_lib not in sys.path:
+        sys.path.insert(0, bin_lib)
+    from machine_local_impl_resolve import read_registry_key
+
     try:
-        result = subprocess.run(
-            [_console_python(), str(reader), "get", key],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=2.0,
-            **no_console_creationflags(),
+        rc, out, err = read_registry_key(
+            key, reader, _console_python, 2.0, subprocess.run, check=False, **no_console_creationflags()
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return None, f"machine-local reader invocation failed: {exc}"
-    value = result.stdout.strip()
-    if result.returncode != 0 or not value:
-        stderr = result.stderr.strip()
-        return None, f"registry key {key!r} unresolved ({stderr or 'no value'})"
+    value = out.strip()
+    if rc != 0 or not value:
+        return None, f"registry key {key!r} unresolved ({err.strip() or 'no value'})"
     return value, None
 
 

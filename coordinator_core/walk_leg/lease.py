@@ -46,6 +46,10 @@ class _HostProcs:
 
 def _pid_exists(pid: int) -> bool:
     """Fallback liveness for a record whose creation time was unreadable (stored as 0)."""
+    if os.name == "nt":  # trap: os.kill(pid, 0) sends CTRL_C_EVENT on Windows
+        from coordinator_core.session.core import pid_alive
+
+        return pid_alive(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:

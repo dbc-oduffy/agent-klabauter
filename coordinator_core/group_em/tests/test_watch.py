@@ -8,6 +8,7 @@ the POLL-ERROR coverage path, and the measured poll-interval derivation.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import io
 import json
@@ -4665,3 +4666,374 @@ def test_an_em_peer_departing_still_raises_gone() -> None:
     note = {"name": "em", "last_seen": 1.0, "absent_ticks": 1, "role": "em"}
     lines = _watch_one([_agent("peer-1")], {"peer-1": False, "em-9": False}, {"em-9": note})
     assert any(line.startswith("GONE") and "em-9" in line for line in lines)
+
+
+# ---------------------------------------------------------------------------
+# PROCESS-LOAD
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class _FakeCommand:
+    processes: int | None
+    timeout_s: float = 120.0
+
+
+class _FakeProcessLoad:
+    """A settings home, a budget of 2 processes per unit and a scripted `process_load.check`."""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from coordinator_core.benchmarks import process_load, process_load_workload
+
+        self.units = list(process_load_workload.CHEAP_UNITS)
+        self.calls: list[str] = []
+        self.processes = 2
+        self.process_s = 0.1
+        self.reason: str | None = None
+        self.budget = {"windows": {"units": {n: 2 for n in self.units}}}
+        self.state = tmp_path / "home" / "group-em" / "process-load.json"
+        monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
+        monkeypatch.setattr(watch, "_process_load_state_path", lambda: str(self.state))
+        monkeypatch.setattr(watch, "_process_load_is_windows", lambda: True)
+        monkeypatch.setattr(process_load, "load_budget", lambda: self.budget)
+        monkeypatch.setattr(process_load, "check", self.check)
+        #: A unit's commands, each the process count it starts; `command_s` is each one's cost.
+        self.commands: dict[str, list[int]] = {}
+        self.command_s = 0.0
+        monkeypatch.setattr(process_load_workload, "units", self.build)
+
+    @contextlib.contextmanager
+    def build(self, names, isolated=False):
+        from coordinator_core.benchmarks import process_load_workload as workload
+
+        assert isolated
+
+        yield [
+            workload.Unit(n, tuple(_FakeCommand(c) for c in self.commands.get(n, [None]))) for n in names
+        ]
+
+    def check(self, names=None, units_from=None, **_kw) -> dict:
+        (unit,) = names
+        self.calls.append(unit)
+        processes, process_s = self.processes, self.process_s
+        if units_from is not None:
+            with units_from((unit,)) as (built,):
+                if unit in self.commands:
+                    processes = sum(c.processes for c in built.commands)
+                    process_s = self.command_s * len(built.commands)
+        if self.reason:
+            return {"verdict": "unmeasured", "red": [], "units": {}, "reason": self.reason, "process_s": 0.0}
+        over = processes > self.budget["windows"]["units"][unit]
+        return {
+            "verdict": "red" if over else "green",
+            "red": [unit] if over else [],
+            "units": {unit: {"processes": processes, "cpu_s": 0.0}},
+            "process_s": process_s,
+        }
+
+    def hours(self, count: int, start: int = 0) -> list[str]:
+        lines: list[str] = []
+        for hour in range(start, start + count):
+            watch._process_load_tick(lines.append, 1000.0 + 3600.0 * hour)
+        return lines
+
+
+def _run_watch_form(form: str, root: Path) -> list[str]:
+    stream = io.StringIO()
+    with mock.patch.object(watch, "poll_once", return_value=({}, [], {}, 0)):
+        if form == "once":
+            watch.tick_once(str(root), caller_session_id="c", stream=stream)
+        else:
+            with mock.patch.object(watch, "_measure_snapshot_ms", return_value=(1.0, [])):
+                watch.main(str(root), caller_session_id="c", stream=stream, sleep_fn=lambda _s: None, max_iterations=1)
+    return [line for line in stream.getvalue().splitlines() if line.startswith("PROCESS-LOAD")]
+
+
+@pytest.mark.parametrize("form", ["once", "held"])
+def test_both_watch_forms_check_once_an_hour_across_two_repo_roots(
+    form: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _FakeProcessLoad(tmp_path, monkeypatch)
+    fake.processes = 3
+    roots = [tmp_path / "a", tmp_path / "b"]
+    for root in roots:
+        root.mkdir()
+    lines = [line for root in roots for line in _run_watch_form(form, root)]
+    assert lines == [f"PROCESS-LOAD RED {fake.units[0]} processes=3 budget=2"]
+    assert fake.calls == [fake.units[0]]
+
+
+def test_process_load_red_fires_once_per_green_to_red_transition_of_each_unit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _FakeProcessLoad(tmp_path, monkeypatch)
+    n = len(fake.units)
+    assert fake.hours(n) == []
+    assert fake.calls == fake.units
+    fake.processes = 3
+    assert len(fake.hours(n, n)) == n
+    assert fake.hours(n, 2 * n) == []
+    fake.processes = 2
+    assert fake.hours(n, 3 * n) == []
+    fake.processes = 3
+    assert len(fake.hours(n, 4 * n)) == n
+
+
+def test_process_load_unmeasured_fires_once_per_transition_into_unmeasured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.benchmarks import process_load_workload
+
+    # The second transition needs a unit not read before it.
+    monkeypatch.setattr(process_load_workload, "CHEAP_UNITS", process_load_workload.UNIT_NAMES[:6])
+    fake = _FakeProcessLoad(tmp_path, monkeypatch)
+    fake.reason = "missing statusLine"
+    assert fake.hours(3) == ["PROCESS-LOAD UNMEASURED missing statusLine"]
+    fake.reason = None
+    assert fake.hours(1, 3) == []
+    fake.reason = "missing statusLine"
+    assert fake.hours(2, 4) == ["PROCESS-LOAD UNMEASURED missing statusLine"]
+
+
+def test_process_load_one_unit_that_stays_unmeasured_is_reported_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.benchmarks import process_load
+
+    fake = _FakeProcessLoad(tmp_path, monkeypatch)
+
+    def check(names=None, **_kw) -> dict:
+        fake.reason = "missing statusLine" if names == [fake.units[0]] else None
+        return fake.check(names=names)
+
+    monkeypatch.setattr(process_load, "check", check)
+    assert fake.hours(3 * len(fake.units)) == ["PROCESS-LOAD UNMEASURED missing statusLine"]
+
+
+def test_process_load_state_that_is_not_an_object_is_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _FakeProcessLoad(tmp_path, monkeypatch)
+    fake.state.parent.mkdir(parents=True)
+    fake.state.write_text("[]", encoding="utf-8")
+    fake.hours(1)
+    assert fake.calls == [fake.units[0]]
+
+
+def test_process_load_keeps_a_slow_single_command_unit_and_reads_it_daily(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _FakeProcessLoad(tmp_path, monkeypatch)
+    unit = fake.units[0]
+    fake.commands[unit] = [2]
+    fake.command_s = 0.9
+    n = len(fake.units)
+    assert fake.hours(2 * n) == []
+    assert fake.calls.count(unit) == 2
+    fake.commands[unit] = [3]
+    assert fake.hours(30, 2 * n) == [f"PROCESS-LOAD RED {unit} processes=3 budget=2"]
+    assert fake.calls.count(unit) == 3
+
+
+def test_process_load_one_over_bar_reading_alone_changes_no_cadence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _FakeProcessLoad(tmp_path, monkeypatch)
+    fake.process_s = 0.9
+    n = len(fake.units)
+    assert fake.hours(n) == []
+    fake.process_s = 0.1
+    assert fake.hours(2 * n, n) == []
+    assert fake.calls == fake.units * 3
+
+
+def test_process_load_reads_a_unit_one_command_per_tick_again_after_a_budget_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _FakeProcessLoad(tmp_path, monkeypatch)
+    unit = fake.units[0]
+    fake.commands[unit] = [1, 1, 0]
+    check, sizes = fake.check, []
+
+    def sized(names=None, units_from=None, **kw) -> dict:
+        if names == [unit]:
+            with units_from((unit,)) as (built,):
+                sizes.append(len(built.commands))
+        return check(names=names, units_from=units_from, **kw)
+
+    from coordinator_core.benchmarks import process_load
+
+    monkeypatch.setattr(process_load, "check", sized)
+    n = len(fake.units)
+    assert fake.hours(n + 2) == []
+    assert fake.calls == [unit] * 3 + fake.units[1:]
+    assert sizes == [1, 1, 1]
+    fake.budget = {"windows": {"units": {u: 1 for u in fake.units}}}
+    fake.calls.clear()
+    fake.hours(3, n + 2)
+    assert sizes == [1] * 6 and len(fake.calls) == 3
+
+
+def test_process_load_a_hang_limit_ends_inside_the_join(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.benchmarks import process_load
+
+    fake = _FakeProcessLoad(tmp_path, monkeypatch)
+    limits: list[float] = []
+
+    def check(names=None, units_from=None, **kw) -> dict:
+        with units_from(tuple(names)) as (built,):
+            limits.extend(c.timeout_s for c in built.commands)
+        return fake.check(names=names)
+
+    monkeypatch.setattr(process_load, "check", check)
+    fake.hours(1)
+    assert limits and all(0 < limit < watch._PROCESS_LOAD_TIMEOUT_S for limit in limits)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="job objects are Windows only")
+def test_process_load_a_hung_command_reports_the_cpu_it_spent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.benchmarks import process_load, process_load_workload as workload
+
+    code = "import time\nwhile time.process_time()<0.3: pass\ntime.sleep(60)"
+    command = workload.Command((sys.executable, "-c", code), str(tmp_path), dict(os.environ))
+
+    @contextlib.contextmanager
+    def units(_names, isolated=False):
+        yield [workload.Unit("shell", (command,), False)]
+
+    monkeypatch.setattr(workload, "units", units)
+    monkeypatch.setattr(watch, "_PROCESS_LOAD_TIMEOUT_S", 5.0)
+    out = watch._process_load_check(process_load, "shell", {"windows": {"units": {"shell": 9}}}, 0, [])
+    assert out["units"]["shell"]["unmeasured"] == "TimeoutError"
+    assert out["units"]["shell"]["cpu_s"] > 0.2
+    assert 0.2 < out["process_s"] < 5.0
+
+
+def test_process_load_slow_command_in_a_split_unit_goes_red_within_72_hours(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _FakeProcessLoad(tmp_path, monkeypatch)
+    unit = fake.units[0]
+    slow = {"cost": 0.9}
+    fake.commands[unit] = [0, 1, 1]  # the slow command is first, not last
+    check = fake.check
+
+    def costed(names=None, units_from=None, **kw) -> dict:
+        out = check(names=names, units_from=units_from, **kw)
+        if names == [unit]:
+            with units_from((unit,)) as (built,):
+                out["process_s"] = slow["cost"] if built.commands[0].processes == 0 else 0.1
+        return out
+
+    from coordinator_core.benchmarks import process_load
+
+    monkeypatch.setattr(process_load, "check", costed)
+    assert fake.hours(72) == []
+    fake.commands[unit] = [0, 2, 1]
+    assert fake.hours(72, 72) == [f"PROCESS-LOAD RED {unit} processes=3 budget=2"]
+
+
+def test_process_load_a_red_rerun_does_not_mark_a_unit_expensive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.benchmarks import process_load
+
+    fake = _FakeProcessLoad(tmp_path, monkeypatch)
+    check = fake.check
+    monkeypatch.setattr(process_load, "check", lambda names=None, **kw: {**check(names=names), "runs": 2})
+    fake.process_s = 0.8
+    fake.hours(2 * len(fake.units))
+    held = json.loads(fake.state.read_text(encoding="utf-8"))["units"]
+    assert [u["hits"] for u in held.values()] == [[0]] * len(fake.units)
+
+
+def test_process_load_repeats_unmeasured_daily_and_slows_the_failing_units(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _FakeProcessLoad(tmp_path, monkeypatch)
+    fake.reason = "missing statusLine"
+    n = len(fake.units)
+    assert fake.hours(24) == ["PROCESS-LOAD UNMEASURED missing statusLine"]
+    assert len(fake.calls) == 2 * n
+    later = fake.hours(12, 24)
+    assert {line.split()[2] for line in later} == set(fake.units)
+
+
+def test_process_load_one_unmeasured_unit_is_repeated_among_measured_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.benchmarks import process_load
+
+    fake = _FakeProcessLoad(tmp_path, monkeypatch)
+    unit = fake.units[0]
+
+    def check(names=None, **_kw) -> dict:
+        fake.reason = "missing statusLine" if names == [unit] else None
+        return fake.check(names=names)
+
+    monkeypatch.setattr(process_load, "check", check)
+    lines = fake.hours(72)
+    assert lines[0] == "PROCESS-LOAD UNMEASURED missing statusLine"
+    assert len(lines) >= 3 and all(unit in line for line in lines[1:])
+
+
+def test_process_load_budget_override_moves_the_state_beside_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.benchmarks import process_load
+
+    state_path = watch._process_load_state_path
+    load = process_load.load_budget
+    fake = _FakeProcessLoad(tmp_path, monkeypatch)
+    budget = tmp_path / "budget.json"
+    fake.budget = {"windows": {"units": {u: 1 for u in fake.units}}}  # what the scripted check judges
+    budget.write_text(json.dumps(fake.budget), encoding="utf-8")
+    monkeypatch.setenv("COORDINATOR_PROCESS_LOAD_BUDGET", str(budget))
+    monkeypatch.setattr(watch, "_process_load_state_path", state_path)
+    monkeypatch.setattr(process_load, "load_budget", load)
+    assert fake.hours(1) == [f"PROCESS-LOAD RED {fake.units[0]} processes=2 budget=1"]
+    assert (tmp_path / "budget.json.state.json").is_file() and not fake.state.exists()
+
+
+def test_process_load_claims_the_hour_before_the_check_and_returns_while_it_hangs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from coordinator_core.benchmarks import process_load
+
+    fake = _FakeProcessLoad(tmp_path, monkeypatch)
+    release = threading.Event()
+    claimed: list[float] = []
+
+    def hang(names=None, **_kw) -> dict:
+        claimed.append(json.loads(fake.state.read_text(encoding="utf-8"))["checked_at"])
+        release.wait(30)
+        return {}
+
+    monkeypatch.setattr(process_load, "check", hang)
+    monkeypatch.setattr(watch, "_PROCESS_LOAD_TIMEOUT_S", 0.6)  # over the bar, as 30 s is
+    started = time.monotonic()
+    try:
+        lines = fake.hours(1)
+    finally:
+        release.set()
+    assert time.monotonic() - started < 10
+    assert claimed == [1000.0]
+    assert lines == [f"PROCESS-LOAD UNMEASURED {fake.units[0]} check timed out"]
+    held = json.loads(fake.state.read_text(encoding="utf-8"))["units"]
+    assert held[fake.units[0]]["hits"] == [1]  # a timed-out check counts as over the bar
+
+
+def test_process_load_is_silent_and_writes_nothing_off_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _FakeProcessLoad(tmp_path, monkeypatch)
+    monkeypatch.setattr(watch, "_process_load_is_windows", lambda: False)
+    fake.processes = 3
+    assert fake.hours(2) == []
+    assert fake.calls == [] and not fake.state.exists()

@@ -101,17 +101,18 @@ def parse_mode(original_command):
     return None
 
 
-def resolve_repo_key(key):
+def resolve_repo_key(key) -> "str | None":
     """The directory the machine-local `repos.<key>` registry entry names, or None."""
     reader = settings_home() / "bin" / "_machine_local.py"
     if not reader.is_file():
         return None
+    resolver = _load_sibling("lib/machine_local_impl_resolve.py", "unimatrix_control_ml_resolve")
     try:
-        r = subprocess.run([_console_python(), str(reader), "get", f"repos.{key}"], capture_output=True,
-                           text=True, timeout=2.0, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        rc, out, _ = resolver.read_registry_key(f"repos.{key}", reader, _console_python, 2.0, subprocess.run,
+                                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError):
         return None
-    path = os.path.expanduser(r.stdout.strip()) if not r.returncode else ""
+    path = os.path.expanduser(out.strip()) if not rc else ""
     return path if path and os.path.isdir(path) else None
 
 

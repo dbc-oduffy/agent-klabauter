@@ -801,24 +801,78 @@ def default_tunnel():
     return os.environ.get(TUNNEL_ENV) or None
 
 
-def ssh_fields(alias):
-    """`ssh -G` output for `alias` as a lowercase-key dict."""
+SSH_INCLUDE_DEPTH = 16
+_SSH_FIELDS = {}
+_REACHED: set = set()
+UNREACHED_ANSWER_TTL_SECONDS = 300.0
+
+
+def _ssh_config_stamp() -> tuple:
+    """(path, mtime_ns, size) of each config file ssh reads: the user and system files and every `Include`."""
+    home = Path(os.path.expanduser("~/.ssh"))
+    system = Path(os.environ.get("ProgramData", "C:/ProgramData")) / "ssh" if os.name == "nt" else Path("/etc/ssh")
+    stamp, seen = [], set()
+
+    def walk(path: Path, base: Path, depth: int) -> None:
+        if path in seen:
+            return
+        seen.add(path)
+        try:
+            st = path.stat()
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            stamp.append((str(path), None, None))
+            return
+        stamp.append((str(path), st.st_mtime_ns, st.st_size))
+        if depth >= SSH_INCLUDE_DEPTH:
+            return
+        for line in text.splitlines():
+            m = re.match(r"\s*include(?:\s*=\s*|\s+)(.+)", line, re.IGNORECASE)
+            if not m:
+                continue
+            for pattern in re.findall(r'"([^"]*)"|(\S+)', m.group(1).split("#", 1)[0]):
+                target = Path(os.path.expanduser(os.path.expandvars(pattern[0] or pattern[1])))
+                if not target.is_absolute():
+                    target = base / target
+                try:
+                    found = sorted(Path(target.anchor).glob(str(target.relative_to(target.anchor))))
+                except (OSError, ValueError, NotImplementedError):
+                    continue
+                for included in found:
+                    walk(included, base, depth + 1)
+
+    walk(home / "config", home, 0)
+    walk(system / "ssh_config", system, 0)
+    return tuple(stamp)
+
+
+def ssh_fields(alias: str, clock=time.monotonic) -> dict:
+    """`ssh -G` output for `alias` as a lowercase-key dict, asked again after an ssh config file changes, and
+    for a name not currently reached also after `UNREACHED_ANSWER_TTL_SECONDS`.
+
+    An answer with no hostname (ssh failed) is not kept. A `Match exec` result is not re-run."""
+    stamp = _ssh_config_stamp()
+    hit = _SSH_FIELDS.get(alias)
+    if hit is not None and hit[0] == stamp and (alias in _REACHED or clock() - hit[2] < UNREACHED_ANSWER_TTL_SECONDS):
+        return dict(hit[1])
     r = subprocess.run(["ssh", "-G", "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", alias],
                        capture_output=True, timeout=10, creationflags=no_window())
     fields = {}
     for line in r.stdout.decode(errors="replace").splitlines():
         k, _, v = line.partition(" ")
         fields.setdefault(k, v.strip())
+    if fields.get("hostname"):
+        _SSH_FIELDS[alias] = (stamp, dict(fields), clock())
     return fields
 
 
 _ENDPOINTS = {}
 
 
-def ssh_endpoint(alias):
-    """(host, port) that ssh dials for `alias`, read from `ssh -G` once per process; None when it prints neither.
+def ssh_endpoint(alias: str) -> "tuple | None":
+    """(host, port) that ssh dials for `alias`; None when `ssh -G` prints neither.
 
-    A failed connect drops the entry (`_dial`), so the next call re-resolves."""
+    A failed connect drops the entry (`_dial`), so the next call reads `ssh_fields` again."""
     if alias in _ENDPOINTS:
         return _ENDPOINTS[alias]
     fields = ssh_fields(alias)
@@ -843,11 +897,16 @@ def _dial(alias, resolve, connect):
                 break
             tried = ep
             connect(ep, timeout=PROBE_SECONDS).close()
+            _REACHED.add(alias)
             return True, ""
         except (OSError, ValueError, OverflowError, subprocess.SubprocessError) as ex:
             where = f" {tried[0]}:{tried[1]}" if tried else ""
             reason = f"{alias}{where}: {type(ex).__name__}: {ex}"
             _ENDPOINTS.pop(alias, None)
+            # A name that answered may have moved, so ask now; any other answer expires on its own.
+            if alias in _REACHED:
+                _REACHED.discard(alias)
+                _SSH_FIELDS.pop(alias, None)
     return False, reason
 
 

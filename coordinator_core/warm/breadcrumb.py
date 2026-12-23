@@ -103,6 +103,7 @@ __all__ = [
     "unlink_breadcrumb",
     "should_spawn",
     "PIPE_LIVENESS_PROBE_TIMEOUT_MS",
+    "pipe_is_alive",
     "boot_lock_path",
     "try_claim_boot",
     "should_spawn_decision",
@@ -581,6 +582,12 @@ def _pipe_is_alive(pipe: str, timeout_ms: int = PIPE_LIVENESS_PROBE_TIMEOUT_MS) 
         return bool(kernel32.WaitNamedPipeW(pipe, int(timeout_ms)))
     except Exception:
         return True
+
+
+def pipe_is_alive(pipe: str, timeout_ms: int = PIPE_LIVENESS_PROBE_TIMEOUT_MS) -> bool:
+    """Public endpoint-liveness probe for callers outside this module: True when `pipe` is being
+    served, and also when the probe itself errors (fails open). Sends no request."""
+    return _pipe_is_alive(pipe, timeout_ms=timeout_ms)
 
 
 def _unix_socket_is_alive(

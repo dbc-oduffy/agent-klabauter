@@ -453,6 +453,19 @@ def test_agent_call_site_count_independent_of_row_count() -> None:
     assert large_bytes < 206 * 1024  # measured 204.7 KiB at 300 rows
 
 
+def test_row_check_reads_the_script_as_delivered() -> None:
+    """`grind-row check --manifest` is given the file on disk, which the delivery pass has compacted."""
+    from coordinator_core.backlog_grind_assemble import grind_rows
+    from coordinator_core.ops.dispatch_emit.ask_staged_prompts import deliver_script
+
+    composed = _compose()
+    delivered = deliver_script(composed)
+    assert len(delivered) < len(composed)
+    entries = grind_rows._extract_manifest(delivered)
+    assert entries == grind_rows._extract_manifest(composed) and len(entries) == 7
+    assert grind_rows._extract_batch_rows(delivered, "P0-b0") == grind_rows._extract_batch_rows(composed, "P0-b0") != None
+
+
 def test_prep_empty_retry_loop_backs_off_and_carries_no_attempt_cap() -> None:
     from coordinator_core.ops.review_mint import execute_review as er
 

@@ -377,3 +377,18 @@ def test_a_legacy_member_id_resolves_to_its_member_route(tmp_path: Path, routed)
     routed([MINI])
     (route,) = list(member_box.member_routes(["box-65fdb5b0"], home=tmp_path))
     assert route["host"] == "example-operator@Mac-mini.local"
+
+
+@pytest.mark.parametrize("include, asked", [('"my keys/*"', False), ("my*/boxes", False), ('"my keys/*', True)])
+def test_config_identity_follows_quoted_and_wildcard_includes_or_asks_ssh(include, asked, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setattr(member_box, "_system_ssh_config", lambda: tmp_path / "no-system-config")
+    ssh = tmp_path / ".ssh"
+    (ssh / "my keys").mkdir(parents=True)
+    key = ssh / "box_key"
+    key.write_text("k", encoding="utf-8")
+    (ssh / "config").write_text(f"Include {include}\n", encoding="utf-8")
+    (ssh / "my keys" / "boxes").write_text(f'Host nobox\n  IdentityFile "{key}"\n', encoding="utf-8")
+    got = member_box._config_identity_file(member_box._autolink(), "pm@nobox", ask=lambda: "from-ssh")
+    assert got == ("from-ssh" if asked else str(key))

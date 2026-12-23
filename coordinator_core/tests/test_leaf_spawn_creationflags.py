@@ -142,7 +142,12 @@ def _names_in_expr(node: ast.expr) -> set[str]:
     `test_no_bare_hot_path_spawn.py`'s own docstring)."""
 
     names: set[str] = set()
-    for sub in ast.walk(node):
+    pending: list[ast.AST] = [node]
+    while pending:
+        sub = pending.pop()
+        if isinstance(sub, ast.UnaryOp) and isinstance(sub.op, ast.Invert):
+            continue  # `& ~FLAG` removes the flag
+        pending.extend(ast.iter_child_nodes(sub))
         if isinstance(sub, ast.Name):
             names.add(sub.id)
         elif isinstance(sub, ast.Attribute):
@@ -228,8 +233,8 @@ def _find_both_flags_violations(
     for relpath, file_path in discovered:
         if scope_roots is not None and not relpath.split("/", 1)[0] in scope_roots:
             continue
-        if is_test_tree_site(relpath):
-            continue
+        if is_test_tree_site(relpath) or "/withheld-blobs/" in relpath:
+            continue  # a withheld blob is a run record's copy, not source
         source = file_path.read_text(encoding="utf-8")
         try:
             tree = ast.parse(source, filename=str(file_path))
@@ -293,7 +298,8 @@ def test_gate_axis_a_ignores_a_single_flag(tmp_path: Path) -> None:
     fixture = tmp_path / "clean.py"
     fixture.write_text(
         "import subprocess\n"
-        "flags = subprocess.DETACHED_PROCESS\n",
+        "flags = subprocess.DETACHED_PROCESS\n"
+        "swapped = (flags & ~subprocess.CREATE_NO_WINDOW) | subprocess.DETACHED_PROCESS\n",
         encoding="utf-8",
     )
     violations = _find_both_flags_violations(tmp_path)
@@ -457,6 +463,68 @@ def test_gate_axis_b_ignores_a_wired_leaf_spawn(tmp_path: Path) -> None:
 
 
 # --------------------------------------------------------------------------
+# Ratchet: a leaf spawn that was detached stays detached, so it allocates no console host.
+# --------------------------------------------------------------------------
+
+PROCESS_LOAD_STOP_FOR = {"engine-git-leaves-and-conhost": "test_a_leaf_spawn_given_back_its_console_turns_the_check_red"}
+
+#: `coordinator_core`-relative file -> its least number of detached leaf spawns.
+_DETACHED_LEAF_SITES = {
+    "codex_status/session_server.py": 2,
+    "diagnostics/contained_run.py": 1,
+    "distill/_common.py": 3,
+    "distill/delete_guard.py": 2,
+    "install/maximalist.py": 1,
+    "install/uninstall_legs.py": 1,
+    "ops/assert_no_dangling_plan_backlinks.py": 1,
+    "ops/ceremony/git_native.py": 1,
+    "ops/changelog_ops.py": 1,
+    "ops/check_weekly_staleness.py": 2,
+    "ops/configure_git.py": 2,
+    "ops/cruft_sweep.py": 3,
+    "ops/cutover_gate.py": 1,
+    "ops/detect_project_runtime.py": 2,
+    "ops/emit/doe_drift.py": 1,
+    "ops/emit/resolvers.py": 2,
+    "ops/parse_resolves_trailer.py": 1,
+    "ops/platform_outcome_records.py": 1,
+    "ops/record_history.py": 1,
+    "ops/renormalize_index.py": 1,
+    "ops/run_shellcheck_sweep.py": 1,
+    "ops/session/fix_concrete_path_citations.py": 1,
+    "ops/session/guard_concrete_path_citations.py": 1,
+    "ops/staleness_git.py": 1,
+    "orient_brief/_health.py": 1,
+}
+
+
+def _assert_leaf_sites_stay_detached(root: pathlib.Path, pinned: dict[str, int]) -> None:
+    found: dict[str, int] = {}
+    for relpath, _lineno, _stdio in _find_leaf_spawn_uses(root):
+        found[relpath] = found.get(relpath, 0) + 1
+    lost = {path: (found.get(path, 0), least) for path, least in pinned.items() if found.get(path, 0) < least}
+    assert lost == {}, f"leaf spawns that lost DETACHED_PROCESS (found, pinned): {lost}"
+
+
+def test_detached_leaf_sites_stay_detached() -> None:
+    _assert_leaf_sites_stay_detached(REPO_ROOT / "coordinator_core", _DETACHED_LEAF_SITES)
+
+
+def test_a_leaf_spawn_given_back_its_console_turns_the_check_red(tmp_path: Path) -> None:
+    relpath = "distill/delete_guard.py"
+    source = (REPO_ROOT / "coordinator_core" / relpath).read_text(encoding="utf-8")
+    pinned = {relpath: _DETACHED_LEAF_SITES[relpath]}
+    target = tmp_path / relpath
+    target.parent.mkdir(parents=True)
+    target.write_text(source, encoding="utf-8")
+    _assert_leaf_sites_stay_detached(tmp_path, pinned)
+    target.write_text(
+        source.replace("**leaf_spawn_creationflags()", "**no_console_creationflags()", 1), encoding="utf-8")
+    with pytest.raises(AssertionError):
+        _assert_leaf_sites_stay_detached(tmp_path, pinned)
+
+
+# --------------------------------------------------------------------------
 # Gate axis (c): the two named exclusions never call leaf_spawn_creationflags.
 # --------------------------------------------------------------------------
 
@@ -480,3 +548,11 @@ def test_named_exclusion_sites_never_call_leaf_spawn_creationflags() -> None:
             f"must never migrate onto the leaf-spawn primitive, see that "
             f"function's own docstring"
         )
+
+
+def test_the_withheld_blob_exemption_still_refuses_every_other_file(tmp_path):
+    bad = "import subprocess\nsubprocess.run(x, creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW)\n"
+    for rel in ("pkg/withheld-blobs/kept.py", "pkg/live.py"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(bad, encoding="utf-8")
+    assert [path for path, _line in _find_both_flags_violations(tmp_path)] == ["pkg/live.py"]

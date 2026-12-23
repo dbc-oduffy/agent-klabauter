@@ -92,9 +92,27 @@ def test_process_that_starts_and_ends_is_short_lived_and_one_alive_is_not():
     assert out["kernel_pct"] == pytest.approx(100 * 1 / capacity, abs=0.1)
     assert out["unattributed_pct"] == pytest.approx(100 * (4 - 0.6) / capacity, abs=0.1)
     assert sorted(box.closed) == sorted(box.opened) == [10, 11]
+    assert out["short_lived_starts"] == 1
+    assert out["busy_pct"] == pytest.approx(100 * 4 / capacity, abs=0.1)
     assert set(out) == {
-        "window_s", "polls", "starts", "starts_per_s", "short_lived_pct", "kernel_pct",
-        "unattributed_pct", "probe_cpu_s", "kinds"}
+        "window_s", "polls", "starts", "starts_per_s", "short_lived_pct", "short_lived_starts",
+        "busy_pct", "kernel_pct", "unattributed_pct", "probe_cpu_s", "kinds"}
+
+
+@pytest.mark.parametrize("openable", [True, False])
+def test_short_lived_is_bounded_by_short_s_not_by_the_window(openable):
+    box = Box({
+        10: {"start": 0.5, "end": 1.0, "cpu": 0.1, "openable": openable},
+        11: {"start": 0.5, "end": 5.0, "cpu": 0.1, "openable": openable},
+    })
+    out = proc_storm.sample(8.0, 0.1, 0.4, readers=box.readers())
+    assert out["starts"] == 2 and out["short_lived_starts"] == 1
+    assert proc_storm.sample(8.0, 0.1, 0.4, readers=Box(box.procs).readers(), short_s=6.0)["short_lived_starts"] == 2
+
+
+def test_kinds_max_none_returns_every_group():
+    procs = {300 + i: {"start": 0.15, "image": f"k{i}.exe"} for i in range(8)}
+    assert len(proc_storm.sample(1.0, 0.1, 0.4, readers=Box(procs).readers(), kinds_max=None)["kinds"]) == 8
 
 
 def test_baseline_process_is_charged_its_delta_only():
@@ -230,6 +248,91 @@ def test_none_off_windows(monkeypatch):
     assert proc_storm.sample() is None
 
 
+def _chains(procs, **over):
+    box = Box(procs)
+    out = proc_storm.sample(
+        1.0, 0.1, 0.4, readers=box.readers(**over), chains=lambda kind: kind.startswith("leaf"))
+    assert sorted(box.closed) == sorted(box.opened)
+    return out["chains"]
+
+
+def test_chains_names_ancestors_nearest_first_and_groups_by_kind_and_chain():
+    procs = {
+        1: {"image": "claude.exe"},
+        2: {"ppid": 1, "image": "bash.exe", "cmd": "bash.exe C:\\x\\loop.sh"},
+        3: {"start": 0.15, "end": 0.35, "ppid": 2, "image": "leaf.exe"},
+        4: {"start": 0.45, "ppid": 2, "image": "leaf.exe"},
+        5: {"start": 0.45, "ppid": 2, "image": "other.exe"},
+    }
+    assert _chains(procs) == [{"kind": "leaf.exe", "chain": ["bash.exe loop.sh", "claude.exe"], "count": 2}]
+
+
+def test_chains_resolves_a_parent_born_in_the_same_poll_and_listed_after_its_child():
+    procs = {
+        3: {"start": 0.15, "ppid": 4, "image": "leaf.exe"},
+        4: {"start": 0.15, "image": "python.exe", "cmd": "python.exe -m pkg.mod"},
+    }
+    assert _chains(procs)[0]["chain"] == ["python.exe -m pkg.mod"]
+
+
+def test_chains_end_at_a_parent_that_was_never_seen():
+    procs = {3: {"start": 0.15, "ppid": 77, "image": "leaf.exe"}}
+    assert _chains(procs)[0]["chain"] == ["(exited)"]
+
+
+def test_chains_end_at_a_reused_pid():
+    procs = {
+        3: {"start": 0.15, "ppid": 4, "image": "leaf.exe"},
+        4: {"start": 0.16, "image": "stranger.exe"},
+    }
+    assert _chains(procs)[0]["chain"] == ["(exited)"]
+
+
+def test_chains_keep_the_name_of_a_parent_that_exits_after_the_first_sight():
+    procs = {
+        2: {"end": 0.5, "image": "bash.exe"},
+        3: {"start": 0.65, "ppid": 2, "image": "leaf.exe"},
+    }
+    assert _chains(procs)[0]["chain"] == ["bash.exe"]
+
+
+def test_chains_name_an_unopenable_ancestor_by_image():
+    procs = {
+        2: {"image": "svc.exe", "openable": False},
+        3: {"start": 0.15, "ppid": 2, "image": "leaf.exe"},
+    }
+    assert _chains(procs)[0]["chain"] == ["svc.exe"]
+
+
+def test_chains_stop_at_six_ancestors():
+    procs = {i: {"ppid": i - 1, "image": f"p{i}.exe"} for i in range(1, 10)}
+    procs[20] = {"start": 0.15, "ppid": 9, "image": "leaf.exe"}
+    assert _chains(procs)[0]["chain"] == [f"p{i}.exe" for i in range(9, 3, -1)]
+
+
+@pytest.mark.parametrize("image,cmd,label", [
+    ("python.exe", "python.exe -u -X utf8 -m pytest C:\\s\\test_a.py", "python.exe -m pytest"),
+    ("python.exe", "python.exe C:\\s\\tool.py -m hunter2", "python.exe tool.py"),
+    ("python.exe", "python.exe -m C:\\s\\hunter2", "python.exe"),
+    ("python.exe", "python.exe -c pass -m hunter2", "python.exe"),
+    ("git.exe", "git.exe commit -m hunter2", "git.exe commit"),
+])
+def test_chains_label_a_module_run_and_carry_no_path_or_command_line(image, cmd, label):
+    procs = {
+        2: {"image": image, "cmd": cmd},
+        3: {"start": 0.15, "ppid": 2, "image": "leaf.exe"},
+    }
+    out = _chains(procs)
+    assert out[0]["chain"] == [label]
+    assert "hunter2" not in str(out) and "\\" not in str(out)
+
+
+def test_default_call_has_no_chains_and_opens_no_ancestor():
+    box = Box({2: {"image": "bash.exe"}, 3: {"start": 0.15, "ppid": 2, "image": "leaf.exe"}})
+    assert "chains" not in _run(box)
+    assert box.opened == [3]
+
+
 def test_imports_neither_subprocess_nor_psutil():
     tree = ast.parse(Path(proc_storm.__file__).read_text(encoding="utf-8"))
     names = set()
@@ -247,7 +350,41 @@ def test_live_half_second_window_returns_the_full_shape():
     out = proc_storm.sample(0.5, seen=seen)
     assert out is not None
     assert set(out) == {
-        "window_s", "polls", "starts", "starts_per_s", "short_lived_pct", "kernel_pct",
-        "unattributed_pct", "probe_cpu_s", "kinds"}
+        "window_s", "polls", "starts", "starts_per_s", "short_lived_pct", "short_lived_starts",
+        "busy_pct", "kernel_pct", "unattributed_pct", "probe_cpu_s", "kinds"}
     assert out["polls"] >= 1 and out["probe_cpu_s"] < 0.5
     assert len(seen) == out["starts"]
+
+
+@pytest.mark.parametrize("image,cmd", [
+    ("unimatrix-send.exe", 'unimatrix-send.exe peer "hunter2.py"'),
+    ("node.exe", "node.exe --out=clientname.js"),
+    ("grep.exe", "grep.exe --include=acme-secret.py"),
+    ("bash.exe", "bash.exe -c echo${IFS}hunter2>x.sh"),
+    ("bash.exe", "bash.exe -lc echo${IFS}hunter2>x.sh"),
+    ("python.exe", "python.exe -Ic open('hunter2.py')"),
+    ("pwsh.exe", "pwsh.exe -Comm hunter2>x.ps1"),
+    ("pwsh.exe", "pwsh.exe -cwa hunter2.ps1"),
+    ("powershell.exe", "powershell.exe type>hunter2.ps1"),
+    ("cmd.exe", "cmd.exe /c echo>hunter2.cmd"),
+    ("python.exe", "python.exe - hunter2.py"),
+    ("python.exe", "python.exe - -m hunter2"),
+    ("python.exe", "python.exe -cpass -m hunter2.py"),
+    ("node.exe", "node.exe - hunter2.js"),
+    ("node.exe", "node.exe --experimental-loader hunter2.mjs"),
+])
+def test_an_argument_outside_the_script_position_is_never_published(image, cmd):
+    assert proc_storm._kind(image, cmd) == image
+    assert proc_storm._label(image, cmd) == image
+
+
+@pytest.mark.parametrize("image,cmd,kind", [
+    ("python.exe", "python.exe a.py private.sh", "python.exe a.py"),
+    ("python.exe", "python.exe -X utf8 x.py", "python.exe x.py"),
+    ("bash.exe", "bash.exe x.sh", "bash.exe x.sh"),
+    ("pwsh.exe", "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File x.ps1", "pwsh.exe x.ps1"),
+    ("cmd.exe", "cmd.exe /d /c x.cmd", "cmd.exe x.cmd"),
+    ("hook-run.exe", "hook-run.exe hook-dispatch.py", "hook-run.exe hook-dispatch.py"),
+])
+def test_a_launcher_keeps_its_script_name(image, cmd, kind):
+    assert proc_storm._kind(image, cmd) == kind

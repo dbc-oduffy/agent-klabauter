@@ -138,6 +138,10 @@ heaviest processes with session@repo, when a box's busy streak reaches `box.satu
 tick makes no ssh call and the G-EM decides any kill. A fired line for the local Windows box also
 carries a `storm:` segment from `proc_storm.sample`, which holds that tick for its window.
 
+PROCESS-LOAD: on Windows, both tick forms check one `process_load` workload unit, or one part of it,
+an hour per box through `_process_load_tick` and emit `PROCESS-LOAD RED` or
+`PROCESS-LOAD UNMEASURED` on a change.
+
 THE PARKED LINE STATES WHAT WAS OBSERVED AND ASKS -- IT NEVER ASSERTS. A
 verdict here can never buy certainty (a peer that ended its turn awaiting its
 own long-running async work looks identical, on every available signal, to
@@ -210,7 +214,9 @@ reintroducing the by-path resolver this note retires.
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
+import dataclasses
 import functools
 import getpass
 import io
@@ -2075,6 +2081,229 @@ def _saturation_tick(
         return prev if isinstance(prev, dict) else None
 
 
+_PROCESS_LOAD_INTERVAL_S = 3600.0
+_PROCESS_LOAD_TIMEOUT_S = 30.0
+#: Share of that join a command may run; the rest builds the unit and ends the job.
+_PROCESS_LOAD_HANG_SHARE = 0.8
+#: Process time per run above which one command of a unit is slow.
+_PROCESS_LOAD_BAR_S = 0.5
+#: Cadence of a slow or unmeasurable part, and of the repeated UNMEASURED line.
+_PROCESS_LOAD_SLOW_S = 86400.0
+
+
+def _process_load_is_windows() -> bool:
+    return os.name == "nt"
+
+
+def _process_load_state_path() -> str:
+    """`<budget file>.state.json` under an overriding budget, else one file under the settings home."""
+    override = os.environ.get("COORDINATOR_PROCESS_LOAD_BUDGET")
+    if override:
+        return f"{override}.state.json"
+    from coordinator_core._settings_home import settings_home
+
+    return os.path.join(str(settings_home()), "group-em", "process-load.json")
+
+
+def _process_load_save(path: str, state: dict) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    atomic_write_bytes(path, json.dumps(state, sort_keys=True).encode("utf-8"))
+
+
+def _process_load_check(
+    process_load: Any, unit: str, budget: Optional[dict], part: int, seen: list
+) -> dict:
+    """`check()` for one command of a unit on a daemon thread; a hang or a raise reads as unmeasured.
+
+    `part` is the command's index (0 when the unit no longer has that many), so the parts' process
+    counts sum to the unit's. `seen` receives the unit's whole command count. The command's limit
+    ends a hang before the join gives up, so its spent CPU is reported.
+    """
+    from coordinator_core.benchmarks import process_load_workload
+
+    box: list = []
+
+    @contextlib.contextmanager
+    def units_from(names: Any) -> Any:
+        with process_load_workload.units(names, isolated=True) as built:
+            seen.extend(len(u.commands) for u in built)
+            yield [dataclasses.replace(u, commands=limited(u.commands)) for u in built]
+
+    def limited(commands: tuple) -> tuple:
+        chosen = commands[part:part + 1] or commands[:1]
+        share = _PROCESS_LOAD_TIMEOUT_S * _PROCESS_LOAD_HANG_SHARE / max(1, len(chosen))
+        return tuple(dataclasses.replace(c, timeout_s=min(c.timeout_s, share)) for c in chosen)
+
+    def run() -> None:
+        try:
+            box.append(process_load.check(names=[unit], budget=budget, units_from=units_from))
+        except Exception as exc:
+            box.append({"verdict": "unmeasured", "reason": type(exc).__name__})
+
+    worker = threading.Thread(target=run, name="group-em-process-load", daemon=True)
+    worker.start()
+    worker.join(_PROCESS_LOAD_TIMEOUT_S)
+    if box:
+        return box[0]
+    return {"verdict": "unmeasured", "reason": f"{unit} check timed out",
+            "process_s": _PROCESS_LOAD_TIMEOUT_S}
+
+
+def _process_load_resting(record: dict, part: int, clock: float) -> bool:
+    """True for a command over the bar twice running and read within the last day."""
+    hits = record.get("hits") or []
+    ran = record.get("ran") or []
+    return part < len(hits) and hits[part] >= 2 and 0 <= clock - ran[part] < _PROCESS_LOAD_SLOW_S
+
+
+def _process_load_due(record: dict, clock: float) -> list:
+    """The unit's parts that may run now; empty when the unit is to be skipped."""
+    if record.get("fails", 0) >= 2 and 0 <= clock - record.get("tried", 0.0) < _PROCESS_LOAD_SLOW_S:
+        return []
+    parts = max(1, int(record.get("commands", 0)))
+    return [p for p in range(parts) if not _process_load_resting(record, p, clock)]
+
+
+def _process_load_sized(values: Any, size: int, fill: Any) -> list:
+    values = list(values or [])[:size]
+    return values + [fill] * (size - len(values))
+
+
+def _process_load_overdue(unit: str, record: dict, clock: float) -> Optional[str]:
+    """The daily UNMEASURED line for a unit with no count for a day, marking it said; else None."""
+    since = record.get("since")
+    if since is None or clock - record.get("said", since) < _PROCESS_LOAD_SLOW_S:
+        return None
+    record["said"] = clock
+    return (f"PROCESS-LOAD UNMEASURED {unit} no count for {(clock - since) / 3600:.0f} h: "
+            f"{record.get('reason')}")
+
+
+def _process_load_tick(emit: Callable[[str], None], now: Optional[float] = None) -> None:
+    """Check one workload unit's process count against its budget, hourly per box.
+
+    A unit is read one command an hour on consecutive hours and the summed count is judged; a
+    multi-command unit turns red on two cycles in a row over budget. A command over
+    `_PROCESS_LOAD_BAR_S` per run on two consecutive readings, or a unit unmeasured twice running, is
+    re-read once a day, its last count standing in between. No unit leaves the rotation.
+
+    The hour is claimed without a lock, so two watches ticking at the same moment can both check.
+
+    Emits `PROCESS-LOAD RED` when a unit turns red and `PROCESS-LOAD UNMEASURED` when the check stops
+    being able to measure, repeated daily for each unit that has had no count for a day. The state is
+    claimed before the check runs. Silent off Windows. Never raises.
+    """
+    try:
+        if not _process_load_is_windows():
+            return
+        from coordinator_core.benchmarks import process_load, process_load_workload
+
+        clock = time.time() if now is None else now
+        path = _process_load_state_path()
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                state = json.load(fh)
+        except (OSError, ValueError):
+            state = {}
+        if not isinstance(state, dict):
+            state = {}
+        if 0 <= clock - float(state.get("checked_at", float("-inf"))) < _PROCESS_LOAD_INTERVAL_S:
+            return
+        budget = process_load.load_budget()
+        stamp = json.dumps(budget, sort_keys=True)
+        units = state.get("units") if state.get("budget") == stamp else None
+        units = dict(units or {})
+        names = list(process_load_workload.CHEAP_UNITS)
+        start = int(state.get("next", 0))
+        order = [names[(start + i) % len(names)] for i in range(len(names))]
+        unit = next((n for n in order if _process_load_due(units.get(n, {}), clock)), None)
+        lines = [_process_load_overdue(n, held, clock) for n, held in units.items() if n != unit]
+        lines = [line for line in lines if line]
+        state.update(checked_at=clock, budget=stamp, units=units)
+        if unit is not None:
+            state["next"] = (names.index(unit) + 1) % len(names)
+        _process_load_save(path, state)
+        if unit is None:
+            for line in lines:
+                emit(line)
+            return
+
+        record = dict(units.get(unit, {}))
+        due = _process_load_due(record, clock)
+        part = next((p for p in due if p >= int(record.get("part", 0))), due[0])
+        seen: list = []
+        result = _process_load_check(process_load, unit, budget, part, seen)
+        commands = seen[0] if seen else int(record.get("commands", 0))
+        changed = "commands" in record and record["commands"] != commands
+        if changed:
+            record.update(counts=[], hits=[], ran=[])
+        parts = max(1, commands)
+        if part >= parts:
+            part = 0
+        counts = _process_load_sized(record.get("counts"), parts, None)
+        hits = _process_load_sized(record.get("hits"), parts, 0)
+        ran = _process_load_sized(record.get("ran"), parts, 0.0)
+        reading = (result.get("units") or {}).get(unit) or {}
+        limit = (((budget or {}).get("windows") or {}).get("units") or {}).get(unit)
+        cost = float(result.get("process_s") or 0.0) / max(1, int(result.get("runs") or 1))
+        hits[part] = hits[part] + 1 if cost > _PROCESS_LOAD_BAR_S else 0
+        ran[part] = clock
+        record.update(hits=hits, ran=ran, tried=clock)
+        if seen:
+            record["commands"] = commands
+        pending = False
+        if "processes" in reading and limit is not None:
+            record.update(unmeasured=False, fails=0)
+            state["unmeasured"] = None
+            counts[part] = reading["processes"]
+            later = [p for p in range(part + 1, parts) if not _process_load_resting(record, p, clock)]
+            total = None
+            if changed and parts > 1:
+                record["part"] = 0
+                pending = True
+            elif later:
+                record["part"] = later[0]
+                pending = True
+            else:
+                record["part"] = 0
+                if all(c is not None for c in counts):
+                    total = sum(counts)
+            if total is not None:
+                over = total > limit
+                if parts == 1:
+                    red = unit in (result.get("red") or [])
+                else:
+                    red = over and bool(record.get("over_once") or record.get("red"))
+                if red and not record.get("red"):
+                    lines.append(f"PROCESS-LOAD RED {unit} processes={total} budget={limit}")
+                record.update(red=red, over_once=over)
+                record.pop("since", None)
+                record.pop("said", None)
+        else:
+            reason = result.get("reason") or reading.get("unmeasured") or "no budget"
+            record.setdefault("since", clock)
+            record["reason"] = reason
+            # The per-unit flag stops a unit that stays unmeasured repeating after another measures.
+            if not state.get("unmeasured") and not record.get("unmeasured"):
+                lines.append(f"PROCESS-LOAD UNMEASURED {reason}")
+                record["said"] = clock
+            else:
+                lines += [line for line in [_process_load_overdue(unit, record, clock)] if line]
+            counts[part] = None
+            # The same command is read next, so its second failure slows the unit.
+            record.update(unmeasured=True, part=part, fails=record.get("fails", 0) + 1)
+            state["unmeasured"] = reason
+        record["counts"] = counts
+        if pending:
+            state["next"] = names.index(unit)
+        units[unit] = record
+        _process_load_save(path, state)
+        for line in lines:
+            emit(line)
+    except Exception:  # noqa: BLE001 - a tick never dies on this check
+        return
+
+
 def _saturation_between_ticks(repo_root: str, tick_interval_seconds: float) -> list[str]:
     """One mid-wait saturation sample for `until_event`: refresh the fleet snapshot off-thread, judge,
     write back only the record's `load` key. Returns the lines fired; never raises."""
@@ -2423,7 +2652,7 @@ def kick_fleet_refresh() -> Optional[threading.Thread]:
             try:
                 with holder_lock(lock_base, timeout=0.0):
                     if _fleet_snapshot_due():
-                        fleet_live.gather()
+                        fleet_live.gather(refresh=True)
             except Exception:  # noqa: BLE001 - LockTimeout (peer refreshing) and any gather failure alike
                 pass
 
@@ -2661,6 +2890,7 @@ def tick_once(
         tick_now.timestamp(),
         _saturation_gap_s(tick_interval_seconds),
     )
+    _process_load_tick(emit, tick_now.timestamp())
     try:
         census = _process_census()
     except Exception:
@@ -2928,6 +3158,7 @@ def main(
             )
             prev_links = link_tick(prev_links, emit)
             prev_load = _saturation_tick(prev_load, emit, None, _saturation_gap_s(interval))
+            _process_load_tick(emit)
             stamped = watch_heartbeat.stamp(
                 repo_root,
                 holder_session_id=group_em_session_id or "",

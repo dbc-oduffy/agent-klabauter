@@ -642,6 +642,94 @@ def _far_row(record: dict, timeout: float, invoke: Any, specs: Any = None, membe
             "reason": f"{first['reason']}; unimatrix {second['reason']}"}
 
 
+DIAL_STATE_NAME = "fleet-dial-state.json"
+#: A far box dialled this recently is not dialled again by a refresh gather.
+REFRESH_REUSE_S = 30.0
+#: A box that did not answer waits this long, doubling per failed pass up to ``BACKOFF_MAX_S``.
+BACKOFF_BASE_S = 60.0
+BACKOFF_MAX_S = 300.0
+
+#: Reasons ``box_transport`` gives before any ssh starts.
+_NOT_DIALLED = frozenset({
+    "not_ssh_transport", "no_invoke_path", "transport_row_invalid", "ssh_absent", "invoke_not_coordinator_invoke",
+    "op_not_allowed", "box_not_registered", "invoke_unquotable_for_shell", "relay_key_invalid", "bad_invoke_args",
+})
+
+
+def _refresh_far_row(record: dict, timeout: float, memory: dict) -> dict:
+    """``_far_row`` with one ssh start, two when the first host fails or times out (LAN, then tunnel):
+    when the registry route is dialled and fails, the member
+    route is taken by a later refresh (``memory["leg"]``), not by this one."""
+    from functools import partial
+
+    from coordinator_core.group_em import box_transport
+
+    member = partial(box_transport.query_specs_member, memory=memory)
+    memory["more"] = False
+    if record.get("roster_only"):
+        return _member_row(record, timeout, member)
+    invoke = partial(box_transport.invoke_remote, memory=memory)
+    no_member = False
+    if memory.get("leg") == "member":
+        second = _member_row(record, timeout, member)
+        if not str(second.get("reason")).startswith("no_member_route"):
+            if "_row" in second:
+                return second
+            if second["_fail"] != STATE_BUSY and not memory.get("more"):
+                memory.pop("leg", None)
+            answered = memory.get("registry_answer")
+            if answered and second["_fail"] in (STATE_UNREACHABLE, STATE_TIMED_OUT):
+                return {"_fail": answered[0], "reason": f"{answered[1]}; unimatrix {second['reason']}"}
+            return second
+        memory.pop("leg", None)
+        no_member = True
+    first = _registry_row(record, timeout, invoke, box_transport.query_specs)
+    if "_row" in first or first["_fail"] in (STATE_BUSY, STATE_OP_MISSING):
+        return first
+    if first["reason"] in _NOT_DIALLED:
+        second = _member_row(record, timeout, member)
+        return first if str(second.get("reason")).startswith("no_member_route") else second
+    if box_transport.box_answered(first.get("_res") or {}):
+        memory["registry_answer"] = [first["_fail"], first["reason"]]
+    else:
+        memory.pop("registry_answer", None)
+    if not no_member:
+        memory["leg"], memory["more"] = "member", True
+    return first
+
+
+def _read_dial_state(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
+
+
+def _held_outcome(memory: dict, now: float) -> Optional[dict]:
+    """The last dial's outcome while its wait has not passed, else None."""
+    at, hold, out = memory.get("at"), memory.get("wait"), memory.get("out")
+    if not (isinstance(at, (int, float)) and isinstance(hold, (int, float)) and isinstance(out, dict)):
+        return None
+    return out if 0 <= now - at < hold else None
+
+
+def _remember_dial(memory: dict, out: dict, now: float) -> None:
+    """Stamp ``memory`` with a dial's outcome and the wait before the next; nothing when nothing was dialled."""
+    reason = str(out.get("reason") or "")
+    if out.get("_fail") == STATE_BUSY or reason in _NOT_DIALLED or reason.startswith("no_member_route"):
+        return
+    hold = REFRESH_REUSE_S
+    if out.get("_fail") not in (STATE_UNREACHABLE, STATE_TIMED_OUT):
+        memory["fails"] = 0
+    elif memory.get("more"):
+        hold = BACKOFF_BASE_S
+    else:
+        memory["fails"] = int(memory.get("fails") or 0) + 1
+        hold = min(BACKOFF_BASE_S * 2 ** min(memory["fails"] - 1, 8), BACKOFF_MAX_S)
+    memory.update(at=now, wait=hold, out={k: v for k, v in out.items() if k != "_res"})
+
+
 def _local_row(local_sample: Any) -> dict:
     raw = (local_sample or sample_local)()
     if not isinstance(raw, dict):
@@ -652,8 +740,13 @@ def _local_row(local_sample: Any) -> dict:
 def gather(boxes: Optional[list] = None, timeout: float = DEFAULT_TIMEOUT_S, invoke: Any = None,
            local_sample: Any = None, cache_path: Optional[Path] = None, local_id: Optional[str] = None,
            now: Optional[float] = None, snapshot_path: Optional[Path] = None, specs: Any = None,
-           member_specs: Any = None) -> list:
+           member_specs: Any = None, refresh: bool = False) -> list:
     """One live row per registered box plus this box, fetched in parallel; never drops a box, never raises.
+
+    ``refresh=True`` (the watch's periodic call, over the real transport) starts at most two ssh per far
+    box, repeats a box's last outcome while its wait has not passed (``REFRESH_REUSE_S``, or the backoff
+    of a box that does not answer) without re-stamping it in the live snapshot, and keeps that state in
+    ``DIAL_STATE_NAME`` beside the snapshot. It ignores ``invoke``, ``specs`` and ``member_specs``.
 
     ``boxes=None`` reads the registry plus the signed-membership roster through ``known_boxes`` (one record
     per physical box); a ``roster_only`` record is asked over its Unimatrix member route.
@@ -696,25 +789,49 @@ def gather(boxes: Optional[list] = None, timeout: float = DEFAULT_TIMEOUT_S, inv
         records.append({"box_id": local})
     cache = read_last_known(cache_path)
     stamp = time.time() if now is None else now
+    snapshot_target = Path(snapshot_path) if snapshot_path is not None else (
+        Path(cache_path).parent / LIVE_SNAPSHOT_RELPATH.name if cache_path is not None else live_snapshot_path())
+    dial_path = snapshot_target.with_name(DIAL_STATE_NAME)
+    dial_state = _read_dial_state(dial_path) if refresh else {}
+    held: dict = {}
+    work: dict = {}
     pool = ThreadPoolExecutor(max_workers=max(1, len(records)))
     futures = {}
     for rec in records:
         if rec["box_id"] == local:
             futures[rec["box_id"]] = pool.submit(_local_row, local_sample)
+        elif refresh:
+            memory = dial_state.setdefault(rec["box_id"], {})
+            out = _held_outcome(memory, stamp)
+            if out is None:
+                # A copy: a thread that outlives the wait must not mutate the state being written.
+                work[rec["box_id"]] = dict(memory)
+                futures[rec["box_id"]] = pool.submit(_refresh_far_row, rec, timeout, work[rec["box_id"]])
+            else:
+                held[rec["box_id"]] = out
         else:
             futures[rec["box_id"]] = pool.submit(_far_row, rec, timeout, invoke, specs, member_specs)
     wait(list(futures.values()), timeout=2 * timeout * _TIMEOUT_GRACE)
     pool.shutdown(wait=False, cancel_futures=True)
     rows, fresh = [], dict(cache)
     for rec in records:
-        box_id, fut = rec["box_id"], futures[rec["box_id"]]
-        if not fut.done():
-            out: dict = {"_fail": STATE_TIMED_OUT, "reason": "timeout"}
+        box_id = rec["box_id"]
+        fut = futures.get(box_id)
+        if fut is None:
+            out: dict = held[box_id]
+        elif not fut.done():
+            out = {"_fail": STATE_TIMED_OUT, "reason": "timeout"}
         else:
             try:
                 out = fut.result()
             except Exception as exc:  # noqa: BLE001 - one box never sinks the call
                 out = {"_fail": STATE_ERROR, "reason": f"{type(exc).__name__}: {exc}"}
+        if refresh and fut is not None and box_id != local:
+            if isinstance(out.get("_row"), dict) and out["_row"].get("sampled_at") is None:
+                out = {**out, "_row": {**out["_row"], "sampled_at": stamp}}
+            if fut.done():
+                dial_state[box_id] = work[box_id]
+            _remember_dial(dial_state[box_id], out, stamp)
         raw = out.get("_row")
         if isinstance(raw, dict):
             row = normalize_row(box_id, {**raw, "state": STATE_OK})
@@ -742,8 +859,9 @@ def gather(boxes: Optional[list] = None, timeout: float = DEFAULT_TIMEOUT_S, inv
             pass  # best-effort: the rows are still returned; only last-known persistence is lost
     rows = sorted(rows, key=lambda r: (str(r["alias"]), r["box"]))
     try:
-        write_live_snapshot(rows, stamp, snapshot_path if snapshot_path is not None else (
-            Path(cache_path).parent / LIVE_SNAPSHOT_RELPATH.name if cache_path is not None else None))
+        write_live_snapshot([r for r in rows if r["box"] not in held], stamp, snapshot_target)
+        if refresh:
+            atomic_write_bytes(dial_path, (json.dumps(dial_state, sort_keys=True) + "\n").encode("utf-8"))
     except OSError:
         pass  # best-effort: the live snapshot is a convenience for the idle-balance tick
     return rows
