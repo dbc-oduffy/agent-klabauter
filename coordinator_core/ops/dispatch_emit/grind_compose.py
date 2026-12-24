@@ -2642,10 +2642,11 @@ def _restore_ticks(blocks: list[tuple[str, str]]) -> list[tuple[str, str]]:
     """
     out: list[tuple[str, str]] = []
     for title, block in blocks:
-        if block.startswith(_SHARED_TAIL_OPEN):
-            line, _, rest = block.partition("\n")
-            block = line.replace(_TICK_SENTINEL, "\\`") + "\n" + rest
-        out.append((title, block.replace(_TICK_SENTINEL, "`")))
+        lines = [
+            line.replace(_TICK_SENTINEL, "\\`" if line.startswith(_SHARED_TAIL_OPEN) else "`")
+            for line in block.split("\n")
+        ]
+        out.append((title, "\n".join(lines)))
     return out
 
 

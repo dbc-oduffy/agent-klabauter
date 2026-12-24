@@ -20,8 +20,8 @@ Usage:
 
     with-tier-t-slot -- python3 -m pytest path/test_x.py::test_case
 
-Every flag MUST appear before the -- separator; nothing after it is
-interpreted, matching with-suite-mutex's and scoped-git-commit's hard split.
+Every flag MUST appear before the -- separator; after it only leading NAME=value
+words are read, and become the child's environment as in a shell.
 
 Negative spec:
   - Does NOT parse, validate, or rewrite the wrapped command. It is not
@@ -46,7 +46,7 @@ import shutil
 import signal
 import subprocess
 import sys
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 
 def _wants_help(argv: List[str]) -> bool:
@@ -327,6 +327,20 @@ def _parse_args(argv: List[str]) -> Tuple[Optional[str], float, List[str]]:
     return owner_label, wait, command
 
 
+_ENV_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def _split_env(command: List[str]) -> Tuple[Dict[str, str], List[str]]:
+    """Leading ``NAME=value`` words and the command after them. Trap: the suite guard puts this wrapper in front of the
+    whole command text, so a shell assignment prefix arrives here as argv[0]."""
+    assigned: Dict[str, str] = {}
+    rest = list(command)
+    while rest and _ENV_ASSIGN_RE.match(rest[0]):
+        name, value = rest.pop(0).split("=", 1)
+        assigned[name.upper() if sys.platform == "win32" else name] = value
+    return assigned, rest
+
+
 def _is_pytest_command(command: List[str]) -> bool:
     """True for `pytest ...`, `py.test ...` or `<python> -m pytest ...`; only those get the capped Job Object and depth sentinel."""
     if not command:
@@ -353,6 +367,11 @@ def main(argv: List[str]) -> int:
     owner_label, wait, command = _parse_args(argv)
     if not command:
         return 2
+    cmd_text = " ".join(command)
+    assigned, command = _split_env(command)
+    if not command:
+        print("with-tier-t-slot: no command after the NAME=value words.\n" + _USAGE, file=sys.stderr)
+        return 2
 
     launch_command = _win32_resolve_command(command)
     if launch_command is None:
@@ -360,7 +379,6 @@ def main(argv: List[str]) -> int:
 
     _install_signal_handlers()
     owner = tier_t_slots.owner_id() if owner_label is None else owner_label
-    cmd_text = " ".join(command)
 
     # The slot is acquired BEFORE the child is launched, so a timeout refuses
     # with the command never started. It is recorded under this wrapper's own
@@ -394,11 +412,14 @@ def main(argv: List[str]) -> int:
             )
             return _EXIT_SLOT_TIMEOUT
         popen_kwargs = no_console_passthrough_kwargs()
+        child_environ = {**os.environ, **assigned}
+        if assigned:
+            popen_kwargs["env"] = child_environ
         if _is_pytest_command(command):
             from coordinator_core.diagnostics import contained_run
             from coordinator_core.testing import spawn_depth
 
-            popen_kwargs["env"] = spawn_depth.child_env(os.environ)
+            popen_kwargs["env"] = spawn_depth.child_env(child_environ)
             proc, close_job = contained_run.spawn_in_capped_job(
                 launch_command, popen_kwargs=popen_kwargs
             )

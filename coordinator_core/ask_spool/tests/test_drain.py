@@ -7,6 +7,7 @@ import os
 import stat
 import sys
 import time
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -1100,7 +1101,9 @@ def _spool_args(root, args, sid="sess1", tuid="tu1"):
         {"tool_name": "Workflow", "session_id": sid, "tool_use_id": tuid, "cwd": str(root),
          "tool_input": {"name": "ask", "args": args}}
     ).encode()
-    record.spool_ask(str(root), payload, session_id=sid, tool_use_id=tuid, reason="engine_unreachable")
+    spool_id, created = record.spool_ask(str(root), payload, session_id=sid, tool_use_id=tuid, reason="engine_unreachable")
+    assert created
+    return spool_id
 
 
 class _Seen:
@@ -1147,6 +1150,105 @@ def test_replay_names_the_submitting_anchor_repo_so_the_real_evaluate_does_not_r
     assert "different repos" not in _reason(seen.envelopes[0])
 
 
+@pytest.mark.parametrize(
+    "holders", [("home",), ("home", "elsewhere"), ("elsewhere",), ()], ids=["spool-repo", "both", "foreign-only", "missing"]
+)
+def test_replay_of_a_relative_sizing_names_the_spool_repo_when_the_session_is_anchored_elsewhere(
+    tmp_path, monkeypatch, holders
+):
+    from coordinator_core.bash_guards import _write_bump_applicability as wba
+
+    home, elsewhere = tmp_path / "home", tmp_path / "elsewhere"
+    for repo in (home, elsewhere):
+        repo.mkdir()
+        write_checkout_head(repo)
+    for name in holders:
+        path = tmp_path / name / SIZING
+        path.parent.mkdir(parents=True)
+        path.write_text("id: s1\n", encoding="utf-8")
+    monkeypatch.setattr(wba, "resolve_launch_anchor", lambda *a, **k: str(elsewhere))
+    monkeypatch.setattr(wba, "launch_anchor_disagreement", lambda *a, **k: None)
+    spool_id = _spool_args(home, {"sizing": SIZING})
+    seen, got = Engine(home), []
+    counts = drain.run(str(home), evaluate=lambda p: got.append(p) or seen(p))
+    if "home" not in holders:
+        assert got == [] and seen.calls == 0
+        assert counts["withdrawn"] == 1 and counts["minted"] == 0
+        assert _withdrawn(home, spool_id)["withdraw_reason"].startswith(f"stale: sizing {SIZING} is gone")
+        return
+    assert len(got) == 1
+    assert got[0]["tool_input"]["args"].get("repo") == str(home.resolve())
+
+
+class _SubmitIntercepted(Exception):
+    """Stop as soon as the submit hook's root has resolved."""
+
+
+@pytest.fixture
+def checkouts(tmp_path):
+    roots = {name: write_checkout_head(tmp_path / name) for name in ("home", "foreign")}
+    for name, files in (("home", ("example", "both")), ("foreign", ("both", "decoy"))):
+        sizings = roots[name] / "state" / "sizings"
+        sizings.mkdir(parents=True)
+        for stem in files:
+            (sizings / f"{stem}.yaml").write_text(f"id: {name}\n", encoding="utf-8")
+    return roots
+
+
+@pytest.mark.parametrize(
+    "project, primary, explicit, sizing, expected",
+    [
+        pytest.param(None, None, None, "example", "home", id="no-env"),
+        pytest.param("foreign", "home", None, "example", "home", id="primary-anchor"),
+        pytest.param("foreign", None, "home", "example", "home", id="explicit-home"),
+        pytest.param("home", "home", "foreign", "example", "foreign", id="explicit-foreign"),
+        pytest.param("foreign", None, None, "example", "home", id="foreign-env-only"),
+        pytest.param("foreign", None, None, "both", "home", id="sizing-in-both"),
+        pytest.param("foreign", None, None, "decoy", "home", id="foreign-only-decoy"),
+        pytest.param("foreign", None, None, "absent", "home", id="sizing-absent"),
+        pytest.param("foreign", "home", None, None, "home", id="words-with-primary"),
+        pytest.param("foreign", None, None, None, "foreign", id="words-without-primary"),
+    ],
+)
+def test_mint_submit_root(checkouts, monkeypatch, project, primary, explicit, sizing, expected):
+    from coordinator_core.bash_guards import _write_bump_applicability as anchors
+    from coordinator_core.hooks import submit_engine_ask
+
+    home, foreign = checkouts["home"], checkouts["foreign"]
+    monkeypatch.chdir(foreign)
+    if project is None:
+        monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    else:
+        monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(checkouts[project]))
+    recorded = str(checkouts[primary]) if primary else None
+    monkeypatch.setattr(anchors, "read_session_start_record", lambda *_args, **_kwargs: recorded)
+
+    args = {"ask": "Describe the requested work"} if sizing is None else {"sizing": f"state/sizings/{sizing}.yaml"}
+    if explicit:
+        args["repo"] = str(checkouts[explicit])
+    session_id = "fixture-ask-spool-root"
+    header = {"session_id": session_id, "repo_root": str(home)}
+    payload = {"cwd": str(home), "session_id": session_id, "tool_input": {"args": args}}
+    original = deepcopy(payload)
+    foreign_entries = set(foreign.rglob("*"))
+    selected = []
+
+    def intercept(submit):
+        submit_args = submit["tool_input"]["args"]
+        assert {key: value for key, value in submit_args.items() if key != "repo"} == {
+            key: value for key, value in original["tool_input"]["args"].items() if key != "repo"
+        }
+        selected.append(submit_engine_ask._repo_root(submit_args.get("repo"), submit))
+        raise _SubmitIntercepted
+
+    with pytest.raises(_SubmitIntercepted):
+        drain._mint(home, header, payload, intercept, set())
+
+    assert payload == original
+    assert set(foreign.rglob("*")) == foreign_entries
+    assert selected == [checkouts[expected]], f"submit selected {selected}, expected {checkouts[expected]}"
+
+
 def test_a_live_submission_with_a_disagreeing_anchor_is_still_refused(tmp_path, monkeypatch, _first_turn):
     from coordinator_core.bash_guards import _write_bump_applicability as wba
     from coordinator_core import warp_fire
@@ -1170,12 +1272,12 @@ def test_replay_leaves_payload_alone_on_agreement_an_own_repo_or_no_anchor(tmp_p
 
     monkeypatch.setattr(wba, "launch_anchor_disagreement", lambda *a, **k: (str(tmp_path / "a"), str(tmp_path / "b")))
     own = {"tool_input": {"args": {"ask": "x", "repo": "rel"}}, "session_id": "s"}
-    assert drain._naming_submitting_repo(own) is own
+    assert drain._naming_submitting_repo(tmp_path, own) is own
     asks = {"tool_input": {"args": {"asks": [{"ask": "x", "repo": "/r"}]}}, "session_id": "s"}
-    assert drain._naming_submitting_repo(asks) is asks
+    assert drain._naming_submitting_repo(tmp_path, asks) is asks
     legacy = {"tool_input": {"args": {"ask": "x"}}}
-    assert drain._naming_submitting_repo(legacy) is legacy
-    text = drain._naming_submitting_repo({"tool_input": {"args": "bare ask"}, "session_id": "s"})
+    assert drain._naming_submitting_repo(tmp_path, legacy) is legacy
+    text = drain._naming_submitting_repo(tmp_path, {"tool_input": {"args": "bare ask"}, "session_id": "s"})
     assert text["tool_input"]["args"] == {"ask": "bare ask", "repo": str(tmp_path / "a")}
 
 

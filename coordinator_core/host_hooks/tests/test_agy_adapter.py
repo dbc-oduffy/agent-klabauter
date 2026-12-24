@@ -127,9 +127,7 @@ def test_single_target_replacement_maps_to_edit_old_new_string_beside_the_origin
     assert "old_string" not in ev.tool_input
 
 
-def test_edits_list_maps_to_multiedit_and_projects_while_unprojectable_list_stays_edit(tmp_path: Path) -> None:
-    from coordinator_core.session import xs_lane_budget
-
+def test_edits_list_maps_to_multiedit_while_unprojectable_list_stays_edit(tmp_path: Path) -> None:
     target = tmp_path / "a.py"
     target.write_text("one\ntwo\nthree\n", encoding="utf-8")
     edits = [{"Target": "one", "Replacement": "1"}, {"target": "three", "replacement": "3"}]
@@ -138,7 +136,7 @@ def test_edits_list_maps_to_multiedit_and_projects_while_unprojectable_list_stay
     assert ev.tool_input["edits"] == [
         {"old_string": "one", "new_string": "1"}, {"old_string": "three", "new_string": "3"},
     ]
-    assert xs_lane_budget.project(ev.tool_input["file_path"], ev.tool_input) == "1\ntwo\n3\n"
+    assert ev.tool_input["file_path"] == str(target)
     ev = AgyAdapter().adapt_event(_edit_call("edit_file", {"Path": str(target), "Edits": [{"Other": "x"}, "bad"]}))
     assert ev.tool_name == "Edit"
     assert "edits" not in ev.tool_input and "old_string" not in ev.tool_input
@@ -146,14 +144,12 @@ def test_edits_list_maps_to_multiedit_and_projects_while_unprojectable_list_stay
     assert ev.tool_name == "Write" and "old_string" not in ev.tool_input
 
 
-def test_write_to_file_CodeContent_maps_to_content_and_projects(tmp_path: Path) -> None:
-    from coordinator_core.session import xs_lane_budget
-
+def test_write_to_file_CodeContent_maps_to_content(tmp_path: Path) -> None:
     target = tmp_path / "new.py"
     ev = AgyAdapter().adapt_event(_edit_call("write_to_file", {"TargetFile": str(target), "CodeContent": "print(1)\n"}))
     assert ev.tool_name == "Write"
     assert ev.tool_input["content"] == "print(1)\n"
-    assert xs_lane_budget.project(ev.tool_input["file_path"], ev.tool_input) == "print(1)\n"
+    assert ev.tool_input["file_path"] == str(target)
     ev = AgyAdapter().adapt_event(_edit_call("edit_file", {"Path": str(target), "CodeContent": "x"}))
     assert "content" not in ev.tool_input
 

@@ -41,15 +41,12 @@ LATE_DENY = {"permissionDecision": "deny", "permissionDecisionReason": LATE_REAS
 POST_WAIT_STEPS = {
     "_record_engine_unreachable": "engine_unreachable_record",
     "_write_nudge_verdict": "nudge",
-    "_nag_text": "nag",
     "_cold_verdict": "cold_chain",
     "_degrade": "degrade_row",
     "_log_fail_open": "fail_open_log",
 }
 DETAIL_FUNCTIONS = {
     "_is_worker_event": "worker_check",
-    "_measure": "nag_measure",
-    "nag_text": "nag_text",
     "record_degrade": "record_degrade",
     "_fail_open_class": "fail_open_class",
 }
@@ -186,8 +183,6 @@ class World:
         self._build_repo()
 
     def _build_repo(self) -> None:
-        from coordinator_core.session import xs_lane_budget
-
         repo, env = self.repo, self.env
         _git(repo, env, "init", "-q")
         _git(repo, env, "config", "user.email", "probe@example.invalid")
@@ -197,18 +192,8 @@ class World:
             (repo / name).write_text("".join("v%d = %d\n" % (i, i) for i in range(400)), encoding="utf-8")
         _git(repo, env, "add", "--", *names)
         _git(repo, env, "commit", "-q", "-m", "base")
-        base_sha = _git(repo, env, "rev-parse", "HEAD")
         for name in names:
             (repo / name).write_text("".join("v%d = %d\n" % (i, i + (i % 7 == 0)) for i in range(400)), encoding="utf-8")
-        assert xs_lane_budget.open_xs_lane(repo, SESSION, base_sha), "no lane record"
-        for name in names:
-            xs_lane_budget.add_path(repo, SESSION, name)
-        self.hub = xs_lane_budget.lane_path(repo, SESSION).parent
-        assert len(xs_lane_budget.read_lane(repo, SESSION)["paths"]) == len(names)
-
-    def clear_nag_stamps(self) -> None:
-        for stamp in self.hub.glob("op-dispatch-nag.*"):
-            stamp.unlink()
 
     def payload(self, perforce: bool = False) -> dict:
         tool, args = ("mcp__example_game_repo__source_control_submit", {}) if perforce else (
@@ -326,11 +311,6 @@ def profile_child(engine: str, repo: str, warm_first: bool) -> None:
         shim._dial = lambda request: {"result": {}}
         shim.run("codex", json.dumps(payload))
         shim._dial = dial
-        from coordinator_core.session import xs_lane_budget
-
-        # The warm-up claimed the nag check stamp; left in place it throttles the profiled measurement away.
-        for stamp in xs_lane_budget.lane_path(repo, SESSION).parent.glob("op-dispatch-nag.*"):
-            stamp.unlink()
     profiler = cProfile.Profile()
     profiler.enable()
     shim.run("codex", json.dumps(payload))
@@ -346,7 +326,6 @@ def profile_child(engine: str, repo: str, warm_first: bool) -> None:
 
 
 def profile_pass(world: World, warm_first: bool) -> dict:
-    world.clear_nag_stamps()
     proc = subprocess.run(
         [sys.executable, str(Path(__file__).resolve()), "--profile-child", str(world.engine), str(world.repo),
          str(int(warm_first))],
@@ -359,7 +338,6 @@ def profile_pass(world: World, warm_first: bool) -> dict:
 
 
 def run_call(world: World, call, engine_state: str, perforce: bool = False) -> dict:
-    world.clear_nag_stamps()
     allows, degrades = len(world.log_lines("host-guard-allows.jsonl")), len(world.log_lines("host-guard-degrades.jsonl"))
     answer, wall, cpu = call(world.payload(perforce))
     new_allows = world.log_lines("host-guard-allows.jsonl")[allows:]

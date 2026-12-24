@@ -11,11 +11,11 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core import warp_fire
 from coordinator_core.host_hooks import shim
 from coordinator_core.host_hooks.tests import _host_parity_matrix as matrix
 from coordinator_core.hooks import _em_write_budget as leaf
 from coordinator_core.hooks import nudge_em_code_dispatch as nudge_mod
+
 
 def _case(cell_id: str, seam: str, family: str):
     return pytest.param(seam, family, id=cell_id)
@@ -30,7 +30,7 @@ def _only(seam: str):
 
 @pytest.fixture(autouse=True)
 def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    from coordinator_core.session import core, xs_lane_budget
+    from coordinator_core.session import core
     from coordinator_core.session_baton import store
     from coordinator_core.warm import telemetry
 
@@ -39,13 +39,10 @@ def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(sys_tmp))
     for mod in (nudge_mod, leaf):
         monkeypatch.setattr(mod, "_is_bootstrap_or_out_of_repo", lambda file_path: False)
-        monkeypatch.setattr(mod, "_session_sizing_state", lambda payload, sid: (False, False))
     monkeypatch.setattr(store, "baton_dir", lambda sid, cwd=None: tmp_path / "hub" / sid)
-    monkeypatch.setattr(warp_fire, "_counter_dir", lambda: tmp_path / "nag-counters")
     monkeypatch.setattr(telemetry, "record_degrade", lambda **kw: None)
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings-home"))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-data"))
-    monkeypatch.setattr(xs_lane_budget, "CONSECUTIVE_LIMIT", 1)
     monkeypatch.setattr(core, "stable_pid_alive", lambda *a, **k: True)
     matrix.clear_host_env(monkeypatch)
     monkeypatch.setattr(shim, "_cold_verdict", lambda event, engine_event: None)
@@ -84,7 +81,7 @@ def test_s1_session_start_orientation_is_injected(tmp_path, seam, family):
     out = session_context.context(payload, {}, plugin_root=tmp_path / "root",
                                   observed={"native_main": True, "exec_worker": False}, family=family)
     text = out["hookSpecificOutput"]["additionalContext"]
-    assert "audience: em" in text and "engine_ask.submit" in text, text
+    assert "audience: em" in text and "engine_ask.submit" not in text, text
     from coordinator_core.agent_pipe.model_tiers import model_for_agent
 
     assert f"model={model_for_agent(family, 'coordinator:executor')}" in text, text
@@ -104,13 +101,14 @@ def test_s3_native_spawn_draws_the_assignment_advisory(tmp_path, seam, family):
     matrix.seed_goal_turn(tmp_path / "hub", sid)
     pay = json.loads(json.dumps(matrix.payload(family, "spawn", sid, str(repo))).replace("do the thing", "implement the parser fix"))
     text = matrix.drive(family, pay)
-    assert "engine_ask.submit" in text and '"deny"' not in text, text
+    assert '"deny"' not in text, text
+    # Claude's Agent-dispatch nudge is a separate, kept advisory; only the other hosts' shim nag is gone.
+    assert ("engine_ask.submit" in text) == (family == "claude"), text
 
 
 @pytest.mark.parametrize("seam,family", _only("S4-em"))
-def test_s4_an_unsized_em_write_is_refused(tmp_path, seam, family):
-    answers = _edits(tmp_path, family, "s4em-" + family, worker=False)
-    assert DENY_TEXT in answers[-1] and '"deny"' in answers[-1], answers
+def test_s4_an_unsized_em_write_draws_nothing(tmp_path, seam, family):
+    _assert_untouched(_edits(tmp_path, family, "s4em-" + family, worker=False))
 
 
 @pytest.mark.parametrize("seam,family", _only("S4-exec"))
@@ -126,11 +124,10 @@ def test_s4_an_engine_fired_executor_write_is_admitted(tmp_path, monkeypatch, se
 
 @pytest.mark.parametrize("seam,family", _only("S4-exec-bare"))
 def test_s4_a_parent_id_in_env_alone_is_not_worker_proof(tmp_path, monkeypatch, seam, family):
-    """Parent id in the env with no registry row, no bound parent run, no receipt: still an EM, so the gradient
-    refuses. Worker proof is disk-side (see S4-exec/muse and test_engine_route_state_muse_worker.py)."""
+    """Parent id in the env with no registry row, no bound parent run, no receipt: still an EM, whose edit
+    with no live run draws nothing."""
     matrix.worker_env(family, monkeypatch)
-    answers = _edits(tmp_path, family, "00000000-0000-4000-8000-0000000000b1", worker=False)
-    assert '"deny"' in answers[-1], answers
+    _assert_untouched(_edits(tmp_path, family, "00000000-0000-4000-8000-0000000000b1", worker=False))
 
 
 @pytest.mark.parametrize("seam,family", _only("S5"))

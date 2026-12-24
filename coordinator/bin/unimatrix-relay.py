@@ -57,7 +57,7 @@ Modes, read from SSH_ORIGINAL_COMMAND:
                     `no_peer` without `--peer`.
   keypin <box_id>   read {"box_id", "key_b64"} (one JSON line on stdin) and pin that key through
                     relayed_grant_peer.receive_key_pin; refused `no_peer` without the forced command's
-                    `--peer`, `issuer_not_peer` unless box_id is that peer or the opaque id its member row binds.
+                    `--peer`, `issuer_not_peer` unless box_id is that peer or an opaque id accepted for it (below).
   roll-call-reply   read one roll-call reply (a JSON object on stdin) and hand it to the engine's
                     groupem.roll_call_reply with `forwarded_by` set to the forced command's `--peer`
                     (any `forwarded_by` or `origin_box` in the payload is dropped); refused `no_peer`
@@ -67,7 +67,8 @@ Modes, read from SSH_ORIGINAL_COMMAND:
                     {"ok": false, "reason"} and exit 1 when the engine cannot run.
   grant, revoke and keypin accept an issuer box that is the pinned member's name, or the opaque
   `issuer_box_id` (`box-<hex>`) the signed membership row binds in its `box_id` to the member the
-  pinned key belongs to; any other issuer is refused `issuer_not_peer`.
+  pinned key belongs to. An opaque id no row binds is accepted for a `--peer` that is itself a member's name and
+  whose row binds no id: the login already proves that member. Any other issuer is refused `issuer_not_peer`.
   membership get    print the held signed membership snapshot (canonical JSON line, then its
                     base64 signature line); exit 1 when none is held.
   membership put    read the snapshot line and base64 signature line (and an optional signer
@@ -2694,6 +2695,7 @@ def fold_box_id(name):
     return folded
 
 
+_OPAQUE_ID_RE = re.compile(r"box-[0-9a-f]{8}")
 _PEER_TAIL_RE = re.compile(r"\s--peer\s+(\S+)\s*$")
 
 
@@ -2714,7 +2716,10 @@ def _pinned_key_bodies(pin, path):
 
 
 def resolve_peer(peer, issuer_box, home=None, authorized_keys=None, run=None) -> "str | None":
-    """The member box name `issuer_box` (a name or the opaque id its signed row binds) is accepted as under the `--peer` pin, else None."""
+    """The member box name `issuer_box` (a name or an opaque id) is accepted as under the `--peer` pin, else None.
+
+    An opaque id that no signed row binds adds no claim to the login, so it reads as `peer` when `peer` is a
+    member's name and that row binds no id of its own; the tag must still verify under that member's pinned key."""
     if not isinstance(peer, str) or not isinstance(issuer_box, str) or not issuer_box:
         return None
     if fold_box_id(peer) == fold_box_id(issuer_box):
@@ -2723,11 +2728,14 @@ def resolve_peer(peer, issuer_box, home=None, authorized_keys=None, run=None) ->
         path = authorized_keys or effective_authorized_keys(Path.home() / ".ssh" / "authorized_keys")[0]
         pinned = _pinned_key_bodies(peer, path)
         membership = load_membership()
-        if not pinned or membership is None:
+        if membership is None:
             return None
         members = membership.verified_members(Path(home) if home is not None else settings_home(),
                                               **({"run": run} if run is not None else {}))
         row = membership.member_for_box_id(members, issuer_box)
+        if row is None and _OPAQUE_ID_RE.fullmatch(issuer_box.lower()):
+            own = next((m for m in members if fold_box_id(m["box"]) == fold_box_id(peer)), None)
+            return own["box"] if own is not None and not own.get("box_id") else None
         if row is not None and pinned & set(membership.member_key_bodies(row)):
             return row["box"]
     except Exception:  # noqa: BLE001 -- an unreadable or unverifiable membership refuses

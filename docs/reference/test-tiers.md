@@ -386,7 +386,6 @@ the floor (cap 6), within budget with headroom under the 720s target. Read the l
 | `coordinator/bin/tests/test_cc_invoke_stamped_in_process.py` | 2.5 | complete |
 | `coordinator_core/benchmarks/tests/test_land_run_leg_budget_profile_real_record.py` | 2.5 | complete |
 | `coordinator_core/testing/test_spawn_depth.py` | 2.5 | complete |
-| `coordinator_core/hooks/tests/test_guard_em_prefire_survey.py` | 2.5 | complete |
 | `coordinator/bin/tests/test_unimatrix_pair.py` | 2.5 | complete |
 | `coordinator_core/ops/dispatch_emit/tests/test_op_emission_receipt.py` | 2.5 | complete |
 | `coordinator/lib/percolate/tests/test_import_closure_commit_names.py` | 2.5 | complete |
@@ -566,7 +565,6 @@ the floor (cap 6), within budget with headroom under the 720s target. Read the l
 | `coordinator_core/warm/tests/test_entrypoint_argv_route_parity.py` | 1.7 | complete |
 | `coordinator_core/warm/tests/test_two_homes_one_warm_server.py` | 1.7 | complete |
 | `coordinator_core/ops/dispatch_emit/tests/test_ask_fanout_sizings_arm.py` | 1.7 | complete |
-| `coordinator_core/hooks/tests/test_guard_em_prefire_survey_through_hook_run.py` | 1.7 | complete |
 | `coordinator_core/install/tests/test_door_install.py` | 1.7 | complete |
 | `coordinator_core/ops/docgen/tests/test_doc_render.py` | 1.6 | complete |
 | `coordinator_core/ops/dispatch_emit/tests/test_ask_compose_reacher_legs_per_arm.py` | 1.6 | complete |

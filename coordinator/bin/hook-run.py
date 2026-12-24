@@ -403,9 +403,13 @@ _WHEN_APPLIES_PREFIX = "--when-applies="
 _RETIRED_HOOK_OPS = frozenset(
     "hooks." + name
     for name in (
+        "em_submit_injection",
         "guard_doctrine_surface_bash_write",
+        "guard_em_prefire_survey",
         "guard_kira_verdict_routed",
         "guard_review_integrator_sidecar_intake",
+        "nudge_em_code_dispatch",
+        "nudge_em_turn_budget",
         "nudge_harness_directive_dispatch",
         "nudge_improvement_queue_write",
         "nudge_unrouted_sizing",
@@ -416,6 +420,7 @@ _RETIRED_HOOK_OPS = frozenset(
         "stop_em_report_altitude",
     )
 )
+_RETIRED_BESIDE_SUBMIT = frozenset({"hooks.em_submit_injection"})
 _RETIRED_LEGS = frozenset({"em-presubmit-advisory", "guard-corpus-first"})
 
 
@@ -483,10 +488,11 @@ def main(argv: "list[str] | None" = None) -> int:
         return _run_foreign(args[1:], advisory)
 
     if args[0] in _RETIRED_HOOK_OPS:
-        # No op answers a retired name, so a submission carried by one is told here, and a protected
-        # delete is refused here.
+        # No op answers a retired name, so a submission carried by one is told here (not beside its own
+        # submit op), and a protected delete is refused here.
         event = _read_event(_read_stdin())
-        told = _submission_told(event) or _protected_delete_refusal(event)
+        told = None if args[0] in _RETIRED_BESIDE_SUBMIT else _submission_told(event)
+        told = told or _protected_delete_refusal(event)
         if told is not None:
             sys.stdout.write(json.dumps(told) + "\n")
         return 0

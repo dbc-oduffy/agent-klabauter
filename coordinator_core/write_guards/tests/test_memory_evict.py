@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 
 import pytest
+import yaml
 
 from coordinator_core.write_guards._memory_evict import evict_oldest
-from pathlib import Path
 
 
 @pytest.fixture(autouse=True)
@@ -52,7 +53,7 @@ def test_evicts_oldest_row_and_logs(tmp_path: Path, typ) -> None:
 def test_evicted_body_lands_as_a_lesson_before_unlink(tmp_path: Path, _isolated_lessons) -> None:
     mem = tmp_path / "memory"
     _seed(mem, [("a.md", "feedback"), ("b.md", "user")])
-    body = (mem / "a.md").read_text(encoding="utf-8")
+    body = (mem / "a.md").read_bytes().decode("utf-8")
     rec = evict_oldest(mem)
     lesson = rec["lesson"]
     assert lesson.startswith(str(_isolated_lessons)) or lesson.startswith(
@@ -60,7 +61,20 @@ def test_evicted_body_lands_as_a_lesson_before_unlink(tmp_path: Path, _isolated_
     )
     text = open(lesson, encoding="utf-8").read()
     assert "evicted-from-memory" in text and "type: feedback" in text and "body" in text
-    assert body.splitlines()[1] in text
+    assert yaml.safe_load(text)["body"] == body
+
+
+@pytest.mark.parametrize("body", [b"first\r\n  second  \r\n\r\n", b"  padded  \n", b"first\n \t\n", b"on"])
+def test_lesson_preserves_exact_body_text(tmp_path: Path, body: bytes) -> None:
+    mem = tmp_path / "memory"
+    _seed(mem, [("a.md", None)])
+    source = mem / "a.md"
+    source.write_bytes(body)
+
+    rec = evict_oldest(mem)
+
+    assert yaml.safe_load(Path(rec["lesson"]).read_text(encoding="utf-8"))["body"] == body.decode("utf-8")
+    assert not source.exists()
 
 
 def test_failed_lesson_write_keeps_the_memory_and_logs_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -78,6 +92,52 @@ def test_failed_lesson_write_keeps_the_memory_and_logs_nothing(tmp_path: Path, m
     assert (mem / "a.md").exists()
     assert "a.md" in (mem / "MEMORY.md").read_text(encoding="utf-8")
     assert not (tmp_path / "memory-evictions.jsonl").exists()
+
+
+@pytest.mark.parametrize("fault", ["different", "missing", "invalid-utf8", "malformed", "non-string", "changed", "vanished"])
+def test_unverified_transfer_keeps_retirement_state(tmp_path: Path, monkeypatch, fault: str) -> None:
+    from coordinator_core.write_guards import _memory_evict
+
+    mem = tmp_path / "memory"
+    _seed(mem, [("a.md", None), ("b.md", None)])
+    source = mem / "a.md"
+    original = b"first\r\n"
+    source.write_bytes(original)
+    os.utime(source, (1000, 1000))
+    index = mem / "MEMORY.md"
+    before = index.read_bytes()
+    log = tmp_path / "memory-evictions.jsonl"
+    log.write_bytes(b'{"name":"previous.md"}\n')
+    lesson = tmp_path / "lesson.yaml"
+
+    def write_fault(text, *_args):
+        assert source.read_bytes() == original
+        assert index.read_bytes() == before
+        assert log.read_bytes() == b'{"name":"previous.md"}\n'
+        if fault == "changed":
+            source.write_bytes(b"first\n")
+        elif fault == "vanished":
+            source.unlink()
+        invalid = {
+            "different": b"body: different\n",
+            "invalid-utf8": b"\xff",
+            "malformed": b"body: [",
+            "non-string": b"body: []\n",
+        }
+        if fault != "missing":
+            lesson.write_bytes(invalid.get(fault, yaml.safe_dump({"body": text}).encode("utf-8")))
+        return str(lesson)
+
+    monkeypatch.setattr(_memory_evict, "_write_lesson", write_fault)
+    with pytest.raises(OSError):
+        evict_oldest(mem)
+    if fault == "vanished":
+        assert not source.exists()
+    else:
+        assert source.read_bytes() == (b"first\n" if fault == "changed" else original)
+    assert (mem / "b.md").exists()
+    assert index.read_bytes() == before
+    assert log.read_bytes() == b'{"name":"previous.md"}\n'
 
 
 def test_unknown_type_without_frontmatter(tmp_path: Path) -> None:
@@ -121,6 +181,7 @@ def test_failed_unlink_logs_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     with pytest.raises(OSError):
         evict_oldest(mem)
     assert not (tmp_path / "memory-evictions.jsonl").exists()
+    assert (mem / "a.md").is_file()
     assert "a.md" in (mem / "MEMORY.md").read_text(encoding="utf-8")
 
 
@@ -152,3 +213,58 @@ def test_failed_log_write_still_drops_index_rows_then_raises(tmp_path: Path) -> 
 def test_oserror_propagates(tmp_path: Path) -> None:
     with pytest.raises(OSError):
         evict_oldest(tmp_path / "missing")
+
+
+@pytest.mark.parametrize("race", ["replace-before", "replace-after", "change-lesson", "dual-save"])
+def test_the_file_retired_is_the_file_checked(tmp_path, monkeypatch, race):
+    mem = tmp_path / "memory"
+    _seed(mem, [("a.md", "user")])
+    path = mem / "a.md"
+    index = mem / "MEMORY.md"
+    rows = index.read_bytes()
+    original = path.read_bytes()
+    rename = Path.rename
+    unlink = Path.unlink
+
+    def racing_rename(self, dest):
+        if self == path and race in ("replace-before", "dual-save"):
+            path.write_bytes(b"first concurrent save")
+        result = rename(self, dest)
+        if self == path and race == "dual-save":
+            path.write_bytes(b"second concurrent save")
+        if self == path and race == "change-lesson":
+            lesson = next((tmp_path / "lessons-root").rglob("*.yaml"))
+            lesson.write_bytes(b"body: changed\n")
+        return result
+
+    def racing_unlink(self, *args, **kwargs):
+        if self.name == path.name and race == "replace-after":
+            path.write_bytes(b"first concurrent save")
+        return unlink(self, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", racing_rename)
+        patch.setattr(Path, "unlink", racing_unlink)
+        with pytest.raises(OSError):
+            evict_oldest(mem)
+
+    if race == "dual-save":
+        assert path.read_bytes() == b"second concurrent save"
+        assert [p.read_bytes() for p in mem.glob(".evict-*/a.md")] == [b"first concurrent save"]
+    elif race == "change-lesson":
+        assert path.read_bytes() == original
+    else:
+        assert path.read_bytes() == b"first concurrent save"
+    assert index.read_bytes() == rows
+    assert not (tmp_path / "memory-evictions.jsonl").exists()
+
+
+def test_equal_mtimes_choose_a_stable_name_after_invalid_utf8(tmp_path):
+    mem = tmp_path / "memory"
+    _seed(mem, [("b.md", "user"), ("a.md", "project"), ("0.md", None)])
+    (mem / "0.md").write_bytes(b"\xff")
+    for path in mem.iterdir():
+        os.utime(path, (1000, 1000))
+    assert evict_oldest(mem)["name"] == "a.md"
+    assert (mem / "0.md").read_bytes() == b"\xff"
+    assert (mem / "b.md").exists()

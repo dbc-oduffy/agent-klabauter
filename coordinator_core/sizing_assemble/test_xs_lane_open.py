@@ -1,6 +1,7 @@
 """The sizing CLI opens the XS by-hand lane on an XS sizing and refuses a re-size down to XS."""
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -60,7 +61,9 @@ def test_express_lane_without_xs_opens_no_lane(repo):
 def test_second_xs_is_refused_whatever_the_lane_state(repo, capsys):
     assert sa.main(["--tshirt", "XS", "--express-lane"]) == sa.EXIT_OK
     assert sa.main(["--tshirt", "XS", "--express-lane"]) == sa.EXIT_USAGE
-    xs_lane_budget.mark_spent(repo, _SID)
+    path = xs_lane_budget.lane_path(repo, _SID)
+    spent = {**xs_lane_budget.read_lane(repo, _SID), "state": xs_lane_budget.STATE_SPENT}
+    path.write_text(json.dumps(spent), encoding="utf-8")
     assert sa.main(["--tshirt", "XS", "--express-lane"]) == sa.EXIT_USAGE
     err = capsys.readouterr().err
     assert "XS refused" in err and "--tshirt S" in err
@@ -141,12 +144,3 @@ def test_warp_run_unsafe_id_is_usage(repo, capsys):
     rc = sa.main(["--tshirt", "XS", "--write", _XS_REL, "--warp-run", "../x"])
     assert rc == sa.EXIT_USAGE
     assert "--warp-run" in capsys.readouterr().err
-
-
-def test_xs_refusal_names_the_denied_files_and_lines(repo, capsys):
-    assert sa.main(["--tshirt", "XS", "--express-lane"]) == sa.EXIT_OK
-    xs_lane_budget.record_deny(repo, _SID, xs_lane_budget.Usage(1, 45, True), ["pkg/a.py"])
-    assert sa.main(["--tshirt", "XS", "--express-lane"]) == sa.EXIT_USAGE
-    err = capsys.readouterr().err
-    assert "45 changed lines" in err
-    assert "pkg/a.py" in err and "--tshirt S" in err

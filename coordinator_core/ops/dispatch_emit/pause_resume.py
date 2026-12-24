@@ -18,10 +18,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
+from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.git import git_state
 from coordinator_core.ops.dispatch_emit import halt_pauses, halted_run
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops.dispatch_emit.halt_remedy_class import CAUSE_CLEARED, review_blocked_kind
+from coordinator_core.ops.dispatch_emit.unlanded_ask_ledger import STATE_DIR
 
 TEST_LEG_FILE = "test-leg.json"
 
@@ -47,6 +49,49 @@ def _co_tenant_gone(root: Path, pause: halt_pauses.Pause, marker: dict, now: flo
 
 
 RETEST_BACKOFF_SECONDS: int = 900
+
+#: Per-repo stamp of the first sweep that could restart test halts by themselves. An older halt stays held.
+RETEST_SINCE_FILE = f"{STATE_DIR}/retest-since.json"
+
+
+def stamp_retest_since(root: Path, now: float) -> None:
+    """Record `now` as the restart cut-off of the repo at `root`, once; an existing stamp is never moved."""
+    path = Path(root) / RETEST_SINCE_FILE
+    if path.exists():
+        return
+    try:
+        atomic_write_bytes(path, json.dumps({"since": now}).encode("utf-8"), preserve_mode=False)
+    except OSError:
+        return  # no stamp: no halt of this repo restarts on time or on a moved HEAD; the next sweep retries
+
+
+def _epoch(stamp: object) -> Optional[float]:
+    if not isinstance(stamp, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment).timestamp()
+
+
+def retest_due(root: Path, marker: dict, now: float) -> bool:
+    """True when a test halt recorded at or after the repo's cut-off may restart: HEAD moved past the run's base, or
+    `RETEST_BACKOFF_SECONDS` passed since the halt. No test ran; the restarted run runs them, and the caller's
+    cooldown and same-halt cap bound the restarts. False with no stamp, or for a marker with no `halted_at`."""
+    halted = _epoch(marker.get(halted_run.HALTED_AT_FIELD))
+    if halted is None:
+        return False
+    try:
+        since = json.loads((Path(root) / RETEST_SINCE_FILE).read_text(encoding="utf-8")).get("since")
+    except (OSError, ValueError, AttributeError):
+        return False
+    if isinstance(since, bool) or not isinstance(since, (int, float)) or halted < since:
+        return False
+    if now - halted >= RETEST_BACKOFF_SECONDS:
+        return True
+    base, head = marker.get(halted_run.HALT_RUN_BASE_FIELD), git_state.head_sha(Path(root))
+    return isinstance(base, str) and bool(base) and bool(head) and head != base
 
 
 def _halted_epoch(pause: halt_pauses.Pause) -> Optional[float]:

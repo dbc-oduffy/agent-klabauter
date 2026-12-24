@@ -1,6 +1,6 @@
 """`block-em-post-fire-product-write`: once an EM session has fired a Workflow run, a Bash write to a
-path that live run owns is recorded and let through (`deny_registry.ADVISORY_BY_RULING`: nagged, never
-denied); a subagent or inside-engine worker payload, an unowned path and an unfired session are not recorded.
+path that live run owns records the advisory fire and is not denied; a subagent or inside-engine worker
+payload, an unowned path and an unfired session record nothing.
 Driven through `dispatch.evaluate_payload_json` (the production entry point) and `guard.check`."""
 
 from __future__ import annotations
@@ -66,17 +66,14 @@ def _decision(out):
     return ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision")
 
 
-def _context(out):
-    h = (out or {}).get("hookSpecificOutput") or {}
-    return h.get("permissionDecisionReason") or h.get("additionalContext") or ""
-
-
 def _check(repo, cmd):
     return guard.check(cmd, SID, str(repo), {"cwd": str(repo)})
 
 
-def _recorded(record, fires) -> bool:
-    return record is None and fires[-1:] == [GUARD]
+def _advised(repo, fires, cmd) -> bool:
+    fires.clear()
+    assert _check(repo, cmd) is None
+    return fires == [GUARD]
 
 
 LOGGED = (
@@ -128,10 +125,9 @@ def test_fired_session_read_only_scratch_and_commit_forms_are_not_recorded(repo,
 
 
 @pytest.mark.parametrize("cmd", LOGGED)
-def test_fired_session_product_write_is_recorded_and_let_through(repo, monkeypatch: pytest.MonkeyPatch, fires, cmd) -> None:
+def test_fired_session_product_write_is_recorded_and_never_denied(repo, monkeypatch: pytest.MonkeyPatch, fires, cmd) -> None:
     _fire(monkeypatch, ["run-1"])
-    out = _dispatch(repo, cmd)
-    assert _decision(out) != "deny", out
+    assert _decision(_dispatch(repo, cmd)) != "deny"
     assert GUARD in fires
 
 
@@ -145,16 +141,12 @@ def test_recovery_authorized_session_is_not_denied(repo, monkeypatch: pytest.Mon
     _fire(monkeypatch, ["run-1"])
     monkeypatch.setattr(_em_post_fire, "terminal_recovery_authorized", lambda root, sid: True)
     assert _check(repo, "echo x > a.py") is None
-
-
-def test_hit_is_recorded_and_returns_nothing(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:
-    _fire(monkeypatch, ["run-1"])
-    assert _recorded(_check(repo, "echo x > a.py"), fires)
+    assert fires == []
 
 
 def test_commit_mixed_with_a_write_is_still_recorded(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:
     _fire(monkeypatch, ["run-1"])
-    assert _recorded(_check(repo, "git add a.py && echo x > a.py"), fires)
+    assert _advised(repo, fires, "git add a.py && echo x > a.py")
 
 
 def test_em_scoped_commit_of_state_run_records_is_admitted_unrecorded(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:
@@ -179,10 +171,13 @@ def test_markdown_shell_write_is_admitted_pre_and_post_fire(repo, monkeypatch: p
     assert fires == []
 
 
-def test_unfired_session_admits_a_non_markdown_shell_write_through_dispatch(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:
+@pytest.mark.parametrize("cmd", ("echo x > a.py", "cat > a.py <<'EOF'\nx = 1\nEOF"))
+def test_unfired_session_product_write_draws_nothing_through_dispatch(repo, monkeypatch: pytest.MonkeyPatch, fires, cmd) -> None:
     _fire(monkeypatch, [])
-    assert _decision(_dispatch(repo, "echo x > a.py")) != "deny"
-    assert _em_post_fire.PREFIRE_GUARD_NAME in fires
+    out = _dispatch(repo, cmd)
+    assert _decision(out) != "deny"
+    assert "engine" not in json.dumps(out).lower()
+    assert GUARD not in fires
 
 
 def test_claude_md_grant_route_text_still_names_the_grant_route(repo) -> None:
@@ -218,26 +213,20 @@ def test_fired_session_memo_outbox_draft_write_is_not_recorded(repo, monkeypatch
     _fire(monkeypatch, ["run-1"])
     assert _check(repo, "printf x >> .coordinator-local/memo-outbox/release-pin.md") is None
     assert fires == []
-    assert _recorded(_check(repo, "echo x > a.py"), fires)
+    assert _advised(repo, fires, "echo x > a.py")
 
 
 def test_fired_session_write_to_a_path_no_run_owns_is_not_recorded(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:
     _fire(monkeypatch, ["run-1"])
     assert _check(repo, "echo x > unowned.py") is None
     assert fires == []
-    assert _recorded(_check(repo, "echo x > a.py"), fires)
+    assert _advised(repo, fires, "echo x > a.py")
 
 
 def test_subagent_payload_is_never_recorded(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:
     _fire(monkeypatch, ["run-1"])
     assert guard.check("echo x > a.py", SID, str(repo), {"cwd": str(repo), "agent_id": "a1"}) is None
     assert fires == []
-
-
-def test_unfired_session_product_write_records_a_pre_fire_advisory(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:
-    _fire(monkeypatch, [])
-    assert _check(repo, "echo x > a.py") is None
-    assert fires == [_em_post_fire.PREFIRE_GUARD_NAME]
 
 
 def test_empty_session_id_is_not_recorded(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:
@@ -265,7 +254,7 @@ def test_fired_check_spawns_no_process(repo, monkeypatch: pytest.MonkeyPatch, fi
 
     monkeypatch.setattr(subprocess, "run", boom)
     monkeypatch.setattr(subprocess, "Popen", boom)
-    assert _recorded(_check(repo, "echo x > a.py"), fires)
+    assert _advised(repo, fires, "echo x > a.py")
 
 
 def test_a_crash_admits(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:
@@ -314,7 +303,7 @@ def test_rm_outside_the_empty_untracked_case_is_recorded(repo, monkeypatch: pyte
     _fire(monkeypatch, ["run-1"])
     _write_index(repo, ["a.py", "="] if setup == "tracked" else ["a.py"])
     (repo / "=").write_bytes(b"x" if setup == "nonempty" else b"")
-    assert _recorded(_check(repo, cmd), fires)
+    assert _advised(repo, fires, cmd)
 
 
 def _record_touch(repo, rel) -> None:
@@ -349,12 +338,12 @@ def test_revert_outside_the_own_written_pathspec_case_is_recorded(repo, monkeypa
     _fire(monkeypatch, ["run-1"])
     _record_touch(repo, "a.py")
     _record_touch(repo, "b.py")
-    assert _recorded(_check(repo, cmd), fires)
+    assert _advised(repo, fires, cmd)
 
 
 def test_pathspec_revert_without_a_touch_record_is_recorded(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:
     _fire(monkeypatch, ["run-1"])
-    assert _recorded(_check(repo, "git checkout -- a.py"), fires)
+    assert _advised(repo, fires, "git checkout -- a.py")
 
 
 def test_pathspec_revert_with_a_backslash_path_is_admitted_only_for_own_writes(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:
@@ -363,12 +352,12 @@ def test_pathspec_revert_with_a_backslash_path_is_admitted_only_for_own_writes(r
     _record_touch(repo, "pkg/a.py")
     assert _check(repo, "git checkout -- pkg\\a.py") is None
     assert _check(repo, "git restore pkg\\a.py") is None
-    assert _recorded(_check(repo, "git restore pkg\\other.py"), fires)
+    assert _advised(repo, fires, "git restore pkg\\other.py")
 
 
-def test_envelope_is_an_advisory_naming_the_engine_route(fires) -> None:
+def test_envelope_is_advisory_and_records_the_fire(fires) -> None:
     env = _em_post_fire.deny_envelope(SID, "/x")
-    assert _decision(env) == "allow" and "workflow.revise" in _context(env)
+    assert env["hookSpecificOutput"]["permissionDecision"] == "allow"
     assert fires == [GUARD]
 
 
@@ -471,7 +460,7 @@ def test_revert_that_discards_a_real_edit_is_still_a_product_write(repo, monkeyp
     shutil.rmtree(repo / ".git")
     _fire(monkeypatch, ["run-1"])
     _seed_head(repo, "a.py", b"x\ny\n", b"x\r\nz\r\n")
-    assert _recorded(_check(repo, "git checkout -- a.py"), fires)
+    assert _advised(repo, fires, "git checkout -- a.py")
 
 
 def test_a_path_in_a_landed_runs_own_delta_is_not_a_product_path(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:
@@ -481,5 +470,5 @@ def test_a_path_in_a_landed_runs_own_delta_is_not_a_product_path(repo, monkeypat
     monkeypatch.setattr(_em_post_fire, "landed_run_paths", lambda sid, root: frozenset({"a.py"}))
     assert not _em_post_fire.is_product_path(target, str(repo), SID)
     assert _em_post_fire.is_product_path(str(repo / "c.py"), str(repo), SID)
-    assert _check(repo, "echo x > a.py") is None
-    assert _recorded(_check(repo, "echo x > c.py"), fires)
+    assert not _advised(repo, fires, "echo x > a.py")
+    assert _advised(repo, fires, "echo x > c.py")

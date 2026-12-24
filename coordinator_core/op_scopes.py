@@ -62,7 +62,6 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "headless.execute":                      "common_dir",  # Reads the same shared fire registry.
     "handoff.blocked_by_dependents":         "common_dir",
     "hooks.nudge_foreground_agent_dispatch": "common_dir",
-    "hooks.nudge_em_code_dispatch":          "common_dir",
     "hooks.track_touched_files":             "common_dir",
     "hooks.receiver_state_sensor":           "common_dir",
     "hooks.agent_completion_log":            "common_dir",
@@ -121,8 +120,6 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "session.poll_share":                    "none",
     "hooks.cater_subagent_start":            "none",
     "hooks.flag_em_poll_in_flight":          "none",
-    "hooks.nudge_em_turn_budget":            "none",
-    "hooks.guard_em_prefire_survey":         "none",
     "hooks.submit_engine_ask":               "none",
     # reconcile reads machine-local run-token records and candidate stage files:
     # repo scope none, the same verdict as its minting sibling.
@@ -135,7 +132,6 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "hooks.record_askuserquestion_answer":   "none",
     "hooks.nudge_unauthorized_handoff":      "none",
     "hooks.idle_compact_advisory":           "none",
-    "hooks.em_submit_injection":             "none",
     "hooks.holodeck_research_first_nag":     "none",
     "hooks.nudge_named_agent_report_delivery": "none",
     "hooks.workflow_step_dispatch":           "none",

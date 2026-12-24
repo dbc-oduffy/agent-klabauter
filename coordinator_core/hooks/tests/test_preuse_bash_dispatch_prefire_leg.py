@@ -1,4 +1,4 @@
-"""preuse_bash_dispatch: the pre-fire survey deny leg's precedence against the chain and the advisory."""
+"""preuse_bash_dispatch: the render-phase deadline holds the computed chain verdict."""
 
 from __future__ import annotations
 
@@ -6,70 +6,17 @@ import threading
 
 import pytest
 
-from coordinator_core import warp_live
 from coordinator_core.bash_guards import dispatch as chain
 from coordinator_core.hooks import _preuse_phases as pp
-from coordinator_core.hooks import guard_em_prefire_survey as guard
-from coordinator_core.hooks import nudge_em_turn_budget as nudge
 from coordinator_core.hooks import preuse_bash_dispatch as mod
+from coordinator_core.session import em_turn_count as etc
 
-_TURN = "[em-turn-budget] test signal"
-_GUARD_DENY = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                      "permissionDecisionReason": "[em-prefire-survey] guard"}}
-_CHAIN_DENY = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                      "permissionDecisionReason": "chain"}}
 _CHAIN_ADV = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": "chain"}}
 
 
 def _run() -> dict:
     return mod._handler({"payload": {"tool_name": "Bash", "tool_input": {"command": "ls"},
                                      "session_id": "s", "cwd": "."}})
-
-
-@pytest.fixture(autouse=True)
-def _turn(monkeypatch):
-    monkeypatch.setattr(nudge, "advisory_text", lambda params: _TURN)
-
-
-def test_guard_deny_wins_over_turn_advisory(monkeypatch):
-    monkeypatch.setattr(chain, "evaluate_payload_json", lambda *a, **k: None)
-    monkeypatch.setattr(guard, "evaluate", lambda params: _GUARD_DENY)
-    assert _run() == _GUARD_DENY
-
-
-def test_guard_deny_wins_over_chain_non_deny(monkeypatch):
-    monkeypatch.setattr(chain, "evaluate_payload_json", lambda *a, **k: _CHAIN_ADV)
-    monkeypatch.setattr(guard, "evaluate", lambda params: _GUARD_DENY)
-    assert _run() == _GUARD_DENY
-
-
-def test_chain_deny_wins_over_guard(monkeypatch):
-    seen: list = []
-    monkeypatch.setattr(chain, "evaluate_payload_json", lambda *a, **k: _CHAIN_DENY)
-    monkeypatch.setattr(guard, "evaluate", lambda params: seen.append(params) or _GUARD_DENY)
-    assert _run() == _CHAIN_DENY
-    assert seen == []
-
-
-def test_guard_none_leaves_chain_output_identical(monkeypatch):
-    monkeypatch.setattr(chain, "evaluate_payload_json", lambda *a, **k: _CHAIN_ADV)
-    monkeypatch.setattr(guard, "evaluate", lambda params: None)
-    assert _run() == _CHAIN_ADV
-
-
-def test_guard_none_leaves_turn_advisory(monkeypatch):
-    monkeypatch.setattr(chain, "evaluate_payload_json", lambda *a, **k: None)
-    monkeypatch.setattr(guard, "evaluate", lambda params: None)
-    assert _TURN in _run()["hookSpecificOutput"]["additionalContext"]
-
-
-def test_guard_exception_fails_open(monkeypatch):
-    def boom(params):
-        raise RuntimeError("x")
-
-    monkeypatch.setattr(chain, "evaluate_payload_json", lambda *a, **k: None)
-    monkeypatch.setattr(guard, "evaluate", boom)
-    assert _TURN in _run()["hookSpecificOutput"]["additionalContext"]
 
 
 def _overrun(phase):
@@ -103,22 +50,13 @@ def test_a_reset_the_chain_allowed_is_not_refused_when_a_later_leg_runs_late(mon
 
 
 @pytest.mark.deliberate_wall_clock(reason="bounds the door deadline a blocked render leg must not outwait; blocked time burns no CPU")
-def test_render_overrun_in_flight_returns_the_computed_chain_verdict(monkeypatch):
+def test_render_overrun_in_flight_fails_open(monkeypatch):
     release = threading.Event()
     monkeypatch.setattr(pp, "_door_deadline_s", lambda: 0.5)
     monkeypatch.setattr(pp.dispatch_abandon, "REPLY_MARGIN_SECS", 0.05)
-    monkeypatch.setattr(chain, "evaluate_payload_json", lambda *a, **k: _CHAIN_ADV)
-    monkeypatch.setattr(guard, "evaluate", lambda params: release.wait(3.0) or None)
+    monkeypatch.setattr(chain, "evaluate_payload_json", lambda *a, **k: None)
+    monkeypatch.setattr(etc, "record_launch", lambda params: release.wait(3.0) and None)
     try:
-        assert _run() == _CHAIN_ADV
+        assert _run() == pp.no_advisory()
     finally:
         release.set()
-
-
-def test_survey_and_nudge_share_one_listing_scope(monkeypatch):
-    scopes = []
-    monkeypatch.setattr(chain, "evaluate_payload_json", lambda *a, **k: None)
-    monkeypatch.setattr(guard, "evaluate", lambda params: scopes.append(warp_live._LISTING_SCOPE.get()))
-    monkeypatch.setattr(nudge, "advisory_text", lambda params: scopes.append(warp_live._LISTING_SCOPE.get()))
-    _run()
-    assert len(scopes) == 2 and scopes[0] is not None and scopes[0] is scopes[1]

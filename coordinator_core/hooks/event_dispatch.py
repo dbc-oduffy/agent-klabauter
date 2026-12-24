@@ -88,7 +88,6 @@ EVENT_TABLE: Tuple[EventRow, ...] = (
         "Read|Grep|Glob|Bash|PowerShell|Workflow|Write|Edit|MultiEdit|NotebookEdit",
         "hooks.em_presubmit_advisory",
     ),
-    _advise_row("PreToolUse", "Read|Grep|Bash|Workflow|Skill", "hooks.em_submit_injection"),
     _advise_row(
         "PreToolUse",
         f"WebSearch|WebFetch|Workflow|{_RAG_TOOLS}|mcp__project_rag__.*",
@@ -160,7 +159,6 @@ EVENT_TABLE: Tuple[EventRow, ...] = (
     _advise_row("UserPromptExpansion", "", "hooks.userpromptexpansion_dispatch"),
     _advise_row("UserPromptSubmit", "", "hooks.runtime_tripwire_em_check"),
     _advise_row("UserPromptSubmit", "", "hooks.em_engine_nag"),
-    _advise_row("UserPromptSubmit", "", "hooks.em_submit_injection"),
     # Plugin hook hosts, started off the answer path so a tool call finds its host running.
     _advise_row("SessionStart", _ANY_START, "hooks.foreign_hook_warm"),
     _advise_row("UserPromptSubmit", "", "hooks.foreign_hook_warm"),

@@ -213,12 +213,6 @@ EXPECTED: Dict[str, _Expected] = {
         "Reads Bash redirect / `tee` / `sed -i` / heredoc / git pathspec write grammar; "
         "it has no PowerShell sink reader.",
     ),
-    "xs-lane-shell-write": _Expected(
-        ("Bash",),
-        BASH_ONLY_BY_CONSTRUCTION,
-        "Reads Bash heredoc / redirect / `tee` / `sed -i` / `cp` / interpreter-body write "
-        "grammar; it has no PowerShell sink reader.",
-    ),
     "find-exec-rewrite": _Expected(
         ("Bash",),
         BASH_ONLY_BY_CONSTRUCTION,
@@ -633,7 +627,7 @@ def test_held_cohort_kinds_are_uniform_and_distinct_from_by_construction():
     not_yet_converted = {
         gid for gid, exp in EXPECTED.items() if exp.kind == NOT_YET_CONVERTED
     }
-    assert len(by_construction) == 14
+    assert len(by_construction) == 13
     assert len(not_yet_converted) == 0
     assert by_construction.isdisjoint(not_yet_converted)
     assert set(held).isdisjoint(by_construction)

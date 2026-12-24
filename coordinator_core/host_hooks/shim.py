@@ -19,7 +19,6 @@ from typing import Any, Dict, Mapping, Optional
 
 from coordinator_core.host_hooks import step_trace
 from coordinator_core.host_hooks.contract import (
-    NATIVE_SPAWN_TOOLS,
     HOST_AGY,
     HOST_CODEX,
     HOST_GROK,
@@ -104,7 +103,7 @@ _worker_memo = threading.local()
 
 
 def _is_worker_event(engine_event: Mapping[str, Any]) -> bool:
-    """True for a subagent or inside-engine worker call: the nag, the write nudge and the cold deny never reach one.
+    """True for a subagent or inside-engine worker call: the write guard and the EM cold chain never reach one.
 
     Answered once per `decide` for the same `engine_event` object; `decide` clears the answer at its start."""
     held = getattr(_worker_memo, "held", None)
@@ -282,12 +281,10 @@ def _cold_verdict(event: HostEvent, engine_event: Mapping[str, Any]) -> Optional
     """The in-process guard answer for a shell command or a mapped file write, or None.
 
     Runs only when the engine gave no verdict. A shell command and an `apply_patch` go through
-    `cold_chain`, the deny-class-only chain that fits the host guard's wall; they forward a deny only.
-    Any other mapped write runs the full Claude write chain and also forwards the advisory
-    (`additionalContext`, the DIY nag), so a cold engine treats a codex or agy EM like the Claude path.
+    `cold_chain`, and any other mapped write through the write chain's `deny_only` run: both are the
+    deny-class-only chains that fit the host guard's wall, and both forward a deny only.
     A chain that ran and did not deny answers `{}`, an allow; None means the chain did not run (other
-    tools, a raise, a non-dict answer). A payload carrying `agent_id` gets the subagent limits: the
-    guards advise it nothing.
+    tools, a raise, a non-dict answer).
     """
     shell = event.tool_name in _SHELL_TOOLS
     if not shell and event.tool_name not in _WRITE_TOOLS:
@@ -302,26 +299,14 @@ def _cold_verdict(event: HostEvent, engine_event: Mapping[str, Any]) -> Optional
         if not isinstance(answer, dict):
             return None
         return answer if answer.get("permissionDecision") == "deny" else {}
-    if _is_worker_event(engine_event):
-        try:
-            from coordinator_core.host_hooks.tool_policy import _merge
-            from coordinator_core.write_guards.engine import evaluate as write_evaluate
-
-            denied = _merge([write_evaluate(dict(engine_event), cwd=engine_event.get("cwd"), deny_only=True)], [])
-        except Exception:  # noqa: BLE001 -- a raising chain is a miss, never a hook failure
-            return None
-        return denied if denied.get("permissionDecision") == "deny" else {}
     try:
-        from coordinator_core.host_hooks.tool_policy import evaluate
+        from coordinator_core.host_hooks.tool_policy import _merge
+        from coordinator_core.write_guards.engine import evaluate as write_evaluate
 
-        verdict = evaluate(dict(engine_event))
+        denied = _merge([write_evaluate(dict(engine_event), cwd=engine_event.get("cwd"), deny_only=True)], [])
     except Exception:  # noqa: BLE001 -- a raising chain is a miss, never a hook failure
         return None
-    if not isinstance(verdict, dict):
-        return None
-    if verdict.get("permissionDecision") == "deny":
-        return verdict
-    return verdict if verdict.get("additionalContext") else {}
+    return denied if denied.get("permissionDecision") == "deny" else {}
 
 
 _NUDGE_TOOLS = frozenset({"Write", "Edit", "MultiEdit"})
@@ -329,15 +314,11 @@ _NUDGE_TOOLS = frozenset({"Write", "Edit", "MultiEdit"})
 
 @step_trace.step("nudge")
 def _write_nudge_verdict(event: HostEvent, engine_event: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
-    """trap: the use-the-engine write guard's verdict for a mapped file write, shell command or apply_patch, run alone (None: none or raised); the full write chain costs ~350ms cold, over the host guard's 500ms wall, and a wall miss answers neutral."""
+    """The EM write guard's verdict for a mapped file write or apply_patch (None: none or raised). For apply_patch it is the only write-chain guard run: `cold_chain` covers the patch's deny-class shell guards alone."""
     tool = event.tool_name
-    if (tool not in _NUDGE_TOOLS and tool != "apply_patch" and tool not in _SHELL_TOOLS) or _is_worker_event(engine_event):
+    if (tool not in _NUDGE_TOOLS and tool != "apply_patch") or _is_worker_event(engine_event):
         return None
     try:
-        if tool in _SHELL_TOOLS:
-            from coordinator_core.host_hooks import cold_chain
-
-            return _merged(cold_chain.shell_write_advisory(engine_event))
         from coordinator_core.write_guards import nudge_em_code_dispatch
 
         if tool == "apply_patch":
@@ -364,134 +345,6 @@ def _merged(result: Any) -> Optional[Dict[str, Any]]:
     from coordinator_core.host_hooks.tool_policy import _merge
 
     return _merge([result], []) or None
-
-
-_NUDGE_IMPORT_LANES = (
-    ("coordinator_core.write_guards.nudge_em_code_dispatch",),
-    ("coordinator_core.host_hooks.tool_policy", "coordinator_core.session.xs_lane_budget"),
-    ("coordinator_core.session.scope", "coordinator_core.session.touch_record"),
-    ("coordinator_core.ops.warp_run_deliverable",),
-    ("coordinator_core.group_em.gem_home", "coordinator_core.hooks._em_post_fire"),
-)
-
-
-def _prefetch_nudge(event: HostEvent) -> None:
-    """Import the nudge guard's modules on one daemon thread per `_NUDGE_IMPORT_LANES` lane, overlapping the cold import with the launch-anchor imports. Never raises."""
-    if event.tool_name not in _NUDGE_TOOLS:
-        return
-
-    def _run(lane: tuple) -> None:
-        import importlib
-
-        for name in lane:
-            try:
-                importlib.import_module(name)
-            except Exception:  # noqa: BLE001 -- the real call site imports again and owns the failure
-                return
-
-    for lane in _NUDGE_IMPORT_LANES:
-        try:
-            threading.Thread(target=_run, args=(lane,), daemon=True).start()
-        except Exception:  # noqa: BLE001
-            return
-
-
-#: What an `mcp__` call still needs imported after the engine wait: the worker check, the nag and its base reads.
-_POST_WAIT_IMPORTS = (
-    "coordinator_core.warp_live",
-    "coordinator_core.session.op_dispatch_nag",
-    "coordinator_core.host_hooks.tool_policy",
-    "coordinator_core.git.git_objects",
-    "coordinator_core.git.git_state",
-    "coordinator_core.lifecycle",
-)
-
-
-def import_post_wait_modules() -> None:
-    """Import `_POST_WAIT_IMPORTS`. Never raises: each real call site imports again and owns the failure."""
-    import importlib
-
-    for name in _POST_WAIT_IMPORTS:
-        try:
-            importlib.import_module(name)
-        except Exception:  # noqa: BLE001
-            return
-
-
-def _prefetch_post_wait(host: str, event: HostEvent) -> None:
-    """`import_post_wait_modules` on a daemon thread for a Codex `mcp__` call, overlapping the late wait."""
-    if host != HOST_CODEX or not (event.tool_name or "").startswith("mcp__"):
-        return
-    try:
-        threading.Thread(target=import_post_wait_modules, daemon=True).start()
-    except Exception:  # noqa: BLE001
-        return
-
-
-def _start_nag(host: str, event: HostEvent, engine_event: Mapping[str, Any]) -> None:
-    """Compute a Codex call's nag on a daemon thread during the late wait; `_nag_text` collects it. Never raises.
-
-    invariant: the thread only fills its own box; an abandoned one must not set `_pending` for a later call."""
-    if host != HOST_CODEX or event.event != "PreToolUse":
-        return
-    box: Dict[str, str] = {}
-    env = dict(os.environ)
-
-    def _run() -> None:
-        box["nag"] = _compute_nag(host, event, engine_event, env)
-
-    try:
-        worker = threading.Thread(target=_run, daemon=True)
-        worker.start()
-    except Exception:  # noqa: BLE001 -- `_nag_text` computes it in line
-        return
-    _worker_memo.nag = (event, worker, box)
-
-
-@step_trace.step("nag")
-def _nag_text(host: str, event: HostEvent, engine_event: Mapping[str, Any]) -> str:
-    """The DIY nag for this fire, or "": the one `_start_nag` began for this `event`, else computed here."""
-    early = getattr(_worker_memo, "nag", None)
-    if early is not None and early[0] is event:
-        early[1].join()
-        nag = early[2].get("nag", "")
-    else:
-        nag = _compute_nag(host, event, engine_event, dict(os.environ))
-    if nag:
-        _pending[:] = [(event.cwd, event.session_id, nag)]
-    return nag
-
-
-def _compute_nag(host: str, event: HostEvent, engine_event: Mapping[str, Any], env: Dict[str, str]) -> str:
-    """The DIY nag text, or "". Only a PreToolUse fire from the EM (no `agent_id`) with a cwd gets one.
-
-    The served host stands in as the caller family when `env` names none; the nag's own role check
-    still silences a worker or reviewer. Any failure is a miss.
-    """
-    try:
-        if event.event != "PreToolUse" or not event.cwd or not event.session_id or (
-                engine_event and _is_worker_event(engine_event)):
-            return ""
-        if not (env.get("COORDINATOR_AGENT_PROVIDER") or env.get("COORDINATOR_AGENT_VENDOR")):
-            env["COORDINATOR_AGENT_PROVIDER"] = host
-        from coordinator_core.session import op_dispatch_nag
-
-        if event.tool_name in NATIVE_SPAWN_TOOLS or event.tool_name in ("subagent_spawn", "workflow"):
-            return op_dispatch_nag.advisory_for_assignment(event.cwd, event.session_id, env) or ""
-        return op_dispatch_nag.advisory_for_dispatch(event.cwd, event.session_id, env) or ""
-    except Exception:  # noqa: BLE001 -- advisory only
-        return ""
-
-
-#: The last nag `_nag_text` produced: (repo_root, session_id, text). Not yet on the wire, so not yet stamped.
-_pending: list = []
-
-
-def take_pending_nag() -> Optional[tuple]:
-    """The nag merged into the last answer as (repo_root, session_id, text), cleared; None if none."""
-    taken = _pending[0] if _pending else None
-    del _pending[:]
-    return taken
 
 
 #: The last `decide`'s evaluation, one dict: route, guards_evaluated, verdicts (ordered [{"guard", "verdict"}]),
@@ -577,36 +430,6 @@ def _carries(obj: Any, text: str) -> bool:
     return False
 
 
-def mark_if_delivered(pending: Optional[tuple], answer: Any) -> None:
-    """Stamp the nag window once the writer's answer, already written and flushed, still carries the nag."""
-    try:
-        if pending and _carries(answer, pending[2]):
-            from coordinator_core.session import op_dispatch_nag
-
-            op_dispatch_nag.mark_nag_emitted(pending[0], pending[1])
-    except Exception:  # noqa: BLE001 -- stamping never breaks the hook
-        return
-
-
-def _with_nag(host: str, event: HostEvent, engine_event: Mapping[str, Any], verdict: Dict[str, Any]) -> Dict[str, Any]:
-    """`verdict` with the DIY nag merged into its `additionalContext`; a deny comes back untouched."""
-    if verdict.get("permissionDecision") == "deny" or verdict.get("decision") == "deny":
-        return verdict
-    nested = verdict.get("hookSpecificOutput")
-    if isinstance(nested, Mapping) and nested.get("permissionDecision") == "deny":
-        return verdict
-    nag = _nag_text(host, event, engine_event)
-    if not nag:
-        return verdict
-    merged = dict(verdict)
-    if isinstance(nested, Mapping) and nested.get("additionalContext"):
-        merged["hookSpecificOutput"] = {**nested, "additionalContext": "%s\n%s" % (nested["additionalContext"], nag)}
-        return merged
-    existing = verdict.get("additionalContext")
-    merged["additionalContext"] = "%s\n%s" % (existing, nag) if isinstance(existing, str) and existing else nag
-    return merged
-
-
 @step_trace.step("render")
 def _render(adapter: Any, event: HostEvent, verdict: Dict[str, Any]) -> Dict[str, Any]:
     return adapter.render(event, verdict)
@@ -617,7 +440,6 @@ def decide(host: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
     if host not in HOSTS:
         raise ValueError("unknown host: %r" % (host,))
     _worker_memo.held = None
-    _worker_memo.nag = None
     with step_trace.step("adapt"):
         adapter = _adapter(host)
         event: HostEvent = adapter.adapt_event(payload)
@@ -639,8 +461,6 @@ def decide(host: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
         refused = task_repo_reads.match(event)
         if refused is not None:
             return _render(adapter, event, refused)
-    if host == HOST_MUSE:
-        _prefetch_nudge(event)
     if host in (HOST_MUSE, HOST_MISTRAL):
         _ensure_launch_anchor(event)
     previous = os.environ.get(_SESSION_ENV)
@@ -671,15 +491,9 @@ def decide(host: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
         _log_fail_open(host, event, "hook_timeout" if timed_out else "cold_run", "backstop answered, no engine verdict",
                        "backstop", started)
         return _render(adapter, event, denied)
-    if timed_out:
-        _prefetch_post_wait(host, event)
-        _start_nag(host, event, engine_event)
     late = _verdict(_late_response()) if timed_out else None
     if late is not None:
         return _warm_answer(host, adapter, event, engine_event, late)
-    # Trap: the nag must answer before the cold guard chain. That chain costs ~800ms of process time, so
-    # under the host guard's 500ms wall it was killed every time and the nag never reached any non-Claude EM.
-    # The backstop above still holds the irreversible denies, and no other guard may deny recoverable work.
     kind, cause = _degrade_kind(timed_out)
     if response is None and not timed_out:
         _record_engine_unreachable(event, engine_event)
@@ -688,29 +502,19 @@ def decide(host: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
         _note("cold", [("backstop", "allow"), ("nudge-em-code-dispatch", "deny")])
         _log_fail_open(host, event, kind, cause, "cold", started)
         return _render(adapter, event, nudged)
-    nag = _nag_text(host, event, engine_event)
-    if nag:
-        _log_fail_open(host, event, kind, cause, "nag", started)
-        return _render(adapter, event, {"additionalContext": nag})
     if nudged is not None:
         denied_write = nudged.get("permissionDecision") == "deny"
         _note("cold", [("backstop", "allow"), ("nudge-em-code-dispatch", "deny" if denied_write else "advisory")])
         _log_fail_open(host, event, kind, cause, "cold", started)
         return _render(adapter, event, nudged)
-    if event.tool_name in _NUDGE_TOOLS:
-        from coordinator_core.hooks._em_write_budget import reuse_write_nudge
-
-        with reuse_write_nudge():
-            cold = _cold_verdict(event, engine_event)
-    else:
-        cold = _cold_verdict(event, engine_event)
+    cold = _cold_verdict(event, engine_event)
     if cold is not None:
         trace = _chain_trace(event, engine_event, cold)
         denier = next((g for g, v in trace if v == "deny"), None)
         _note("cold", [("backstop", "allow")] + trace, denier in _BACKSTOP_CLASS_GUARDS)
     if cold:
         _log_fail_open(host, event, kind, cause, "cold", started)
-        return _render(adapter, event, _with_nag(host, event, engine_event, cold))
+        return _render(adapter, event, cold)
     op = ":".join(p for p in (event.event, event.tool_name) if p)
     _degrade("KIND_HOOK_TIMEOUT" if timed_out else "KIND_COLD_RUN", "host_hooks.shim %s: %s" % (host, cause),
              event.session_id, op)
@@ -743,10 +547,7 @@ def _warm_answer(host: str, adapter: Any, event: HostEvent, engine_event: Mappin
     _note("warm", [(g, "engine") for g in ["backstop"] + warm_guards],
           warm_deny and any(g in _BACKSTOP_CLASS_GUARDS for g in warm_guards))
     if event.tool_name == "apply_patch" and not warm_deny:
-        from coordinator_core.hooks._em_write_budget import reuse_write_nudge
-
-        with reuse_write_nudge():
-            nudged = _write_nudge_verdict(event, engine_event)
+        nudged = _write_nudge_verdict(event, engine_event)
         if nudged is not None:
             if nudged.get("permissionDecision") == "deny":
                 return _render(adapter, event, nudged)
@@ -754,7 +555,7 @@ def _warm_answer(host: str, adapter: Any, event: HostEvent, engine_event: Mappin
             held = verdict.get("additionalContext")
             if isinstance(text, str) and text and not _carries(verdict, text):
                 verdict["additionalContext"] = "%s\n%s" % (held, text) if isinstance(held, str) and held else text
-    return _render(adapter, event, _with_nag(host, event, engine_event, verdict))
+    return _render(adapter, event, verdict)
 
 
 def run(host: str, stdin_text: str) -> Dict[str, Any]:
@@ -768,21 +569,6 @@ def run(host: str, stdin_text: str) -> Dict[str, Any]:
         return neutral_fallback(host) if host in HOSTS else {}
 
 
-def _mark_write_nag_delivered(host: str, stdin_text: str, answer: Mapping[str, Any]) -> None:
-    try:
-        nested = answer.get("hookSpecificOutput") or {}
-        if not (nested.get("additionalContext") or answer.get("additionalContext")):
-            return
-        event = _adapter(host).adapt_event(json.loads(stdin_text))
-        if event.event != "PreToolUse" or event.tool_name not in (*_NUDGE_TOOLS, "NotebookEdit", "apply_patch"):
-            return
-        from coordinator_core.hooks._em_write_budget import mark_code_nag_delivered
-
-        mark_code_nag_delivered({"tool_name": event.tool_name, "session_id": event.session_id, "cwd": event.cwd}, answer)
-    except Exception:  # noqa: BLE001 -- the verdict is already on stdout
-        return
-
-
 def main(argv: Optional[list] = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     host = ""
@@ -793,13 +579,9 @@ def main(argv: Optional[list] = None) -> int:
         stdin_text = sys.stdin.read()
     except Exception:  # noqa: BLE001
         stdin_text = ""
-    take_pending_nag()
     answer = run(host, stdin_text)
-    pending = take_pending_nag()
     sys.stdout.write(json.dumps(answer))
     sys.stdout.flush()
-    mark_if_delivered(pending, answer)
-    _mark_write_nag_delivered(host, stdin_text, answer)
     return 0
 
 

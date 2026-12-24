@@ -198,15 +198,11 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # These ops read transcript/params fields and compute an advisory or deny envelope.
     # All file I/O is read-only (file existence checks, reads, env reads).
     "hooks.suggest_sonnet_research": OpClass.COMPUTE_ONLY,
-    "hooks.nudge_em_code_dispatch": OpClass.COMPUTE_ONLY,
     "hooks.nudge_unauthorized_handoff": OpClass.COMPUTE_ONLY,
     # hooks.nudge_em_agent_dispatch — COMPUTE_ONLY: reads payload/env, optional <script>.emitted.json existence, <=1 MB script text, and baton_pm_turns.read_turns; writes nothing, spawns nothing.
     "hooks.nudge_em_agent_dispatch": OpClass.COMPUTE_ONLY,
     # hooks.idle_compact_advisory — COMPUTE_ONLY: reads the prompt and one injection record, returns an advisory envelope; writes nothing.
     "hooks.idle_compact_advisory": OpClass.COMPUTE_ONLY,
-    # hooks.em_submit_injection — MUTATING: persists a per-turn em-submit-injection.json marker (and an O_EXCL advised
-    # sidecar) in the session hub beside em-turns.json; advisory only, the write disqualifies COMPUTE_ONLY.
-    "hooks.em_submit_injection": OpClass.MUTATING,
     # hooks.holodeck_research_first_nag — COMPUTE_ONLY: reads settings.json, installed_plugins.json and the plugin lib, returns an advisory envelope; writes nothing.
     "hooks.holodeck_research_first_nag": OpClass.COMPUTE_ONLY,
     # hooks.nudge_named_agent_report_delivery — COMPUTE_ONLY on the same five-question
@@ -233,15 +229,6 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # only (always allows), but the write disqualifies COMPUTE_ONLY under the five-question
     # test the same way hooks.postuse_advisory_dispatch's own durable state does.
     "hooks.flag_em_poll_in_flight": OpClass.MUTATING,
-    # hooks.nudge_em_turn_budget — MUTATING: persists a per-session em-turns.json record (turn
-    # count, transcript offset, delivered marks) in the session hub under the git common dir.
-    # Advisory only (always allows); the write disqualifies COMPUTE_ONLY under the five-question
-    # test, as hooks.flag_em_poll_in_flight's state file does.
-    "hooks.nudge_em_turn_budget": OpClass.MUTATING,
-    # hooks.guard_em_prefire_survey — MUTATING: persists a per-session em-prefire.json record
-    # (pre-fire call count, window state, transcript offset) in the session hub; the write
-    # disqualifies COMPUTE_ONLY under the five-question test, as hooks.nudge_em_turn_budget's does.
-    "hooks.guard_em_prefire_survey": OpClass.MUTATING,
     # hooks.submit_engine_ask — MUTATING: emits a warp run through dispatch.emit (script,
     # receipt, run token, ask.md) and writes the run's submission record beside its briefs.
     "hooks.submit_engine_ask": OpClass.MUTATING,

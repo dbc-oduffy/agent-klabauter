@@ -322,12 +322,13 @@ def _record_wired_rejudge(root: Path, run_id: str, sha: str, marker: dict, plan:
     return {"rejudge_record": rel}
 
 
-def _unlanded_plan_rows(root: Path, plan: str, sha: str, shas: Optional[list] = None) -> list:
+def _unlanded_plan_rows(root: Path, plan: str, sha: str, shas: Optional[list] = None, *, strict: bool = False) -> list:
     """Ids of the *plan*'s spine rows the landing at *sha* (or any of *shas*) does not carry; ``[]`` when the plan reads no rows.
 
     A row is landed when its disposition is non-dispatchable, when it declares ``writes``/``writes_under``
     and *shas* together changed every one of them, or when an accepted ``em-discharge`` closes it. A row
-    declaring neither, with an open disposition, is unproven and counts as unlanded. An unreadable plan or commit reports no rows, so the close behaves as before.
+    declaring neither, with an open disposition, is unproven and counts as unlanded. An unreadable plan or commit reports no rows, so the close behaves as before;
+    with ``strict`` it raises, and so does a plan whose rows cannot be located.
     """
     from coordinator_core.frontmatter.body_blocks import LocateStatus
     from coordinator_core.ops.dispatch_emit.spine_read import DISPOSITION_ALIASES, NON_DISPATCHABLE_DISPOSITIONS
@@ -336,6 +337,8 @@ def _unlanded_plan_rows(root: Path, plan: str, sha: str, shas: Optional[list] = 
     try:
         plan_text = (root / plan).read_text(encoding="utf-8")
         loaded = load_rows(plan_text)
+        if strict and loaded.status is not LocateStatus.LOCATED:
+            raise ValueError(f"{plan}: task rows not located")
         rows = [r for r in loaded.rows if isinstance(r, dict) and r.get("id")] if loaded.status is LocateStatus.LOCATED else []
         pending = [
             r for r in rows
@@ -343,6 +346,8 @@ def _unlanded_plan_rows(root: Path, plan: str, sha: str, shas: Optional[list] = 
         ]
         carried = _carried_paths(root, list(dict.fromkeys([sha, *(shas or [])]))) if pending else set()
     except Exception:  # noqa: BLE001 -- an unreadable plan names no open rows
+        if strict:
+            raise
         return []
 
     def _list(value: Any) -> list:

@@ -35,7 +35,7 @@ def repo(tmp_path, monkeypatch):
     return root
 
 
-def _owned_initial(root, stage="minted"):
+def _owned_initial(root, stage="minted", escrowed=True):
     rd = fixtures._repo(root, stage=stage)
     (root / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     (rd / "run-stage.json").write_text(json.dumps({
@@ -49,7 +49,7 @@ def _owned_initial(root, stage="minted"):
         "tool_use_id": None, "transcript_path": None,
     }), encoding="utf-8")
     token = run_token.mint(root, RUN, SCRIPT, session_id=OWNER)
-    assert run_token.escrow(root, RUN, token)
+    assert not escrowed or run_token.escrow(root, RUN, token)
     return rd, token
 
 
@@ -191,9 +191,120 @@ def test_initial_start_refuses_contrary_evidence(repo, evidence):
     _assert_refusal_preserves_records(repo, caller=caller)
 
 
+def test_the_advertised_start_works_when_the_token_went_out_in_the_submit_reply(repo):
+    """Only a launcher child's token is escrowed at emit."""
+    rd, sent = _owned_initial(repo, escrowed=False)
+    before = _snapshot(repo)
+    assert _start(repo, dry_run=True)["ok"] and _snapshot(repo) == before
+    notice = wait._unfired_run_reply(repo / ".git", RUN, None, caller_sid=OWNER)
+    command = json.loads(notice["reason"].split("dispatch.minted_run '", 1)[1].removesuffix("'"))
+    with warm_served_request(), session_identity_override(OWNER):
+        out = ipc.get_op_handler("dispatch.minted_run")(command, repo / ".git")
+    assert out["ok"], out
+    token = run_token.escrowed(repo, RUN)
+    assert token and token in Path(out["script_path"]).read_text(encoding="utf-8")
+    live = run_token._read_rec(repo, RUN)
+    assert all(run_token._matches(live, RUN, held, SCRIPT, repo) for held in (sent, token))
+    assert fixtures._drivers(rd) == [OWNER]
+    _assert_refusal_preserves_records(repo)
+
+
+def test_the_mint_runs_after_the_stage_lock_and_only_for_the_winner(repo, monkeypatch):
+    rd, _ = _owned_initial(repo, escrowed=False)
+    bind = run_token.bind_resume_token
+    calls = []
+
+    def outside_the_lock(*args, **kwargs):
+        assert not getattr(ask_contract._RUN_STAGE_HELD, "keys", set())
+        assert fixtures._drivers(rd) == [OWNER]
+        calls.append(args)
+        return bind(*args, **kwargs)
+
+    monkeypatch.setattr(run_token, "bind_resume_token", outside_the_lock)
+    assert _start(repo)["ok"]
+    _assert_refusal_preserves_records(repo)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("retry", ["named", "plain"])
 @pytest.mark.parametrize("stage", ["minted", "staged"])
-def test_initial_start_has_one_winner_before_any_fire(repo, stage):
-    rd, token = _owned_initial(repo, stage)
+def test_a_failed_mint_releases_the_start_and_the_named_retry_works(repo, monkeypatch, stage, retry):
+    _owned_initial(repo, stage, escrowed=False)
+    before = _snapshot(repo)
+    with monkeypatch.context() as patched:
+        patched.setattr(run_token, "bind_resume_token", lambda *a, **k: None)
+        out = _start(repo)
+    assert not out["ok"] and out["refusal"].startswith(minted_run.REFUSAL_NO_RUN_TOKEN)
+    assert _snapshot(repo) == before
+    command = json.loads(out["refusal"].split(f"{minted_run.OP_NAME} ", 1)[1])
+    if retry == "plain":
+        del command["initial_only"]
+    with warm_served_request(), session_identity_override(OWNER):
+        again = ipc.get_op_handler("dispatch.minted_run")(command, repo / ".git")
+    assert again["ok"], again
+
+
+@pytest.mark.parametrize("change", ["stage", "driver", "halt", "fire"])
+@pytest.mark.parametrize("stage", ["minted", "staged"])
+def test_a_failed_mint_keeps_a_competing_change(repo, monkeypatch, stage, change):
+    rd, token = _owned_initial(repo, stage, escrowed=False)
+    published = {}
+
+    def change_then_fail(*args, **kwargs):
+        if change == "stage":
+            ask_contract.write_run_stage_at(rd, "halted")
+        elif change == "driver":
+            ask_contract.record_driver_session_at(rd, fixtures.DRIVER_C)
+        elif change == "halt":
+            halted_run.write_halt_marker(rd, halted="run_failed", sizing_rel=None, marker_only=True)
+        else:
+            from coordinator_core.hooks.submit_engine_ask import write_direct_start_script
+
+            script = write_direct_start_script(repo, RUN, SCRIPT, {"repoRoot": str(repo), "runToken": token})
+            _, _, _, record = fire.reserve_fire(script, str(repo), "digest", concurrency_cap=None)
+            assert record.get("run_id") == RUN
+        published.update(_snapshot(repo))
+        return None
+
+    monkeypatch.setattr(run_token, "bind_resume_token", change_then_fail)
+    out = _start(repo)
+    assert not out["ok"] and out["refusal"].startswith(minted_run.REFUSAL_INITIAL_ONLY), out
+    assert published and _snapshot(repo) == published
+
+
+def test_a_halt_published_during_the_mint_hands_out_no_token(repo, monkeypatch):
+    rd, _ = _owned_initial(repo, escrowed=False)
+    bind = run_token.bind_resume_token
+
+    def halt_then_bind(*args, **kwargs):
+        halted_run.write_halt_marker(rd, halted="run_failed", sizing_rel=None, marker_only=True)
+        return bind(*args, **kwargs)
+
+    monkeypatch.setattr(run_token, "bind_resume_token", halt_then_bind)
+    out = _start(repo)
+    assert not out["ok"] and not out.get("fire_args") and not out.get("script_path")
+
+
+@pytest.mark.parametrize("defect", ["other_script", "expired", "claimed", "absent"])
+def test_an_unescrowed_start_needs_a_fresh_unclaimed_record_of_the_initial_script(repo, defect):
+    _, token = _owned_initial(repo, escrowed=False)
+    path = run_token._record_path(repo, RUN)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    if defect == "other_script":
+        path.write_text(json.dumps({**record, "script_path": "scratch/warp/other.workflow.mjs"}), encoding="utf-8")
+    elif defect == "expired":
+        path.write_text(json.dumps({**record, "minted_at": time.time() - run_token.TTL_SECONDS - 60}), encoding="utf-8")
+    elif defect == "claimed":
+        assert run_token.redeem(repo, RUN, token, SCRIPT)
+    else:
+        path.unlink()
+    _assert_refusal_preserves_records(repo)
+
+
+@pytest.mark.parametrize("escrowed", [True, False])
+@pytest.mark.parametrize("stage", ["minted", "staged"])
+def test_initial_start_has_one_winner_before_any_fire(repo, stage, escrowed):
+    rd, token = _owned_initial(repo, stage, escrowed)
     ready = Barrier(2)
 
     def request():
@@ -205,6 +316,7 @@ def test_initial_start_has_one_winner_before_any_fire(repo, stage):
     winners = [out for out in results if out["ok"]]
     assert len(winners) == 1, results
     assert winners[0]["run_script"] == SCRIPT
+    token = token if escrowed else run_token.escrowed(repo, RUN)
     assert token in (repo / winners[0]["script_path"]).read_text(encoding="utf-8")
     assert fixtures._drivers(rd) == [OWNER]
     _assert_refusal_preserves_records(repo)
@@ -510,8 +622,9 @@ def test_cross_process_initial_starts_have_one_receipt(repo):
                 end.close()
 
 
-def test_uncontended_start_process_budget(repo, monkeypatch):
-    _owned_initial(repo)
+@pytest.mark.parametrize("escrowed", [True, False])
+def test_uncontended_start_process_budget(repo, monkeypatch, escrowed):
+    _owned_initial(repo, escrowed=escrowed)
     spawn = subprocess.Popen
     commands = []
 

@@ -208,8 +208,6 @@ def _post_executor(*, executor_ran: bool) -> Case:
         (root / "tmp").mkdir()
         mp.setattr(tempfile, "gettempdir", lambda: str(root / "tmp"))
         mp.setattr(nd, "_is_bootstrap_or_out_of_repo", lambda p: False)
-        mp.setattr(nd, "_session_sizing_state", lambda payload, s: (True, False))
-        mp.setattr(nd, "resolve_mode", lambda k, s: False)
         g._PKG_CACHE.clear()
         if executor_ran:
             d = session_dir_for(repo / ".git", sid)

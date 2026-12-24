@@ -185,7 +185,6 @@ def test_registry_enumeration_all_five_hooks() -> None:
     passes only when another test in the same process imported them first.
     """
     from coordinator_core.hooks import (  # noqa: F401 — import registers each op
-        nudge_em_code_dispatch,
         nudge_foreground_agent_dispatch,
         nudge_unauthorized_handoff,
         postuse_advisory_dispatch,
@@ -196,7 +195,6 @@ def test_registry_enumeration_all_five_hooks() -> None:
     expected = {
         "hooks.nudge_foreground_agent_dispatch",
         "hooks.suggest_sonnet_research",
-        "hooks.nudge_em_code_dispatch",
         "hooks.nudge_unauthorized_handoff",
         "hooks.postuse_advisory_dispatch",
     }
@@ -615,60 +613,6 @@ def test_deep_research_plugin_dir_oserror_degrades_to_none() -> None:
     assert result is None
 
 
-def test_em_code_dispatch_subagent_suppressed() -> None:
-    """agent_id present → no_advisory (executors write code; subagent bypass unconditional)."""
-    from coordinator_core.hooks.nudge_em_code_dispatch import _handler
-    assert _run(_handler(
-        {"agent_id": "abc123def456", "file_path": "src/new_module.py"}
-    )) == {}
-
-
-def test_em_code_dispatch_doc_extension_passes() -> None:
-    """file_path with .md → no_advisory (doc/data extension denylist)."""
-    from coordinator_core.hooks.nudge_em_code_dispatch import _handler
-    assert _run(_handler({"file_path": "docs/guide.md"})) == {}
-
-
-def test_em_code_dispatch_yaml_extension_passes() -> None:
-    """file_path with .yaml → no_advisory."""
-    from coordinator_core.hooks.nudge_em_code_dispatch import _handler
-    assert _run(_handler({"file_path": "config/settings.yaml"})) == {}
-
-
-def test_em_code_dispatch_json_extension_passes() -> None:
-    """file_path with .json → no_advisory."""
-    from coordinator_core.hooks.nudge_em_code_dispatch import _handler
-    assert _run(_handler({"file_path": "package.json"})) == {}
-
-
-def test_em_code_dispatch_file_path_absent_passes() -> None:
-    """file_path absent → no_advisory."""
-    from coordinator_core.hooks.nudge_em_code_dispatch import _handler
-    assert _run(_handler({})) == {}
-
-
-def test_em_code_dispatch_py_file_fires_context_only() -> None:
-    """EM writing a .py file → context_only (no permissionDecision; advisory only)."""
-    from coordinator_core.hooks.nudge_em_code_dispatch import _handler
-    result = _run(_handler({"file_path": "coordinator_core/new_module.py"}))
-    _assert_context_only(result, "PreToolUse")
-    assert "em-code-dispatch nudge" in _hso(result)["additionalContext"]
-
-
-def test_em_code_dispatch_sh_file_fires_context_only() -> None:
-    """EM writing a .sh script → context_only nudge."""
-    from coordinator_core.hooks.nudge_em_code_dispatch import _handler
-    result = _run(_handler({"file_path": "bin/new-script.sh"}))
-    _assert_context_only(result, "PreToolUse")
-
-
-def test_em_code_dispatch_context_only_has_no_permission_decision() -> None:
-    """context_only envelope MUST NOT contain permissionDecision (shape (b) contract)."""
-    from coordinator_core.hooks.nudge_em_code_dispatch import _handler
-    result = _run(_handler({"file_path": "src/main.py"}))
-    assert "permissionDecision" not in _hso(result)
-
-
 def test_unauthorized_handoff_non_write_tool_passes() -> None:
     """tool_name != 'Write' → no_advisory (belt-and-braces; hook.json is Write-only)."""
     from coordinator_core.hooks.nudge_unauthorized_handoff import _handler
@@ -864,53 +808,6 @@ def test_postuse_result_shape_is_post_advisory_when_fires() -> None:
     assert "cp advisory text" in _hso(result)["additionalContext"]
 
 
-def test_em_code_dispatch_nudge_ok_sentinel_suppresses(tmp_path: Path) -> None:
-    """Bypass 3: coordinator-dispatch-nudge-ok-{sid} sentinel present → no_advisory.
-
-    Covers the production suppression path for
-    authorized inline runs; a regression in sentinel-path construction would cause
-    the nudge to fire on every authorized inline run.
-    """
-    from coordinator_core.hooks.nudge_em_code_dispatch import _handler
-    from coordinator_core.session.dispatch_nudge_sentinel import sentinel_path
-    from coordinator_core.temp_layout import legacy_top_level_path
-
-    for sid, p in (
-        ("test-bypass3-sentinel-aa99", sentinel_path("test-bypass3-sentinel-aa99")),
-        (
-            "test-bypass3-legacy-aa98",
-            legacy_top_level_path("coordinator-dispatch-nudge-ok-test-bypass3-legacy-aa98"),
-        ),
-    ):
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.touch()
-        try:
-            result = _run(_handler({"file_path": "src/main.py", "session_id": sid}))
-            assert result == {}
-        finally:
-            p.unlink(missing_ok=True)
-
-
-def test_em_code_dispatch_autonomous_sentinel_suppresses(tmp_path: Path) -> None:
-    """Bypass 4: autonomous-run-{sid} sentinel present → no_advisory.
-
-    Covers the autonomous-run suppression path;
-    a regression here would cause the nudge to fire on every autonomous-mode run.
-    """
-    import tempfile
-    from pathlib import Path
-    from coordinator_core.hooks.nudge_em_code_dispatch import _handler
-
-    sid = "test-bypass4-sentinel-bb88"
-    p = Path(tempfile.gettempdir()) / f"autonomous-run-{sid}"
-    p.touch()
-    try:
-        result = _run(_handler({"file_path": "src/main.py", "session_id": sid}))
-        assert result == {}
-    finally:
-        p.unlink(missing_ok=True)
-
-
 def test_unauthorized_handoff_command_tag_in_transcript_suppresses(tmp_path: Path) -> None:
     """Authoring-skill <command-name> tag in transcript → no_advisory (suppressed).
 
@@ -948,74 +845,6 @@ def test_unauthorized_handoff_coordinator_skill_in_tail_suppresses(tmp_path: Pat
         "transcript_path": str(transcript),
     }))
     assert result == {}
-
-
-def test_dispatch_nudge_ok_tmpdir_only_suppresses() -> None:
-    """.dispatch-nudge-ok: writing ONLY the tmpdir home suppresses the nudge."""
-    from coordinator_core.hooks.nudge_em_code_dispatch import _handler
-    from coordinator_core.session.dispatch_nudge_sentinel import sentinel_path
-
-    sid = "test-c4-dispatch-nudge-tmpdir-only"
-    p = sentinel_path(sid)
-    p.touch()
-    try:
-        result = _run(_handler({"file_path": "src/main.py", "session_id": sid}))
-        assert result == {}
-    finally:
-        p.unlink(missing_ok=True)
-
-
-def test_dispatch_nudge_ok_git_tree_only_does_not_suppress(tmp_path: Path) -> None:
-    """.dispatch-nudge-ok: writing ONLY the (now-dead) git-tree home does NOT
-    suppress — the load-bearing negative half. Regresses the instant an
-    OR-branch re-checks a git-tree candidate for this sentinel."""
-    from coordinator_core.hooks.nudge_em_code_dispatch import _handler
-
-    git_root = tmp_path / ".git"
-    sid = "test-c4-dispatch-nudge-git-only"
-    git_home = session_dir_for(git_root, sid) / ".dispatch-nudge-ok"
-    git_home.parent.mkdir(parents=True)
-    git_home.touch()
-
-    result = _run(_handler(
-        {"file_path": "src/main.py", "session_id": sid},
-        repo_root=str(git_root),
-    ))
-    _assert_context_only(result, "PreToolUse")
-
-
-def test_autonomous_tmpdir_only_suppresses() -> None:
-    """.autonomous: writing ONLY the tmpdir home suppresses the nudge."""
-    from coordinator_core.hooks.nudge_em_code_dispatch import _handler
-    from coordinator_core.session.autonomous_sentinel import sentinel_path
-
-    sid = "test-c4-autonomous-tmpdir-only"
-    p = sentinel_path(sid)
-    p.touch()
-    try:
-        result = _run(_handler({"file_path": "src/main.py", "session_id": sid}))
-        assert result == {}
-    finally:
-        p.unlink(missing_ok=True)
-
-
-def test_autonomous_git_tree_only_does_not_suppress(tmp_path: Path) -> None:
-    """.autonomous: writing ONLY the (now-dead) git-tree home does NOT
-    suppress — the load-bearing negative half. Regresses the instant an
-    OR-branch re-checks a git-tree candidate for this sentinel."""
-    from coordinator_core.hooks.nudge_em_code_dispatch import _handler
-
-    git_root = tmp_path / ".git"
-    sid = "test-c4-autonomous-git-only"
-    git_home = session_dir_for(git_root, sid) / ".autonomous"
-    git_home.parent.mkdir(parents=True)
-    git_home.touch()
-
-    result = _run(_handler(
-        {"file_path": "src/main.py", "session_id": sid},
-        repo_root=str(git_root),
-    ))
-    _assert_context_only(result, "PreToolUse")
 
 
 def test_ac10_nudge_foreground_agent_dispatch_scope_class_unchanged() -> None:

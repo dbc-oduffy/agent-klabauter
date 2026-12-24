@@ -833,6 +833,10 @@ int door_submission_kind(const char *payload, size_t len);
  * no engine, unless the payload is a submission. 0 for every other op and for NULL. Pure. */
 int door_hook_op_is_retired(const char *op);
 
+/* 1 when `op` is retired and the payload is no submission, or `op` only stood beside the op that takes
+ * the submission (RETIRED_BESIDE_SUBMIT). `submission_kind` is a DOOR_SUBMISSION_* value. Pure. */
+int door_hook_op_is_silent(const char *op, int submission_kind);
+
 /* 1 for the hook ops that mint and emit a run in-line (hooks.submit_engine_ask,
  * hooks.submit_bug_blitz); 0 for every other op and for NULL. Pure; no I/O. */
 int door_hook_op_is_submit(const char *op);

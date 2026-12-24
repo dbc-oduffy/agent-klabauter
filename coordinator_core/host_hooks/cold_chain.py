@@ -59,7 +59,7 @@ _DETACH_MARKS = ("nohup", "setsid", "disown", "start-process", "saps")
 _LONE_AMP = re.compile(r"(?<![&>])&(?![&>])")
 _KILL_MARKS = ("kill", "stop-process", "spps", "fuser", ".sh", ".bash", ".ps1", ".py")
 _PATCH_MARKERS = ("*** Add File:", "*** Move to:")
-# invariant: a superset of guard_xs_lane_shell_write's own prefilter, so a harmless command imports no guard module.
+# The command shapes that may write a file; the host shim records an unanswered engine only for these.
 _SHELL_WRITE_MARKS = (">", "tee", "<<", "-c", "sed", "cp", "mv", " -e", " -E", " -C", " -s", " - ", "--eval")
 
 #: Per-guard outcomes of the last `evaluate`, in run order: [(guard id, "allow"|"deny"|"raised")]. Read only through
@@ -316,35 +316,6 @@ def _patch(engine_event: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
             if verdict is not None:
                 return verdict
     return {} if completed or not events else None
-
-
-def shell_write_advisory(engine_event: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
-    """The xs-lane shell-write envelope (deny, latch or advisory) for a main-EM shell command, or None; never raises."""
-    try:
-        tool_input = engine_event.get("tool_input")
-        command = tool_input.get("command") if isinstance(tool_input, Mapping) else None
-        if not isinstance(command, str) or not any(m in command for m in _SHELL_WRITE_MARKS):
-            return None
-        from coordinator_core.session.engine_route_state import is_non_em_worker_payload
-
-        if is_non_em_worker_payload(engine_event):
-            return None
-        from coordinator_core.bash_guards import guard_xs_lane_shell_write
-
-        envelope = guard_xs_lane_shell_write.verdict(
-            command, str(engine_event.get("session_id") or ""), str(engine_event.get("cwd") or ""), dict(engine_event))
-        return envelope if isinstance(envelope, dict) else None
-    except Exception:  # noqa: BLE001 -- an advisory guard never fails the hook
-        return None
-
-
-def shell_product_write_verdict(engine_event: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
-    """The flat deny for a main-EM shell command writing a product path, or None (allow, a worker, a guard that could not run). Spawn-free; never raises."""
-    envelope = shell_write_advisory(engine_event)
-    try:
-        return _flat_deny(envelope, "xs-lane-shell-write") if envelope else None
-    except Exception:  # noqa: BLE001 -- a guard that cannot run allows
-        return None
 
 
 def evaluate(engine_event: Mapping[str, Any]) -> Optional[Dict[str, Any]]:

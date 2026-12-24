@@ -12,7 +12,8 @@ the live Group EM; a plan whose gate then clears is refired. A refire is itself 
 (cause `refired`). The submitter and chain owner are woken through the bridge mailbox (entry stamps `wake`, `own_at`);
 the Group EM leg is best-effort.
 
-Typed halts wait for durable cause clearance. A quota-only launch also requires positive driver release.
+Typed halts wait for durable cause clearance; a test halt recorded after the repo's cut-off (`pause_resume.retest_due`)
+restarts once HEAD moved or its backoff passed. A quota-only launch also requires positive driver release.
 
 A status notice repeats every `REMIND_EVERY_S` after its last send, through the mailbox again, until the run is landed or
 closed, its sizing stops, or a later run of the sizing is live; a spool entry or a later ended run does not stop it,
@@ -22,14 +23,17 @@ recipient of a repeat is the submitting session (else the newest earlier run's o
 non-reading submitter's notice is held by a same-repo EM; the holder gets it once while it remains unchanged.
 A halted run whose work is landed at HEAD and whose open non-`em_run` rows are all delivered
 is reminded under cause `landed-not-closed`, never refired
-(`landed_work`, shared with `stranded_wait`).
+(`landed_work`, shared with `stranded_wait`). Before that, a halted run whose every own-delta blob is HEAD's blob
+is recorded landed (`halt_auto_close`, action `auto-closed`) when no row of its plan is still open; a refused close is not retried at the same HEAD.
 
 State lives under `.coordinator-local/unlanded-ask/`: `runs.json` (stat-cached run summaries) and `state.json`
 (per-sizing refire stamps, gate waits, settled runs, landed ask stems, notice stamps). File reads only, except one
-bounded `git log` per tick when HEAD or the set of notified stems changed (`_settle_landed_stems`); at most
+bounded `git log` per tick when HEAD or the set of notified stems changed (`_settle_landed_stems`), and at most
+one auto-close per tick; at most
 `SCAN_BUDGET` uncached run dirs are read per tick.
 
 Negative-spec:
+  - Never records a run landed on a path touch: blob equality with its own-delta record only.
   - Never reverses a stop state: closed, superseded, retracted, landed and shipped runs and sizings stay put.
     The one stop state it writes is `superseded`, only on a halted `ask-*` run whose run-stage `warp_run` names a
     warp run whose own run-stage has left `minted` (engine-attested succession, DR-242 § 7; never a name match).
@@ -122,6 +126,9 @@ REGISTRY_TTL_S = 90.0
 #: Notice causes of a run the engine never refires; a run holding one is not re-evaluated by the candidate sweep.
 _NO_REFIRE_CAUSES = frozenset({"landed-not-closed", "shipped", "superseded", "restart-capped"})
 
+#: Notice cause of a hand-landed halted run whose plan is not shown complete: neither closed nor refired by the engine.
+LANDED_ROWS_UNCLEAR_CAUSE = "landed-rows-unclear"
+
 #: Notice cause of a halt on a diverged land ref whose refire is withheld until the ref is reconciled.
 DIVERGED_REF_CAUSE = "diverged-ref"
 
@@ -164,6 +171,8 @@ _baton_memo: dict = {}
 _land_verdicts: dict = {}
 _sizing_tick: dict = {}
 _tick_open: list = []
+#: `(repo, run_id, HEAD)` of each auto-close that did not record; not retried until HEAD moves.
+_close_refused: set = set()
 
 
 def reset() -> None:
@@ -182,6 +191,7 @@ def reset() -> None:
     _refire_entries.clear()
     _landed_cache.clear()
     _sizing_landed_cache.clear()
+    _close_refused.clear()
     new_landed_window()
 
 
@@ -959,6 +969,29 @@ def landed_work(root: Path, run_id: str, plan_rel: Optional[str]) -> Optional[bo
     return _landed_cache[key]
 
 
+def _auto_close(root: Path, run_id: str, plan: Optional[str]) -> Optional[dict]:
+    """`halt_auto_close.close_if_landed` for a halted candidate, at most one attempt per `landed_work` window.
+
+    `{"sha"}` when the marker was recorded landed; `{}` when the run is a candidate but the window is spent
+    (leave it for the next tick, never refire it); None when there is nothing to close or the close did not
+    record at this HEAD. Never raises.
+    """
+    try:
+        from coordinator_core.ops.dispatch_emit import halt_auto_close
+
+        key = (str(root), run_id, _head(root))
+        if key[2] is None or key in _close_refused or not halt_auto_close.candidate_paths(root, run_id):
+            return None
+        if _landed_window[0] <= 0:
+            return {}
+        _landed_window[0] -= 1
+        _close_refused.add(key)
+        got = halt_auto_close.close_if_landed(root, run_id, plan)
+        return {"sha": got["sha"]} if got and got["recorded"] else None
+    except Exception:  # noqa: BLE001 -- a failed close leaves the marker halted and the notice path in charge
+        return None
+
+
 def _fresh_stop(root: Path, run_id: str, summary: dict) -> Optional[str]:
     """The stop state a re-read of the run's own records finds that the cached summary lacks, else None."""
     from coordinator_core.ops.dispatch_emit import run_artifacts, run_cancel
@@ -1541,6 +1574,8 @@ def _cause_open(main: Path, entry: dict, summary: dict, flags: dict) -> Optional
         return held is not None and held[0] == cause
     if cause == "landed-not-closed":
         return landed_work(main, run_id, info.get("plan"))
+    if cause == LANDED_ROWS_UNCLEAR_CAUSE:
+        return _refire_refused_as_landed(main, run_id)
     if cause == DIVERGED_REF_CAUSE:
         state = _land_ref_state(main, run_id)
         return None if state == "unknown" else state == "diverged"
@@ -1549,6 +1584,13 @@ def _cause_open(main: Path, entry: dict, summary: dict, flags: dict) -> Optional
     if cause == WITHDRAWN_REFIRE_CAUSE:
         return True
     return False
+
+
+def _refire_refused_as_landed(main: Path, run_id: str) -> bool:
+    """Whether the drain's recovery gate refuses this run as landed."""
+    from coordinator_core.ask_spool import drain
+
+    return drain._landed_evidence(main, run_id) is not None
 
 
 def _land_verdict(main: Path, run_id: str):
@@ -1661,8 +1703,13 @@ def _limit_reset_at(main: Path, run_id: str) -> Optional[float]:
 
 
 def _count_same_halt(repo: _Repo, sstate: dict, run_id: str, summary: dict) -> int:
-    """Consecutive runs of the sizing (this one included) that halted for the same reason, digits ignored."""
-    signature = re.sub(r"\d+", "#", f"{summary.get('hk')}|{summary.get('hr')}")[:240]
+    """Consecutive runs of the sizing (this one included) that halted for the same reason, digits ignored. Halts on
+    red or unrun tests all count as one reason: the kind and the test names vary from run to run."""
+    from coordinator_core.ops.dispatch_emit.halt_remedy_class import CAUSE_CLEARED
+
+    kind = summary.get("hk")
+    retest = CAUSE_CLEARED.get(kind) == "retest-green"
+    signature = "retest-green" if retest else re.sub(r"\d+", "#", f"{kind}|{summary.get('hr')}")[:240]
     streak = sstate.get("halt_streak")
     if not isinstance(streak, dict) or streak.get("sig") != signature:
         streak = {"sig": signature, "count": 1, "run": run_id}
@@ -1828,7 +1875,7 @@ def _remind(repo: _Repo, main: Path, now: float, flags: dict, tokens: list) -> N
 def tick(root: Path, now: Optional[float] = None) -> list:
     """One sweep of `root`: refire or message each sizing whose newest run ended without landing.
 
-    Returns the actions taken (`refire`, `gate-refire`, `gate-wait`, `message`), each naming its `run_id`; `[]`
+    Returns the actions taken (`refire`, `gate-refire`, `gate-wait`, `message`, `auto-closed`), each naming its `run_id`; `[]`
     when the repo ticked less than `TICK_INTERVAL_S` ago. Never raises."""
     moment = time.time() if now is None else now
     try:
@@ -1856,7 +1903,7 @@ def _tick(root: Path, now: float) -> list:
 
 
 def _tick_body(root: Path, now: float) -> list:
-    from coordinator_core.ops.dispatch_emit import pending_oracle, run_token, stage_wait, stranded_wait
+    from coordinator_core.ops.dispatch_emit import pause_resume, pending_oracle, run_token, stage_wait, stranded_wait
     from coordinator_core.ops.dispatch_emit.ask_contract import SAME_REASON_REHALT, record_dir
     from coordinator_core.ops.dispatch_emit.halt_remedy_class import CAUSE_CLEARED
     from coordinator_core.warm.live_runs import run_owner_holds, run_stage_live
@@ -1873,6 +1920,8 @@ def _tick_body(root: Path, now: float) -> list:
     new_landed_window()
     actions: list = []
     _scan(repo, now)
+    if repo.runs:
+        pause_resume.stamp_retest_since(main, now)
     _settle_landed_stems(repo)
     newest, earlier = _group(repo)
 
@@ -2026,6 +2075,14 @@ def _tick_body(root: Path, now: float) -> list:
         info = _sizing_info(main, sizing) or {}
         if info.get("rel", sizing) in sizings_spooled:
             continue
+        if kind == "halted":
+            closed = _auto_close(main, run_id, info.get("plan"))
+            if closed is not None:
+                if closed:
+                    repo.settled[run_id] = "landed"
+                    repo.touch_state()
+                    actions.append({"action": "auto-closed", "run_id": run_id, "sha": closed["sha"]})
+                continue
         if kind == "halted" or quota:
             landed = landed_work(main, run_id, info.get("plan"))
             if landed is None:
@@ -2169,6 +2226,14 @@ def _tick_body(root: Path, now: float) -> list:
             ours_outstanding = ours_outstanding or old
             action = "resume" if pause_cause else "gate-refire" if gate_cleared else "refire"
             actions.append({"action": action, "run_id": run_id, "sizing": sizing, "attempt": attempt})
+        elif kind == "halted" and _refire_refused_as_landed(main, run_id):
+            line = (
+                f"ask {stem} run {run_id} ended without landing ({text}); its work is landed at HEAD, but its plan is not "
+                "shown complete, so the engine neither closes nor refires it. "
+                "Instead: close the run, or re-ask for the open rows."
+            )
+            _enqueue_notice(repo, f"{stem}|{run_id}|{LANDED_ROWS_UNCLEAR_CAUSE}", stem, run_id, LANDED_ROWS_UNCLEAR_CAUSE,
+                            "unlanded_ask_landed_rows_unclear", line, summary)
     refused = _reconcile_refused_refires(repo, main, sizings_spooled)
     for notice_key, entry in list(repo.notified.items()):
         run_id = entry["run"]

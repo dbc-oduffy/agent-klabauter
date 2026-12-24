@@ -143,21 +143,6 @@ def _is_deny(out: object) -> bool:
 
 
 @contextlib.contextmanager
-def _listing_scope() -> Generator[None, None, None]:
-    """`warp_live.listing_scope()` when `warp_live` is already imported (a resident engine), else a no-op.
-
-    TRAP: importing `warp_live` here for the scope alone costs a cold hook its whole `ask_contract` /
-    `halted_run` closure on every Bash call. A callee that needs a launch listing imports `warp_live` itself
-    and opens its own scope, so the only loss on a cold process is sharing one listing across two such callees."""
-    warp_live = sys.modules.get("coordinator_core.warp_live")
-    if warp_live is None:
-        yield
-        return
-    with warp_live.listing_scope():
-        yield
-
-
-@contextlib.contextmanager
 def _registry_scope() -> Generator[None, None, None]:
     """`machine_resolver.registry_call_scope()` when `machine_resolver` is already imported, else a no-op
     (importing it here would cost a cold hook its closure; a cold process stats each file per read)."""
@@ -167,19 +152,6 @@ def _registry_scope() -> Generator[None, None, None]:
         return
     with resolver.registry_call_scope():
         yield
-
-
-def _prefire_deny(params: dict) -> dict | None:
-    """Pre-fire survey deny envelope, else None; any failure is None (fail open).
-
-    `evaluate` already fails open; this wrapper covers only the import.
-    """
-    try:
-        from coordinator_core.hooks import guard_em_prefire_survey
-
-        return guard_em_prefire_survey.evaluate(params)
-    except Exception:
-        return None
 
 
 @register_op("hooks.preuse_bash_dispatch")
@@ -250,7 +222,7 @@ def _timed_chain(params: dict) -> dict:
 def _run_chain(params: dict) -> dict:
     """PreToolUse(Bash|PowerShell) op: run the full bash-guard chain against
     this payload and return its verdict; when the chain answers nothing, the
-    turn-budget advisory (`nudge_em_turn_budget`) is the only possible output.
+    launch record is updated and the answer is `no_advisory()`.
 
     `params` is the JSON-RPC params dict; the PreToolUse payload is
     `params["payload"]`, the shape `warm/hook_http.py :: payload_from_event`
@@ -317,24 +289,20 @@ def _open_shell_window(params: dict) -> None:
 
 
 def _after_chain(params: dict, out: object) -> dict:
-    """The legs that run after an allowing chain: pre-fire survey deny, the own-edit window, then the chain's
-    own advisory, else the turn-budget nudge."""
-    with _listing_scope():
-        check_deadline("prefire_survey")
-        guard_deny = _prefire_deny(params)
-        if guard_deny:
-            return guard_deny
-        with leg("shell_window"):
-            _open_shell_window(params)
-        if isinstance(out, dict):
-            return out
-        try:
-            from coordinator_core.hooks import nudge_em_turn_budget
+    """After an allowing chain: open the own-edit window, then the chain's own advisory, else record the
+    EM's engine launch and answer nothing."""
+    with leg("shell_window"):
+        _open_shell_window(params)
+    if isinstance(out, dict):
+        return out
+    check_deadline("launch_record")
+    try:
+        from coordinator_core.session import em_turn_count
 
-            text = nudge_em_turn_budget.advisory_text(params)
-            return context_only("PreToolUse", text) if text else no_advisory()
-        except Exception:
-            return no_advisory()
+        em_turn_count.record_launch(params)
+    except Exception:
+        pass
+    return no_advisory()
 
 
 def lean_verdict(payload: dict) -> dict:

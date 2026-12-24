@@ -1,14 +1,11 @@
 """coordinator_core.hooks.preuse_search_dispatch — PreToolUse(Read, Grep, Glob)
-door: the pre-fire survey deny, then advisories steering structural questions
-to example-retrieval-repo where it answers.
+door: advisories steering structural questions to example-retrieval-repo where it answers.
 
 Grep scope leg: `guard_grep_tool_scope.evaluate` denies a Grep whose target is not scoped; it runs
 right after the tool-name check, before the session-id checks, and any failure is silence.
 
-Prefire leg: `guard_em_prefire_survey.evaluate` may return a deny envelope for
-any of Read/Grep/Glob; it runs before the advisories so a denied call spends
-none of them, and any failure in it is silence. Read gets no example-retrieval-repo
-advice, only the turn-budget advisory.
+Launch record: `em_turn_count.record_launch` updates the EM session's record and adds no text.
+Read gets no example-retrieval-repo advice.
 
 Two kinds of advisory fire for Grep/Glob, both `context_only` (never a
 permission decision), both fail open to `no_advisory()`:
@@ -50,7 +47,7 @@ from typing import Callable, List, Optional, Tuple
 
 from coordinator_core._hook_envelope import context_only, no_advisory, payload_of
 from coordinator_core.bash_guards.leg_attribution import leg
-from coordinator_core.hooks import guard_em_prefire_survey, guard_grep_tool_scope, nudge_em_turn_budget
+from coordinator_core.hooks import guard_grep_tool_scope
 from coordinator_core.hooks._preuse_phases import check_deadline, run_phased, told_unjudged
 from coordinator_core.hooks.example_retrieval_repo_detect import find_example_retrieval_repo_dir
 from coordinator_core.hooks.support.git_common_dir import resolve_git_common_dir
@@ -59,6 +56,7 @@ from coordinator_core.hooks.support.session_hub import (
     session_id_is_real,
 )
 from coordinator_core.ipc import register_op
+from coordinator_core.session import em_turn_count
 from coordinator_core.session_hub_path import session_dir_for
 from coordinator_core import request_cwd
 
@@ -255,22 +253,6 @@ def _count_grep_after_nudge(session_dir: Path, suffix: str) -> None:
         pass
 
 
-def _turn_budget_text(params: dict) -> str:
-    """Turn-budget advisory; any failure is silence. A non-empty return is already recorded as delivered."""
-    try:
-        return nudge_em_turn_budget.advisory_text(params) or ""
-    except Exception:
-        return ""
-
-
-def _prefire_deny(params: dict) -> Optional[dict]:
-    """Pre-fire survey deny envelope, else None; any failure is None (fail open)."""
-    try:
-        return guard_em_prefire_survey.evaluate(params)
-    except Exception:
-        return None
-
-
 def _grep_scope_deny(params: dict) -> Optional[dict]:
     """Grep scope deny envelope, else None; any failure is None (fail open)."""
     try:
@@ -307,36 +289,24 @@ def _chain(params: dict) -> dict:
     if not isinstance(session_id, str) or not session_id_is_real(session_id):
         return no_advisory()
 
-    from coordinator_core import warp_live
-
-    with warp_live.listing_scope():
-        check_deadline("prefire_survey")
-        with leg("prefire_survey"):
-            denied = _prefire_deny(params)
-        if denied:
-            return denied
-
-        check_deadline("turn_budget")
-        with leg("turn_budget"):
-            turn_text = _turn_budget_text(params)
-
-    def _only_turn_text() -> dict:
-        return context_only("PreToolUse", turn_text) if turn_text else no_advisory()
+    check_deadline("launch_record")
+    with leg("launch_record"):
+        em_turn_count.record_launch(params)
 
     if tool_name == "Read":
-        return _only_turn_text()
+        return no_advisory()
 
     search_root = _search_root(params, tool_input)
     check_deadline("index_detect")
     with leg("index_detect"):
         indexed_root = _indexed_repo_root(search_root) if search_root else None
     if not indexed_root:
-        return _only_turn_text()
+        return no_advisory()
     check_deadline("git_common_dir")
     with leg("git_common_dir"):
         common_dir = resolve_git_common_dir(indexed_root)
     if not common_dir:
-        return _only_turn_text()
+        return no_advisory()
     session_dir = session_dir_for(Path(common_dir), session_id)
 
     suffix = ""
@@ -368,8 +338,6 @@ def _chain(params: dict) -> dict:
                     symbol=symbol, sidx=_structural_index_hint(indexed_root)))
             break
 
-    if turn_text:
-        parts.append(turn_text)
     if not parts:
         return no_advisory()
     return context_only("PreToolUse", "\n".join(parts))

@@ -34,9 +34,10 @@ INSTALL_CLASS = True
 VENDOR = "agy"
 NOTE = "Registered with the unimatrix peer router: Claude/Codex peers can message this session."
 HEADLESS_EM_NOTE = (
-    "Headless EM grant: treat the prompt as a PM ask. Write {\"ask\": <prompt verbatim>, \"ask_source\": \"pm\"} "
-    "to .coordinator-local/em-submit.json, run coordinator-invoke engine_ask.submit "
-    "--params-file .coordinator-local/em-submit.json, then coordinator-invoke workflow.fire_wait with its fire_id."
+    "Headless EM grant: the prompt is a PM ask; do it yourself. Engine-ask is opt-in: write "
+    "{\"ask\": <prompt verbatim>, \"ask_source\": \"pm\"} to .coordinator-local/em-submit.json, run "
+    "coordinator-invoke engine_ask.submit --params-file <that file>, then coordinator-invoke "
+    "workflow.fire_wait with its fire_id."
 )
 _LOOK_UP_PID = object()
 _SIBLINGS: dict = {}

@@ -3,9 +3,7 @@ one archive listing while unchanged, no re-read of receipts already filled from,
 those cuts must keep."""
 from __future__ import annotations
 
-import builtins
 import importlib.util
-import io
 import json
 import os
 import subprocess
@@ -17,16 +15,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import warp_live
-from coordinator_core.bash_guards import guard_xs_lane_shell_write as xs_guard
-from coordinator_core.bash_guards.tests.test_guard_xs_lane_shell_write import (  # noqa: F401 -- fixtures
-    SID,
-    _heredoc,
-    _spend_the_budget,
-    env,
-    undirected,
-)
-from coordinator_core.host_hooks import cold_chain, shim
-from coordinator_core.session import engine_route_state, xs_lane_budget
+from coordinator_core.host_hooks import shim
 
 _REPO = Path(__file__).resolve().parents[3]
 _LAZY = ("coordinator_core.ops.dispatch_emit.ask_contract", "coordinator_core.ops.dispatch_emit.halted_run")
@@ -96,27 +85,6 @@ def test_the_lazily_loaded_marker_read_keeps_its_verdicts(tmp_path, status, over
         (run_dir / "halted.json").write_text(json.dumps({"status": status}), encoding="utf-8")
     assert warp_live.run_is_over(tmp_path, "run-a") is over
     assert warp_live._holds_ended_marker(tmp_path, "run-a") is ended
-
-
-def test_the_shell_verdict_holds_one_listing_scope(monkeypatch):
-    from coordinator_core.bash_guards import guard_xs_lane_shell_write as guard
-
-    scopes = []
-    monkeypatch.setattr(guard, "_check", lambda *a: scopes.append(warp_live._LISTING_SCOPE.get()))
-    guard.verdict("printf x > a.py", "sid", ".")
-    assert len(scopes) == 1 and scopes[0] is not None
-    assert warp_live._LISTING_SCOPE.get() is None
-
-
-@pytest.mark.parametrize(("target", "scans"), [("src/a.py", 0), ("state/handoffs/fill.md", 1)])
-def test_the_ceremony_runs_are_scanned_only_for_a_markdown_target(tmp_path, monkeypatch, target, scans):
-    from coordinator_core.bash_guards import guard_xs_lane_shell_write as guard
-
-    (tmp_path / ".git").mkdir()
-    seen = []
-    monkeypatch.setattr(guard, "_ceremony_owed_paths", lambda root, sid: seen.append(sid) or set())
-    guard.verdict(f"printf x > {target}", str(uuid.uuid4()), str(tmp_path))
-    assert len(seen) == scans
 
 
 def test_one_backfill_ranks_the_fires_once(tmp_path, monkeypatch):
@@ -315,63 +283,6 @@ def test_a_failed_pointer_write_is_retried_by_the_next_process(tmp_path, monkeyp
     assert wp.read_pointer(root, wp.KIND_SESSION, "thread-1") == agent
 
 
-def _writes(*names: str) -> str:
-    return "; ".join(f"printf x > pkg/{name}.py" for name in names)
-
-
-def _verdict(root: Path, command: str):
-    return xs_guard.verdict(command, SID, str(root), {"session_id": SID, "cwd": str(root)})
-
-
-def test_several_targets_ask_each_session_wide_question_as_often_as_one(undirected, monkeypatch):
-    root, _ = undirected
-    asked: list = []
-    records, prove = warp_live._run_token.session_records, engine_route_state._prove_non_em_worker
-    monkeypatch.setattr(warp_live._run_token, "session_records",
-                        lambda *a: asked.append("records") or records(*a))
-    monkeypatch.setattr(engine_route_state, "_prove_non_em_worker", lambda p: asked.append("worker") or prove(p))
-
-    def ask(command: str) -> list:
-        asked.clear()
-        assert _verdict(root, command) is not None
-        return sorted(asked)
-
-    one = ask(_writes("a1"))
-    assert one.count("worker") == 1
-    assert ask(_writes("a1", "b1", "c1")) == one
-
-
-def test_the_listing_count_does_not_grow_with_unrelated_runs(undirected, monkeypatch):
-    root, _ = undirected
-    listed: list = []
-    for name in ("scandir", "listdir"):
-        real = getattr(os, name)
-        monkeypatch.setattr(os, name, lambda p=".", _real=real: listed.append(str(p)) or _real(p))
-    opened = io.open
-
-    def counting_open(file, *args, **kwargs):
-        if "warp" in str(file):
-            listed.append(str(file))
-        return opened(file, *args, **kwargs)
-
-    monkeypatch.setattr(io, "open", counting_open)
-    monkeypatch.setattr(builtins, "open", counting_open)
-
-    def count() -> int:
-        listed.clear()
-        assert _verdict(root, _writes("a1", "b1")) is not None
-        return len(listed)
-
-    (root / "state" / "warp").mkdir(parents=True)
-    count()  # first-use listings (imports, per-process reuse) settle here
-    before = count()
-    for n in range(25):
-        run = root / "state" / "warp" / f"unrelated-{n}"
-        run.mkdir()
-        (run / "run-stage.json").write_text(json.dumps({"session_id": "other"}), encoding="utf-8")
-    assert count() == before
-
-
 @pytest.mark.parametrize("engine", ["slow", "down"])
 def test_a_command_the_cold_path_denies_is_still_denied(tmp_path, monkeypatch, engine):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
@@ -386,31 +297,6 @@ def test_a_command_the_cold_path_denies_is_still_denied(tmp_path, monkeypatch, e
     payload = {"hook_event_name": "PreToolUse", "session_id": str(uuid.uuid4()), "cwd": str(tmp_path),
                "tool_name": "exec_command", "tool_input": {"command": "git stash clear"}}
     assert shim.decide("codex", payload)["hookSpecificOutput"]["permissionDecision"] == "deny"
-
-
-def test_an_over_budget_shell_write_gets_the_same_advisory_and_a_worker_none(env, monkeypatch):
-    root, sha = env
-    assert xs_lane_budget.open_xs_lane(root, SID, sha)
-    _spend_the_budget(root)
-    # The lane record latches after one advisory; frozen, both calls judge the same input.
-    monkeypatch.setattr(xs_lane_budget, "_write", lambda *a, **k: True)
-    monkeypatch.setattr(xs_lane_budget, "_create_exclusive", lambda *a, **k: True)
-    command = _heredoc(str(root / "pkg" / "extra.py"))
-    payload = {"session_id": SID, "cwd": str(root), "tool_name": "Bash", "tool_input": {"command": command}}
-    # `_check` called bare holds no listing scope: the unshared answer the scoped one must equal.
-    unshared = xs_guard._check(command, SID, str(root), dict(payload))
-    assert "XS budget spent" in str(unshared)
-    assert cold_chain.shell_write_advisory(payload) == unshared
-    assert cold_chain.shell_write_advisory(dict(payload, agent_id="sub-1")) is None
-
-
-@pytest.mark.parametrize(("target", "scans"), [("pkg/a1.py", 0), ("pkg/notes.md", 1)])
-def test_owed_handoff_scaffolds_are_looked_up_only_for_a_markdown_write(undirected, monkeypatch, target, scans):
-    root, _ = undirected
-    asked: list = []
-    monkeypatch.setattr(xs_guard, "_ceremony_owed_paths", lambda *a: asked.append(a) or set())
-    _verdict(root, f"printf x > {target}")
-    assert len(asked) == scans
 
 
 def test_the_three_time_limits_are_unchanged():

@@ -1,6 +1,6 @@
-"""Codex EM/subagent split as observed live (Codex CLI 0.167, 1b C1 run): the EM's DIY nag arrives on the
-op-dispatch advisory of a coordinator-invoke response, never on the host PreToolUse hook, because the CLI does
-not route `apply_patch` through that hook; a payload carrying `agent_id` gets the subagent limits.
+"""Codex EM/subagent split over the shapes observed live (Codex CLI 0.167, 1b C1 run): an EM's own edit draws
+no engine text, on the host hook or on a coordinator-invoke op-dispatch advisory. A payload carrying `agent_id`
+gets the subagent limits.
 
 `PAYLOADS` is the fixture list: rows shaped after the live captures (state/run-evidence/<1b run>/payloads.jsonl),
 each carrying the `channel` it draws on and the verdict it must draw. `host hook` rows run through `shim.decide`, whose engine
@@ -17,13 +17,11 @@ import pytest
 
 from coordinator_core.host_hooks import shim
 from coordinator_core.invoke.__main__ import _dispatch_argv
-from coordinator_core.session import xs_lane_budget
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 _SUBAGENT_ID = "01a1ec94-2eed-7c02-8753-e7f1d8e8ed56"
 _EM_THREAD = "01a1ec93-b27c-7ad2-a41b-a9f8482c599a"
-_NAG = "[em-code-dispatch nudge]"
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _SUBAGENT_GUARD = "block-subagent-destructive-action"
 _SUBAGENT_KEYS = {"agent_id": _SUBAGENT_ID, "agent_type": "worker", "transcript_path": "rollout-subagent.jsonl"}
@@ -35,12 +33,11 @@ _CALLER_MARKERS = (
 
 _PATCH = "*** Begin Patch\n*** Add File: {path}\n+x = 1\n*** End Patch"
 
-# Expected verdicts: "advisory" = the op response carries the DIY nag; "none" = the hook says nothing and does not
-# deny; "allow" = no deny; "deny" = subagent deny.
+# Expected verdicts: "quiet" = no engine text and no deny; "allow" = no deny; "deny" = subagent deny.
 PAYLOADS = [
-    {"id": "em-op-dispatch-over-bound-edit", "channel": "op-dispatch advisory", "expect": "advisory",
+    {"id": "em-op-dispatch-over-bound-edit", "channel": "op-dispatch advisory", "expect": "quiet",
      "env": {"COORDINATOR_AGENT_PROVIDER": "codex", "CODEX_THREAD_ID": _EM_THREAD}},
-    {"id": "em-apply-patch", "channel": "host hook", "expect": "none", "payload": {
+    {"id": "em-apply-patch", "channel": "host hook", "expect": "quiet", "payload": {
         "hook_event_name": "PreToolUse", "session_id": "codex-em-s1", "tool_name": "apply_patch",
         "tool_input": {"command": _PATCH}}},
     {"id": "em-git-clean", "channel": "host hook", "expect": "allow", "payload": {
@@ -52,6 +49,12 @@ PAYLOADS = [
 ]
 _HOOK_ROWS = [entry for entry in PAYLOADS if entry["channel"] == "host hook"]
 _OP_ROWS = [entry for entry in PAYLOADS if entry["channel"] == "op-dispatch advisory"]
+
+
+def _assert_no_engine_text(answer: object) -> None:
+    text = str(answer)
+    for marker in ("engine-ask", "engine_ask.submit", "Engine-first reminder", "[em-code-dispatch nudge]"):
+        assert marker not in text
 
 
 @pytest.fixture(autouse=True)
@@ -112,13 +115,7 @@ def _over_bound_repo(tmp_path: Path) -> Path:
 def _invoke(monkeypatch, repo: Path, env: dict[str, str], sid: str) -> dict:
     for key in _CALLER_MARKERS:
         monkeypatch.delenv(key, raising=False)
-    from coordinator_core import warp_fire
-
-    monkeypatch.setattr(warp_fire, "_counter_dir", lambda: repo.parent / "nag-counter")
     monkeypatch.setenv("COORDINATOR_SESSION_ID", sid)
-    xs_lane_budget.open_xs_lane(repo, sid, "x")
-    for i in range(3):
-        xs_lane_budget.add_path(repo, sid, f"f{i}.txt")
     for key, val in env.items():
         monkeypatch.setenv(key, val)
     stdout, _, _ = _dispatch_argv(
@@ -131,9 +128,8 @@ def _invoke(monkeypatch, repo: Path, env: dict[str, str], sid: str) -> dict:
 def test_codex_hook_payload_draws_the_expected_verdict(repo, entry):
     answer = shim.decide("codex", _payload(entry, repo))
     expect = entry["expect"]
-    if expect == "none":
-        assert not _hso(answer).get("additionalContext")
-        assert _NAG not in str(answer)
+    if expect == "quiet":
+        _assert_no_engine_text(answer)
         assert _hso(answer).get("permissionDecision") != "deny"
     elif expect == "allow":
         assert _hso(answer).get("permissionDecision") != "deny"
@@ -143,20 +139,12 @@ def test_codex_hook_payload_draws_the_expected_verdict(repo, entry):
 
 
 @pytest.mark.parametrize("entry", _OP_ROWS, ids=[entry["id"] for entry in _OP_ROWS])
-def test_codex_em_nag_rides_the_op_dispatch_advisory(tmp_path, monkeypatch, entry):
+def test_codex_em_op_dispatch_over_bound_edit_draws_no_engine_text(tmp_path, monkeypatch, entry):
     reply = _invoke(monkeypatch, _over_bound_repo(tmp_path), entry["env"], f"codex-live-em-{tmp_path.name}")
     assert "result" in reply
-    assert "past the XS bound" in reply.get("advisory", ""), reply
-    assert "coordinator-invoke engine_ask.submit" in reply["advisory"]
-
-
-def test_codex_subagent_op_dispatch_draws_no_advisory(tmp_path, monkeypatch):
-    env = {**_case("em-op-dispatch-over-bound-edit")["env"], "COORDINATOR_AGENT_ROLE": "worker"}
-    reply = _invoke(monkeypatch, _over_bound_repo(tmp_path), env, f"codex-live-sub-{tmp_path.name}")
-    assert "advisory" not in reply
+    _assert_no_engine_text(reply)
 
 
 def test_the_subagent_flavour_of_the_em_apply_patch_draws_no_nag(repo):
     payload = _payload(_case("em-apply-patch"), repo)
-    answer = shim.decide("codex", {**payload, **_SUBAGENT_KEYS})
-    assert _NAG not in str(answer)
+    _assert_no_engine_text(shim.decide("codex", {**payload, **_SUBAGENT_KEYS}))

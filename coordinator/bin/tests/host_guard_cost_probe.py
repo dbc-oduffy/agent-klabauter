@@ -25,7 +25,7 @@ git status) each run the Codex hook command in its own fresh process on an unrea
 `$COORDINATOR_SETTINGS_HOME/host-guard-probe` (unset key: a typed refusal naming it; never scratch/ or the system temp
 dir, both exempt from the rm and git clean denies), and report answer, route (the launcher's stderr state), state,
 denied, launcher_wall_secs, whole_process_secs, in_join_secs, spawned_children, plus `phases` (process secs inside the
-shim: shim_import, adapter, dial, backstop_match, nag_text, cold_verdict, cold_chain_evaluate; inclusive of the imports
+shim: shim_import, adapter, dial, backstop_match, cold_verdict, cold_chain_evaluate; inclusive of the imports
 each triggers) and `imports` (outermost first-time coordinator_core imports); wall is reported here, gated by
 test_host_guard_cold_process_budget. The `codex_cold_phases` rows run the ls and rm_rf cases PHASE_RUNS times each,
 forced cold, against this repo and the deployed engine root (`clone` in <settings home>/machine-local/engine-converge.json;
@@ -110,7 +110,7 @@ GUARD_CHILD_CODE = (
     "if prof:\n"
     "    import pstats\n"
     "    st = pstats.Stats(prof[0]).stats\n"
-    "    want = ('_measure', 'nag_text', 'lane_path', 'advisory_for_dispatch', 'decide', '_execute_child', 'hub_dir', 'resolve_hub')\n"
+    "    want = ('lane_path', 'decide', '_execute_child', 'hub_dir', 'resolve_hub')\n"
     "    rows = [(v[3], k) for k, v in st.items() if k[2] in want or (repo in k[0] and not k[0].startswith('<'))]\n"
     "    rows.sort(reverse=True)\n"
     "    phases = {os.path.basename(k[0]) + ':' + k[2]: round(ct, 4) for ct, k in rows[:14]}\n"
@@ -370,7 +370,7 @@ CODEX_COLD_CODE = (
     "real_load = gm._load_shim\n"
     "def load_shim(root):\n"
     "    shim = timed('shim_import', real_load)(root)\n"
-    "    for attr, label in (('_adapter', 'adapter'), ('_budgeted', 'dial'), ('_nag_text', 'nag_text'),\n"
+    "    for attr, label in (('_adapter', 'adapter'), ('_budgeted', 'dial'),\n"
     "                        ('_cold_verdict', 'cold_verdict')):\n"
     "        wrap_attr(shim, attr, label)\n"
     "    return shim\n"
@@ -592,7 +592,8 @@ def _git(root, *args):
 
 
 def prepare_nag_repo(root, session_id):
-    """A scratch repo whose lane record attributes an over-bound uncommitted edit to `session_id`, so the DIY nag fires."""
+    """A scratch repo whose lane record attributes an over-bound uncommitted edit to `session_id`: the hand-edit state
+    that must draw no engine text."""
     root.mkdir()
     _git(root, "init", "-q")
     names = [f"f{i}.txt" for i in range(3)]

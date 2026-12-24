@@ -149,40 +149,12 @@ def test_handler_delegates(repo) -> None:
     assert "ue-editor" in _reason(result)
 
 
-def _prefire_session(monkeypatch: pytest.MonkeyPatch, holder_sid: str, root: str) -> None:
-    (Path(root) / ".git").mkdir(exist_ok=True)
-    from coordinator_core.group_em import nomination
-    from coordinator_core.hooks import _em_post_fire
-    from coordinator_core.session import engine_route_state as ers
-
-    monkeypatch.setattr(ers, "session_route_phase", lambda root, sid: ers.PHASE_UNFIRED)
-    monkeypatch.setattr(ers, "is_non_em_worker_payload", lambda payload: False)
-    monkeypatch.setattr(_em_post_fire, "hand_work_admitted", lambda root, sid, cwd=None: False)
-    monkeypatch.setattr(
-        nomination,
-        "identify",
-        lambda root, *a, **k: {"state": "live", "holder": {"session_id": holder_sid, "name": "gem"}},
-    )
-
-
-def test_group_em_holder_agent_dispatch_is_not_prefire_denied(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_unfired_em_agent_spawns_draw_no_advisory(repo) -> None:
     root = repo()
-    _prefire_session(monkeypatch, "holder-sid", root)
-    payload = _payload(root, "triage the inbox", subagent_type="coordinator:group-em-assistant")
-    payload["session_id"] = "holder-sid"
-    assert guard.evaluate(payload) == {}
-
-
-def test_non_holder_unfired_agent_dispatch_is_prefire_denied(repo, monkeypatch: pytest.MonkeyPatch) -> None:
-    root = repo()
-    _prefire_session(monkeypatch, "holder-sid", root)
-    payload = _payload(root, "triage the inbox", subagent_type="coordinator:group-em-assistant")
-    payload["session_id"] = "other-sid"
-    from coordinator_core.hooks import _em_post_fire
-
-    deny = {"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "No engine-ask fired yet"}}
-    monkeypatch.setattr(_em_post_fire, "prefire_envelope", lambda sid="", cwd=None: deny)
-    assert guard.evaluate(payload) == deny
+    (Path(root) / ".git").mkdir()
+    payload = _payload(root, "triage the inbox")
+    payload["session_id"] = "unfired-em-sid"
+    assert [guard._handler(payload) for _ in range(7)] == [{}] * 7
 
 
 def test_no_subprocess(repo, monkeypatch: pytest.MonkeyPatch) -> None:

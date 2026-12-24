@@ -1,7 +1,8 @@
 """EM turn counter in the calibration ledger's unit: one non-synthetic main-thread assistant message.
 
 State lives at `<session hub>/<sid>/em-turns.json`. `advance` reads only transcript bytes appended
-since the stored offset, never the whole file, and spawns nothing.
+since the stored offset, never the whole file, and spawns nothing. `record_launch` keeps
+`fire_turn` and `last_engine_run_id` current for the live-run readers; it emits nothing.
 
 Negative-spec:
   - No full-transcript walk: a pending delta over READ_CAP jumps the offset to the tail and marks
@@ -18,11 +19,6 @@ from typing import Optional
 
 from coordinator_core import warp_fire
 from coordinator_core.bounded_io import run_bounded
-
-# experiments calibration-ladder/step_ledger_model.py EM_PRE_FIRE_TURNS_MAX at ec3b3e4945e0 (ledger rule O2).
-PRE_FIRE_TURNS_MAX = 10
-# experiments calibration-ladder/step_ledger_model.py EM_POST_LANDING_TURNS_MAX at ec3b3e4945e0 (ledger rule O3).
-POST_LANDING_TURNS_MAX = 5
 
 READ_CAP = 1 << 20
 
@@ -45,8 +41,6 @@ def fresh_state(offset: int = 0) -> dict:
         "last_msg_id": None,
         "turns": 0,
         "fire_turn": None,
-        "landings": {},
-        "pre_fire_signalled": False,
         "last_engine_run_id": None,
     }
 
@@ -77,7 +71,6 @@ def load_state(path, transcript_path) -> dict:
         or isinstance(rec.get("offset"), bool)
         or rec["offset"] < 0
         or not isinstance(rec.get("turns"), int)
-        or not isinstance(rec.get("landings"), dict)
         or (rec.get("fire_turn") is not None and not isinstance(rec.get("fire_turn"), int))
     ):
         return fresh_state(_tail(transcript_path))
@@ -125,7 +118,6 @@ def advance(transcript_path, state: dict) -> dict:
     next call. An unreadable transcript returns the state unchanged.
     """
     st = dict(state)
-    st["landings"] = dict(state.get("landings") or {})
     try:
         with open(transcript_path, "rb") as fh:
             size = os.fstat(fh.fileno()).st_size
@@ -172,6 +164,62 @@ def advance(transcript_path, state: dict) -> dict:
     st["turns"] = turns
     st["last_msg_id"] = last_id
     return st
+
+
+def _is_submit_payload(payload: dict) -> bool:
+    """True when this event is the engine-ask submit call itself (the transcript has not caught up)."""
+    if payload.get("tool_name") != "Workflow":
+        return False
+    tool_input = payload.get("tool_input")
+    if isinstance(tool_input, str):
+        try:
+            tool_input = json.loads(tool_input)
+        except ValueError:
+            return False
+    return isinstance(tool_input, dict) and warp_fire.is_submit_name(tool_input.get("name"))
+
+
+def _record_launch(params: dict) -> None:
+    from coordinator_core._hook_envelope import payload_of
+    from coordinator_core.hooks._payload import field
+    from coordinator_core.hooks._repo_root_walk import repo_root
+    from coordinator_core.session import engine_route_state as ers
+
+    payload = payload_of(params)
+    if field(payload, "agent_id"):
+        return
+    sid = field(payload, "session_id")
+    transcript = field(payload, "transcript_path")
+    if not sid or not transcript:
+        return
+    root = repo_root(payload)
+    if root is None:
+        return
+    from coordinator_core.bash_guards import _gem_cross_repo_commit
+    from coordinator_core.hooks.support.turn_intent import headless_session
+
+    if headless_session(payload) or _gem_cross_repo_commit.session_holds_live_gem_standing(sid, root):
+        return
+    path = state_path(root, sid)
+    state = advance(transcript, load_state(path, transcript))
+    if _is_submit_payload(payload):
+        if state.get("fire_turn") is None:
+            state["fire_turn"] = max(state["turns"], 1)
+    elif state.get("fire_turn") is not None:
+        phase = ers.session_route_phase(root, sid, state.get("last_engine_run_id"))
+        if phase == ers.PHASE_IN_FLIGHT and phase.run_id:
+            state["last_engine_run_id"] = phase.run_id
+    save_state(path, state)
+
+
+def record_launch(params: dict) -> None:
+    """Advance and save the EM session's record from a hook payload: `fire_turn`, and the id of the
+    engine run it has in flight. Subagent, headless and Group EM payloads are skipped; any failure
+    is silent."""
+    try:
+        _record_launch(params)
+    except Exception:
+        return
 
 
 def read_state(repo_root, sid: str, transcript_path) -> Optional[dict]:

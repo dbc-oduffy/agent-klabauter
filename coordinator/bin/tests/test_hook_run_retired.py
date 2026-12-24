@@ -15,6 +15,7 @@ from coordinator_core.hooks.event_dispatch import EVENT_TABLE
 from coordinator_core.hooks.production_leg_ledger import (
     PRODUCTION_LEG_LEDGER,
     PRODUCTION_LEG_RULES,
+    RETIRED_BESIDE_SUBMIT,
     RETIRED_HOOK_OPS,
     RETIRED_LEGS,
 )
@@ -85,9 +86,18 @@ def test_an_unknown_name_that_is_not_retired_is_still_dispatched(no_start):
     assert served == ["hooks.no_such_op"]
 
 
-def test_a_submission_is_never_silenced_by_a_retired_op(no_start, capsys):
+@pytest.mark.parametrize("op", sorted(RETIRED_BESIDE_SUBMIT))
+def test_an_op_that_stood_beside_the_submit_op_reports_no_lost_submission(no_start, capsys, op):
+    go, started, served = no_start
+    assert go(["--advisory", op], _SUBMIT) == 0
+    assert capsys.readouterr() == ("", "")
+    assert started == [] and served == []
+
+
+@pytest.mark.parametrize("op", sorted(set(RETIRED_HOOK_OPS) - RETIRED_BESIDE_SUBMIT))
+def test_a_submission_is_never_silenced_by_another_retired_op(no_start, capsys, op):
     go, _, _ = no_start
-    assert go([sorted(RETIRED_HOOK_OPS)[0]], _SUBMIT) == 0
+    assert go([op], _SUBMIT) == 0
     said = json.loads(capsys.readouterr().out)["hookSpecificOutput"]
     assert "re-submit" in said["additionalContext"] and "permissionDecision" not in said
 
@@ -129,6 +139,7 @@ def test_no_name_is_both_retired_and_registered():
 def test_hook_run_lists_equal_the_ledger():
     assert hook_run._RETIRED_HOOK_OPS == frozenset(RETIRED_HOOK_OPS)
     assert hook_run._RETIRED_LEGS == frozenset(RETIRED_LEGS)
+    assert hook_run._RETIRED_BESIDE_SUBMIT == RETIRED_BESIDE_SUBMIT < frozenset(RETIRED_HOOK_OPS)
 
 
 def _c_list(name: str) -> "list[str]":
@@ -138,9 +149,17 @@ def _c_list(name: str) -> "list[str]":
     return "".join(re.findall(r'"([^"]*)"', body.group(1))).split("|")
 
 
+@pytest.mark.parametrize("twin", ["door.c", "door_posix.c"])
+def test_both_doors_ask_the_shared_silence_rule(twin):
+    source = (_DOOR_CORE_C.parent / twin).read_text(encoding="utf-8")
+    assert "door_hook_op_is_silent(g_hook_op, g_submission_kind)" in source
+    assert "door_hook_op_is_retired(" not in source
+
+
 @pytest.mark.parametrize(
     "c_name,python_names",
-    [("door_retired_hook_ops", RETIRED_HOOK_OPS), ("door_retired_legs", RETIRED_LEGS)],
+    [("door_retired_hook_ops", RETIRED_HOOK_OPS), ("door_retired_legs", RETIRED_LEGS),
+     ("door_retired_beside_submit", RETIRED_BESIDE_SUBMIT)],
 )
 def test_the_c_lists_equal_the_python_lists(c_name, python_names):
     patterns = _c_list(c_name)

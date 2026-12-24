@@ -11,7 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import co_tenant_owner, stranded_wait, unlanded_ask, upstream_behind
+from coordinator_core.group_em import box_registry
+from coordinator_core.ops.dispatch_emit import co_tenant_owner, halted_run, stranded_wait, unlanded_ask, upstream_behind
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -89,6 +90,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     (rd / "run.json").write_text(json.dumps({"sizing_rel": SIZING}), encoding="utf-8")
     (rd / "halted.json").write_text(json.dumps({
         "status": "halted", "halted": "land-ref-behind-upstream", "reason": STALE, "sizing_rel": SIZING,
+        halted_run.HALT_WRITER_FIELD: box_registry.ensure_identity(),
     }), encoding="utf-8")
     return root, run, now
 

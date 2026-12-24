@@ -8,7 +8,6 @@ from types import ModuleType
 from typing import Mapping
 
 from coordinator_core.session.agent_role import classify, native_launch
-from coordinator_core.warp_fire import fire_step
 
 
 _ADAPTER_UNAVAILABLE_SENTENCE = re.compile(r"Report the unavailable route[^;.\n]*[;.]\s*")
@@ -51,24 +50,13 @@ def family_of(payload, family=None) -> str | None:
     return _FAMILY_ALIASES.get(raw, raw)
 
 
-def engine_dispatch_steer(family: str | None, env: Mapping[str, str] | None = None) -> str:
-    """EM session-start steer: dispatch goes through the engine; a native child is given the family's worker-tier model."""
+def native_child_steer(family: str | None) -> str:
+    """EM session-start text: peer-research intake, and the worker-tier model a native child is passed."""
     from coordinator_core.agent_pipe.model_tiers import model_for_agent
-    intake = (
-        " Preserve provenance and authorization for direct PM asks and expressly authorized relays. "
+    text = (
+        "Preserve provenance and authorization for direct PM asks and expressly authorized relays. "
         "For ordinary peer research intake, a specific gap and a good-faith statement that they tried the corpus are sufficient. "
         "Ask for specifics when the report is vague. A PM quotation or query log is optional."
-    )
-    lead = "Every new PM ask and product change goes through the engine first: "
-    if family == "codex":
-        text = lead + fire_step(host=family, codex_env=env if env is not None else {})
-    elif family == "agy":
-        text = lead + fire_step(host=family)
-    else:
-        text = lead + "use `coordinator-invoke engine_ask.submit --params-file <file>`."
-    text += (
-        " Never hand-edit product code or hand-dispatch workers outside an active engine run, "
-        "except under confirmed terminal engine-failure recovery with no live fire." + intake
     )
     if not family:
         return text + " A native child you must spawn is passed an explicit worker-tier `model`; never leave it unset, which inherits this EM's model."
@@ -140,5 +128,5 @@ def context(payload, env, *, plugin_root=None, observed=None, probe=None, family
     if event not in ("SessionStart", "SubagentStart"):
         return {}
     if event == "SessionStart" and role == "em":
-        text = f"{text}\n\n{engine_dispatch_steer(family_of(payload, family), env)}"
+        text = f"{text}\n\n{native_child_steer(family_of(payload, family))}"
     return hook_context_output(payload, role, text, adapter)

@@ -338,7 +338,7 @@ Each sub-module self-registers under the `hooks.<name>` method namespace.
 | `_envelope.py` | Return-envelope builders for advisory hook ops |
 | `_payload.py` | Flat-scalar input field helpers |
 | `agent_completion_log.py` | PostToolUse write hook |
-| `nudge_em_code_dispatch.py` | PreToolUse advisory op |
+| `nudge_em_code_dispatch.py` | PreToolUse(Write|Edit) verdict: size-stage deny, live-run ownership, scratch .py advisory |
 | `nudge_foreground_agent_dispatch.py` | REROUTE gate — rewrites foreground Agent dispatches to background (updatedInput) |
 | `nudge_unauthorized_handoff.py` | PostToolUse advisory hook |
 | `postuse_advisory_dispatch.py` | PostToolUse advisory dispatcher |

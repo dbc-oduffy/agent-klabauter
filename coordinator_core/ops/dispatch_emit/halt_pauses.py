@@ -182,6 +182,9 @@ def halt_clearance(root: Path, run_id: str, kind: Optional[str]) -> Optional[dic
         if isinstance(revision, str) and revision and revision != marker.get(halted_run.REVISED_CONSUMED_FIELD):
             return {"kind": "halt_revised", "ref": run_id, "revision": revision}
         return None
+    if predicate == "retest-green" and pause_resume.retest_due(root, marker, time.time()):
+        # The queue re-derives this witness before it launches, so it names the halt and never the moving HEAD.
+        return {"kind": "retest_due", "ref": run_id, "halted_at": marker[halted_run.HALTED_AT_FIELD]}
     head = pause_resume.git_state.head_sha(root)
     if not head:
         return None

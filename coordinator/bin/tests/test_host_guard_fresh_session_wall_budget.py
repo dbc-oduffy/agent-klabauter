@@ -27,14 +27,13 @@ def test_budget_is_the_dr402_half_second():
     assert guard_mod.DEFAULT_BUDGET_SECS == 0.5
 
 
-def test_fresh_session_grok_delivers_nag_inside_the_join(tmp_path):
+def test_fresh_session_grok_hand_edit_draws_no_nag_inside_the_join(tmp_path):
     row = fresh_grok_row(tmp_path)
     assert "error" not in row, row
     # Load-bearing: the real join held, so the answer is not the degraded timeout substitute.
     assert row["state"] != "degraded", row
     assert row["degrade_rows"] == 0, row
-    assert probe.carries_nag(row["answer"]), row
-    assert row["answer"]["hookSpecificOutput"]["additionalContext"], row
+    assert not probe.carries_nag(row["answer"]), row
 
 
 def test_fresh_session_leaves_no_session_state_seeded_by_the_test(tmp_path):

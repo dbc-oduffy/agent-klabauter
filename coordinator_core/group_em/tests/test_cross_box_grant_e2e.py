@@ -494,6 +494,26 @@ def test_opaque_issuer_box_id_not_bound_to_the_pinned_member_is_issuer_not_peer(
     assert box_key.pinned_fingerprint(a_id, w["home_b"]) is None
 
 
+def test_an_issuer_that_cannot_find_its_own_name_is_accepted_under_its_login_and_can_revoke(opaque_world, capsys):
+    """The issuer's relay key is not in the signed list, so it signs with its opaque id, which no row binds."""
+    w = opaque_world
+    _install_membership(w, None, None)
+    assert member_box.own_member_name(w["home_a"]) is None
+    replies = _pinned_world(w, "machine-a", "machine-a")
+    _no_spawn(w)
+    code, out = _grant(w, capsys)
+    assert code == 0, out
+    assert [(m, r.get("ok")) for m, r in replies] == [("grant", False), ("keypin", True), ("grant", True)]
+    stored = json.loads(_relayed_file(w).read_text(encoding="utf-8"))
+    assert (stored["envelope"]["issuer_box_id"], stored["issuer_member"]) == (w["ids"]["a"], "machine-a")
+    code, out = _check(w, capsys)
+    assert code == 0 and "basis: group-em-grant" in out
+    _as(w, "a", HOLDER)
+    assert w["cli"].main(["group-em-revoke", w["target"]]) == 0
+    assert replies[-1] == ("revoke", {"ok": True, "reason": "revoked"})
+    assert not _relayed_file(w).exists()
+
+
 def test_neither_resolver_takes_the_engine_identity_alias():
     mini = [{"box": "mac-mini"}]
     assert member_box.member_name_for_issuer(mini, "box-65fdb5b0") is None

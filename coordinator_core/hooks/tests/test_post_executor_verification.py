@@ -24,8 +24,6 @@ def _env(monkeypatch, tmp_path):
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
     (tmp_path / "tmp").mkdir()
     monkeypatch.setattr(nd, "_is_bootstrap_or_out_of_repo", lambda p: False)
-    monkeypatch.setattr(nd, "_session_sizing_state", lambda payload, sid: (True, False))
-    monkeypatch.setattr(nd, "resolve_mode", lambda k, sid: False)
     (tmp_path / "repo" / ".git").mkdir(parents=True)
     (tmp_path / "repo" / "pkg").mkdir()
     (tmp_path / "repo" / "pkg" / "__init__.py").write_text("")
@@ -126,7 +124,6 @@ def test_autonomous_still_routes_bash_verification(repo, monkeypatch) -> None:
 
 def test_autonomous_scratch_write_is_never_denied(repo, monkeypatch) -> None:
     _executor_ran(repo)
-    monkeypatch.setattr(nd, "resolve_mode", lambda k, sid: True)
     assert not _denied(nd.op(_write(repo, str(repo / "scratch" / "probe.py"))))
 
 
@@ -271,9 +268,8 @@ def test_scratch_py_edit_adding_verification_advised_after_executor(repo) -> Non
     assert _advised(nd.op(payload))
 
 
-def test_scratch_py_write_before_executor_draws_the_dispatch_nudge(repo) -> None:
-    out = nd.op(_write(repo, str(repo / "scratch" / "probe.py")))
-    assert out is not None and "em-code-dispatch nudge" in out["hookSpecificOutput"]["additionalContext"]
+def test_scratch_py_write_before_executor_draws_no_dispatch_nudge(repo) -> None:
+    assert not nd.op(_write(repo, str(repo / "scratch" / "probe.py")))
 
 
 def test_scratch_md_write_allowed_after_executor(repo) -> None:

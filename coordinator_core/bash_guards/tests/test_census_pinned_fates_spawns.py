@@ -170,8 +170,7 @@ def test_em_own_act_after_engine_ask_is_never_denied(repo, fired, tmp_path: Path
 def test_em_write_to_a_live_run_owned_path_is_advised_not_denied(repo, fired) -> None:
     assert deny_registry.guard_deny_class("block-em-post-fire-product-write") is None
     result = dispatch.evaluate_payload_json(json.dumps(_payload("echo x > owned.py", repo)))
-    assert not _denies(result)
-    assert "workflow.revise" in json.dumps(result)
+    assert result is None
 
 
 def test_neither_leg_routes_the_delete_to_the_other(repo) -> None:

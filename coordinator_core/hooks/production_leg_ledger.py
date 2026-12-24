@@ -381,14 +381,19 @@ PRODUCTION_LEG_RULES: Tuple[LegRule, ...] = (
 _REMOVED_OP = "removed from the engine's op registry; only a session opened before the removal calls it"
 _DROPPED_LEG = "the plugin no longer registers it under --when-applies; the engine answers it as an op"
 
-#: Hook ops that answer nothing, silently: name to reason. A submission payload is never silenced.
+#: Hook ops that answer nothing, silently: name to reason. A submission payload is silenced only for
+#: `RETIRED_BESIDE_SUBMIT`.
 #: Mirrored in door_core.c and hook-run.py (test_hook_run_retired.py pins both).
 RETIRED_HOOK_OPS: Mapping[str, str] = {
     f"hooks.{name}": _REMOVED_OP
     for name in (
+        "em_submit_injection",
         "guard_doctrine_surface_bash_write",
+        "guard_em_prefire_survey",
         "guard_kira_verdict_routed",
         "guard_review_integrator_sidecar_intake",
+        "nudge_em_code_dispatch",
+        "nudge_em_turn_budget",
         "nudge_harness_directive_dispatch",
         "nudge_improvement_queue_write",
         "nudge_unrouted_sizing",
@@ -399,6 +404,10 @@ RETIRED_HOOK_OPS: Mapping[str, str] = {
         "stop_em_report_altitude",
     )
 }
+
+#: Retired advice ops an older plugin copy still calls beside the op that takes the submission. Trap: told as a
+#: lost submission, they make the caller send an answered one twice.
+RETIRED_BESIDE_SUBMIT = frozenset({"hooks.em_submit_injection"})
 
 #: Legs dropped from `--when-applies`: name to reason. No retired leg has a rule row. Same mirrors.
 RETIRED_LEGS: Mapping[str, str] = {

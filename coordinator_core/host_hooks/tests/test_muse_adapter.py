@@ -181,10 +181,11 @@ _NUDGE = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalConte
 
 
 def _host_guard(monkeypatch, tmp_path, nudge, chain=None, tool="write_file"):
-    """unimatrix-host-guard.py's `guard()` for host muse, the full write chain stood in by `chain` (default: past the wall)."""
+    """unimatrix-host-guard.py's `guard()` for host muse, the deny-only write chain stood in by `chain` (default: it raises)."""
     import importlib.util
 
     from coordinator_core.host_hooks import shim
+    from coordinator_core.write_guards import engine as write_engine
     from coordinator_core.write_guards import nudge_em_code_dispatch
 
     root = Path(__file__).resolve().parents[3]
@@ -192,18 +193,17 @@ def _host_guard(monkeypatch, tmp_path, nudge, chain=None, tool="write_file"):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 
-    def slow_chain(payload, **kw):
-        raise TimeoutError("the full write chain outlasts the host guard wall")
+    def raising_chain(payload, **kw):
+        raise TimeoutError("the write chain raised")
 
     # The payload is an EM's write: a worker caller-identity inherited from the test runner's own
     # session would make the shim suppress the nudge/advisory as a subagent event.
     for key in ("COORDINATOR_AGENT_ROLE", "COORDINATOR_AGENT_WORKER", "COORDINATOR_PARENT_SESSION_ID"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(shim, "_dial", lambda request: None)
-    monkeypatch.setattr(shim, "_nag_text", lambda host, event, engine_event: "")
     monkeypatch.setattr(shim, "_ensure_launch_anchor", lambda event: None)
     monkeypatch.setattr(nudge_em_code_dispatch, "check", lambda payload: nudge)
-    monkeypatch.setattr(tool_policy, "evaluate", chain or slow_chain)
+    monkeypatch.setattr(write_engine, "evaluate", chain or raising_chain)
     args = {"command": "ls"} if tool == "bash" else {"path": str(tmp_path / "pkg" / "mod.py"), "content": "x\n" * 120}
     payload = _payload(tool, args, cwd=str(tmp_path))
     return module.guard("muse", json.dumps(payload), str(root))
@@ -221,13 +221,26 @@ def test_host_guard_answers_a_write_nudge_deny_for_a_muse_write_file(monkeypatch
     assert answer["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
-def test_a_silent_write_nudge_leaves_the_full_chain_to_answer(monkeypatch, tmp_path) -> None:
-    chain = lambda payload, **kw: {"additionalContext": "from the chain"}  # noqa: E731
+def test_a_silent_write_nudge_leaves_the_deny_only_chain_to_answer(monkeypatch, tmp_path) -> None:
+    calls = []
+
+    def chain(payload, **kw):
+        calls.append(kw.get("deny_only"))
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "from the chain"}}
+
     answer, _state = _host_guard(monkeypatch, tmp_path, None, chain=chain)
-    assert answer["hookSpecificOutput"]["additionalContext"] == "from the chain"
+    assert calls == [True]
+    assert answer["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert "from the chain" in json.dumps(answer)
 
 
-def test_a_silent_write_nudge_and_a_missed_chain_answer_neutral(monkeypatch, tmp_path) -> None:
+def test_a_cold_write_chain_advisory_is_not_forwarded(monkeypatch, tmp_path) -> None:
+    chain = lambda payload, **kw: {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow", "additionalContext": "from the chain"}}  # noqa: E731
+    answer, _state = _host_guard(monkeypatch, tmp_path, None, chain=chain)
+    assert answer == {}
+
+
+def test_a_silent_write_nudge_and_a_raising_chain_answer_neutral(monkeypatch, tmp_path) -> None:
     answer, _state = _host_guard(monkeypatch, tmp_path, None)
     assert answer == {}
 

@@ -57,6 +57,7 @@ _SILENT_FOR_EM: Dict[str, str] = {
     "guard-subagent-heavy-ue-launch": "subagent-cohort guard",
     "guard-post-executor-verification": "subagent-cohort guard",
     "block-drive-root-new-dir-bash-write": "subagent-cohort guard: denies only a payload carrying an agent_id",
+    "block-em-post-fire-product-write": "advisory by ruling: the deny is logged, speaks no envelope",
     "reap-stale-git-lock": "side-effect only; always returns None",
     "block-topic-branch": "advisory fate: off the deny census, speaks no envelope (DR-475, 307ea22403)",
     "block-clone-shaped-cruft": "no corpus row renders an EM-audience message for this guard yet; pinned until one does",

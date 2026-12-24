@@ -297,41 +297,10 @@ def test_every_registered_guard_has_a_case():
     assert cased - set(_registered()) == set(), "cases for guards no longer registered"
 
 
-@pytest.mark.parametrize(
-    "guard", ["nudge-em-code-dispatch", "block-em-post-fire-product-write", "xs-lane-shell-write"]
-)
-def test_em_write_guards_are_advisory_by_ruling(guard):
+@pytest.mark.parametrize("guard", ["nudge-em-code-dispatch", "block-em-post-fire-product-write"])
+def test_live_run_write_guards_are_advisory_by_ruling(guard):
     assert deny_registry.guard_deny_class(guard) is None
     assert guard in deny_registry.ADVISORY_BY_RULING
-
-
-def test_xs_lane_shell_write_check_never_denies(tmp_path):
-    from coordinator_core.bash_guards import guard_xs_lane_shell_write as mod
-
-    cmd = f"echo x > {(tmp_path / 'pkg' / 'a.py').as_posix()}"
-    for _ in range(12):
-        assert mod.check(cmd, "sess-xs-advisory", str(tmp_path), {"cwd": str(tmp_path)}) is None
-
-
-def test_em_submit_injection_nags_without_denying_agent_spawn(tmp_path, monkeypatch):
-    from coordinator_core.hooks import _em_post_fire, guard_agent_route_admission
-
-    name = _em_post_fire.PREFIRE_GUARD_NAME
-    assert deny_registry.guard_deny_class(name) is None
-    assert name in deny_registry.ADVISORY_BY_RULING
-    monkeypatch.setattr(_em_post_fire, "prefire_active", lambda payload: True)
-    monkeypatch.setattr(guard_agent_route_admission, "_PREFIRE_SPAWNS", {})
-    payload = {
-        "tool_name": "Agent",
-        "tool_input": {"subagent_type": "Explore", "prompt": "find where calc.py is wired"},
-        "cwd": str(tmp_path),
-        "session_id": "sess-job-prefire",
-        "env": {"COORDINATOR_JOB_MODE": "1"},
-    }
-    first = guard_agent_route_admission._handler(payload)["hookSpecificOutput"]
-    assert first["permissionDecision"] == "allow"
-    assert "engine-ask" in first["additionalContext"]
-    assert guard_agent_route_admission._handler(payload) == {}
 
 
 @pytest.mark.parametrize("guard", _registered())

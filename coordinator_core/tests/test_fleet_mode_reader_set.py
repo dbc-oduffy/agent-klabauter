@@ -44,8 +44,6 @@ _TARGET_BASENAME = "fleet-mode.json"
 
 # Each entry names its own source reading the record; the reason says why.
 EXPECTED_READERS = (
-    # Advisory hook: resolves the job mode to offer a better dispatch path; never denies.
-    "coordinator_core.hooks.nudge_em_code_dispatch",
     # Advisory dispatch: resolves the mode for its advisory context only.
     "coordinator_core.hooks.postuse_advisory_dispatch",
     # SessionStart: announces the resolved job mode as context only.

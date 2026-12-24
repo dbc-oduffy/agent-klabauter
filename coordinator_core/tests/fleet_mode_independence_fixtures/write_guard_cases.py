@@ -494,24 +494,6 @@ FIXTURES[_WG + "p4_checkout_before_edit"] = _fixtures(
     allow=[lambda r, mp: _p4(r, mp, False)],
 )
 
-# --- block_em_strict_dispatch_code_write ---
-def _em_strict(r: Path, mp: pytest.MonkeyPatch, rel: str) -> dict:
-    from coordinator_core.write_guards import block_em_strict_dispatch_code_write as guard
-
-    _repo(r)
-    _clear(mp, "COORDINATOR_STRICT_DISPATCH")
-    mp.setattr(guard, "_is_subagent_session", lambda sid, root: False)
-    mp.setattr(guard, "_session_touched_sizing_files", lambda sid, root: [])
-    payload = _payload("Write", r / rel, r, content="x = 1")
-    payload["session_id"] = "sess-12345678"
-    return payload
-
-
-FIXTURES[_WG + "block_em_strict_dispatch_code_write"] = _fixtures(
-    deny=[lambda r, mp: _em_strict(r, mp, "src/thing.py")],
-    allow=[lambda r, mp: _em_strict(r, mp, "docs/notes.md")],
-)
-
 # --- block_subagent_plan_body_write ---
 _OV_PLAN_BODY = "COORDINATOR_OVERRIDE_SUBAGENT_PLAN_BODY"
 

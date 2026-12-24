@@ -61,7 +61,6 @@ Advisory hook ops ported from ~/.claude advisory/nudge command hooks (pcore-04, 
                                        calibration marker is a .coordinator-local/coordinator-sessions/
                                        sentinel write — see authz/classification.py
     suggest_sonnet_research          — advisory; subagent suppression via agent_id
-    nudge_em_code_dispatch           — denies EM code writes; subagent + session suppression
     nudge_unauthorized_handoff       — advisory; PostToolUse translation; env-hatch re-plumb
     postuse_advisory_dispatch        — advisory; context-pressure + runtime-tripwire
     nudge_named_agent_report_delivery — advisory; PreToolUse Agent; warns that a NAMED
@@ -78,8 +77,6 @@ Bookkeeping hook ops (pcore-08, D1) — write .coordinator-local/coordinator-ses
 Bookkeeping hook op (W4b) — writes the PreCompact sentinel + state snapshot to tempdir:
     context_pressure_precompact — compaction sentinel + state file; MUTATING
     idle_compact_advisory       — UserPromptSubmit advisory naming a watcher-injected /compact
-    em_submit_injection         — UserPromptSubmit/PreToolUse advisory injecting the literal engine-ask
-                                  submit call for an unattended EM session; one session-hub marker; MUTATING
     ue_research_first           — SessionStart/UserPromptSubmit example-game-repo research-first nag; COMPUTE_ONLY
 
 Zero-tool-use detection ops (cross-repo coordinator-content-repo contract, Stage 1 write / Stage 2 read).
@@ -160,7 +157,6 @@ _EAGER_HOOK_MODULES: list[str] = [
     "coordinator_core.hooks.nudge_foreground_agent_dispatch",
     "coordinator_core.hooks.nudge_named_agent_report_delivery",
     "coordinator_core.hooks.suggest_sonnet_research",
-    "coordinator_core.hooks.nudge_em_code_dispatch",
     "coordinator_core.hooks.nudge_unauthorized_handoff",
     "coordinator_core.hooks.postuse_advisory_dispatch",
     "coordinator_core.hooks.track_touched_files",
@@ -171,7 +167,6 @@ _EAGER_HOOK_MODULES: list[str] = [
     "coordinator_core.hooks.event_dispatch",
     "coordinator_core.hooks.context_pressure_precompact",
     "coordinator_core.hooks.idle_compact_advisory",
-    "coordinator_core.hooks.em_submit_injection",
     "coordinator_core.hooks.ue_research_first",
     "coordinator_core.hooks.postusefailure_cross_repo_memo_remediate",
     "coordinator_core.hooks.postusefailure_path_fault_advisory",
@@ -191,8 +186,6 @@ _EAGER_HOOK_MODULES: list[str] = [
     "coordinator_core.hooks.nudge_autonomous_askuserquestion",
     "coordinator_core.hooks.record_askuserquestion_answer",
     "coordinator_core.hooks.flag_em_poll_in_flight",
-    "coordinator_core.hooks.nudge_em_turn_budget",
-    "coordinator_core.hooks.guard_em_prefire_survey",
     "coordinator_core.hooks.submit_engine_ask",
     "coordinator_core.hooks.submit_bug_blitz",
     "coordinator_core.hooks.taskstop_launch_recorder",

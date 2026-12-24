@@ -1,4 +1,4 @@
-"""nag_text: full fire_step on a session's first nag, then nothing unless the caller opts into the terse repeat."""
+"""`fire_step`'s command runs as emitted through the CLI."""
 
 from coordinator_core import warp_fire
 
@@ -29,7 +29,8 @@ def test_advised_command_runs_as_given_with_no_params_file(tmp_path):
         result = json.loads(stdout)["result"]
         assert result["refused"] == "bad-request" and "No ask staged" in result["reason"]
         staged = tmp_path / ".coordinator-local" / "em-submit.json"
-        assert json.loads(staged.read_text(encoding="utf-8")) == {"ask": "", "ask_source": "pm"}
+        scaffold = json.loads(staged.read_text(encoding="utf-8"))
+        assert scaffold["ask"] == "" and scaffold["ask_source"] == "pm"
         staged.unlink()
         # the advisory names where the params live, so the refusal is the one step the EM acts on
         assert ".coordinator-local/em-submit.json" in step and "Workflow" not in step

@@ -67,7 +67,6 @@ EXEMPT = {
     "guard_post_executor_verification": "reads the hook payload's tool result, not command words",
     "guard_repo_setup_claude_home_refusal": "matches the setup entry path argument, not a command word",
     "guard_subagent_heavy_ue_launch": "matches UE launch binaries via the heavy-command classifier",
-    "guard_xs_lane_shell_write": "matches write targets, not a command word",
     "guard_powershell_via_bash": "matches a shell-interpreter head via the tokenizer; dialect hop is its subject",
     "guard_doctrine_surface_bash_write": "matches write targets under governed surfaces; strips heredocs already",
     "guard_deploy_dirty_tree": "matches the deploy script path through resolve_command_positions",

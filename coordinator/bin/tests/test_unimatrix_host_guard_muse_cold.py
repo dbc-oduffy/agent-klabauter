@@ -1,4 +1,4 @@
-"""Cold-process pin: the Muse host guard delivers the use-the-engine advisory through unimatrix-host-guard.py main without degrading."""
+"""Cold-process pin: the Muse host guard answers an EM hand write neutral through unimatrix-host-guard.py main without degrading."""
 import json
 import os
 import subprocess
@@ -16,7 +16,6 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-ADVISORY_MARK = "engine_ask.submit"
 
 
 def _sandbox_repo(tmp_path):
@@ -58,32 +57,28 @@ def _cold_once(tool, tool_input, tmp_path, session_id=None):
     return json.loads(done.stdout.strip().splitlines()[-1]), done.stderr.strip(), rows
 
 
-def advisory_text(answer):
-    return answer.get("hookSpecificOutput", {}).get("additionalContext", "")
-
-
-def test_cold_write_file_over_100_lines_delivers_advisory_inside_budget(tmp_path):
+def test_cold_write_file_over_100_lines_answers_neutral_inside_budget(tmp_path):
     target = _sandbox_repo(tmp_path) / "coordinator_core" / "zz_muse_probe.py"
     answer, state, rows = _cold_once("write_file", {"path": str(target), "content": "x = 1\n" * 110}, tmp_path)
     assert rows == [], json.dumps(rows)
     assert state == "neutral-unknown", state
-    assert ADVISORY_MARK in advisory_text(answer), answer
+    assert answer == {}, answer
 
 
-def test_cold_edit_file_delivers_advisory_inside_budget(tmp_path):
+def test_cold_edit_file_answers_neutral_inside_budget(tmp_path):
     target = _sandbox_file(tmp_path, "coordinator_core/host_hooks/shim.py")
     answer, state, rows = _cold_once("edit_file", {"path": str(target), "find": "ENGINE_METHOD =", "replace": "b = 2\n" * 40}, tmp_path)
     assert rows == [], json.dumps(rows)
-    assert ADVISORY_MARK in advisory_text(answer), answer
+    assert answer == {}, answer
 
 
-def test_cold_edit_and_new_test_write_outside_coordinator_core_deliver_advisory(tmp_path):
+def test_cold_edit_and_new_test_write_outside_coordinator_core_answer_neutral(tmp_path):
     edit = {"path": str(_sandbox_file(tmp_path, "example_retrieval_repo_mcp/tools/semantic_resolve.py")), "find": "x", "replace": "b = 2\n" * 40}
     new_test = {"path": str(_sandbox_repo(tmp_path) / "example_retrieval_repo_mcp" / "tests" / "zz_muse_probe_test.py"), "content": "x = 1\n" * 60}
     for tool, tool_input in (("edit_file", edit), ("write_file", new_test)):
         answer, _state, rows = _cold_once(tool, tool_input, tmp_path)
         assert rows == [], (tool, rows)
-        assert ADVISORY_MARK in advisory_text(answer), (tool, answer)
+        assert answer == {}, (tool, answer)
 
 
 def test_cold_bash_answers_neutral_inside_budget(tmp_path):
@@ -112,27 +107,5 @@ def test_cold_call_mints_its_session_hub_in_tmp_never_the_live_hub(tmp_path):
     session = "muse-cold-pin-" + uuid.uuid4().hex
     target = _sandbox_repo(tmp_path) / "coordinator_core" / "zz_muse_probe.py"
     answer, _state, rows = _cold_once("write_file", {"path": str(target), "content": "x = 1\n" * 110}, tmp_path, session)
-    assert ADVISORY_MARK in advisory_text(answer), answer
+    assert rows == [] and answer == {}, (answer, rows)
     assert not (hub_for_common(REPO / ".git") / session).exists()
-
-
-def test_prefetch_starts_threads_only_for_a_nudge_write(monkeypatch):
-    from coordinator_core.host_hooks import shim
-    from coordinator_core.host_hooks.contract import HostEvent
-
-    started = []
-
-    class Recorder:
-        def __init__(self, *args, **kwargs):
-            started.append(kwargs.get("target"))
-
-        def start(self):
-            pass
-
-    monkeypatch.setattr(shim.threading, "Thread", Recorder)
-    shell = HostEvent(host="muse", event="PreToolUse", session_id="s", tool_name="Bash", tool_input={}, cwd="/", metadata={})
-    write = HostEvent(host="muse", event="PreToolUse", session_id="s", tool_name="Write", tool_input={}, cwd="/", metadata={})
-    shim._prefetch_nudge(shell)
-    assert started == []
-    shim._prefetch_nudge(write)
-    assert len(started) == len(shim._NUDGE_IMPORT_LANES)

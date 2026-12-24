@@ -777,7 +777,6 @@ _ALLOWED: Dict[Tuple[str, str, str, str, str, int], str] = {
     ('coordinator_core', 'ops/workflow_fire/tests/test_ntfs_receipt_owners.py', 'test_prepared_status_finds_old_writer_same_name_replacement', 'os.replace', 'os.replace(staged, path)', 1): _TMP_FIXTURE_REASON,
     ('coordinator_core', 'ops/workflow_fire/tests/test_session_runs.py', 'test_unreliable_directory_stamp_reads_replaced_receipt_without_the_index', 'os.replace', 'os.replace(staged, path)', 1): _TMP_FIXTURE_REASON,
     ('coordinator_core', 'ops/dispatch_emit/tests/test_clean_overlay_rotated_dispatch_report.py', '_print_then_rotate', 'Path.rename', '(root / REPORT).rename(root / ROTATED)', 1): _TMP_FIXTURE_REASON,
-    ('coordinator_core', 'session/op_dispatch_nag.py', '_claim', 'os.replace', 'os.replace(stamp, grave)', 1): 'renames a stale nag stamp aside to a uniquely named grave so exactly one concurrent caller re-creates it; session-state stamp, not a T-claimable work path',
     ('coordinator_core', 'tests/test_engine_landing.py', 'test_moved_tracks_the_unit_directory_inode', 'os.rename', "os.rename(staged / 'coordinator_core', unit)", 1): _TMP_FIXTURE_REASON,
     ('coordinator_core', 'tests/test_engine_landing.py', 'test_moved_tracks_the_unit_directory_inode', 'os.rename', "os.rename(unit, tmp_path / 'old')", 1): _TMP_FIXTURE_REASON,
     ('coordinator_core', 'tests/test_engine_landing.py', 'test_moved_when_unit_directory_absent', 'os.rename', "os.rename(tmp_path / 'coordinator_core', tmp_path / 'gone')", 1): _TMP_FIXTURE_REASON,

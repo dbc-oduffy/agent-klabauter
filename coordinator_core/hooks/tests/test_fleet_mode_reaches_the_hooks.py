@@ -1,6 +1,5 @@
 """
-Tests for coordinator_core/hooks/nudge_em_code_dispatch.py and
-coordinator_core/hooks/postuse_advisory_dispatch.py — THE POSITIVE CONTROL
+Tests for coordinator_core/hooks/postuse_advisory_dispatch.py — THE POSITIVE CONTROL
 proving the fleet file reaches the hooks that actually run, not merely
 `resolve_mode` in isolation.
 
@@ -13,7 +12,7 @@ Two properties, both required:
        directly) behaves differently.
 
 Covers both precedence branches, since C3 is the only chunk that can:
-    - ``autonomous`` (session-wins) via ``nudge_em_code_dispatch.op()`` and
+    - ``autonomous`` (session-wins) via
       ``postuse_advisory_dispatch._check_runtime_tripwire_sync``.
     - ``compaction_warnings`` (fleet-wins) is registered, but
       ``postuse_advisory_dispatch._check_context_pressure_sync`` no longer
@@ -26,11 +25,8 @@ moves-to-the-reader.md § C3.
 
 from __future__ import annotations
 
-import asyncio
-
 import pytest
 
-from coordinator_core.hooks import nudge_em_code_dispatch
 from coordinator_core.hooks import postuse_advisory_dispatch
 from coordinator_core.session.mode_resolution import MODE_KEYS
 from pathlib import Path
@@ -50,15 +46,6 @@ def _isolate_sentinel_and_fleet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     )
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings_home))
     monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
-    # The nudge resolves a relative file path against cwd and stays silent outside a
-    # git work tree; pin it to a fixed repo-shaped dir.
-    repo = tmp_path / "repo-root"
-    (repo / ".git").mkdir(parents=True)
-    monkeypatch.chdir(repo)
-    # Autonomy exempts a sized session only, so these precedence tests run sized.
-    monkeypatch.setattr(
-        nudge_em_code_dispatch, "_session_sizing_state", lambda payload, sid: (True, False)
-    )
     return tmp_path, settings_home
 
 
@@ -74,65 +61,6 @@ def _write_fleet(record) -> None:
     from coordinator_core.session.fleet_mode import write_fleet_mode
 
     assert write_fleet_mode(record)
-
-
-def _op_payload(session_id: str, file_path: str = "foo.py") -> dict:
-    return {
-        "session_id": session_id,
-        "tool_name": "Write",
-        "tool_input": {"file_path": file_path, "content": "print('substantive change')\n"},
-    }
-
-
-class TestNudgeEmCodeDispatchOpAutonomous:
-    def test_no_fleet_file_no_sentinel_nudge_fires(self, _isolate_sentinel_and_fleet) -> None:
-        result = nudge_em_code_dispatch.op(_op_payload("s1"))
-        assert result is not None
-
-    def test_no_fleet_file_sentinel_present_suppressed(self, _isolate_sentinel_and_fleet) -> None:
-        tmp_path, _home = _isolate_sentinel_and_fleet
-        _touch_autonomous_sentinel(tmp_path, "s2")
-        result = nudge_em_code_dispatch.op(_op_payload("s2"))
-        assert result is None
-
-    def test_fleet_autonomous_on_does_not_override_absent_sentinel(
-        self, _isolate_sentinel_and_fleet
-    ) -> None:
-        _write_fleet({"autonomous": True})
-        result = nudge_em_code_dispatch.op(_op_payload("s3"))
-        assert result is not None
-
-    def test_fleet_autonomous_off_does_not_unsuppress_present_sentinel(
-        self, _isolate_sentinel_and_fleet
-    ) -> None:
-        tmp_path, _home = _isolate_sentinel_and_fleet
-        _touch_autonomous_sentinel(tmp_path, "s4")
-        _write_fleet({"autonomous": False})
-        result = nudge_em_code_dispatch.op(_op_payload("s4"))
-        assert result is None
-
-
-class TestNudgeEmCodeDispatchHandlerAutonomous:
-
-    def test_no_fleet_file_no_sentinel_nudge_fires(self, _isolate_sentinel_and_fleet) -> None:
-        params = {"session_id": "s5", "file_path": "foo.py"}
-        result = asyncio.run(nudge_em_code_dispatch._handler(params))
-        assert result["hookSpecificOutput"].get("additionalContext")
-
-    def test_no_fleet_file_sentinel_present_suppressed(self, _isolate_sentinel_and_fleet) -> None:
-        tmp_path, _home = _isolate_sentinel_and_fleet
-        _touch_autonomous_sentinel(tmp_path, "s6")
-        params = {"session_id": "s6", "file_path": "foo.py"}
-        result = asyncio.run(nudge_em_code_dispatch._handler(params))
-        assert result == {}
-
-    def test_fleet_autonomous_on_does_not_override_absent_sentinel(
-        self, _isolate_sentinel_and_fleet
-    ) -> None:
-        _write_fleet({"autonomous": True})
-        params = {"session_id": "s7", "file_path": "foo.py"}
-        result = asyncio.run(nudge_em_code_dispatch._handler(params))
-        assert result["hookSpecificOutput"].get("additionalContext")
 
 
 #: A real sidecar record always carries `context_window_size` alongside

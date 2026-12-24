@@ -296,19 +296,14 @@ def answer(event: dict, meta: dict | None, engine_root: str | None, notes: list 
         guard = _load("_unimatrix_host_guard", "unimatrix-host-guard.py")
         captured = _capture_guard_degrades(guard)
         del captured[:]
-        pending: list = []
         with contextlib.redirect_stderr(io.StringIO()):
-            out, state = guard.guard("codex", json.dumps(payload), engine_root, pending=pending)
+            out, state = guard.guard("codex", json.dumps(payload), engine_root)
         if state == "degraded":
             cause, gdetail = captured[-1] if captured else ("unknown", None)
             kind, text = _classify_guard_degrade(cause, gdetail), _guard_text(cause, gdetail)
             if notes is not None:
                 notes.append((kind, text))
             return advisory(kind, text)
-        if pending:
-            with contextlib.suppress(Exception):
-                shim, nag = pending[0]
-                shim.mark_if_delivered(nag, out)
         return out
     bridge = _load("_coordinator_external_session", "coordinator-external-session.py")
     held = ""
@@ -446,32 +441,7 @@ def respond(message: dict, engine_root: str | None) -> dict | None:
     return {"jsonrpc": "2.0", "id": msg_id, "result": result}
 
 
-def _start_prefetch(engine_root: str | None) -> threading.Thread | None:
-    """Import the guard's post-wait modules on a daemon thread, so the first slow-engine call does not pay for them.
-
-    Never raises and never writes to stdout; the real call resolves the engine again and owns any failure."""
-    try:
-        # trap: the guard loads on the serving thread; two threads in _load can build two guard modules.
-        guard = _load("_unimatrix_host_guard", "unimatrix-host-guard.py")
-
-        def work() -> None:
-            try:
-                root = engine_root
-                if not root or not Path(root).is_dir():
-                    root, _error = guard._resolve_engine_root(root)
-                guard._load_shim(root).import_post_wait_modules()
-            except BaseException:  # noqa: BLE001 -- a prefetch never ends or disturbs the server
-                pass
-
-        thread = threading.Thread(target=work, daemon=True)
-        thread.start()
-        return thread
-    except Exception:  # noqa: BLE001
-        return None
-
-
 def serve(stdin, stdout, engine_root: str | None) -> None:
-    prefetched = False
     for line in stdin:
         line = line.strip()
         if not line:
@@ -501,9 +471,7 @@ def serve(stdin, stdout, engine_root: str | None) -> None:
             _finish_unsettled(False)
             raise
         _finish_unsettled("result" in reply)
-        if _drop_changed_engine() or (not prefetched and message.get("method") == "initialize"):
-            prefetched = True
-            _start_prefetch(engine_root)
+        _drop_changed_engine()
 
 
 def main(argv=None) -> int:

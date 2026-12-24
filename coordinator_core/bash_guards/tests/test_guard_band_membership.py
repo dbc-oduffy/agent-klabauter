@@ -123,10 +123,9 @@ ADVISORY_REWRITE_NAMES = [
     # block the EM inspecting an entry it owns. Incident:
     # state/audits/2026-08-30-why-the-stash-guards-did-not-fire.md.
     "stash-apply-verification-advisory",
-    # EM hand-write hard denies: deny-returning, fail_closed=False (DR-402), registered ahead
-    # of `offer-git-c` so its rewrite cannot shadow the deny.
+    # Live-run ownership: fail_closed=False (DR-402), registered ahead of `offer-git-c` so its
+    # rewrite cannot shadow it.
     "block-em-post-fire-product-write",
-    "xs-lane-shell-write",
     "offer-git-c",
     "git-no-optional-locks",
     "background-publish",
@@ -543,7 +542,7 @@ def test_rewrite_band_wins_over_platform_conditioned_deny(label, cmd, host_is_wi
     )
 
 
-_EM_HAND_WRITE_GUARDS = ("block-em-post-fire-product-write", "xs-lane-shell-write")
+_EM_HAND_WRITE_GUARDS = ("block-em-post-fire-product-write",)
 
 
 def test_em_hand_write_guards_are_fail_open_and_ahead_of_offer_git_c():
@@ -578,15 +577,16 @@ def em_repo(tmp_path, monkeypatch):
     return repo
 
 
-def test_em_product_shell_write_is_admitted_with_a_reminder(em_repo):
+def test_em_product_shell_write_with_no_live_run_draws_no_engine_text(em_repo):
     results = dispatch.evaluate_payload_json(
         _em_write_payload(em_repo, "em-hand-advisory", "echo x > mod.py"),
         collect_advisories=True,
     )
-    assert isinstance(results, list)
-    outputs = [result["hookSpecificOutput"] for result in results]
-    assert all(output.get("permissionDecision") != "deny" for output in outputs)
-    assert any("Engine-first reminder" in output.get("additionalContext", "") for output in outputs)
+    for result in results or []:
+        output = result["hookSpecificOutput"]
+        assert output.get("permissionDecision") != "deny"
+        context = output.get("additionalContext", "")
+        assert "engine-ask" not in context and "engine_ask" not in context
 
 
 def test_worker_env_and_subagent_shell_writes_are_not_denied(em_repo):
@@ -618,11 +618,8 @@ def test_crash_in_the_em_hand_write_guards_allows(em_repo, monkeypatch):
     def _boom(*_a, **_kw):
         raise RuntimeError("synthetic crash")
 
-    for module in (
-        "coordinator_core.bash_guards.guard_xs_lane_shell_write",
-        "coordinator_core.bash_guards.guard_em_post_fire_shell_write",
-    ):
-        monkeypatch.setattr(importlib.import_module(module), "check", _boom)
+    module = "coordinator_core.bash_guards.guard_em_post_fire_shell_write"
+    monkeypatch.setattr(importlib.import_module(module), "check", _boom)
     out = dispatch.evaluate_payload_json(_em_write_payload(em_repo, "em-hand-crash", "echo x > mod.py"))
     hso = (out or {}).get("hookSpecificOutput") or {}
     assert hso.get("permissionDecision") != "deny"

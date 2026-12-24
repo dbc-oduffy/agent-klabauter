@@ -1,4 +1,4 @@
-"""Cold hook path import bound: the grok DIY-nag answer loads none of the in-process guard chain.
+"""Cold hook path import bound: a harmless command loads none of the in-process guard chain.
 
 Process time and module sets only; no wall-clock assertion.
 """
@@ -16,7 +16,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 REPO = Path(__file__).resolve().parents[3]
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
-# The in-process Claude guard chain (`shim._cold_verdict`) and the engine-side modules; none belongs on the nag branch.
+# The in-process Claude guard chain (`shim._cold_verdict`) and the engine-side modules.
 HEAVY = (
     "coordinator_core.host_hooks.tool_policy",
     "coordinator_core.bash_guards.dispatch",
@@ -35,10 +35,7 @@ GUARD_PREFIXES = ("coordinator_core.bash_guards._dc_", "coordinator_core.bash_gu
 _PROBE = """
 import json, sys
 import coordinator_core.host_hooks.shim as shim
-from coordinator_core.session import op_dispatch_nag
 mode = sys.argv[1]
-if mode == "nag":
-    op_dispatch_nag.advisory_for_dispatch = lambda *a, **k: "NAGTEXT"
 shim._dial = lambda request: None
 payload = {"hook_event_name": "PreToolUse", "session_id": "s-1", "cwd": sys.argv[2],
            "tool_name": "Bash", "tool_input": {"command": "ls"}}
@@ -66,13 +63,6 @@ def _cold(mode: str, tmp_path: Path) -> dict:
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
-def test_nag_answer_loads_no_heavy_module(tmp_path):
-    out = _cold("nag", tmp_path)
-    assert "NAGTEXT" in json.dumps(out["answer"])
-    leaked = [m for m in HEAVY if m in out["modules"]]
-    assert not leaked, "heavy module on the cold nag path: %s" % leaked
-
-
 def test_chain_branch_is_what_loads_the_heavy_set(tmp_path):
     out = _cold("chain", tmp_path)
     present = [m for m in HEAVY[:4] if m in out["modules"]]
@@ -94,13 +84,6 @@ def test_cold_deny_class_command_loads_its_guard_but_not_the_full_chain(tmp_path
     assert "coordinator_core.bash_guards._dc_rm" not in out["modules"], "the cold rm route loaded the git-spawning guard"
     full_chain = [m for m in HEAVY[:4] if m in out["modules"]]
     assert not full_chain, "the deny-class path loaded the full chain: %s" % full_chain
-
-
-def test_nag_module_import_defers_warp_fire(tmp_path):
-    script = "import sys, coordinator_core.session.op_dispatch_nag; print('coordinator_core.warp_fire' in sys.modules)"
-    proc = subprocess.run([sys.executable, "-c", script], cwd=str(REPO), capture_output=True, text=True,
-                          timeout=60, creationflags=_NO_WINDOW)
-    assert proc.stdout.strip() == "False", proc.stderr
 
 
 @pytest.mark.parametrize("host", ["codex", "agy"])

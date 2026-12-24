@@ -853,8 +853,8 @@ EXPECTED_OURS = frozenset(
 
 
 def test_log_only_guards_are_pinned_and_never_double_registered() -> None:
-    """LOG_ONLY is a closed pair, disjoint from the trigger registries: growth or overlap fails."""
-    assert set(altlive.LOG_ONLY) == {"guard_xs_lane_shell_write", "guard_em_post_fire_shell_write"}
+    """LOG_ONLY is closed and disjoint from the trigger registries: growth or overlap fails."""
+    assert set(altlive.LOG_ONLY) == {"guard_em_post_fire_shell_write"}
     assert not set(altlive.LOG_ONLY) & (set(altlive.LIVE_TRIGGERS) | set(altlive.UNTRIGGERED))
 
 

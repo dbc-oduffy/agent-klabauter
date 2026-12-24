@@ -14,7 +14,6 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core import warp_fire
 from coordinator_core.host_hooks import shim
 from coordinator_core.host_hooks.tests import _host_parity_matrix as matrix
 from coordinator_core.hooks import _em_write_budget as leaf
@@ -36,9 +35,7 @@ def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(sys_tmp))
     for mod in (nudge_mod, leaf):
         monkeypatch.setattr(mod, "_is_bootstrap_or_out_of_repo", lambda file_path: False)
-        monkeypatch.setattr(mod, "_session_sizing_state", lambda payload, sid: (False, False))
     monkeypatch.setattr(store, "baton_dir", lambda sid, cwd=None: tmp_path / "hub" / sid)
-    monkeypatch.setattr(warp_fire, "_counter_dir", lambda: tmp_path / "nag-counters")
     monkeypatch.setattr(telemetry, "record_degrade", lambda **kw: None)
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings-home"))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-data"))
@@ -112,10 +109,10 @@ def test_an_engine_fired_muse_executor_edit_is_admitted(tmp_path, monkeypatch, c
     assert "No sizing this session" not in text and '"deny"' not in text, text
 
 
-def test_a_muse_em_edit_with_no_worker_proof_is_still_refused(tmp_path, monkeypatch, capsys):
+def test_a_muse_em_edit_with_no_worker_proof_draws_nothing(tmp_path, monkeypatch, capsys):
     from coordinator_core.session.engine_route_state import is_non_em_worker_payload
 
     repo = matrix.make_repo(tmp_path / "repo")
     assert is_non_em_worker_payload({**_recorded_payload(repo), "env": {}}) is False
     text = _fire(monkeypatch, capsys, repo)
-    assert any(marker in text for marker in EM_REFUSAL), text
+    assert not any(marker in text for marker in EM_REFUSAL), text

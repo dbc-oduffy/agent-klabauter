@@ -908,3 +908,60 @@ def test_a_launcher_inside_its_grace_or_with_a_live_fire_is_not_reported(repo: P
     _park_launcher(repo, RUN, warp_live.UNLAUNCHED_GRACE_SECONDS + 60)
     monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id, since=None: True)
     assert halt_pauses._never_fired_launchers(repo) == {}
+
+
+def _halted_epoch(repo: Path) -> float:
+    from coordinator_core.ops.dispatch_emit import pause_resume
+
+    return pause_resume._epoch(halted_run.read_strict(record_dir(repo, RUN))[halted_run.HALTED_AT_FIELD])
+
+
+def test_a_test_halt_after_the_cut_off_restarts_on_a_moved_head(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import pause_resume
+
+    _halt(repo, kind="targeted-tests-failed")
+    at = _halted_epoch(repo)
+    pause_resume.stamp_retest_since(repo, at - 1)
+    _head(monkeypatch, BASE)
+    assert halt_pauses.halt_clearance(repo, RUN, "targeted-tests-failed") is None
+    _head(monkeypatch, "b" * 40)
+    first = halt_pauses.halt_clearance(repo, RUN, "targeted-tests-failed")
+    assert first["kind"] == "retest_due" and first["ref"] == RUN
+    _head(monkeypatch, "c" * 40)
+    assert halt_pauses.halt_clearance(repo, RUN, "targeted-tests-failed") == first
+
+
+def test_a_test_halt_after_the_cut_off_restarts_after_its_backoff(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import pause_resume
+
+    _halt(repo, kind="targeted-tests-failed")
+    at, marker = _halted_epoch(repo), halted_run.read_strict(record_dir(repo, RUN))
+    pause_resume.stamp_retest_since(repo, at)
+    _head(monkeypatch, BASE)
+    assert not pause_resume.retest_due(repo, marker, at + pause_resume.RETEST_BACKOFF_SECONDS - 1)
+    assert pause_resume.retest_due(repo, marker, at + pause_resume.RETEST_BACKOFF_SECONDS)
+
+
+@pytest.mark.parametrize("stamp", [None, "later"])
+def test_a_test_halt_older_than_the_cut_off_stays_held(repo: Path, monkeypatch: pytest.MonkeyPatch, stamp) -> None:
+    from coordinator_core.ops.dispatch_emit import pause_resume
+
+    _halt(repo, kind="targeted-tests-failed")
+    at, marker = _halted_epoch(repo), halted_run.read_strict(record_dir(repo, RUN))
+    if stamp:
+        pause_resume.stamp_retest_since(repo, at + 1)
+        pause_resume.stamp_retest_since(repo, at - 1)
+    _head(monkeypatch, "b" * 40)
+    assert not pause_resume.retest_due(repo, marker, at + 1e6)
+    assert halt_pauses.halt_clearance(repo, RUN, "targeted-tests-failed") is None
+
+
+def test_the_queue_verifies_a_retest_due_witness(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import pause_resume, pending_oracle
+
+    _halt(repo, kind="targeted-tests-failed")
+    pause_resume.stamp_retest_since(repo, _halted_epoch(repo) - 1)
+    _head(monkeypatch, "b" * 40)
+    witness = halt_pauses.halt_clearance(repo, RUN, "targeted-tests-failed")
+    marker = halted_run.read_strict(record_dir(repo, RUN))
+    assert pending_oracle._verified_halt_witness(repo, RUN, {"plan": None}, marker, witness) == witness

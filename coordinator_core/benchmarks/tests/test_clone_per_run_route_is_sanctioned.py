@@ -31,8 +31,6 @@ def armed_repo(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
     (tmp_path / "tmp").mkdir()
     monkeypatch.setattr(nd, "_is_bootstrap_or_out_of_repo", lambda p: False)
-    monkeypatch.setattr(nd, "_session_sizing_state", lambda payload, sid: (True, False))
-    monkeypatch.setattr(nd, "resolve_mode", lambda k, sid: False)
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
     (repo / "pkg").mkdir()

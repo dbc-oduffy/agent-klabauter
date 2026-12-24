@@ -110,3 +110,33 @@ def test_a_limit_halt_waits_for_its_recorded_reset(repo, mail) -> None:
     assert _round(repo, 1, reason, NOW + STEP) == 0
     unlanded_ask.tick(repo, NOW + 11 * STEP)
     assert _drain_spool(repo) == 1
+
+
+def test_test_halts_are_capped_by_kind_when_their_reasons_name_different_tests(repo, mail) -> None:
+    refires = []
+    for n in (1, 2, 3):
+        _halted_run(repo, n, f"tests/test_{'x' * n}.py::test_a failed", kind="targeted-tests-failed")
+        unlanded_ask.tick(repo, NOW + n * STEP)
+        refires.append(_drain_spool(repo))
+    assert refires == [1, 1, 0]
+
+
+def test_test_halts_are_capped_when_their_kinds_alternate(repo, mail) -> None:
+    refires = []
+    for n, kind in enumerate(("tests_not_run", "targeted-tests-failed", "tests_not_run"), start=1):
+        _halted_run(repo, n, "any", kind=kind)
+        unlanded_ask.tick(repo, NOW + n * STEP)
+        refires.append(_drain_spool(repo))
+    assert refires == [1, 1, 0]
+
+
+def test_the_first_sweep_stamps_the_restart_cut_off_once(repo, mail) -> None:
+    from coordinator_core.ops.dispatch_emit import pause_resume
+
+    unlanded_ask.tick(repo, NOW - STEP)
+    assert not (repo / pause_resume.RETEST_SINCE_FILE).exists()
+    _halted_run(repo, 1, "any")
+    unlanded_ask.tick(repo, NOW)
+    unlanded_ask.reset()
+    unlanded_ask.tick(repo, NOW + STEP)
+    assert json.loads((repo / pause_resume.RETEST_SINCE_FILE).read_text(encoding="utf-8")) == {"since": NOW}

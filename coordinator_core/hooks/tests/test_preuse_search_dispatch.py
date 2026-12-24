@@ -121,89 +121,50 @@ def test_other_tools_are_silent(indexed_repo) -> None:
     assert m._handler(_payload(indexed_repo, tool="Bash")) == m.no_advisory()
 
 
-_GUARD_DENY = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                      "permissionDecisionReason": "[em-prefire-survey] x"}}
+@pytest.fixture
+def recorded(monkeypatch: pytest.MonkeyPatch) -> list:
+    seen: list = []
+    monkeypatch.setattr(m.em_turn_count, "record_launch", lambda params: seen.append(params))
+    return seen
 
 
-@pytest.mark.parametrize("tool", ["Read", "Grep", "Glob"])
-def test_guard_deny_returned_before_advisories(indexed_repo, monkeypatch: pytest.MonkeyPatch, tool) -> None:
-    sid = str(uuid.uuid4())
-    spent: list = []
-    monkeypatch.setattr(m.guard_em_prefire_survey, "evaluate", lambda params: _GUARD_DENY)
-    monkeypatch.setattr(m.nudge_em_turn_budget, "advisory_text",
-                        lambda params: spent.append(1) or _TURN)
-    assert m._handler(_payload(indexed_repo, tool=tool, pattern="some text", session_id=sid)) == _GUARD_DENY
-    assert spent == []
-    monkeypatch.setattr(m.guard_em_prefire_survey, "evaluate", lambda params: None)
-    monkeypatch.setattr(m.nudge_em_turn_budget, "advisory_text", lambda params: "")
-    if tool != "Read":
-        assert "this repo has a code index" in _ctx(
-            m._handler(_payload(indexed_repo, tool=tool, pattern="some text", session_id=sid)))
+def test_read_records_the_launch_and_answers_nothing(indexed_repo, recorded) -> None:
+    out = m._handler(_payload(indexed_repo, tool="Read", pattern="_resolve_registry_key"))
+    assert out == m.no_advisory()
+    assert len(recorded) == 1
 
 
-def test_read_reaches_door_and_gets_no_rag_advice(indexed_repo, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(m.guard_em_prefire_survey, "evaluate", lambda params: None)
-    monkeypatch.setattr(m.nudge_em_turn_budget, "advisory_text", lambda params: _TURN)
-    out = _ctx(m._handler(_payload(indexed_repo, tool="Read", pattern="_resolve_registry_key")))
-    assert _TURN in out and "this repo has a code index" not in out
-    monkeypatch.setattr(m.nudge_em_turn_budget, "advisory_text", lambda params: "")
-    assert m._handler(_payload(indexed_repo, tool="Read")) == m.no_advisory()
-
-
-def test_guard_exception_fails_open(indexed_repo, monkeypatch: pytest.MonkeyPatch) -> None:
-    def boom(params):
-        raise RuntimeError("x")
-
-    monkeypatch.setattr(m.guard_em_prefire_survey, "evaluate", boom)
-    assert "this repo has a code index" in _ctx(m._handler(_payload(indexed_repo)))
-
-
-_TURN = "[em-turn-budget] test signal"
-
-
-def test_turn_text_merges_with_example_retrieval_repo_parts(indexed_repo, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(m.nudge_em_turn_budget, "advisory_text", lambda params: _TURN)
-    out = _ctx(m._handler(_payload(indexed_repo, pattern="some text")))
+@pytest.mark.parametrize("tool", ["Grep", "Glob"])
+def test_search_records_the_launch_beside_the_rag_advice(indexed_repo, recorded, tool) -> None:
+    out = _ctx(m._handler(_payload(indexed_repo, tool=tool, pattern="some text")))
     assert "this repo has a code index" in out
-    assert out.endswith(_TURN)
+    assert len(recorded) == 1
 
 
-def test_turn_text_alone_when_example_retrieval_repo_already_fired(indexed_repo, monkeypatch: pytest.MonkeyPatch) -> None:
-    sid = str(uuid.uuid4())
-    m._handler(_payload(indexed_repo, pattern="x", session_id=sid))
-    monkeypatch.setattr(m.nudge_em_turn_budget, "advisory_text", lambda params: _TURN)
-    out = _ctx(m._handler(_payload(indexed_repo, pattern="y", session_id=sid)))
-    assert _TURN in out and "this repo has a code index" not in out
-
-
-def test_turn_text_signals_in_repo_without_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    (tmp_path / ".git").mkdir()
-    monkeypatch.setattr(m.nudge_em_turn_budget, "advisory_text", lambda params: _TURN)
-    assert _TURN in _ctx(m._handler(_payload(tmp_path)))
-
-
-def test_turn_leg_not_reached_for_synthetic_session_or_other_tool(indexed_repo, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(m.nudge_em_turn_budget, "advisory_text", lambda params: _TURN)
+def test_launch_record_not_reached_for_synthetic_session_or_other_tool(indexed_repo, recorded) -> None:
     assert m._handler(_payload(indexed_repo, session_id="probe")) == m.no_advisory()
     assert m._handler(_payload(indexed_repo, tool="Bash")) == m.no_advisory()
+    assert recorded == []
 
 
-def test_turn_leg_exception_keeps_example_retrieval_repo_advice(indexed_repo, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_door_saves_the_session_record(indexed_repo, tmp_path: Path) -> None:
+    from coordinator_core.session import em_turn_count as etc
+
+    transcript = tmp_path / "t.jsonl"
+    transcript.write_bytes(b'{"type":"assistant","message":{"role":"assistant","id":"m1"}}\n')
+    sid = str(uuid.uuid4())
+    payload = _payload(indexed_repo, tool="Read", session_id=sid)
+    payload["transcript_path"] = str(transcript)
+    assert m._handler(payload) == m.no_advisory()
+    assert etc.load_state(etc.state_path(str(indexed_repo), sid), transcript)["turns"] == 1
+
+
+def test_launch_record_failure_keeps_example_retrieval_repo_advice(indexed_repo, monkeypatch: pytest.MonkeyPatch) -> None:
     def boom(params):
         raise RuntimeError("x")
 
-    monkeypatch.setattr(m.nudge_em_turn_budget, "advisory_text", boom)
+    monkeypatch.setattr(m.em_turn_count, "_record_launch", boom)
     assert "this repo has a code index" in _ctx(m._handler(_payload(indexed_repo)))
-
-
-def test_turn_leg_exception_without_index_is_no_advisory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    (tmp_path / ".git").mkdir()
-
-    def boom(params):
-        raise RuntimeError("x")
-
-    monkeypatch.setattr(m.nudge_em_turn_budget, "advisory_text", boom)
-    assert m._handler(_payload(tmp_path)) == m.no_advisory()
 
 
 def test_kill_switch(indexed_repo, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -285,11 +246,11 @@ def test_slow_phase_names_the_leg_that_spent_the_time(indexed_repo, monkeypatch:
         time.sleep(0.08)
         return ""
 
-    monkeypatch.setattr(m, "_turn_budget_text", _slow)
+    monkeypatch.setattr(m.em_turn_count, "record_launch", _slow)
     token = op_row_fields.begin()
     m._handler(_payload(indexed_repo, pattern="some text"))
     fields = op_row_fields.drain(token)
-    assert fields["slow_phase"] == "turn_budget"
+    assert fields["slow_phase"] == "launch_record"
     assert fields["spans"][0]["wall_ms"] >= 60
 
 
@@ -299,7 +260,7 @@ def test_hook_deadline_stops_before_the_first_leg(indexed_repo, monkeypatch: pyt
 
     monkeypatch.setattr(_preuse_phases, "_door_deadline_s", lambda: 0.5)
     called = []
-    monkeypatch.setattr(m, "_prefire_deny", lambda p: called.append(1))
+    monkeypatch.setattr(m.em_turn_count, "record_launch", lambda p: called.append(1))
     token = op_row_fields.begin()
     out = m._handler(_payload(indexed_repo, pattern="some text"))
     assert "guards did not finish; allowed, not evaluated." in out["systemMessage"]
@@ -309,31 +270,10 @@ def test_hook_deadline_stops_before_the_first_leg(indexed_repo, monkeypatch: pyt
     assert not called
 
 
-def test_subagent_read_skips_live_run_checks(indexed_repo, monkeypatch):
-    def unexpected_check(_params):
-        pytest.fail("subagent Read entered the live-run checks")
-
-    monkeypatch.setattr(m, "_prefire_deny", unexpected_check)
-    monkeypatch.setattr(m, "_turn_budget_text", unexpected_check)
+def test_subagent_read_skips_the_launch_record(indexed_repo, recorded):
     payload = _payload(indexed_repo, tool="Read", agent_id="a1b2")
     assert m._handler(payload) == m.no_advisory()
-
-
-def test_prefire_survey_and_turn_budget_scan_live_runs_once(indexed_repo, monkeypatch: pytest.MonkeyPatch) -> None:
-    from coordinator_core import warp_live
-    from coordinator_core.ops.dispatch_emit import run_token
-
-    scans: list[Path] = []
-    monkeypatch.setattr(run_token, "session_records", lambda root, session: scans.append(root) or iter(()))
-    sid = str(uuid.uuid4())
-
-    def _lookup(_params) -> None:
-        warp_live.live_run_for_session(indexed_repo, sid)
-
-    monkeypatch.setattr(m, "_prefire_deny", lambda params: _lookup(params))
-    monkeypatch.setattr(m, "_turn_budget_text", lambda params: _lookup(params) or "")
-    m._handler(_payload(indexed_repo, pattern="some text", session_id=sid))
-    assert len(scans) == 1
+    assert recorded == []
 
 
 def _count(repo, sid, suffix: str = "") -> int:
@@ -499,6 +439,6 @@ def test_grep_scope_advisory_envelope_is_returned_verbatim_and_skips_later_legs(
     def _later_leg(params):
         raise AssertionError("later leg ran after the grep scope envelope")
 
-    monkeypatch.setattr(m, "_prefire_deny", _later_leg)
+    monkeypatch.setattr(m.em_turn_count, "record_launch", _later_leg)
     out = m._handler(_payload(indexed_repo, pattern="foo", path=str(indexed_repo), agent_id="sub1"))
     assert out == advisory

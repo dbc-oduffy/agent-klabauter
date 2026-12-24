@@ -171,40 +171,6 @@ def test_memo_outbox_draft_is_not_product(owned) -> None:
     assert pf.is_product_path(ROOT + "/.coordinator-local/memo-outbox/d.md", ROOT, "s1") is False
 
 
-@pytest.mark.parametrize(
-    "cmd",
-    [
-        "git push origin main",
-        "git -C /r push && python3 coordinator/bin/percolate-round.py --x 2>&1",
-        "percolate-round --dest y",
-    ],
-)
-def test_publish_only_commands(cmd) -> None:
-    assert pf.is_publish_only(cmd) is True
-
-
-@pytest.mark.parametrize(
-    "cmd",
-    ["git push && echo x > coordinator_core/a.py", "git push | tee f", "cat > a.py <<'EOF'\nx\nEOF", "git commit -m x", ""],
-)
-def test_non_publish_commands_are_not_publish_only(cmd) -> None:
-    assert pf.is_publish_only(cmd) is False
-
-
-def test_terminal_prior_fires_need_a_prior_fire_and_no_live_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    from coordinator_core.hooks import flag_em_poll_in_flight as fl
-
-    monkeypatch.setattr(fl, "session_workflow_run_ids", lambda sid: ["run-1"])
-    monkeypatch.setattr(pf, "live_run_ids", lambda sid, root: [])
-    assert pf.has_terminal_prior_fires(ROOT, "s1") is True
-    monkeypatch.setattr(pf, "live_run_ids", lambda sid, root: ["run-1"])
-    assert pf.has_terminal_prior_fires(ROOT, "s1") is False
-    monkeypatch.setattr(pf, "live_run_ids", lambda sid, root: [])
-    monkeypatch.setattr(fl, "session_workflow_run_ids", lambda sid: [])
-    assert pf.has_terminal_prior_fires(ROOT, "s1") is False
-    assert pf.has_terminal_prior_fires("", "s1") is False
-
-
 def test_scratch_path_a_live_run_owns_is_product(owned) -> None:
     assert pf.is_product_path(ROOT + "/scratch/x.py", ROOT, "s1") is True
 
@@ -230,105 +196,19 @@ def test_deny_envelope_never_denies_at_any_level(monkeypatch: pytest.MonkeyPatch
     assert "workflow.revise" in _text(result)
 
 
-def _text(env):
-    return env["hookSpecificOutput"]["additionalContext"]
-
-
-def _prefire_setup(monkeypatch: pytest.MonkeyPatch, identity) -> None:
-    from coordinator_core.group_em import nomination
-    from coordinator_core.session import engine_route_state as ers
-
-    monkeypatch.setattr(ers, "session_route_phase", lambda root, sid: ers.PHASE_UNFIRED)
-    monkeypatch.setattr(ers, "is_non_em_worker_payload", lambda payload: False)
-    monkeypatch.setattr(pf, "hand_work_admitted", lambda root, sid, cwd=None: False)
-
-    def fake_identify(root, *a, **k):
-        if isinstance(identity, Exception):
-            raise identity
-        return identity
-
-    monkeypatch.setattr(nomination, "identify", fake_identify)
-
-
-def _holder(state: str, sid: str = "holder-sid") -> dict:
-    return {"state": state, "holder": {"session_id": sid, "name": "gem"}}
-
-
-def test_prefire_exempts_the_live_verified_group_em_holder(monkeypatch: pytest.MonkeyPatch) -> None:
-    _prefire_setup(monkeypatch, _holder("live"))
-    assert pf.prefire_active({"session_id": "holder-sid"}, root=ROOT) is False
-
-
-def test_prefire_still_denies_a_non_holder_unfired_session(monkeypatch: pytest.MonkeyPatch) -> None:
-    _prefire_setup(monkeypatch, _holder("live"))
-    assert pf.prefire_active({"session_id": "other-sid"}, root=ROOT) is True
-
-
-@pytest.mark.parametrize("state", ["ended", "pending", "unverified", "vacant"])
-def test_prefire_still_denies_a_holder_that_is_not_live_and_verified(monkeypatch: pytest.MonkeyPatch, state) -> None:
-    _prefire_setup(monkeypatch, _holder(state))
-    assert pf.prefire_active({"session_id": "holder-sid"}, root=ROOT) is True
-
-
-def test_prefire_nomination_read_failure_fails_open(monkeypatch: pytest.MonkeyPatch) -> None:
-    _prefire_setup(monkeypatch, RuntimeError("boom"))
-    assert pf.prefire_active({"session_id": "holder-sid"}, root=ROOT) is False
-
-
-def _holder_edit(session_id: str = "holder-sid") -> dict:
-    return {
-        "tool_name": "Edit",
-        "session_id": session_id,
-        "cwd": ROOT,
-        "tool_input": {
-            "file_path": str(Path(ROOT) / "coordinator_core" / "hooks" / "_em_post_fire.py"),
-        },
-    }
-
-
-def test_holder_product_write_gets_a_reminder_while_agent_route_is_exempt(monkeypatch: pytest.MonkeyPatch) -> None:
-    _prefire_setup(monkeypatch, _holder("live"))
-    assert pf.prefire_active({"session_id": "holder-sid"}, root=ROOT) is False
-    assert pf.prefire_active({"session_id": "holder-sid"}, root=ROOT, holder_exempt=False) is True
-    for session_id in ("holder-sid", "other-sid"):
-        result = pf.prefire_write_deny(_holder_edit(session_id))
-        assert result is not None
-        output = result["hookSpecificOutput"]
-        assert output["permissionDecision"] == "allow"
-        assert "No engine-ask fired yet" in output["additionalContext"]
-
-
-def test_holder_hand_work_admission_still_allows_the_product_write(monkeypatch: pytest.MonkeyPatch) -> None:
-    _prefire_setup(monkeypatch, _holder("live"))
-    monkeypatch.setattr(pf, "hand_work_admitted", lambda root, sid, cwd=None: True)
-    assert pf.prefire_write_deny(_holder_edit()) is None
-
-
-@pytest.mark.parametrize("rel", ["AGENTS.md", "CLAUDE.md", "docs/goalnet/PM-REGISTER.md", "README.MD", "a/b.Md"])
-def test_prefire_admits_markdown_silently_and_reminds_on_a_py_edit(monkeypatch: pytest.MonkeyPatch, rel) -> None:
-    _prefire_setup(monkeypatch, _holder("live"))
-    md = _holder_edit("other-sid")
-    md["tool_input"]["file_path"] = str(Path(ROOT) / rel)
-    assert pf.prefire_write_deny(md) is None
-    result = pf.prefire_write_deny(_holder_edit("other-sid"))
-    assert result is not None
-    assert result["hookSpecificOutput"]["permissionDecision"] == "allow"
-    assert "additionalContext" in result["hookSpecificOutput"]
-
-
 @pytest.mark.parametrize("rel", ["a.yaml", "a.YML", "cfg/a.json", "a.toml", "notes/a.txt"])
-def test_doctype_suffixes_are_never_a_product_path_pre_or_post_fire(owned, rel) -> None:
-    assert pf.prefire_product_path(ROOT + "/" + rel, ROOT) is False
+def test_doctype_suffixes_are_never_a_product_path(owned, rel) -> None:
     assert pf.is_product_path(ROOT + "/" + rel, ROOT, "s1") is False
-    assert pf.prefire_product_path(ROOT + "/x.py", ROOT) is True
 
 
 @pytest.mark.parametrize("rel", ["AGENTS.md", "docs/x.md", "README.MD"])
-def test_markdown_is_never_a_product_path_pre_or_post_fire(owned, rel) -> None:
-    assert pf.prefire_product_path(ROOT + "/" + rel, ROOT) is False
+def test_markdown_is_never_a_product_path(owned, rel) -> None:
     assert pf.is_product_path(ROOT + "/" + rel, ROOT, "s1") is False
-    assert pf.prefire_product_path(ROOT + "/x.py", ROOT) is True
     assert pf.is_product_path(ROOT + "/x.py", ROOT, "s1") is True
+
+
+def _text(env):
+    return env["hookSpecificOutput"]["additionalContext"]
 
 
 def _advisory(env):
@@ -730,14 +610,3 @@ def test_a_carry_id_is_withheld_from_live_run_ids_but_kept_for_the_pre_emit_wind
     _marked(tmp_path, carry, "closed")
     pf._VERDICTS.clear()
     assert pf._live_launches("s1", str(tmp_path)) == ([], [])
-
-
-def test_has_terminal_prior_fires_when_every_run_is_closed_or_a_carry(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    from coordinator_core.session import em_turn_count as etc
-
-    pf._LANDED.clear()
-    run = "warp-2026-12-15-x-20261215T000000-0e3eee"
-    _marked(tmp_path, run, "closed")
-    _runs(monkeypatch, [run, "defer-a5e192604cdd"])
-    monkeypatch.setattr(etc, "read_state", lambda *a, **k: {})
-    assert pf.has_terminal_prior_fires(str(tmp_path), "s1") is True

@@ -273,7 +273,7 @@ def test_op_idempotent_on_byte_identical_refire(tmp_path: Path, monkeypatch: pyt
     second = mod._handler({"payload": payload})
     text = second["hookSpecificOutput"]["additionalContext"]
     assert "ALREADY PERSISTED" in text
-    assert "coordinator:engine-ask" in text
+    assert "coordinator:engine-ask" not in text
     assert "coordinator:sizing" not in text
 
 

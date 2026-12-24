@@ -1545,43 +1545,6 @@ def _record_bash_read_claims(cmd: str, session_id: str, root: str, denied: bool)
         return
 
 
-def _xs_lane_shell_write_surface(cmd, session_id, cwd, payload):
-    """The xs-lane shell-write verdict on the Bash call itself: the hard deny record when one fired,
-    else the projectable budget envelope (deny or advisory), else None.
-
-    `guard_xs_lane_shell_write.check` only logs that envelope (the cold chain forwards it via
-    `verdict()`); a dispatch that also swallows it leaves the EM advised only indirectly, on a
-    later Write. Unmeasurable (unprojectable) shapes stay log-only: they are admitted unmeasured
-    by design, so their `Budget unmeasurable` envelope never surfaces here.
-    """
-    from coordinator_core.bash_guards.guard_xs_lane_shell_write import verdict as _xs_verdict
-    from coordinator_core.hooks import _em_post_fire
-
-    hard: list = []
-    envelope = _xs_verdict(cmd, session_id, cwd, payload, hard)
-    if hard:
-        return _em_post_fire.deny_record("xs-lane-shell-write", hard[0])
-    if not isinstance(envelope, dict):
-        return None
-    inner = envelope.get("hookSpecificOutput")
-    inner = inner if isinstance(inner, dict) else envelope
-    text = str(inner.get("permissionDecisionReason") or inner.get("additionalContext") or inner.get("reason") or "")
-    if not text or "unmeasurable" in text.lower():
-        return None
-    if inner.get("permissionDecision") == "deny":
-        return _em_post_fire.deny_record("xs-lane-shell-write", envelope)
-    from coordinator_core.bash_guards._rewrite_support import _offer
-    from coordinator_core.guard_messages.alternative_record import AlternativeRecord
-
-    return AlternativeRecord(
-        verdict_kind="advisory",
-        guard_name="xs-lane-shell-write",
-        summary=text,
-        em_text=text,
-        members=(_offer('Workflow({name: "coordinator:engine-ask", args: {ask: "<the request, verbatim>"}})', "<the request, verbatim>"),),
-    )
-
-
 def evaluate_payload_json(
     raw: str,
     policy_file: Optional[str] = None,
@@ -2709,9 +2672,6 @@ def _build_guard_chain(
     from coordinator_core.bash_guards.guard_em_post_fire_shell_write import (
         check as _check_em_post_fire_shell_write,
     )
-    from coordinator_core.bash_guards.guard_xs_lane_shell_write import (
-        check as _check_xs_lane_shell_write,
-    )
     from coordinator_core.bash_guards.guard_trailing_background_ampersand import (
         check_trailing_background_ampersand as _check_trailing_background_ampersand,
     )
@@ -3544,10 +3504,9 @@ def _build_guard_chain(
         # declares no MATCHERS and carries no tool_name gate of its own.
         # Bash-only is correct by construction, not unconverted -- reason:
         # docs/reference/guard-tool-name-membership.md §8.
-        # invariant: these two stay ahead of offer-git-c (its allow+updatedInput rewrite would shadow
-        # their deny) and fail_closed=False (DR-402: a crash allows).
+        # invariant: this stays ahead of offer-git-c (its allow+updatedInput rewrite would shadow
+        # its deny) and fail_closed=False (DR-402: a crash allows).
         GuardEntry("block-em-post-fire-product-write", lambda: _check_em_post_fire_shell_write(cmd, session_id, cwd, payload), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.NOT_COST_ARGUED, matchers=("Bash",)),
-        GuardEntry("xs-lane-shell-write", lambda: _xs_lane_shell_write_surface(cmd, session_id, cwd, payload), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.NOT_COST_ARGUED, matchers=("Bash",)),
         GuardEntry("offer-git-c", lambda: _check_offer_git_c(cmd, session_id, cwd), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.NOT_COST_ARGUED, matchers=("Bash",)),
         # Self-heal leg of the fleet-wide `.git/index.lock` contention
         # campaign: a stat-gated (zero-subprocess in the common no-lock case)

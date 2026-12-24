@@ -1,8 +1,12 @@
 
 from __future__ import annotations
 
-import pytest
+import json
+import os
 from pathlib import Path
+
+import pytest
+import yaml
 
 pytestmark = pytest.mark.complete
 
@@ -319,9 +323,13 @@ class TestFileCountCap:
         result = guard.check(_write_payload(str(memory_dir / "new-one.md"), "y"))
         assert "permissionDecision" not in result["hookSpecificOutput"]
         lessons = list((tmp_path / "lessons-root").rglob("*.yaml"))
-        assert len(lessons) == 1
-        text = lessons[0].read_text(encoding="utf-8")
-        assert "OLDEST-CONTENT-MARKER" in text and "evicted-from-memory" in text
+        source = memory_dir / "body-0.md"
+        marker = "OLDEST-CONTENT-MARKER"
+        if not lessons:
+            assert source.is_file() and source.read_text(encoding="utf-8") == marker
+        assert len(lessons) == 1 and not source.exists()
+        lesson = yaml.safe_load(lessons[0].read_text(encoding="utf-8"))
+        assert lesson["body"] == marker and "evicted-from-memory" in lesson["tags"]
 
     def test_oversize_new_body_at_cap_still_evicts_and_denies_the_size(self, memory_dir) -> None:
         self._seed_body_files(memory_dir, guard.MAX_MEMORY_FILES)
@@ -342,6 +350,39 @@ class TestFileCountCap:
         result = guard.check(_write_payload(str(memory_dir / "new-one.md"), "y"))
         assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
         assert (memory_dir / "body-0.md").exists()
+
+    @pytest.mark.parametrize("case", ["skip-invalid", "all-invalid", "lossy-lesson"])
+    def test_at_cap_retires_only_verified_memory(self, memory_dir, case: str) -> None:
+        self._seed_body_files(memory_dir, guard.MAX_MEMORY_FILES)
+        oldest = b"literal\\ntext" if case == "lossy-lesson" else b"\xff\n"
+        for i in range(guard.MAX_MEMORY_FILES):
+            candidate = memory_dir / f"body-{i}.md"
+            candidate.write_bytes(oldest if i == 0 or case == "all-invalid" else b"eligible body")
+            os.utime(candidate, (1000 + i, 1000 + i))
+        index = memory_dir / "MEMORY.md"
+        index.write_bytes(b"- [old](body-0.md)\n- [next](body-1.md)\n")
+        before = index.read_bytes()
+        log = memory_dir.parent / "memory-evictions.jsonl"
+        previous = b'{"name":"previous.md"}\n'
+        log.write_bytes(previous)
+
+        result = guard.check(_write_payload(str(memory_dir / "new-one.md"), "y"))
+
+        assert (memory_dir / "body-0.md").read_bytes() == oldest
+        if case == "skip-invalid":
+            assert _ram_only(result)
+            assert not (memory_dir / "body-1.md").exists()
+            assert index.read_bytes().splitlines() == [b"- [old](body-0.md)"]
+            first, last = log.read_bytes().splitlines(keepends=True)
+            assert first == previous
+            row = json.loads(last)
+            assert row["name"] == "body-1.md"
+            assert yaml.safe_load(Path(row["lesson"]).read_text(encoding="utf-8"))["body"] == "eligible body"
+        else:
+            assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
+            assert (memory_dir / "body-1.md").exists()
+            assert index.read_bytes() == before
+            assert log.read_bytes() == previous
 
     def test_bash_verdict_evicts_and_returns_none(self, memory_dir) -> None:
         self._seed_body_files(memory_dir, guard.MAX_MEMORY_FILES)
@@ -584,6 +625,27 @@ class TestMemoryMdBreachEvictsOldest:
         assert not (memory_dir / "b0.md").exists()
         assert "b0.md" not in index.read_text(encoding="utf-8")
         assert (memory_dir.parent / "memory-evictions.jsonl").exists()
+
+    @pytest.mark.parametrize("target", ["b1", "b4"])
+    def test_index_edit_simulates_only_eligible_victims(self, memory_dir, target):
+        index = self._seed(memory_dir)
+        oldest = memory_dir / "b0.md"
+        oldest.write_bytes(b"\xff")
+        os.utime(oldest, (999, 999))
+        before = index.read_bytes()
+        anchor = f"- [{target}]({target}.md) note\n"
+        result = guard.check(_edit_index_payload(index, anchor, anchor + "- [six](six.md) new\n"))
+        assert oldest.read_bytes() == b"\xff"
+        assert "b0.md" in index.read_text(encoding="utf-8")
+        if target == "b1":
+            assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
+            assert index.read_bytes() == before
+            assert (memory_dir / "b1.md").exists()
+            assert not (memory_dir.parent / "memory-evictions.jsonl").exists()
+        else:
+            assert _ram_only(result)
+            assert not (memory_dir / "b1.md").exists()
+            assert "b1.md" not in index.read_text(encoding="utf-8")
 
     def test_multiedit_over_byte_cap_evicts_until_it_fits(self, memory_dir) -> None:
         index = self._seed(memory_dir)

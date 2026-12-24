@@ -349,7 +349,6 @@ def test_oracle_guard_roster_ops_resolves_ported_advisory_hook_names() -> None:
     expected = {
         "hooks.nudge_foreground_agent_dispatch",
         "hooks.suggest_sonnet_research",
-        "hooks.nudge_em_code_dispatch",
         "hooks.nudge_unauthorized_handoff",
         "hooks.postuse_advisory_dispatch",
         "hooks.nudge_named_agent_report_delivery",

@@ -15,9 +15,9 @@ _PREFILTER_TOKENS = (">", "tee", "<<", "-c", "sed", "cp", "mv", "git", "rm", "pe
 
 
 def check(cmd: str, session_id: str, cwd: str, payload: Optional[Dict[str, Any]] = None) -> Any:
-    """The deny envelope for a product write by `cmd` when this EM session has not fired an engine-ask
-    (pre-fire), or for the first product write target a live run of the session owns (post-fire),
-    else None. Fail-open on a crash."""
+    """The deny record for the first product write target of `cmd` that a live run of this session
+    owns, else None (also None, with the fire recorded, while the guard is advisory). Fail-open on a
+    crash."""
     from coordinator_core.session.engine_route_state import is_non_em_worker_payload
 
     payload = payload or {}
@@ -29,13 +29,8 @@ def check(cmd: str, session_id: str, cwd: str, payload: Optional[Dict[str, Any]]
         from coordinator_core.hooks import _em_post_fire
         from coordinator_core.warp_live import listing_scope
 
-        # invariant: both checks ask for this session's live run; one scope answers it once per tool call.
+        # invariant: the check asks for this session's live run repeatedly; one scope answers it once per tool call.
         with listing_scope():
-            prefire = _em_post_fire.deny_record(
-                _em_post_fire.PREFIRE_GUARD_NAME, _prefire_check(cmd, session_id, cwd, payload)
-            )
-            if prefire is not None:
-                return prefire
             return _em_post_fire.deny_record(_em_post_fire.GUARD_NAME, _check(cmd, session_id, cwd, payload))
     except Exception:  # noqa: BLE001 -- fail-open
         return None
@@ -186,25 +181,6 @@ def _reverts_only_eol_drift(cmd: str, cwd: str, root: str) -> bool:
         return True
     except Exception:  # noqa: BLE001 -- unreadable evidence stays a product write
         return False
-
-
-def _prefire_check(cmd: str, session_id: str, cwd: str, payload: Dict[str, Any]) -> Any:
-    """The pre-fire deny envelope when `cmd` writes a repo product path and the EM session
-    has not fired an engine-ask, else None. Read-only commands and `git add`/`git commit` pass."""
-    from coordinator_core.bash_guards._shell_write_projection import shell_writes
-    from coordinator_core.hooks import _em_post_fire
-    from coordinator_core.hooks._repo_root_walk import repo_root as _repo_root
-
-    if cwd and not payload.get("cwd"):
-        payload = dict(payload, cwd=cwd)
-    root = _repo_root(payload)
-    if not root or _is_git_stage_commit_only(cmd):
-        return None
-    where = cwd or payload.get("cwd") or ""
-    targets = [t for t in shell_writes(cmd, where, root, with_git=True) if _em_post_fire.prefire_product_path(t.abs_path, root)]
-    if not targets or not _em_post_fire.prefire_active(payload, session_id, root, holder_exempt=False):
-        return None
-    return _em_post_fire.prefire_envelope(session_id, where or None)
 
 
 def _check(cmd: str, session_id: str, cwd: str, payload: Dict[str, Any]) -> Any:

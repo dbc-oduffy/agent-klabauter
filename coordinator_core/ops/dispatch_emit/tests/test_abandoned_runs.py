@@ -1197,3 +1197,45 @@ def test_mark_abandoned_if_stopped_leaves_a_run_with_a_closed_marker(tmp_path, m
 
     assert ar.mark_abandoned_if_stopped(tmp_path, run_id) is False
     assert json.loads(marker.read_text(encoding="utf-8")) == {"status": "closed"}
+
+
+def _halt_marked(root: Path, **marker) -> dict:
+    """Reap a quiet run whose halted.json carries `marker`; returns its tracked outcome."""
+    _record(root, FOO_OLD, age=MID_AGE)
+    path = root / "state" / "warp" / FOO_OLD / "halted.json"
+    path.write_text(json.dumps(marker), encoding="utf-8")
+    os.utime(path, (time.time() - MID_AGE,) * 2)
+    assert _reap(root)["reaped"] == [FOO_OLD]
+    return json.loads((root / ar.run_artifacts.outcome_locate(root, FOO_OLD)).read_text(encoding="utf-8"))
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+@pytest.mark.parametrize("status", ["halted", "resumed"])
+def test_a_reaped_run_with_its_own_halt_stays_halted_and_restartable(bare, status):
+    from coordinator_core.ops.dispatch_emit import unlanded_ask
+
+    outcome = _halt_marked(bare, status=status, halted="ledger-check")
+
+    assert (outcome["state"], outcome["halt_kind"]) == ("halted", "ledger-check") and outcome["reaped_at"]
+    assert "Halted-By: abandoned" not in _git(["log", "-1", "--format=%B"], bare)
+    assert unlanded_ask._fresh_stop(bare, FOO_OLD, {}) is None
+    assert _reap(bare)["reaped"] == []
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+@pytest.mark.parametrize("kind", ["abandoned", "abandoned_at_minted", None])
+def test_a_reaped_run_with_no_halt_of_its_own_reads_abandoned(bare, kind):
+    assert _halt_marked(bare, status="halted", halted=kind)["state"] == "abandoned"
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_a_reaped_halted_run_with_a_newer_file_is_judged_again(bare):
+    _halt_marked(bare, status="halted", halted="ledger-check")
+    outcome = bare / ar.run_artifacts.outcome_locate(bare, FOO_OLD)
+
+    at = outcome.stat().st_mtime
+    assert ar._already_reaped(bare, FOO_OLD, None, set()) and ar._already_reaped(bare, FOO_OLD, at, set())
+    assert not ar._already_reaped(bare, FOO_OLD, at + 1, set())

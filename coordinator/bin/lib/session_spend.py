@@ -2,8 +2,7 @@
 
 Reads the main `<session>.jsonl` (the EM) and `<session>/subagents/agent-*.jsonl` (dispatched
 workers) and reports per-role token totals, the EM share of the total, and the share of EM turns
-that were product-file edits. Also reports which strict-dispatch behaviour the resolved engine's
-`nudge_em_code_dispatch` hook has, so a run names the behaviour it measured.
+that were product-file edits.
 
 Dollars appear only when a transcript row carries `costUSD` / `total_cost_usd`; there is no price
 table, so tokens are the unit otherwise.
@@ -11,7 +10,6 @@ table, so tokens are the unit otherwise.
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
 TOKEN_FIELDS = (
@@ -30,8 +28,6 @@ PROCESS_PREFIXES = (
     ".coordinator-local/",
     "archive/",
 )
-HOOK_RELPATH = Path("coordinator_core") / "hooks" / "nudge_em_code_dispatch.py"
-_UNSIZED_USE = re.compile(r"\b(deny|context_only)\s*\(\s*[^,()]+,\s*_UNSIZED_ADVISORY\b")
 
 
 def _num(value: object) -> int | float:
@@ -115,22 +111,6 @@ def scan_transcript(path: Path) -> dict:
     return out
 
 
-def strict_dispatch_mode(engine_root: Path | str | None) -> str:
-    """`advisory`, `deny` or `unknown`, read from the hook source's unsized-session branch."""
-    if engine_root is None:
-        return "unknown"
-    try:
-        src = (Path(engine_root) / HOOK_RELPATH).read_text(encoding="utf-8")
-    except OSError:
-        return "unknown"
-    modes = {m.group(1) for m in _UNSIZED_USE.finditer(src)}
-    if modes == {"context_only"}:
-        return "advisory"
-    if modes == {"deny"}:
-        return "deny"
-    return "unknown"
-
-
 def _ratio(num: float, den: float) -> float | None:
     return round(num / den, 6) if den else None
 
@@ -168,7 +148,6 @@ def build_report(
         "em_product_edits": em["product_edits"],
         "em_process_edits": em["process_edits"],
         "product_edit_share": _ratio(em["product_edits"], em["turns"]),
-        "strict_dispatch_mode": strict_dispatch_mode(engine_root),
         "engine_root": str(engine_root) if engine_root is not None else None,
         "engine_provenance": list(provenance) if provenance else None,
     }

@@ -19,6 +19,28 @@ def test_enumerators_see_real_guards():
     assert gc.op_refusal_sites()
 
 
+@pytest.mark.parametrize("ancestor", ["regular", "tests", "__pycache__"])
+def test_hook_and_write_guard_census_filters_paths_below_the_scan_root(
+    tmp_path, monkeypatch, ancestor
+):
+    core = tmp_path / ancestor / "coordinator_core"
+    monkeypatch.setattr(gc, "_ROOT", core)
+    for plane, filename in (("hooks", "sample_hook.py"), ("write_guards", "sample_guard.py")):
+        for relative in (
+            filename,
+            "nested/tests/hidden.py",
+            "__pycache__/cached.py",
+            "_private.py",
+            "conftest.py",
+        ):
+            path = core / plane / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+
+    assert gc.enumerate_hooks() == ["sample-hook"]
+    assert gc.enumerate_write_guards() == ["sample-guard"]
+
+
 def _with_plane(monkeypatch, plane, rows):
     real = gc.plane_rows
     monkeypatch.setattr(gc, "plane_rows", lambda p: list(rows) if p == plane else real(p))

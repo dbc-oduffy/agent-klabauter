@@ -378,3 +378,24 @@ def test_a_renamed_member_keeps_its_opaque_id_under_a_pin_made_before_a_rename(m
     assert relay.resolve_peer("old-name", OPAQUE) == "Gipsy"
     _with_membership(relay, monkeypatch, tmp_path, ["Gipsy"], pins=(("old-name", KEY["Machine-a"]),), box_ids={"Gipsy": OPAQUE})
     assert relay.resolve_peer("old-name", OPAQUE) is None
+
+
+def test_an_opaque_id_no_row_binds_is_the_member_the_login_proves(monkeypatch, tmp_path):
+    relay = load()
+    _with_membership(relay, monkeypatch, tmp_path, ["Machine-a", "Gipsy"], pins=())
+    assert relay.resolve_peer("machine-a", OPAQUE) == "Machine-a"
+    assert relay.resolve_peer("machine-a", OPAQUE.upper()) == "Machine-a"
+
+
+@pytest.mark.parametrize("peer,claimed,box_ids", [
+    ("stale-pin", OPAQUE, None),
+    ("Machine-a", "gipsy", None),
+    ("Machine-a", "mallory", None),
+    ("Machine-a", "box-evil0009", None),
+    ("Machine-a", OPAQUE, {"Gipsy": OPAQUE}),
+    ("Machine-a", OPAQUE, {"Machine-a": "box-0000dead"}),
+])
+def test_the_proven_member_never_covers_a_claim_that_names_someone_else(monkeypatch, tmp_path, peer, claimed, box_ids):
+    relay = load()
+    _with_membership(relay, monkeypatch, tmp_path, ["Machine-a", "Gipsy"], pins=(("Machine-a", KEY["Machine-a"]),), box_ids=box_ids)
+    assert relay.resolve_peer(peer, claimed) is None

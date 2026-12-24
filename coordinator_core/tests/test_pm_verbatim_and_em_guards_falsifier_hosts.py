@@ -1,7 +1,7 @@
-"""Cross-host falsifier for the EM hand-write hard-deny: `warm_guard.evaluate` and the cold `host_hooks.shim.run`
-answer for claude, codex, agy, grok, mistral and muse. An EM product write is hard-denied, a worker write draws
-nothing, and a PM hand-work turn admits the write inside the XS lane. The EM's native spawn draws the
-engine-first steer on every host; a worker never does.
+"""Cross-host falsifier for EM hand writes: `warm_guard.evaluate` and the cold `host_hooks.shim.run`
+answer for claude, codex, agy, grok, mistral and muse. With no live run, an EM or worker product write draws
+no deny and no engine reminder. The EM's native spawn draws the engine-first steer on every host; a worker
+never does.
 """
 
 from __future__ import annotations
@@ -43,9 +43,6 @@ def em_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path / "registry"))
     monkeypatch.setenv("COORDINATOR_WARM_RUNTIME_BASE", str(tmp_path / "warm"))
     monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
-    from coordinator_core.session import xs_lane_budget as xlb
-
-    monkeypatch.setattr(xlb, "increment_code_streak", lambda root, sid: xlb.CONSECUTIVE_LIMIT)
     return repo
 
 
@@ -74,6 +71,12 @@ def _denies(answer) -> bool:
             return True
         return any(_denies(v) for v in answer.values() if isinstance(v, dict))
     return False
+
+
+def _engine_first(answer) -> bool:
+    """True for an allowed write carrying the engine-first reminder; a deny is a failure."""
+    assert not _denies(answer)
+    return "Engine-first reminder" in json.dumps(answer)
 
 
 def _warm(host: str, raw: dict) -> dict:
@@ -105,40 +108,33 @@ def _pm_turn(repo: Path, text: str) -> None:
 
 @pytest.mark.parametrize("route", ROUTES)
 @pytest.mark.parametrize("host", FOREIGN)
-def test_an_em_product_write_is_hard_denied_on_every_host(em_repo, host, route):
-    assert _denies(_drive(route, host, _raw(host, em_repo)))
+def test_an_em_product_write_draws_nothing_on_every_host(em_repo, host, route):
+    answer = _drive(route, host, _raw(host, em_repo))
+    assert not _engine_first(answer)
+    assert "engine_ask.submit" not in json.dumps(answer)
 
 
 @pytest.mark.parametrize("route", ROUTES)
 @pytest.mark.parametrize("host", FOREIGN)
 def test_a_worker_write_draws_no_deny_and_no_engine_nag(em_repo, host, route):
     answer = _drive(route, host, _raw(host, em_repo, worker=True))
-    assert not _denies(answer)
+    assert not _engine_first(answer)
     assert "engine_ask.submit" not in json.dumps(answer)
 
 
 @pytest.mark.parametrize("route", ROUTES)
 @pytest.mark.parametrize("host", FOREIGN)
 def test_a_pm_hand_work_turn_admits_a_small_write_inside_the_xs_lane(em_repo, host, route):
-    assert _denies(_drive(route, host, _raw(host, em_repo)))
     _pm_turn(em_repo, "do it yourself, edit directly")
-    assert not _denies(_drive(route, host, _raw(host, em_repo)))
-
-
-@pytest.mark.parametrize("route", ROUTES)
-@pytest.mark.parametrize("host", FOREIGN)
-def test_a_negated_pm_hand_work_phrase_does_not_admit_the_write(em_repo, host, route):
-    _pm_turn(em_repo, "never do it yourself")
-    assert _denies(_drive(route, host, _raw(host, em_repo)))
+    assert not _engine_first(_drive(route, host, _raw(host, em_repo)))
 
 
 @pytest.mark.parametrize("host", FOREIGN)
 def test_terminal_engine_failure_recovery_admits_the_em_write(em_repo, host):
     from coordinator_core.session import engine_route_state as ers
 
-    assert _denies(_cold(host, _raw(host, em_repo)))
     assert ers.record_engine_failure(em_repo, SID, "staged_prompt_write_indeterminate")
-    assert not _denies(_cold(host, _raw(host, em_repo)))
+    assert not _engine_first(_cold(host, _raw(host, em_repo)))
 
 
 def _claude_write(repo: Path, **extra) -> dict:
@@ -149,24 +145,24 @@ def _claude_write(repo: Path, **extra) -> dict:
     return preuse_write_dispatch._run_chain(payload)
 
 
-def test_claude_em_write_is_denied_and_a_worker_write_is_not(em_repo):
-    assert _denies(_claude_write(em_repo))
-    assert not _denies(_claude_write(em_repo, agent_id="worker-1"))
+def test_claude_em_and_worker_writes_draw_no_engine_reminder(em_repo):
+    assert not _engine_first(_claude_write(em_repo))
+    assert not _engine_first(_claude_write(em_repo, agent_id="worker-1"))
 
 
-def test_claude_pm_hand_work_turn_admits_the_write_and_a_failure_record_admits_it(em_repo):
+def test_claude_pm_hand_work_turn_admits_the_write(em_repo):
+    _pm_turn(em_repo, "do it yourself")
+    assert not _engine_first(_claude_write(em_repo))
+
+
+def test_claude_failure_record_admits_the_em_write(em_repo):
     from coordinator_core.session import engine_route_state as ers
 
-    assert _denies(_claude_write(em_repo))
-    _pm_turn(em_repo, "do it yourself")
-    assert not _denies(_claude_write(em_repo))
-    _pm_turn(em_repo, "stop")
-    assert _denies(_claude_write(em_repo))
     assert ers.record_engine_failure(em_repo, SID, "staged_prompt_write_indeterminate")
-    assert not _denies(_claude_write(em_repo))
+    assert not _engine_first(_claude_write(em_repo))
 
 
-def test_claude_preuse_bash_dispatch_denies_an_em_shell_write_and_spares_a_worker(em_repo):
+def test_claude_preuse_bash_dispatch_draws_no_engine_ask_for_a_shell_write(em_repo):
     from coordinator_core.hooks import preuse_bash_dispatch
 
     command = "printf 'a = 2\\n' > pkg/mod.py"
@@ -176,8 +172,10 @@ def test_claude_preuse_bash_dispatch_denies_an_em_shell_write_and_spares_a_worke
                    "tool_input": {"command": command}, **extra}
         return preuse_bash_dispatch._run_chain(payload)
 
-    assert _denies(run())
-    assert not _denies(run(agent_id="worker-1"))
+    em, worker = run(), run(agent_id="worker-1")
+    assert not _denies(em) and not _denies(worker)
+    assert "coordinator:engine-ask" not in json.dumps(em)
+    assert "coordinator:engine-ask" not in json.dumps(worker)
 
 
 def _spawn(route: str, host: str, tool: str, repo: Path, **extra) -> str:

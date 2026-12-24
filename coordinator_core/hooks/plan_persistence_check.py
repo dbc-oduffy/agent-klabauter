@@ -153,7 +153,6 @@ from coordinator_core.hooks._envelope import no_advisory, payload_of, post_advis
 from coordinator_core.ipc import register_op
 from coordinator_core.ops.plan_capture_persist import persist_captured_plan
 from coordinator_core.session.output_tree_layout import write_rel
-from coordinator_core.session.skill_engine_role import engine_free_in_force
 
 #: This op's own repo root, the shared `engine_root.ENGINE_CHECKOUT_ROOT`
 #: anchor. Used only for the meta-repo-routing branch below: unlike the source
@@ -281,16 +280,10 @@ def _flatten(prose: str, *, alternative: Optional[str] = None, anchor: Optional[
     return "\n".join(parts)
 
 
-def _idempotent_text(commit_cmd: str, engine_free: bool = False) -> str:
-    """`engine_free` (an `engine-role: none` skill is in force) drops the engine-ask clause."""
-    engine_ask = "" if engine_free else (
-        "submit the ask through the engine ask "
-        '(Workflow({name: "coordinator:engine-ask", args: {ask: "<PM verbatim>"}})), '
-        "which sizes in-run, "
-    )
+def _idempotent_text(commit_cmd: str) -> str:
     return _flatten(
         "PLAN ALREADY PERSISTED (byte-identical) -- commit if not "
-        f"yet done, {engine_ask}and write review artifacts to disk.",
+        "yet done.",
         alternative=commit_cmd,
         anchor=_WIKI_ANCHOR,
     )
@@ -425,10 +418,6 @@ def _handler(params: dict, repo_root=None) -> dict:
         return no_advisory()
 
     repo_root_path = Path(resolved_root)
-    engine_free = engine_free_in_force(
-        resolved_root, payload.get("session_id"), payload.get("transcript_path")
-    )
-
     try:
         is_meta = _is_meta_repo(repo_root_path, env)
     except ValueError:
@@ -467,7 +456,7 @@ def _handler(params: dict, repo_root=None) -> dict:
             if _append_readme_row(docs_readme, routed.get("readme_row") or ""):
                 rel_paths.append("docs/README.md")
             cmd = _commit_cmd(plans_git_root, repo_root_path, rel_paths, slug)
-            text = _idempotent_text(cmd, engine_free) if status == "idempotent" else _persisted_text(cmd)
+            text = _idempotent_text(cmd) if status == "idempotent" else _persisted_text(cmd)
             return post_advisory(text)
 
     # --- Fallback: raw verbatim write ---
@@ -484,7 +473,7 @@ def _handler(params: dict, repo_root=None) -> dict:
             existing = ""
         if existing == plan_content:
             cmd = _commit_cmd(plans_git_root, repo_root_path, [target_rel], slug)
-            return post_advisory(_idempotent_text(cmd, engine_free))
+            return post_advisory(_idempotent_text(cmd))
         return post_advisory(_collision_text(str(target_path)))
 
     try:

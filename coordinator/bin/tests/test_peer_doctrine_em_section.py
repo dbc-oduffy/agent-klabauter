@@ -25,14 +25,17 @@ def test_em_watches_a_submitted_run_to_exit_and_never_hand_does_it_in_parallel()
     assert "steer with `workflow.revise`" in em
 
 
-def test_em_submits_each_pm_ask_once_before_any_probe_as_a_pm_ask():
+def test_em_works_itself_and_submits_once_as_a_pm_ask_only_when_it_opts_in():
     em = _em_section()
-    assert em.index("Before any probe") < em.index("submit each new PM ask once from the repo root") < em.index("`ask_source: pm`")
+    solo = em.index("Read the code and do the work yourself.")
+    opt_in = em.index("Engine-ask is your opt-in choice when the work is parallel or longer than one session, or when the PM asks for it.")
+    assert solo < opt_in < em.index("When you opt in, submit the PM's ask once from the repo root") < em.index("`ask_source: pm`")
     assert "(`ask` verbatim, `ask_source: pm`)" in em
+    assert "Before any probe" not in em and "each new PM ask" not in em
 
 
 def test_em_commits_only_through_safe_commit():
-    assert "commit with `coordinator-safe-commit`" in _em_section()
+    assert "Commit with `coordinator-safe-commit`." in _em_section()
 
 
 def test_a_worker_role_prompt_is_never_a_pm_ask():
@@ -44,7 +47,7 @@ def test_the_em_section_opens_with_the_worker_condition_before_any_em_rule():
     # A Codex stage worker obeyed the EM rules before it reached a trailing WORKER ROLE line (06aacf C2).
     em = _em_section()
     worker = em.index("`WORKER ROLE`")
-    assert worker < em.index("submit each new PM ask") < em.index("engine_ask.submit")
+    assert worker < em.index("Read the code and do the work yourself.") < em.index("engine_ask.submit")
     assert em.count("WORKER ROLE") == 1
 
 

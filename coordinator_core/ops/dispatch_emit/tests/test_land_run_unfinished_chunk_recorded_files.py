@@ -38,3 +38,22 @@ def test_a_file_a_finished_chunk_also_declares_lands(repo):  # noqa: F811
     _chunks(repo, {"C1": ["a.py", "b.py"], "C2": ["b.py"]})
 
     assert {"a.py", "b.py"} <= base._names(repo, _land(repo)["sha"])
+
+
+def test_a_recorded_file_only_the_plan_row_of_a_held_chunk_names_stays_out(repo):  # noqa: F811
+    plan = repo / base.PLAN
+    text = plan.read_text(encoding="utf-8")
+    row = "- id: C2\n  title: t2\n  disposition: open\n  writes: [b.py, extra.py]\n  body: |\n    b\n```\n"
+    assert text.endswith("    b\n```\n")
+    plan.write_text(text[: -len("```\n")] + row, encoding="utf-8", newline="\n")
+    journaled_write(repo, base.RUN, "b.py", "b\n")
+    journaled_write(repo, base.RUN, "extra.py", "e\n")
+    _chunks(repo, {"C1": ["a.py"], "C2": ["b.py"]})
+
+    out = base._call(
+        repo, ledger_verdict=_MET, incomplete_chunks=["C2"], held=[{"chunk": "C2", "reason": "waits for the PM"}],
+    )
+
+    assert out["committed"] is True, out
+    names = base._names(repo, out["sha"])
+    assert "a.py" in names and not {"b.py", "extra.py"} & names

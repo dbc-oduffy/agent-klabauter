@@ -1,4 +1,4 @@
-"""Fresh-session pin: a first-touch Grok guard() call delivers the DIY nag through the real worker.join budget."""
+"""Fresh-session pin: a first-touch Grok guard() call over an over-bound hand edit draws no nag through the real worker.join budget."""
 import importlib.util
 import json
 import subprocess
@@ -32,9 +32,8 @@ def live_cli_call(work):
 
 
 @pytest.mark.deliberate_wall_clock(reason="the hook's DR-402 half-second join is a wall-clock budget by definition")
-def test_exact_live_hook_command_delivers_nag_inside_the_budget(tmp_path):
+def test_exact_live_hook_command_draws_no_nag_inside_the_budget(tmp_path):
     wall, answer, degrade_rows = live_cli_call(tmp_path)
     assert degrade_rows == 0, answer
-    assert probe.carries_nag(answer), answer
-    assert answer["hookSpecificOutput"]["additionalContext"], answer
+    assert not probe.carries_nag(answer), answer
     assert wall < guard_mod.DEFAULT_BUDGET_SECS, wall

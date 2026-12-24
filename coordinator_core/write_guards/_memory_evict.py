@@ -1,16 +1,15 @@
 """coordinator_core.write_guards._memory_evict -- evict the oldest memory file into a lesson.
 
-``evict_oldest`` writes the oldest-mtime body file of a project ``memory/``
+``evict_oldest`` writes the oldest UTF-8 body file of a project ``memory/``
 dir into one ``state/lessons/`` record (``queue_append``; the project root is
 the payload ``cwd``'s repo, or ``QUEUE_APPEND_OUTPUT_ROOT`` in tests), removes
 it together with every ``MEMORY.md`` index row linking it, and appends one
 ``{path, name, type, evicted_at, lesson}`` JSON line to
 ``memory-evictions.jsonl`` in the dir's parent (outside ``memory/``, so the
 log counts toward no cap).
-Order: lesson, unlink, then log, then drop index rows (a failed row drop is
+Order: lesson, verify body and source bytes, unlink, log, then drop index rows (a failed row drop is
 tolerated, and runs even when the log write fails, so the index never keeps a
-row for an unlinked file); a failed lesson write unlinks and logs nothing, so
-no memory is lost. Raises ``OSError`` on failure; the caller degrades to a
+row for an unlinked file). Raises ``OSError`` on transfer failure; the caller degrades to a
 deny. Spawns nothing.
 """
 
@@ -19,9 +18,12 @@ from __future__ import annotations
 import json
 import os
 import re
+import tempfile
+from contextlib import suppress
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 
 INDEX_NAME = "MEMORY.md"
 LOG_NAME = "memory-evictions.jsonl"
@@ -82,12 +84,14 @@ def _write_lesson(
     content: str, name: str, cwd: Optional[str], session_id: str
 ) -> str:
     """Write ``content`` as one lesson record; absolute path. Raises ``OSError``."""
+    import yaml
+
     try:
-        from coordinator_core.ops.queue_append import append_queue_entry
+        from coordinator_core.ops.queue_append import prepare_queue_entry, write_prepared_entry
         from coordinator_core.write_guards._repo_root import resolve_repo_root
 
         root = resolve_repo_root(cwd)
-        result = append_queue_entry(
+        prepared = prepare_queue_entry(
             "lessons",
             title=_frontmatter_value(content, "name") or Path(name).stem,
             body=content,
@@ -98,6 +102,14 @@ def _write_lesson(
             caller_worktree=Path(root) if root else None,
             session_id=session_id or "",
         )
+        if prepared.fields["body"] != content:
+            raise OSError("lesson preparation changed memory text")
+        # The queue's block scalar strips final newlines. Keep the validated fields and digest.
+        document = yaml.safe_load(prepared.yaml_content)
+        if document["body"] != content:
+            document["body"] = content
+            prepared = replace(prepared, yaml_content=yaml.safe_dump(document, sort_keys=False))
+        result = write_prepared_entry(prepared)
         out = result.get("out_path")
     except Exception as exc:
         raise OSError(f"lesson write failed: {exc}") from exc
@@ -107,27 +119,88 @@ def _write_lesson(
     return str(out)
 
 
+def eligible_bodies(mem_dir: Path) -> Iterator[tuple[Path, str]]:
+    """The same ordered snapshots for index simulation and eviction."""
+    files = [p for p in mem_dir.iterdir() if p.is_file() and p.name.casefold() != INDEX_NAME.casefold()]
+    found = False
+    for path in sorted(files, key=lambda p: (p.stat().st_mtime_ns, p.name)):
+        if path.is_symlink():
+            continue
+        try:
+            text = path.read_bytes().decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        found = True
+        yield path, text
+    if files and not found:
+        raise OSError("no eligible UTF-8 memory body")
+
+
+def _retire(path: Path, source: bytes, lesson: Path, saved: bytes) -> None:
+    # A concurrent save can replace the public name between a comparison and unlink.
+    hold = Path(tempfile.mkdtemp(dir=path.parent, prefix=".evict-"))
+    held = hold / path.name
+    try:
+        path.rename(held)
+        try:
+            if held.is_symlink() or held.read_bytes() != source or lesson.read_bytes() != saved:
+                raise OSError("memory or lesson changed during eviction")
+            held.unlink()
+        except BaseException:
+            try:
+                if os.name == "nt":
+                    held.rename(path)  # Windows rename refuses to replace an existing name.
+                else:
+                    os.link(held, path, follow_symlinks=False)
+                    with suppress(OSError):
+                        held.unlink()
+            except OSError as exc:
+                raise OSError(f"memory preserved at {held}, could not restore {path}") from exc
+            raise
+    finally:
+        with suppress(OSError):
+            hold.rmdir()
+
+
 def evict_oldest(
     mem_dir: Path, *, cwd: Optional[str] = None, session_id: str = ""
 ) -> Optional[dict]:
-    """Evict the oldest body file of ``mem_dir`` into a lesson and drop its
-    index rows; return the logged record, or ``None`` when the dir holds no
-    body file. ``cwd``/``session_id`` locate the lessons root and claim."""
-    files = [
-        p for p in mem_dir.iterdir() if p.is_file() and p.name.casefold() != INDEX_NAME.casefold()
-    ]
-    if not files:
+    """Retire the oldest eligible memory, or return None for an empty store."""
+    victim = next(eligible_bodies(mem_dir), None)
+    if victim is None:
         return None
-    oldest = min(files, key=lambda p: p.stat().st_mtime)
-    text = oldest.read_text(encoding="utf-8", errors="replace")
+    return evict_body(*victim, cwd=cwd, session_id=session_id)
+
+
+def evict_body(
+    oldest: Path, text: str, *, cwd: Optional[str] = None, session_id: str = ""
+) -> dict:
+    """Retire this exact candidate after reading the persisted lesson back."""
+    import yaml
+
+    mem_dir = oldest.parent
+    source = text.encode("utf-8")
+    if oldest.read_bytes() != source:
+        raise OSError("memory changed before eviction")
+    lesson = _write_lesson(text, oldest.name, cwd, session_id)
+    saved = Path(lesson).read_bytes()
+    try:
+        persisted = yaml.safe_load(saved.decode("utf-8"))
+    except (UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise OSError("cannot decode persisted lesson") from exc
+    if not isinstance(persisted, dict) or persisted.get("body") != text:
+        raise OSError("persisted lesson body differs from memory")
+    _retire(oldest, source, Path(lesson), saved)
+    if os.path.lexists(oldest):
+        raise OSError("new memory appeared during eviction")
+
     record = {
         "path": str(oldest),
         "name": oldest.name,
         "type": _frontmatter_value(text, "type") or "unknown",
         "evicted_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-        "lesson": _write_lesson(text, oldest.name, cwd, session_id),
+        "lesson": lesson,
     }
-    oldest.unlink()
     try:
         with open(mem_dir.parent / LOG_NAME, "a", encoding="utf-8") as log:
             log.write(json.dumps(record) + "\n")

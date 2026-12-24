@@ -222,11 +222,6 @@ COMPUTE_ONLY_FIXTURES: Dict[str, dict] = {
         "scope": "worktree",
         "repo_key": "common_dir",
     },
-    "hooks.nudge_em_code_dispatch": {
-        "params_json": '{"tool_name": "Write", "tool_input": {"file_path": "foo.py"}}',
-        "scope": "worktree",
-        "repo_key": "common_dir",
-    },
     "hooks.nudge_foreground_agent_dispatch": {
         "params_json": '{"tool_name": "Bash", "tool_input": {"command": "git status"}}',
         "scope": "worktree",

@@ -649,119 +649,6 @@ def test_muse_and_mistral_invalid_engine_answer_degrades_to_neutral(tmp_path, mo
     assert hg.guard(host, GROK_PAYLOAD, str(tmp_path)) == ({}, "degraded")
 
 
-# --- multi-file apply_patch through the real shim, adapter and guard validation ---------------------
-
-def _loose_repo(tmp_path, files):
-    import hashlib
-    import zlib
-
-    def obj(git, kind, payload):
-        raw = f"{kind} {len(payload)}".encode() + b"\0" + payload
-        sha = hashlib.sha1(raw).hexdigest()
-        path = git / "objects" / sha[:2] / sha[2:]
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(zlib.compress(raw))
-        return sha
-
-    root = tmp_path / "repo"
-    git = root / ".git"
-    (git / "objects").mkdir(parents=True)
-    (git / "HEAD").write_text("ref: refs/heads/main\n")
-    body = b""
-    for name, text in sorted(files.items()):
-        (root / name).write_text(text)
-        body += b"100644 " + name.encode() + b"\0" + bytes.fromhex(obj(git, "blob", text.encode()))
-    tree = obj(git, "tree", body)
-    sha = obj(git, "commit", f"tree {tree}\nauthor a <a@b> 0 +0000\ncommitter a <a@b> 0 +0000\n\nm\n".encode())
-    (git / "refs" / "heads").mkdir(parents=True)
-    (git / "refs" / "heads" / "main").write_text(sha + "\n")
-    return root
-
-
-def _patch_text(*hunks):
-    return "*** Begin Patch\n" + "".join(hunks) + "*** End Patch"
-
-
-def _add_hunk(name, n):
-    return f"*** Add File: {name}\n" + "".join(f"+row {i}\n" for i in range(n))
-
-
-def _update_hunk(name, removed, added):
-    return (f"*** Update File: {name}\n@@\n" + "".join(f"-l{i}\n" for i in range(1, removed + 1))
-            + "".join(f"+new{i}\n" for i in range(added)))
-
-
-@pytest.fixture
-def warm_engine_in_process(tmp_path, monkeypatch):
-    """The warm dial answered in-process by the same `tool_policy.evaluate` the warm op runs."""
-    import tempfile
-
-    import coordinator_core.machine_profile as mp
-    from coordinator_core.host_hooks import shim, tool_policy
-    from coordinator_core.hooks import _em_write_budget as leaf
-    from coordinator_core.hooks import nudge_em_code_dispatch as budget_hook
-
-    sys_tmp = tmp_path / "sys-tmp"
-    sys_tmp.mkdir()
-    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(sys_tmp))
-    for target in (budget_hook, leaf):
-        monkeypatch.setattr(target, "_is_bootstrap_or_out_of_repo", lambda file_path: False)
-        monkeypatch.setattr(target, "_session_sizing_state", lambda payload, sid: (False, False))
-    monkeypatch.setattr(budget_hook, "resolve_mode", lambda key, sid: False)
-    monkeypatch.setattr(leaf._em_post_fire, "hand_work_admitted", lambda root, sid, cwd=None: True)
-    monkeypatch.setattr(mp, "guard_level", lambda name: "warn")
-    monkeypatch.setattr(shim, "_dial", lambda request: {"result": tool_policy.evaluate(request["params"]["payload"])})
-    monkeypatch.setattr(shim, "DIAL_BUDGET_SECS", 10.0)  # the answer under test, not the dial wall, is pinned here
-    return _loose_repo(tmp_path, {"a.py": "".join(f"l{i}\n" for i in range(10)),
-                                  "b.py": "".join(f"l{i}\n" for i in range(10))})
-
-
-GUARD_PATCHES = [
-    ("add-add", [_add_hunk("bin/wordcount.py", 42), _add_hunk("tests/test_wordcount.py", 74)], "2/2 files, 116/30 lines"),
-    ("update-update", [_update_hunk("a.py", 5, 20), _update_hunk("b.py", 5, 20)], "2/2 files, 50/30 lines"),
-    ("add-update", [_add_hunk("bin/new.py", 20), _update_hunk("a.py", 5, 20)], "2/2 files, 45/30 lines"),
-]
-
-
-@pytest.mark.parametrize("name,hunks,totals", GUARD_PATCHES, ids=[p[0] for p in GUARD_PATCHES])
-def test_multi_file_apply_patch_guard_answer_is_the_budget_advisory_with_true_totals(
-        warm_engine_in_process, name, hunks, totals):
-    root = warm_engine_in_process
-    for session in ("sess-one", "sess-two"):
-        for _ in range(2):
-            payload = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "apply_patch", "session_id": session,
-                                  "cwd": str(root), "tool_input": {"command": _patch_text(*hunks)}})
-            answer, state = hg.guard("codex", payload, str(REPO), budget_secs=20.0)
-            assert state == "neutral-unknown" and answer != {}, (answer, state)
-            assert answer["hookSpecificOutput"].get("permissionDecision", "allow") == "allow"
-            context = answer["hookSpecificOutput"]["additionalContext"]
-            assert context.count("XS budget spent") == 1 and totals in context, context
-
-
-GROK_NAG_ANSWER = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
-                                          "additionalContext": "NAG-BODY"}}
-
-
-def stub_nag_shim(monkeypatch, answer, run=None, nag=("/repo", "sid-n", "NAG-BODY")):
-    """A shim stub that records the nag it merged and every `mark_if_delivered` call the guard makes."""
-    marks = []
-    state = {"nag": None}
-
-    def _run(host, text):
-        out = run(host, text) if run else answer
-        state["nag"] = nag
-        return out
-
-    def _take():
-        taken, state["nag"] = state["nag"], None
-        return taken
-
-    shim = types.SimpleNamespace(run=_run, take_pending_nag=_take,
-                                 mark_if_delivered=lambda pending, ans: marks.append((pending, ans)))
-    monkeypatch.setattr(hg, "_load_shim", lambda root: shim)
-    return marks
-
-
 def _main_with(monkeypatch, tmp_path, host="grok"):
     import io
 
@@ -769,37 +656,28 @@ def _main_with(monkeypatch, tmp_path, host="grok"):
     return hg.main(["--host", host, "--engine-root", str(tmp_path)])
 
 
-def test_main_marks_the_nag_after_writing_the_answer_that_carries_it(tmp_path, monkeypatch, capsys):
-    marks = stub_nag_shim(monkeypatch, GROK_NAG_ANSWER)
+def test_main_writes_the_engine_answer(tmp_path, monkeypatch, capsys):
+    stub_shim(monkeypatch, GROK_ALLOW_ADVISORY)
     assert _main_with(monkeypatch, tmp_path) == 0
-    assert json.loads(capsys.readouterr().out) == GROK_NAG_ANSWER
-    assert marks == [(("/repo", "sid-n", "NAG-BODY"), GROK_NAG_ANSWER)]
+    assert json.loads(capsys.readouterr().out) == GROK_ALLOW_ADVISORY
 
 
-def test_main_marks_nothing_after_a_timeout(tmp_path, monkeypatch, capsys):
+def test_main_answers_neutral_after_a_timeout(tmp_path, monkeypatch, capsys):
     release = threading.Event()
-    marks = stub_nag_shim(monkeypatch, GROK_NAG_ANSWER, run=lambda h, t: release.wait(30) or GROK_NAG_ANSWER)
-    monkeypatch.setattr(hg, "DEFAULT_BUDGET_SECS", 0.1)
-    monkeypatch.setattr(hg.guard, "__defaults__", (0.1, None))
+    monkeypatch.setattr(hg, "_load_shim", lambda root: types.SimpleNamespace(
+        run=lambda h, t: release.wait(30) or GROK_ALLOW_ADVISORY))
+    monkeypatch.setattr(hg.guard, "__defaults__", (0.1,))
     try:
         _main_with(monkeypatch, tmp_path)
     finally:
         release.set()
     assert json.loads(capsys.readouterr().out) == {}
-    assert marks == []
 
 
-def test_main_marks_nothing_when_the_answer_is_degraded_to_neutral(tmp_path, monkeypatch, capsys):
-    marks = stub_nag_shim(monkeypatch, {"not": "a decision"})
+def test_main_answers_neutral_for_an_invalid_engine_answer(tmp_path, monkeypatch, capsys):
+    stub_shim(monkeypatch, {"not": "a decision"})
     _main_with(monkeypatch, tmp_path)
     assert json.loads(capsys.readouterr().out) == {}
-    assert marks == []
-
-
-def test_guard_without_a_pending_box_still_returns_the_pair(tmp_path, monkeypatch):
-    stub_nag_shim(monkeypatch, GROK_NAG_ANSWER)
-    answer, state = hg.guard("grok", GROK_PAYLOAD, str(tmp_path))
-    assert answer == GROK_NAG_ANSWER and state == "neutral-unknown"
 
 
 COLD_CHILD = (

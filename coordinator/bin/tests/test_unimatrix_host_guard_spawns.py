@@ -215,8 +215,8 @@ def _nag_repo(root, session_id):
     lane.write_text(json.dumps({"kind": "xs", "state": "open", "base_sha": base, "paths": names}), encoding="utf-8")
 
 
-def test_cold_process_grok_edit_delivers_the_nag_at_the_default_budget_within_it(tmp_path):
-    """A fresh interpreter, default budget, no warm engine: the DIY nag reaches additionalContext and the
+def test_cold_process_grok_hand_edit_draws_no_nag_at_the_default_budget_within_it(tmp_path):
+    """A fresh interpreter, default budget, no warm engine: an over-bound hand edit draws no engine text and the
     whole process spends less CPU than the budget. Process time, never wall clock."""
     sid = str(uuid.uuid4())
     repo = tmp_path / "grok-repo"
@@ -230,7 +230,6 @@ def test_cold_process_grok_edit_delivers_the_nag_at_the_default_budget_within_it
                           text=True, timeout=120, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     row = json.loads(proc.stdout.strip().splitlines()[-1])
     assert BUDGET == hg.DEFAULT_BUDGET_SECS
-    nested = row["answer"].get("hookSpecificOutput", {})
-    assert nested.get("additionalContext") and "XS bound" in nested["additionalContext"], row
+    assert "engine-ask" not in json.dumps(row["answer"]) and "XS bound" not in json.dumps(row["answer"]), row
     assert row["state"] == "neutral-unknown", row
     assert row["process_secs"] < BUDGET, row

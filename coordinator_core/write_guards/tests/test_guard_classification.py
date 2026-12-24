@@ -161,7 +161,6 @@ HARD_DENY_NAMES = [
     "block_dev_side_mirror_wiki",
     "block_disarm_marker_sentinel_write",
     "block_duplicate_decision_record_id",
-    "block_em_strict_dispatch_code_write",
     "block_fleet_delegation_write",
     "block_foreign_family_sidecar_write",
     "block_goals_log_hand_write",
@@ -229,14 +228,6 @@ _EXPECTED_CLASS_BY_NAME: Dict[str, str] = {
     **{name: "hard-deny" for name in HARD_DENY_NAMES},
     **{name: "advisory" for name in ADVISORY_NAMES},
 }
-
-
-@pytest.fixture(autouse=True)
-def _enable_env_gated_guards(monkeypatch):
-    """Hot-path discovery hides an opt-in guard whose flag is unset; this file
-    classifies every guard, so it switches them all on."""
-    for flag in engine._ENV_GATED_GUARDS.values():
-        monkeypatch.setenv(flag, "1")
 
 
 def _guards() -> "List":

@@ -169,8 +169,6 @@ def test_subagent_is_unaffected(root, monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_unfired_session_gets_no_post_fire_record(root, monkeypatch: pytest.MonkeyPatch) -> None:
     _fire(monkeypatch, [])
-    monkeypatch.setattr(mod, "_session_sizing_state", lambda payload, sid: (True, False))
-    monkeypatch.setattr(leaf, "_session_sizing_state", lambda payload, sid: (True, False))
     result = mod.op(_payload(root, "Edit", OWNED))
     assert not _advised(result)
 

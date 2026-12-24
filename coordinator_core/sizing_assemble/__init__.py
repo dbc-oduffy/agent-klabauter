@@ -3699,13 +3699,6 @@ def _xs_lane_refusal(write_path: Optional[str]) -> Optional[str]:
         return None
     lane = xs_lane_budget.read_lane(root, sid)
     if lane is not None or xs_lane_budget.touched_s_or_larger(sid, root):
-        du = (lane or {}).get("deny_usage")
-        if isinstance(du, dict) and isinstance(du.get("files"), list):
-            return (
-                f"XS refused: this session's hand-edit budget was denied at {du.get('lines')} changed lines "
-                f"over {', '.join(map(str, du['files']))} (cap {xs_lane_budget.BUDGET_LINES} lines / "
-                f"{xs_lane_budget.BUDGET_FILES} files). Size this work S or larger: re-run with `--tshirt S`."
-            )
         return (
             "XS refused: this session already holds a lane or an S+ sizing. "
             "Re-run the same command with `--tshirt S` (drop `--express-lane`); the S sizing hands to coordinator:engine-ask."

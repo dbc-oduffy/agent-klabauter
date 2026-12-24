@@ -56,8 +56,7 @@ _REDIRECT = {
     "deploy-dirty-tree": "commit the tree through ceremony.commit_v2, then deploy from the clean commit",
     "validate-commit": "ceremony.commit_v2 with literal paths",
     "stale-write": "Read the file first, then Edit or Write it",
-    "block-em-post-fire-product-write": "workflow.revise the live run, or coordinator-invoke engine_ask.submit",
-    "xs-lane-shell-write": "coordinator-invoke engine_ask.submit, or workflow.revise the live run",
+    "block-em-post-fire-product-write": "workflow.revise the live run that declares the path",
 }
 
 #: Deny-only bodies executed away. The sentinel and grant guards policed a door now owned by the

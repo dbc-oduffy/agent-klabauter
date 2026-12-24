@@ -147,9 +147,70 @@ def test_save_state_returns_within_deadline_under_stalled_write(tmp_path: Path, 
     assert ok.exists()
 
 
-def test_bars_are_the_ledger_values() -> None:
-    assert etc.PRE_FIRE_TURNS_MAX == 10
-    assert etc.POST_LANDING_TURNS_MAX == 5
+@pytest.fixture
+def session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from coordinator_core.bash_guards import _gem_cross_repo_commit as gem
+    from coordinator_core.session import engine_route_state as ers
+
+    root = tmp_path / "repo"
+    (root / ".git").mkdir(parents=True)
+    lookups: list = []
+
+    def phase(repo_root, sid, run_id=None):
+        lookups.append(run_id)
+        return ers.RoutePhase(ers.PHASE_IN_FLIGHT, "ask-1")
+
+    monkeypatch.setattr(ers, "session_route_phase", phase)
+    monkeypatch.setattr(gem, "session_holds_live_gem_standing", lambda sid, r: False)
+
+    def payload(*lines: bytes, **extra) -> dict:
+        t = _write(tmp_path / "t.jsonl", *lines)
+        return {"session_id": "sess-record", "transcript_path": str(t), "cwd": str(root),
+                "tool_name": "Read", **extra}
+
+    def stored() -> dict:
+        return etc.load_state(etc.state_path(str(root), "sess-record"), tmp_path / "t.jsonl")
+
+    return payload, stored, lookups
+
+
+def test_record_launch_looks_up_no_run_before_a_fire(session) -> None:
+    payload, stored, lookups = session
+    assert etc.record_launch(payload(_line("a"), _line("b"))) is None
+    assert stored()["turns"] == 2 and stored()["last_engine_run_id"] is None
+    assert lookups == []
+
+
+def test_record_launch_keeps_the_run_id_after_a_fire(session) -> None:
+    payload, stored, _ = session
+    submit = {"tool_name": "Workflow", "tool_input": {"name": "coordinator:engine-ask"}}
+    etc.record_launch(payload(_line("a"), **submit))
+    assert stored()["fire_turn"] == 1
+    etc.record_launch(payload(_line("a"), _line("b")))
+    assert stored()["last_engine_run_id"] == "ask-1"
+
+
+def test_record_launch_skips_a_subagent_payload(session) -> None:
+    payload, stored, _ = session
+    etc.record_launch(payload(_line("a"), agent_id="a1"))
+    assert stored()["turns"] == 0
+
+
+def test_record_launch_skips_the_group_em(session, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.bash_guards import _gem_cross_repo_commit as gem
+
+    payload, stored, _ = session
+    monkeypatch.setattr(gem, "session_holds_live_gem_standing", lambda sid, r: True)
+    etc.record_launch(payload(_line("a")))
+    assert stored()["turns"] == 0
+
+
+def test_record_on_disk_with_retired_keys_still_loads(tmp_path: Path) -> None:
+    sp = tmp_path / "em-turns.json"
+    old = {**etc.fresh_state(), "turns": 4, "pre_fire_signalled": True, "reason_named": True,
+           "skill_flow": False, "last_engine_run_id": "ask-old"}
+    sp.write_text(json.dumps(old), encoding="utf-8")
+    assert etc.load_state(sp, tmp_path / "t.jsonl")["last_engine_run_id"] == "ask-old"
 
 
 def test_one_mib_delta_under_20ms_process_time(tmp_path: Path) -> None:

@@ -416,9 +416,9 @@ def test_suite_guard_keeps_its_block_for_subagent_and_em(monkeypatch: pytest.Mon
 def test_ladder_arm_env_pin_resolves_strict_on_consumer_box(reg, monkeypatch: pytest.MonkeyPatch) -> None:
     """The arm pins strict by env var on a consumer-profile box with an empty registry."""
     assert mp.machine_profile() == "consumer"
-    assert mp.guard_level("xs-lane-shell-write") == "warn"
+    assert mp.guard_level("block-em-post-fire-product-write") == "warn"
     monkeypatch.setenv("MACHINE_LOCAL_COORDINATOR_GUARD_LEVEL", "strict")
-    assert mp.guard_level("xs-lane-shell-write") == "strict"
+    assert mp.guard_level("block-em-post-fire-product-write") == "strict"
     assert mp.guard_level("nudge-em-code-dispatch") == "strict"
 
 

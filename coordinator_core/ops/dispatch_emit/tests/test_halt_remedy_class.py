@@ -279,3 +279,11 @@ def test_research_handoff_halt_is_routing_not_a_human_answer_wait() -> None:
     assert hrc.CAUSE_CLEARED.get("research") != "human-answer-recorded"
     assert hrc.CAUSE_CLEARED["room"] == "human-answer-recorded"
     assert hrc.CAUSE_CLEARED["split"] == "human-answer-recorded"
+
+
+@pytest.mark.parametrize("kind", [
+    "objective_impossible", "needs_context", "stop_rule", "provider_refusal", "stage_agent_refused",
+    "out-of-worktree", "halt-on-run-owned-merge",
+])
+def test_a_stop_a_restart_would_meet_again_waits_for_an_answer(kind: str) -> None:
+    assert hrc.CAUSE_CLEARED[kind] == "human-answer-recorded"

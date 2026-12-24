@@ -3,7 +3,7 @@ real entry points at their default arguments. Each pillar is red until the chunk
 the shared predicates in `rulings.citations` and `session.engine_route_state` are green from the start.
 
 Pillar 1: `rulings.gate` refuses text that relaxes a recorded PM ruling.
-Pillar 2: an EM main-session product write with no engine run is denied; a worker is not.
+Pillar 2: an EM main-session product write with no engine run draws nothing; a worker is not denied.
 Pillar 3a: `memo.send` leaves the memo in the receiver's working tree for a receiver behind its upstream
 (green at HEAD in this fixture; a regression pin until a ref-only reproduction is found).
 Pillar 3b: `dispatch.emit`'s staged write survives eight stalled unrelated background writes.
@@ -101,33 +101,14 @@ def _denied(result) -> bool:
     return bool(result) and result["hookSpecificOutput"].get("permissionDecision") == "deny"
 
 
-def _consecutive_writes_nagged_never_denied(root: Path) -> bool:
-    """The EM hand write is nagged, never denied (PM 2026-12-14; `deny_registry.ADVISORY_BY_RULING`)."""
-    from coordinator_core import deny_registry
-    from coordinator_core.session import xs_lane_budget as xlb
-
-    results = [_em_write(root) for _ in range(xlb.CONSECUTIVE_LIMIT + 1)]
-    return (
-        "nudge-em-code-dispatch" in deny_registry.ADVISORY_BY_RULING
-        and all(r for r in results)
-        and not any(_denied(r) for r in results)
-    )
-
-
-def test_p2_em_product_write_with_no_engine_run_is_nagged_and_never_denied(em_root):
-    assert _consecutive_writes_nagged_never_denied(em_root)
+def test_p2_em_product_write_with_no_engine_run_draws_only_the_tenth_edit_reminder(em_root):
+    results = [_em_write(em_root) for _ in range(12)]
+    assert [n for n, result in enumerate(results, 1) if result is not None] == [10]
+    assert not _denied(results[9])
 
 
 def test_p2_a_worker_write_is_never_denied_by_the_em_guard(em_root):
     assert not _denied(_em_write(em_root, agent_id="worker-1"))
-
-
-def test_p2_terminal_engine_failure_admits_the_em_write_and_no_record_nags_it(em_root, monkeypatch):
-    from coordinator_core.session import engine_route_state as ers
-
-    assert _consecutive_writes_nagged_never_denied(em_root)
-    assert ers.record_engine_failure(em_root, SID, "staged_prompt_write_indeterminate")
-    assert not _denied(_em_write(em_root))
 
 
 # --- Pillar 3a ------------------------------------------------------------------------------
@@ -401,17 +382,6 @@ def test_pm_method_clauses_bind_as_method_step_rows_whatever_the_invective():
     assert len(clauses) == 2
     assert all(anchor.startswith(rl.ORIGIN_ASK) and "#method-step:" in anchor for _, anchor in clauses)
     assert rl._pm_method_clauses("Please look at the callers.", rl.ORIGIN_ASK) == []
-
-
-@pytest.mark.parametrize("prompt", [
-    "Fix the damn dispatch emit, it is f***ing broken again!!!",
-    "you stupid garbage engine, make the memo land in the receiver inbox NOW",
-    "WHY is the staged write failing, fix it, I am sick of this crap",
-])
-def test_invective_never_stops_a_pm_turn_counting_as_an_ask(prompt):
-    from coordinator_core.hooks.nudge_em_code_dispatch import _turn_is_ask
-
-    assert _turn_is_ask(prompt) is True
 
 
 def test_invective_alone_without_an_instruction_is_not_discarded_as_an_empty_turn():

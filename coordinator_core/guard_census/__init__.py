@@ -42,8 +42,10 @@ def enumerate_bash_guards() -> List[str]:
 
 def _stems(sub: str) -> List[str]:
     out = set()
-    for path in (_ROOT / sub).rglob("*.py"):
-        if "tests" in path.parts or "__pycache__" in path.parts:
+    root = _ROOT / sub
+    for path in root.rglob("*.py"):
+        parts = path.relative_to(root).parts
+        if "tests" in parts or "__pycache__" in parts:
             continue
         if path.stem.startswith("_") or path.stem in ("__main__", "conftest"):
             continue

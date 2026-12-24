@@ -121,14 +121,23 @@ def test_every_registered_op_refusal_still_exists() -> None:
     assert not stale, f"registry entries with no raise site: {stale}"
 
 
-def test_injected_unregistered_op_refusal_turns_the_ratchet_red(tmp_path: Path) -> None:
-    ops = tmp_path / "ops"
-    ops.mkdir()
-    (ops / "newop.py").write_text("def f():\n    raise NewThingRefused('x')\n", encoding="utf-8")
-    sites = dr.op_refusal_sites(ops, package="coordinator_core.ops")
-    assert list(sites) == ["coordinator_core.ops.newop:NewThingRefused"]
-    problems = dr.registry_problems(refusal_sites=sites)
-    assert [p[0] for p in problems] == list(sites)
+@pytest.mark.parametrize("ancestor", ["regular", "tests"])
+def test_injected_unregistered_op_refusal_turns_the_ratchet_red(
+    tmp_path: Path, ancestor: str
+) -> None:
+    ops = tmp_path / ancestor / "ops"
+    source = "def f():\n    raise NewThingRefused('x')\n"
+    for relative in ("newop.py", "nested/tests/hidden.py", "test_hidden.py", "conftest.py"):
+        path = ops / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source, encoding="utf-8")
+
+    site = "coordinator_core.ops.newop:NewThingRefused"
+    sites = dr.op_refusal_sites(ops)
+    assert sites == {site: 1}
+    assert dr.registry_problems(refusal_sites=sites) == [
+        (site, "op refusal is neither classed nor pending a named fix")
+    ]
 
 
 def test_injected_test_file_refusal_is_not_a_site(tmp_path: Path) -> None:
@@ -200,14 +209,6 @@ def test_em_hand_product_write_guards_are_advisory_by_ruling_and_no_longer_a_den
     assert guard not in dr.PM_RULED_EXCEPTIONS
     assert mp.resolved_level(guard) == "log"
     assert mp.resolved_level(guard, subagent=True) == "log"
-
-
-def test_xs_lane_shell_write_is_advisory_by_ruling_and_no_longer_a_deny_class() -> None:
-    assert dr.guard_deny_class("xs-lane-shell-write") is None
-    assert "xs-lane-shell-write" in dr.ADVISORY_BY_RULING
-    assert "xs-lane-shell-write" not in dr.GUARD_DENY_CLASS
-    assert mp.resolved_level("xs-lane-shell-write") == "log"
-    assert mp.resolved_level("xs-lane-shell-write", subagent=True) == "log"
 
 
 def test_blanket_git_add_denies_at_every_level_and_names_the_commit_op(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

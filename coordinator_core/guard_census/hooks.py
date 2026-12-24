@@ -2,8 +2,7 @@
 
 Fate rule: ``block`` only for a ``deny_registry`` entry (``_REDIRECT`` names each); every other
 hook is ``guide``. A hook's deny paths resolve through ``machine_profile.apply_guard_level``, which
-logs an off-registry deny and never injects it; ``guard-em-prefire-survey`` emits its own
-context-only nudge. Off the registry ``apply_guard_level`` turns a deny into one nudge line, so a
+logs an off-registry deny and never injects it. Off the registry ``apply_guard_level`` turns a deny into one nudge line, so a
 deny-only hook still guides, and each is imported by a dispatcher, registry or pin file; the
 exceptions are ``_DELETED``, bodies removed under DR-475. ``DENY_ONLY_CANDIDATES`` is read by no code; it is the hand-read worklist for the hook delete pass.
 ``WIRED`` records each module's direct DoE ``hooks.json`` event (C6 memo input);
@@ -170,8 +169,6 @@ _DISPATCHED = (
     "idle-compact-advisory",
     "mise-autofire",
     "nudge-em-code-dispatch",
-    "nudge-em-research-scoping",
-    "nudge-em-turn-budget",
     "nudge-foreground-agent-dispatch",
     "nudge-hand-written-plan",
     "nudge-harness-directive-dispatch",
@@ -239,7 +236,6 @@ _REDIRECT = {
     "guard-grep-tool-scope": "example-retrieval-repo for discovery, or a Grep path scoped to a file or subpath",
     "block-dispatch-suite-invocation": "name the touched test files or node ids in the brief",
     "submit-engine-ask": "report the submission to the EM; the main EM session fires engine runs itself",
-    "nudge-em-code-dispatch": "submit the ask via coordinator-invoke engine_ask.submit, or verify terminal engine-failure recovery",
 }
 
 
@@ -249,7 +245,6 @@ def _row(n: str, note: str) -> Row:
 
 ROWS = (
     [_row(n, f"DoE hooks.json {event}; deny paths resolve through apply_guard_level") for n, event in WIRED.items()]
-    + [Row("guard-em-prefire-survey", GUIDE, note="emits a context-only nudge, never a deny; DoE wires it through preuse-bash-dispatch and preuse-search-dispatch")]
     + [_row(n, "no direct hooks.json entry; reached through a dispatcher or wrapper") for n in _DISPATCHED]
     + [Row(n, GUIDE, note="support module, no verdict of its own") for n in _HELPERS]
     + [Row(n, GUIDE, note="test module sitting in the hooks package; enumerated as a module, no verdict") for n in _TEST_MODULES]

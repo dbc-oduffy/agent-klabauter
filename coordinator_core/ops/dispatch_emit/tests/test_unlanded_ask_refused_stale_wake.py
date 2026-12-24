@@ -9,7 +9,8 @@ from types import SimpleNamespace
 import pytest
 
 from coordinator_core.ask_spool import record as spool
-from coordinator_core.ops.dispatch_emit import halt_pauses, unlanded_ask
+from coordinator_core.group_em import box_registry
+from coordinator_core.ops.dispatch_emit import halt_pauses, halted_run, unlanded_ask
 from coordinator_core.ops.dispatch_emit.tests._git_fixture import write_checkout_head
 
 pytestmark = pytest.mark.complete
@@ -63,7 +64,8 @@ def _halted_room_run(root: Path, monkeypatch: pytest.MonkeyPatch, refusal_until:
     )
     (rd / "run.json").write_text(json.dumps({"sizing_rel": SIZING}), encoding="utf-8")
     (rd / "halted.json").write_text(
-        json.dumps({"sizing_rel": SIZING, "status": "halted", "halted": "room", "reason": "boom"}), encoding="utf-8"
+        json.dumps({"sizing_rel": SIZING, "status": "halted", "halted": "room", "reason": "boom",
+                    halted_run.HALT_WRITER_FIELD: box_registry.ensure_identity()}), encoding="utf-8"
     )
     if refusal_until is not None:
         record = {

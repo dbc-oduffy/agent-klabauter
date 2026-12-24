@@ -737,9 +737,12 @@ def _stale_reason(root: Path, key: str) -> Optional[str]:
         return None
 
 
-def _naming_submitting_repo(payload: dict) -> dict:
+def _naming_submitting_repo(root: Path, payload: dict) -> dict:
     """`payload` with the submitting session's anchor repo as the call's absolute `repo`, when that anchor and the
-    launch repo differ and the call names no `repo` of its own; else `payload` unchanged."""
+    launch repo differ and the call names no `repo` of its own; else `payload` unchanged.
+
+    A relative `sizing` always names `root`, the repo the entry was spooled in, also when the file is missing there:
+    under the session's anchor the engine could mint another repo's sizing of the same name."""
     from coordinator_core.bash_guards._write_bump_applicability import launch_anchor_disagreement
 
     session = payload.get("session_id")
@@ -751,6 +754,14 @@ def _naming_submitting_repo(payload: dict) -> dict:
     if not isinstance(args, dict) or args.get("repo"):
         return payload
     if any(isinstance(item, dict) and item.get("repo") for item in (args.get("asks") or ())):
+        return payload
+    sizing = args.get("sizing")
+    if isinstance(sizing, str) and sizing and not Path(sizing).is_absolute():
+        from coordinator_core.hooks.submit_engine_ask import _repo_root
+
+        tried = _repo_root(None, payload)
+        if tried is None or tried.resolve() != root.resolve():
+            return {**payload, "tool_input": {**tool_input, "args": {**args, "repo": str(root.resolve())}}}
         return payload
     cwd = payload.get("cwd")
     env = payload.get("env") if isinstance(payload.get("env"), dict) else None
@@ -959,7 +970,7 @@ def _mint(
         bound.remaining_ns()
     prior_run = _recovery_predecessor(payload) if "recovery_event" in header and reply_out is not None else None
     prior_halt = _recovery_halt_digest(root, prior_run) if isinstance(prior_run, str) else None
-    submit = _naming_submitting_repo(_as_run_owner(root, header, _as_submitter(header, payload)))
+    submit = _naming_submitting_repo(root, _as_run_owner(root, header, _as_submitter(header, payload)))
     if isinstance(spec, dict) and spec.get("verified_em_route") and spec.get("start", True):
         submit = {**submit, "queue_fire": {
             "em_family": spec["verified_em_route"]["provider"],

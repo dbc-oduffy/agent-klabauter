@@ -9,13 +9,12 @@ as though it does. Verified against DoE's live `hooks.json` on 2026-08-13
 (memo 2026-08-13-coordinator-content-repo-em-advisory-carrier-boundary-diverges-and-script-tail-answer.md):
 that carrier issues exactly two `dispatch_message()` calls —
 `hooks.postuse_advisory_dispatch` and `hooks.track_touched_files` (the latter
-bookkeeping, not advisory) — so exactly one of the six names below is
+bookkeeping, not advisory) — so exactly one of the five names below is
 carrier-delivered. Of the rest, `suggest_sonnet_research` and
 `nudge_named_agent_report_delivery` have their own separate live
 registrations; `nudge_foreground_agent_dispatch`'s DoE script is fully
 deregistered and its logic now runs as a pure-Python port with no agent-klabauter call
-at all; `nudge_em_code_dispatch` has zero registrations under any name;
-`nudge_unauthorized_handoff`'s logic is reached by direct function import
+at all; `nudge_unauthorized_handoff`'s logic is reached by direct function import
 (`nudge_unauthorized_handoff.advisory_text(...)`), bypassing the RPC op key
 named here. A consumer that wants carrier membership reads
 `x-effective-delivery`'s own `carriers['postuse-advisory-dispatch.py']` op
@@ -43,19 +42,19 @@ whose ops register by import-time side effect with no listing API").
 
 Scope of "the advisory op set" (read from agent-klabauter's tree, not asserted from
 outside it): `coordinator_core/hooks/__init__.py`'s own module docstring
-names exactly six ops under "Advisory hook ops ported from ~/.claude
+names exactly five ops under "Advisory hook ops ported from ~/.claude
 advisory/nudge command hooks (pcore-04, D4)" —
 nudge_foreground_agent_dispatch, suggest_sonnet_research,
-nudge_em_code_dispatch, nudge_unauthorized_handoff,
-postuse_advisory_dispatch, nudge_named_agent_report_delivery. That prose
+nudge_unauthorized_handoff, postuse_advisory_dispatch,
+nudge_named_agent_report_delivery. That prose
 grouping is the only boundary agent-klabauter's tree draws between "advisory" and
 the package's other two populations — bookkeeping ops that write
 `.coordinator-local/coordinator-sessions/`, and the zero-tool-use/arrival-check detection
 ops — there is no data structure encoding it anywhere in this tree, only
 that docstring. `_PORTED_ADVISORY_HOOK_OP_NAMES` below mirrors it as data
 rather than re-deriving it structurally — and that grouping is *originating*,
-not current: three of the six were given their own independent DoE
-registrations after the port, and one has none at all, which is precisely the
+not current: three of the five were given their own independent DoE
+registrations after the port, which is precisely the
 divergence the NEGATIVE SPEC above records.
 
 Deliberately does NOT use `coordinator_core.authz.classification.OP_CLASSIFICATION`
@@ -75,7 +74,6 @@ from typing import Tuple
 _PORTED_ADVISORY_HOOK_OP_NAMES: Tuple[str, ...] = (
     "hooks.nudge_foreground_agent_dispatch",
     "hooks.suggest_sonnet_research",
-    "hooks.nudge_em_code_dispatch",
     "hooks.nudge_unauthorized_handoff",
     "hooks.postuse_advisory_dispatch",
     "hooks.nudge_named_agent_report_delivery",

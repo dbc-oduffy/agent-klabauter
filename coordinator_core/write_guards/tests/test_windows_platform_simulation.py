@@ -309,21 +309,6 @@ def test_doctrine_guard_allows_unrelated_windows_shaped_path(_windows_os_path, m
     assert guard_doctrine_surface_edits.check(payload) is None
 
 
-def test_derive_executor_info_windows_shaped_coordinator_path(_windows_os_path):
-    executor_type, ambiguous = _em_write_budget._derive_executor_info(
-        "C:\\Users\\me\\coordinator-content-repo\\coordinator\\hooks\\scripts\\foo.py"
-    )
-    assert executor_type == "coordinator-executor"
-    assert ambiguous is False
-
-
-def test_derive_executor_info_windows_shaped_extension_match(_windows_os_path):
-    ext = os.path.splitext("C:\\Users\\me\\project\\script.py")[1].lower()
-    assert ext == ".py"
-    basename = os.path.basename("C:\\Users\\me\\project\\script.py")
-    assert basename == "script.py"
-
-
 def test_to_repo_relative_normalizes_mixed_separators():
     abs_path = "C:\\coordinator-content-repo\\state\\handoffs\\foo.md"
     repo_root = "C:\\coordinator-content-repo"

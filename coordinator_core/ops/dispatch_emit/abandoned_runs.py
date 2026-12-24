@@ -27,7 +27,7 @@ import json
 import os
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Mapping, Optional
 
@@ -61,6 +61,8 @@ STATUS_ROOTS = [
 HELD_MARKER_ROOT = ".coordinator-local/reap-held"
 RUN_STAGE_FILE = "run-stage.json"
 MINTED_STAGE = "minted"
+#: Outcome field of a reaped run that keeps its own halt: when the reaper landed its records.
+REAPED_AT_FIELD = "reaped_at"
 
 
 def abandoned_run_ids(
@@ -238,14 +240,22 @@ def _superseded(root: Path, run_id: str) -> bool:
 
 def _already_reaped(root: Path, run_id: str, newest: Optional[float], changed: set[str]) -> bool:
     """True when this run was reaped before and nothing new has landed in it: its tracked
-    ``outcome.json`` reads ``abandoned`` or ``closed`` and is itself committed (not in ``changed``), or a non-host
-    repo's held-back marker is at least as new as the run's newest file. Two stats and one read.
+    ``outcome.json`` reads ``abandoned`` or ``closed`` and is itself committed (not in ``changed``), reads ``halted``
+    with a ``reaped_at`` and is at least as new as the run's newest file, or a non-host repo's held-back marker is
+    at least as new as the run's newest file.
 
     A run whose ``abandoned`` reap was superseded (its halted marker carries ``superseded_basis``) is not
     reaped already: its owner may die later and the run must be judged again."""
     outcome = run_artifacts.outcome_locate(root, run_id)
-    if outcome not in changed and run_artifacts.read_tracked_outcome(root, run_id).get("state") in ("abandoned", STATUS_CLOSED):
-        return not _superseded(root, run_id)
+    if outcome not in changed:
+        tracked = run_artifacts.read_tracked_outcome(root, run_id)
+        if tracked.get("state") in ("abandoned", STATUS_CLOSED):
+            return not _superseded(root, run_id)
+        if tracked.get("state") == STATUS_HALTED and tracked.get(REAPED_AT_FIELD):
+            try:
+                return newest is None or newest <= (root / outcome).stat().st_mtime
+            except OSError:
+                return False
     try:
         held_at = _held_marker(root, run_id).stat().st_mtime
     except OSError:
@@ -436,6 +446,21 @@ def _halt_marked(root: Path, run_id: str) -> bool:
     except (OSError, ValueError):
         return False
     return isinstance(data, dict) and data.get("status") in (STATUS_HALTED, STATUS_RESUMED)
+
+
+def _standing_halt_kind(root: Path, run_id: str) -> Optional[str]:
+    """The halt kind of a run whose own ``halted.json`` names a cause (status ``halted`` or ``resumed``), else ``None``.
+    An ``abandoned`` marker, one naming no kind and an unreadable one are no standing halt."""
+    try:
+        data = json.loads((root / RECORD_DIR_ROOT / run_id / HALTED_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("status") not in (STATUS_HALTED, STATUS_RESUMED):
+        return None
+    kind = data.get("halted")
+    if not isinstance(kind, str) or not kind or kind == HALTED_KIND or kind.startswith(HALTED_KIND + "_"):
+        return None
+    return kind
 
 
 #: `run_holds_paths` bases a run may be settled on: a positively dead owner, or a run that never started.
@@ -679,6 +704,8 @@ def _reap(params: dict, repo_root: Optional[Path] = None) -> dict:
         return base
 
     terminal = {r: t for r in reaped if (t := _terminal_state(root, r))}
+    standing = {r: k for r in reaped if r not in terminal and (k := _standing_halt_kind(root, r))}
+    reaped_at = datetime.fromtimestamp(now, timezone.utc).isoformat(timespec="seconds")
     paths: list[str] = []
     sizings: list[str] = []
     artifact_gone: list[str] = []
@@ -702,6 +729,11 @@ def _reap(params: dict, repo_root: Optional[Path] = None) -> dict:
         if params.get("dry_run") is not True and process_artifact_policy.hosts_coordinator_state(root):  # a dry run writes nothing
             if run_id in terminal:
                 outcome = run_artifacts.write_tracked_outcome(root, run_id, terminal[run_id])
+            elif run_id in standing:
+                # invariant: `abandoned` stops every restart (`unlanded_ask._fresh_stop`); a halted run is unfinished work.
+                outcome = run_artifacts.write_tracked_outcome(
+                    root, run_id, STATUS_HALTED, halt_kind=standing[run_id], **{REAPED_AT_FIELD: reaped_at},
+                )
             else:
                 if not _write_reap_halt_marker(root, run_id, sizing_of.get(run_id)):
                     base["skipped"].append({"run_id": run_id, "reason": "halt-marker-write-failed"})
@@ -789,9 +821,9 @@ def _reap(params: dict, repo_root: Optional[Path] = None) -> dict:
     from coordinator_core.ops.dispatch_emit import landing_integrity
     from coordinator_core.ops.dispatch_emit.checkpoint_stamp import run_halted_trailer_lines
 
-    abandoned = [r for r in reaped if r not in terminal]
+    abandoned = [r for r in reaped if r not in terminal and r not in standing]
     message = reap_message(abandoned) if abandoned else f"warp: record ended run artifacts for {', '.join(reaped)}"
-    bases = [b for run_id in abandoned for b in landing_integrity.closing_bases(root, run_id, {})]
+    bases = [b for run_id in reaped if run_id not in terminal for b in landing_integrity.closing_bases(root, run_id, {})]
     for line in run_halted_trailer_lines(bases):
         message += "\n" + line
     landing_paths, oversize = split_oversize(root, paths + sizings)

@@ -373,7 +373,7 @@ _HOOK_EXEMPTION_ROWS: Dict[Tuple[str, str], "guard_message_corpus.HookRow"] = {
     for row in guard_message_corpus.HOOK_ROWS
     if (row.guard, row.row_id)
     in {
-        ("nudge_em_code_dispatch", "fire-code-write"),
+        ("nudge_em_code_dispatch", "fire-live-run-owned-path"),
         ("project_orientation", "fire-always"),
         ("sessionstart_dispatch", "fire-composed-legs"),
         ("preuse_bash_dispatch", "fire-host-ban"),

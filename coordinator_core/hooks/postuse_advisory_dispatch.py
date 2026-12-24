@@ -2346,10 +2346,11 @@ async def _leg_text(label: str, coro) -> str:
         return _text_or_breadcrumb(label, exc)
 
 
-def _em_turn_budget_sync(params: dict) -> str:
-    from coordinator_core.hooks import nudge_em_turn_budget
+def _em_turn_budget_sync(params: dict) -> None:
+    """Launch-record leg: updates the EM session's record and contributes no advisory text."""
+    from coordinator_core.session import em_turn_count
 
-    return nudge_em_turn_budget.advisory_text(params)
+    em_turn_count.record_launch(params)
 
 
 # ---------------------------------------------------------------------------
@@ -2689,7 +2690,8 @@ async def _handler(params: dict, repo_root=None) -> dict:
 
     stall_text = _text_or_breadcrumb("workflow_stall", results[9])
 
-    turn_text = _text_or_breadcrumb("em_turn_budget", results[10])
+    if isinstance(results[10], BaseException):
+        _text_or_breadcrumb("em_launch_record", results[10])
 
     if isinstance(results[11], BaseException):
         _text_or_breadcrumb("run_write_print", results[11])
@@ -2713,7 +2715,7 @@ async def _handler(params: dict, repo_root=None) -> dict:
     texts = [
         text
         for text in (
-            cp_text, rt_text, ad_text, uh_text, hw_text, ge_text, stall_text, turn_text,
+            cp_text, rt_text, ad_text, uh_text, hw_text, ge_text, stall_text,
             spool_text,
         )
         if text

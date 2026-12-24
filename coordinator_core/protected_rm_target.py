@@ -677,7 +677,7 @@ def _guard_reads(cmd: str, session_cwd: str) -> set:
     for seg in re.split(r"[;&|]+", text):
         bare = seg.replace("'", "").replace('"', "")
         words = bare.split()
-        if not words or re.search(r"\bgit\s", bare, re.ASCII):
+        if not words or re.search(r"(?<!\.)\bgit\s", bare, re.ASCII):
             continue
         if _rm_is_rm_segment(seg):
             words = re.sub(r".*(^|\s)rm(\s|$)", " ", bare, count=1).split()
@@ -759,7 +759,17 @@ def _scratch_roots() -> Optional[set]:
     return roots
 
 
-def _native_judge(session_cwd: str) -> Callable[[str, bool, Tuple[str, ...]], Optional[str]]:
+def _in_git_store(canonical: str) -> bool:
+    """`canonical` is a repository's `.git` or a directory in it. The engine lets single files in it go (locks,
+    markers, caches), so a target that is no directory is left to the engine."""
+    for found in re.finditer(r"/\.git(?=/|$)", canonical):
+        parent = canonical[: found.start()]
+        if _is_repo_root(parent + "/" if not parent or parent.endswith(":") else parent):
+            return found.end() == len(canonical) or os.path.isdir(canonical)
+    return False
+
+
+def _native_judge(session_cwd: str, finds: bool = False) -> Callable[[str, bool, Tuple[str, ...]], Optional[str]]:
     """The judge of `protected_target` where no engine answers."""
     homes, settings = _key_set(_home_paths()), _settings_names()
     temps = _key_set([os.environ.get("TMPDIR"), os.environ.get("TEMP"), os.environ.get("TMP")])
@@ -789,7 +799,8 @@ def _native_judge(session_cwd: str) -> Callable[[str, bool, Tuple[str, ...]], Op
         if _maybe_scratch(canonical, key, temps):
             return None
         holds_repo = _is_strict_ancestor(key, held)
-        if not (holds_repo or ((contents or guard_reads(key, texts)) and _is_repo_root(canonical))):
+        store = not finds and guard_reads(key, texts) and _in_git_store(canonical)
+        if not (holds_repo or store or ((contents or guard_reads(key, texts)) and _is_repo_root(canonical))):
             return None
         if not roots:
             roots.append(_scratch_roots())
@@ -797,6 +808,8 @@ def _native_judge(session_cwd: str) -> Callable[[str, bool, Tuple[str, ...]], Op
             return None
         if holds_repo:
             return holds + "a repository"
+        if store:
+            return _GIT_STORE
         if contents:
             return "empties a repository root"
         return _REPO_ROOT
@@ -814,12 +827,15 @@ def refusal(cmd: str, session_cwd: str) -> Optional[str]:
     found = protected_target(cmd, session_cwd, _native_judge(session_cwd), askable=_askable)
     if not found:
         return None
+    if found[1] == _GIT_STORE:
+        return "BLOCKED: '%s' %s. Deleting it destroys history that nothing recovers." % found
     if found[1] == _REPO_ROOT:
         return "BLOCKED: '%s' is the ROOT of a git repository. Delete a named folder inside it instead." % found[0]
     return "BLOCKED: recursive delete of '%s' %s. Delete a named folder inside it instead." % found
 
 
 _REPO_ROOT = "is the ROOT of a git repository"
+_GIT_STORE = "is part of a repository's .git"
 
 
 #: The starts the engine's `block-whole-filesystem-scan` refuses, wherever they stand.
@@ -941,7 +957,7 @@ def find_target(cmd: str, session_cwd: str, judge: Callable[..., Optional[str]],
 
 def find_refusal(cmd: str, session_cwd: str = "") -> Optional[str]:
     """`find_target` under the judge used where no engine answers."""
-    return find_target(cmd, session_cwd, _native_judge(session_cwd), _askable)
+    return find_target(cmd, session_cwd, _native_judge(session_cwd, finds=True), _askable)
 
 
 def native_refusal(payload: object) -> Optional[str]:

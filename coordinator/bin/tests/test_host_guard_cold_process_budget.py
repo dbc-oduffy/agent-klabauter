@@ -53,12 +53,11 @@ def cold_child_row(host, tmp_path):
     return json.loads(out.stdout.strip().splitlines()[-1])
 
 
-def test_cold_grok_delivers_nag_inside_budget(tmp_path):
+def test_cold_grok_hand_edit_draws_no_nag_inside_budget(tmp_path):
     row, _imports = probe.guard_row("grok", tmp_path)
     assert "error" not in row, row
     assert row["whole_process_secs"] < BUDGET, row
-    assert row["nag_in_answer"], row
-    assert row["answer"]["hookSpecificOutput"]["additionalContext"], row
+    assert not row["nag_in_answer"], row
 
 
 RUNS = 5

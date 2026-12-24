@@ -317,8 +317,6 @@ _EXCEPTIONS: tuple[tuple[str, str, str, str], ...] = (
      r're.search(r"\bstart-process\b"', _DATA_ONLY + " Guard pattern."),
     ("coordinator_core/bash_guards/guard_subagent_heavy_ue_launch.py", "start_process",
      '"call", "start", "start-process", "env"', _DATA_ONLY + " Guard word list."),
-    ("coordinator_core/bash_guards/guard_xs_lane_shell_write.py", "difftool",
-     '"difftool"', _DATA_ONLY + " Guard word list."),
     ("coordinator_core/bash_guards/refuse_unrecordable_detached_spawn.py", "start_process",
      "COMMAND_WORDS = (", _DATA_ONLY + " Guard word list."),
     ("coordinator_core/hooks/production_leg_ledger.py", "start_process",

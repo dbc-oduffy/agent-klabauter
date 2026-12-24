@@ -18,7 +18,7 @@ _REDIRECT = {
     "bump-out-of-repo-tool-write": "send the owning repo a memo, or touch the write-bump marker to clear it",
     "block-drive-root-new-dir-write": "create the directory under the repo or scratch",
     "refuse-session-child-running-custody": "detach the job, or list detached_job_pids that are not session children",
-    "nudge-em-code-dispatch": "submit the ask via coordinator-invoke engine_ask.submit, or verify terminal engine-failure recovery",
+    "nudge-em-code-dispatch": "leave the file to the size stage or the live run that owns it",
 }
 
 _REGISTERED = {**deny_registry.GUARD_DENY_CLASS, **deny_registry.SUBAGENT_DENY_CLASS}

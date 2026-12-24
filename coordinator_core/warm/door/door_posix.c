@@ -4983,7 +4983,7 @@ static int door_call_main(int argc, char **argv) {
     }
     /* A protected delete is still judged below: retiring an op must not drop that refusal. */
     char retired_reason[640];
-    if (g_door_hook_mode && g_submission_kind == DOOR_SUBMISSION_NONE && door_hook_op_is_retired(g_hook_op) &&
+    if (g_door_hook_mode && door_hook_op_is_silent(g_hook_op, g_submission_kind) &&
         !(g_hook_payload && door_protected_delete_verdict(g_hook_payload, g_hook_payload_len, retired_reason,
                                                           sizeof retired_reason))) {
         if (have_stdin_payload) free(stdin_payload.data);

@@ -6683,6 +6683,9 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             for p in [*chunk.paths, *(_own_prefix_files(root, chunk, cache) or [])]:
                 if p not in owner:
                     em_withheld.setdefault(p, withheld_by_gate.get(chunk.id) or f"row {chunk.id} did not finish")
+    for p, ids in held_paths.items():
+        if p not in owner:
+            em_withheld.setdefault(p, withheld_by_gate.get(ids[0]) or f"row {ids[0]} did not finish")
     for p, why in recovery_paths.items():
         if p not in owner:
             em_withheld.setdefault(p, why)

@@ -117,7 +117,7 @@ def test_guard_degrade_is_advisory_with_the_guards_cause(mcp):
 
     ns = SimpleNamespace(_record_degrade=record_degrade)
 
-    def guard(host, text, engine_root, pending=None):
+    def guard(host, text, engine_root):
         ns._record_degrade(host, "run_error", 0.5, None, detail={"exc_type": "FileNotFoundError"})
         return {}, "degraded"
 
@@ -281,14 +281,13 @@ def test_an_install_that_changes_engine_modules_reaches_a_running_server(tmp_pat
         "    from coordinator_core.host_hooks import shim\n"
         "    return shim\n"
         "def _record_degrade(*a, **k): pass\n"
-        "def guard(host, text, root, pending=None):\n"
+        "def guard(host, text, root):\n"
         "    return {'systemMessage': _load_shim(root).helper()}, 'engine'\n",
         encoding="utf-8",
     )
     # The changed module is not the shim itself: any loaded engine file must count.
     (pkg / "shim.py").write_text(
-        "from coordinator_core.host_hooks import part\ndef helper(): return part.TEXT\n"
-        "def import_post_wait_modules(): pass\n", encoding="utf-8")
+        "from coordinator_core.host_hooks import part\ndef helper(): return part.TEXT\n", encoding="utf-8")
     (pkg / "part.py").write_text("TEXT = 'old engine'\n", encoding="utf-8")
     env = {**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path / "settings")}
     proc = subprocess.Popen([sys.executable, str(here / SCRIPT.name), "--engine-root", str(tmp_path / "engine")],

@@ -110,8 +110,6 @@ def test_known_scoped_ops_in_worktree_scoped_ops():
     # handoff.has_live_children -- DELETED 2026-08-27 (kill ledger K-113).
     # Its scope row went with it; the remaining three still pin the contract.
     assert "hooks.nudge_foreground_agent_dispatch" in WORKTREE_SCOPED_OPS
-    assert "hooks.nudge_em_code_dispatch" in WORKTREE_SCOPED_OPS
-
 
 def test_known_non_scoped_ops_not_in_worktree_scoped_ops():
     """Known none-scoped ops must NOT be members of WORKTREE_SCOPED_OPS."""

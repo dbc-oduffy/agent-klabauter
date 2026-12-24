@@ -1,4 +1,4 @@
-"""coordinator_core.write_guards.nudge_em_code_dispatch — hard-deny guard for EM hand writes to product code.
+"""coordinator_core.write_guards.nudge_em_code_dispatch — write guard over live-run ownership and the size stage.
 
 Fan-in port of the retired DoE PreToolUse(Write|Edit|MultiEdit) shim
 `coordinator/hooks/scripts/nudge-em-code-dispatch.py`, which was itself a
@@ -7,24 +7,21 @@ thin stdin->stdout trampoline over this same module's `op()` function
 (`write_guards/INTERFACE.md`) and the wave map's C9 slot this is a
 smallest-full-port: the guard interface (`check(payload)`) wraps
 the existing `op(payload)` call rather than re-implementing or moving its
-logic. `op()` already contains the full line-for-line port of the JS
-predecessor (bootstrap/out-of-repo carve-out, executor-type derivation,
-pending-dispatch artifact, sentinel suppression) — nothing here duplicates
-that.
+logic.
 
 CLASS/MATCHERS/PRIORITY convention per docs/wiki/write-guard-priority-bands.md
 (the real SSOT -- the prior citation, state/plan-sidecars/2026-07-29-hook-
 fan-in-write-path.priority-map.md, named a file that was never written).
 
 CLASS is hard-deny: the guard runs in the hard-deny phase, ahead of every advisory, and
-the deny envelope `op()` returns is passed through unchanged. The main EM is denied a
-product-code write in the cases `hooks.nudge_em_code_dispatch.op` names; terminal
-engine-failure recovery and a recorded PM hand-work turn admit it. MATCHERS is
+the envelope `op()` returns is passed through unchanged. The main EM's hand write draws
+nothing unless a live run owns the path, the scratch `.py` check fires, or it is the tenth
+code edit in a row without an engine submission (a reminder). MATCHERS is
 `Write|Edit|MultiEdit` only — NOT `NotebookEdit` — taken from the live `hooks.json`
 registration for `nudge-em-code-dispatch.py` (idx 3).
 
 Subagent and inside-engine worker payloads (`is_non_em_worker_payload`) are never
-nagged or denied as an EM. The one deny is a spawn of a live warp run that has bound
+judged as an EM. The one deny for them is a spawn of a live warp run that has bound
 no sizing (its size stage), attributed by its spawn transcript dir, writing a product
 file (`coordinator_core.hooks.nudge_em_code_dispatch._size_stage_write_deny`). This
 module re-implements none of that; it delegates to `op()`.

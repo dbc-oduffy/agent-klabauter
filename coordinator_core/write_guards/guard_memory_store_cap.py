@@ -125,7 +125,7 @@ from coordinator_core.write_guards._case_fold_path import (
     casefold_path,
     strip_extended_length_prefix,
 )
-from coordinator_core.write_guards._memory_evict import _row_links, evict_oldest
+from coordinator_core.write_guards._memory_evict import _row_links, eligible_bodies, evict_body, evict_oldest
 
 GUARD_NAME = "guard-memory-store-cap"
 
@@ -429,7 +429,7 @@ def _body_file_count_and_oldest(mem_dir: Path) -> "Tuple[int, Optional[Path]]":
         return 0, None
     if not files:
         return 0, None
-    oldest = min(files, key=lambda p: p.stat().st_mtime)
+    oldest = min(files, key=lambda p: (p.stat().st_mtime_ns, p.name))
     return len(files), oldest
 
 
@@ -512,31 +512,24 @@ def _evict_index_until_fits(
     in a victim's row) or an eviction fails."""
     try:
         mem_dir = resolved.parent
-        victims = sorted(
-            (
-                p
-                for p in mem_dir.iterdir()
-                if p.is_file() and p.name.casefold() != _MEMORY_MD_FILENAME.casefold()
-            ),
-            key=lambda p: p.stat().st_mtime,
-        )
+        victims = []
         text = resolved.read_text(encoding="utf-8")
-        count = 0
-        for victim in victims[:MAX_MEMORY_MD_ROWS]:
+        for victim, body in eligible_bodies(mem_dir):
+            victims.append((victim, body))
             text = "".join(
                 ln
                 for ln in text.splitlines(keepends=True)
                 if not (ln.startswith("- ") and _row_links(ln, victim.name))
             )
-            count += 1
             content = _apply_edits(tool_name, tool_input, text, strict=True)
             if content is None:
                 return False
             if _check_memory_md(content, len(content.encode("utf-8")), display) is None:
-                for _ in range(count):
-                    if evict_oldest(mem_dir, **who) is None:
-                        return False
+                for path, body in victims:
+                    evict_body(path, body, **who)
                 return True
+            if len(victims) == MAX_MEMORY_MD_ROWS:
+                break
     except Exception:
         return False
     return False

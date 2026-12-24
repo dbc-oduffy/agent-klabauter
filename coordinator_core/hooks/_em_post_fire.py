@@ -3,10 +3,7 @@ product paths a LIVE run owns (`is_product_path`) belong to it. A halted or land
 nothing. The Edit/Write hook and the Bash write guard decide through this one module;
 `GUARD_NAME` is in `deny_registry`, so `apply_guard_level` returns the deny envelope. Also holds
 the two admissions every EM hand-write guard shares (`hand_work_admitted`): authorized terminal
-engine-failure recovery, and a recorded PM turn that directed hand work. `prefire_active` is the
-pre-fire twin: an EM main-thread session that never fired an engine-ask is refused product writes and
-Agent spawns. The live verified Group EM holder is exempt only on the Agent route (the default
-`holder_exempt`); product-write callers pass `holder_exempt=False`."""
+engine-failure recovery, and a recorded PM turn that directed hand work."""
 
 from __future__ import annotations
 
@@ -29,15 +26,6 @@ _POST_FIRE_DENY = (
 )
 
 _NON_PRODUCT_TOP_DIRS = ("state", ".coordinator-local")
-
-#: Registry name of the pre-fire deny: the enforcing twin of `hooks.em_submit_injection`.
-PREFIRE_GUARD_NAME = "em-submit-injection"
-_PREFIRE_DENY = (
-    "No engine-ask fired yet: submit first with "
-    'Workflow({name: "coordinator:engine-ask", args: {ask: "<the PM ask verbatim>"}}), then wait.'
-)
-_PREFIRE_FREE_TOP_DIRS = ("scratch",) + _NON_PRODUCT_TOP_DIRS
-_PREFIRE_WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
 
 _HAND_WORK_PHRASES = re.compile(
     r"\b(?:do it yourself|by hand|without the engine|edit directly)\b", re.IGNORECASE
@@ -69,8 +57,7 @@ def pm_directed_hand_work(session_id: str, cwd: object = None) -> bool:
 
 def hand_work_admitted(root: str, session_id: str, cwd: object = None) -> bool:
     """True when an EM main-session product write is admitted: terminal engine-failure recovery is
-    authorized for `session_id` on `root`, or a recorded PM turn directed hand work. The caller
-    keeps a PM-directed write inside the XS lane budget."""
+    authorized for `session_id` on `root`, or a recorded PM turn directed hand work."""
     return terminal_recovery_authorized(root, session_id) or pm_directed_hand_work(session_id, cwd)
 
 
@@ -82,41 +69,6 @@ def terminal_recovery_authorized(root: str, session_id: str) -> bool:
         from coordinator_core.session.engine_route_state import terminal_engine_failure_recovery_authorized
 
         return bool(terminal_engine_failure_recovery_authorized(root, session_id))
-    except Exception:
-        return False
-
-
-_PUBLISH_SEGMENT_RE = re.compile(
-    r"^(?:git(?:\s+-C\s+\S+)?\s+push\b|(?:\S*python[0-9.]*\s+)?(?:\S*/)?percolate-round(?:\.py)?\b)"
-)
-
-
-def is_publish_only(cmd: str) -> bool:
-    """True when every `&&`/`;`/newline segment of `cmd` is a `git push` or a `percolate-round` run
-    (a `2>&1` merge allowed): publishing commits already made, never a product write. Any pipe,
-    other redirect, substitution or heredoc answers False."""
-    text = cmd.replace("2>&1", "")
-    if any(m in text for m in ("|", ">", "<", "`", "$(")):
-        return False
-    segments = [s.strip() for s in re.split(r"&&|;|\n", text) if s.strip()]
-    return bool(segments) and all(_PUBLISH_SEGMENT_RE.match(s) for s in segments)
-
-
-def has_terminal_prior_fires(root: str, session_id: str) -> bool:
-    """True when `session_id` fired at least one Workflow run on `root` and none is live: its runs
-    are all halted, landed, superseded or closed. False on an empty id or root, a live run or any read failure."""
-    if not root or not session_id:
-        return False
-    try:
-        if live_run_ids(session_id, root):
-            return False
-        from coordinator_core.hooks import flag_em_poll_in_flight
-        from coordinator_core.session import em_turn_count as etc
-
-        if flag_em_poll_in_flight.session_workflow_run_ids(session_id):
-            return True
-        last = (etc.read_state(root, session_id, None) or {}).get("last_engine_run_id")
-        return isinstance(last, str) and bool(last)
     except Exception:
         return False
 
@@ -786,93 +738,3 @@ def deny_envelope(session_id: str = "", cwd: str | None = None, paths: tuple[str
     under `session_id`/`cwd` when given, because the guard is unregistered."""
     return apply_guard_level(
         GUARD_NAME, deny("PreToolUse", _deny_text(paths)), session_id=session_id, cwd=cwd)
-
-
-def prefire_active(
-    payload: dict, session_id: str = "", root: str = "", *, holder_exempt: bool = True
-) -> bool:
-    """True for an EM main-thread session with no engine-ask fire recorded
-    (`session_route_phase` unfired) and no hand-work admission. `holder_exempt` (the Agent-route
-    default) answers False for the live verified Group EM holder. Product-write callers pass
-    `holder_exempt=False`. Any read failure answers False."""
-    try:
-        from coordinator_core.hooks._repo_root_walk import repo_root as _repo_root
-        from coordinator_core.session.engine_route_state import (
-            PHASE_UNFIRED,
-            is_non_em_worker_payload,
-            session_route_phase,
-        )
-
-        if is_non_em_worker_payload(payload):
-            return False
-        session_id = session_id or payload.get("session_id") or ""
-        root = root or _repo_root(payload) or ""
-        if not session_id or not root or session_route_phase(root, session_id) != PHASE_UNFIRED:
-            return False
-        if holder_exempt and _is_group_em_holder(root, session_id):
-            return False
-        return not hand_work_admitted(root, session_id, payload.get("cwd") or root)
-    except Exception:
-        return False
-
-
-def _is_group_em_holder(root: str, session_id: str) -> bool:
-    """True when `session_id` is the live, verified Group EM holder (`nomination.identify`)."""
-    from coordinator_core.group_em import nomination
-
-    identity = nomination.identify(root)
-    holder = identity.get("holder") or {}
-    return identity.get("state") == "live" and str(holder.get("session_id") or "") == session_id
-
-
-def prefire_envelope(session_id: str = "", cwd: str | None = None) -> dict | None:
-    """The one-line engine-ask deny, passed through `apply_guard_level` under `PREFIRE_GUARD_NAME`."""
-    return apply_guard_level(
-        PREFIRE_GUARD_NAME, deny("PreToolUse", _PREFIRE_DENY), session_id=session_id, cwd=cwd)
-
-
-def prefire_product_path(abs_path: str, root: str) -> bool:
-    """True for a path inside `root` outside `scratch/`, `state/` and `.coordinator-local/` and not a
-    bootstrap or out-of-repo dir."""
-    from coordinator_core.hooks._em_write_budget import _is_bootstrap_or_out_of_repo
-
-    if _is_markdown_path(abs_path):
-        return False
-    path = os.path.normcase(os.path.abspath(abs_path))
-    base = os.path.normcase(os.path.abspath(root))
-    if path != base and not path.startswith(base + os.sep):
-        return False
-    if path != base and path[len(base) + 1 :].split(os.sep, 1)[0] in _PREFIRE_FREE_TOP_DIRS:
-        return False
-    return not _is_bootstrap_or_out_of_repo(abs_path)
-
-
-def _write_paths(tool_input: dict, base: str) -> list:
-    """Absolute paths an Edit/Write/MultiEdit/NotebookEdit call names, relative ones against `base`."""
-    raw = [tool_input.get("file_path"), tool_input.get("notebook_path")]
-    edits = tool_input.get("edits")
-    if isinstance(edits, list):
-        raw.extend(e.get("file_path") for e in edits if isinstance(e, dict))
-    return [p if os.path.isabs(p) else os.path.join(base, p) for p in raw if isinstance(p, str) and p]
-
-
-def prefire_write_deny(payload: dict) -> dict | None:
-    """The pre-fire deny for an Edit/Write/MultiEdit/NotebookEdit payload that names a repo product
-    path in an EM main-thread session that has not fired an engine-ask; None otherwise. Fail-open."""
-    try:
-        if payload.get("tool_name") not in _PREFIRE_WRITE_TOOLS:
-            return None
-        from coordinator_core.hooks._repo_root_walk import repo_root as _repo_root
-
-        tool_input = payload.get("tool_input")
-        root = _repo_root(payload)
-        if not root or not isinstance(tool_input, dict):
-            return None
-        paths = _write_paths(tool_input, payload.get("cwd") or root)
-        if not any(prefire_product_path(p, root) for p in paths):
-            return None
-        if not prefire_active(payload, "", root, holder_exempt=False):
-            return None
-        return prefire_envelope(payload.get("session_id") or "", payload.get("cwd"))
-    except Exception:
-        return None

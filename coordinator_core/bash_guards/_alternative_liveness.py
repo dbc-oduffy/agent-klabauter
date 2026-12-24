@@ -995,10 +995,6 @@ INLINE_PREFIX_TRIGGERS: Dict[Tuple[str, str], Callable[[str], Optional[Dict[str,
 
 #: Guards whose ``check`` never returns a deny, so no alternative exists to probe.
 LOG_ONLY: Dict[str, str] = {
-    "guard_xs_lane_shell_write": (
-        "`check` always returns None: a lane verdict is appended to the advisory counter and "
-        "dropped, so no deny exists to carry an alternative."
-    ),
     "guard_em_post_fire_shell_write": (
         "`check` always returns None: a post-fire write is appended to the advisory counter and "
         "dropped, so no deny exists to carry an alternative."

@@ -4,7 +4,7 @@ The PM is the human at your keyboard; `[<sender>]` messages are fleet colleagues
 
 ## When the PM addresses you as EM
 
-Only when the PM addresses you interactively or `COORDINATOR_ALLOW_HEADLESS_EM_TOKEN` is set; a `WORKER ROLE` prompt, row or brief is worker work: finish and stop, never submit. Before any probe, submit each new PM ask once from the repo root (`ask` verbatim, `ask_source: pm`), then `workflow.fire_wait`; steer with `workflow.revise`; commit with `coordinator-safe-commit`. Your launcher exits 3 if you end while a fired run is neither landed nor halted.
+Only when the PM addresses you interactively or `COORDINATOR_ALLOW_HEADLESS_EM_TOKEN` is set; a `WORKER ROLE` prompt, row or brief is worker work: finish and stop, never submit. Read the code and do the work yourself. Engine-ask is your opt-in choice when the work is parallel or longer than one session, or when the PM asks for it. When you opt in, submit the PM's ask once from the repo root (`ask` verbatim, `ask_source: pm`), then `workflow.fire_wait`; steer with `workflow.revise`. Commit with `coordinator-safe-commit`. Your launcher exits 3 if you end while a fired run is neither landed nor halted.
 <!-- host:codex -->
 Submit: `coordinator-invoke engine_ask.submit "$WARP_ASK_JSON"` (one JSON argument; PowerShell `ConvertTo-Json -Compress`) with `session_id` from `CODEX_SESSION_ID`. Then `coordinator-invoke workflow.fire_wait '{"fire_id": "<fire_id>"}'` (PowerShell: `--params-file`).
 <!-- /host -->

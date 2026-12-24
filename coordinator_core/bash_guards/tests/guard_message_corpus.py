@@ -2003,25 +2003,6 @@ def _heredoc_repo_write_advise_setup(
     return {_CWD_OVERRIDE_KEY: str(scratch_dir)}
 
 
-def _xs_lane_shell_write_setup(
-    scratch_dir: Path, mp: pytest.MonkeyPatch
-) -> Dict[str, str]:
-    # An open XS lane is stubbed so no xs-lane.json lands in a live session hub; the scratch
-    # repo is lifted out of the tmp-path exemption the verdict applies to product paths.
-    from coordinator_core.hooks import _em_write_budget as hook
-    from coordinator_core.session import xs_lane_budget as xlb
-
-    (scratch_dir / ".git").mkdir(exist_ok=True)
-    lane = {"kind": "xs", "state": "open", "base_sha": "0" * 40, "paths": []}
-    mp.setattr(tempfile, "gettempdir", lambda: str(scratch_dir / "_tmp"))
-    mp.setattr(hook, "_is_bootstrap_or_out_of_repo", lambda file_path: False)
-    mp.setattr(xlb, "read_lane", lambda root, sid: lane)
-    mp.setattr(xlb, "record_deny", lambda root, sid: 1)
-    mp.setattr(xlb, "touched_s_or_larger", lambda sid, root: False)
-    mp.setattr(xlb, "increment_code_streak", lambda root, sid: xlb.CONSECUTIVE_LIMIT)
-    return {_CWD_OVERRIDE_KEY: str(scratch_dir)}
-
-
 def _em_post_fire_shell_write_setup(
     scratch_dir: Path, mp: pytest.MonkeyPatch
 ) -> Dict[str, str]:
@@ -2292,23 +2273,6 @@ ADVISORY_REWRITE_ROWS: List[CorpusRow] = [
     CorpusRow(
         "block-em-post-fire-product-write",
         "block-em-post-fire-product-write-control",
-        "echo hi",
-        False,
-        _REWRITE,
-        False,
-    ),
-    CorpusRow(
-        "xs-lane-shell-write",
-        "xs-lane-shell-write-fire",
-        "python3 - <<'PY'\nopen('pkg/step_ledger.py', 'w').write('x = 1\\n')\nPY",
-        True,
-        _REWRITE,
-        False,
-        setup=_xs_lane_shell_write_setup,
-    ),
-    CorpusRow(
-        "xs-lane-shell-write",
-        "xs-lane-shell-write-control",
         "echo hi",
         False,
         _REWRITE,
@@ -2782,10 +2746,7 @@ _HOOKS_BAND = proxy_band("hooks")
 
 
 def _wg_lookup() -> Dict[str, Any]:
-    with pytest.MonkeyPatch.context() as env_mp:
-        for flag in write_guards_engine._ENV_GATED_GUARDS.values():
-            env_mp.setenv(flag, "1")
-        guards, import_failed = write_guards_engine._discover_guards()
+    guards, import_failed = write_guards_engine._discover_guards()
     assert not import_failed, (
         "write_guards module(s) failed to import during corpus fire: %s" % import_failed
     )
@@ -2973,16 +2934,6 @@ def _wg_cutover_phase_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[st
             "old_string": "phase: old",
             "new_string": "phase: new",
         },
-        "cwd": str(scratch_dir),
-    }
-
-
-def _wg_strict_dispatch_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    subprocess.run(["git", "init", "-q", str(scratch_dir)], check=True, **no_console_passthrough_kwargs())
-    return {
-        "tool_name": "Write",
-        "tool_input": {"file_path": str(scratch_dir / "app.py"), "content": "x = 1\n"},
-        "session_id": "sess-corpus-strict-dispatch",
         "cwd": str(scratch_dir),
     }
 
@@ -3383,14 +3334,14 @@ def _wg_baton_body_bar_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[s
 def _wg_em_code_dispatch_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
     from coordinator_core.hooks import nudge_em_code_dispatch as hook_mod
 
-    mp.setattr(hook_mod, "_is_bootstrap_or_out_of_repo", lambda file_path: False)
-    # The nag stays silent for a session with no recorded PM ask; the fresh session id has none.
-    mp.setattr(hook_mod, "_ask_behind_session", lambda session_id, cwd: True)
-    # The hook's per-(session, path) "already nudged" marker lives under the temp dir;
-    # a marker left by an earlier run silences a small edit, so the fire row isolates it.
+    from coordinator_core.hooks import _em_post_fire
+
+    # A live run is stubbed to own the path.
+    mp.setattr(_em_post_fire, "terminal_recovery_authorized", lambda root, sid: False)
+    mp.setattr(_em_post_fire, "fired", lambda sid, root: True)
+    mp.setattr(_em_post_fire, "is_product_path", lambda path, root, sid: True)
     mp.setattr(tempfile, "gettempdir", lambda: str(scratch_dir))
-    # A payload without `cwd` resolves the repo root from the process cwd (the live repo),
-    # and the hook's XS-lane record then mints a session-hub entry there.
+    # A payload without `cwd` resolves the repo root from the process cwd (the live repo).
     (scratch_dir / ".git").mkdir(exist_ok=True)
     return {
         "tool_name": "Edit",
@@ -3883,8 +3834,6 @@ WRITE_GUARD_ROWS: List[WriteGuardRow] = [
         "block_derived_global_doctrine_write", "fire", True, _wg_derived_global_doctrine_fire
     ),
     WriteGuardRow("block_derived_global_doctrine_write", "control", False, _wg_benign),
-    WriteGuardRow("block_em_strict_dispatch_code_write", "fire", True, _wg_strict_dispatch_fire),
-    WriteGuardRow("block_em_strict_dispatch_code_write", "control", False, _wg_benign),
     WriteGuardRow("block_sizing_object_schema_violation", "fire", True, _wg_sizing_schema_fire),
     WriteGuardRow("block_sizing_object_schema_violation", "control", False, _wg_benign),
     WriteGuardRow("nudge_unattributed_process_time_figure", "fire", True, _wg_process_time_figure_fire),
@@ -4280,7 +4229,6 @@ from coordinator_core.hooks import nudge_unauthorized_handoff as _hook_nudge_una
 from coordinator_core.hooks import postuse_advisory_dispatch as _hook_postuse_advisory_dispatch
 from coordinator_core.hooks import example_retrieval_repo_detect as _hook_example_retrieval_repo_detect
 from coordinator_core.hooks import flag_em_poll_in_flight as _hook_flag_em_poll_in_flight
-from coordinator_core.hooks import nudge_em_turn_budget as _hook_nudge_em_turn_budget
 from coordinator_core.hooks import submit_engine_ask as _hook_submit_engine_ask
 from coordinator_core.hooks import guard_terminal_review as _hook_guard_terminal_review
 from coordinator_core.hooks import guard_agent_route_admission as _hook_guard_agent_route_admission
@@ -4510,59 +4458,6 @@ def _fire_idle_compact_advisory_control() -> Optional[Dict[str, Any]]:
     return _fire_idle_compact_advisory("/compact", None)
 
 
-def _fire_em_submit_injection(event: str) -> Optional[Dict[str, Any]]:
-    from coordinator_core.hooks import em_submit_injection as hook
-    from coordinator_core.session import em_turn_count as etc
-    from coordinator_core.session import engine_route_state as ers
-
-    sid = "corpus-em-submit-1"
-    env = {"COORDINATOR_JOB_MODE": "unattended"}
-    with tempfile.TemporaryDirectory(prefix="guard-message-corpus-hooks-esi-", dir=_neutral_scratch_parent()) as scratch:
-        root = Path(scratch) / "repo"
-        (root / ".git").mkdir(parents=True)
-        state = Path(scratch) / "hub" / sid / "em-turns.json"
-        base = {"session_id": sid, "cwd": str(root), "env": env}
-        prompt = {**base, "hook_event_name": "UserPromptSubmit", "prompt": "Add subtract(a, b) to calc.py"}
-        tool = {
-            **base,
-            "hook_event_name": "PreToolUse",
-            "tool_name": "Read",
-            "tool_input": {"file_path": "calc.py"},
-        }
-        with unittest.mock.patch.object(etc, "state_path", lambda r, s: state), unittest.mock.patch.object(
-            ers, "session_route_phase", lambda *a, **k: ers.RoutePhase(ers.PHASE_UNFIRED)
-        ):
-            first = _hooks_asyncio.run(hook._handler(prompt))
-            if event == "UserPromptSubmit":
-                return _to_envelope_or_none(first)
-            return _to_envelope_or_none(_hooks_asyncio.run(hook._handler(tool)))
-
-
-def _fire_em_submit_injection_prompt() -> Optional[Dict[str, Any]]:
-    return _fire_em_submit_injection("UserPromptSubmit")
-
-
-def _fire_em_submit_injection_first_probe() -> Optional[Dict[str, Any]]:
-    return _fire_em_submit_injection("PreToolUse")
-
-
-def _fire_em_submit_injection_control_probe_without_prompt() -> Optional[Dict[str, Any]]:
-    from coordinator_core.hooks import em_submit_injection as hook
-
-    with tempfile.TemporaryDirectory(prefix="guard-message-corpus-hooks-esi-", dir=_neutral_scratch_parent()) as scratch:
-        root = Path(scratch) / "repo"
-        (root / ".git").mkdir(parents=True)
-        tool = {
-            "session_id": "corpus-em-submit-2",
-            "cwd": str(root),
-            "env": {"COORDINATOR_JOB_MODE": "unattended"},
-            "hook_event_name": "PreToolUse",
-            "tool_name": "Read",
-            "tool_input": {"file_path": "calc.py"},
-        }
-        return _to_envelope_or_none(_hooks_asyncio.run(hook._handler(tool)))
-
-
 def _fire_rewrite_sendmessage_peer_name(to: str) -> Optional[Dict[str, Any]]:
     from types import SimpleNamespace
 
@@ -4777,93 +4672,37 @@ def _fire_enforce_agent_model_pin_control() -> Optional[Dict[str, Any]]:
 _NEMCD_REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
-def _nemcd_head_sha() -> str:
-    """A readable base commit: a fake sha makes the budget core render its `unmeasurable` branch, not the spent one."""
-    from coordinator_core.git import git_state
-
-    return git_state.head_sha(_NEMCD_REPO_ROOT) or ""
-
-
 def _fire_nudge_em_code_dispatch() -> Optional[Dict[str, Any]]:
-    # A 2-line write now fits the XS budget and is admitted; the row drives a write whose
-    # projected spend (40 lines) exceeds the 30-line budget. The lane is stubbed so no
-    # xs-lane.json lands in the live session hub.
-    from coordinator_core.session import xs_lane_budget as xlb
+    # A live run is stubbed to own the path; the fresh session id has no record on disk.
+    from coordinator_core.hooks import _em_post_fire
 
     payload = {
-        "tool_input": {
-            "file_path": "coordinator_core/module_probe.py",
-            "content": "".join("x%d = %d\n" % (i, i) for i in range(40)),
-        },
-        "session_id": "sess-c12-nemcd-fire-%s" % uuid.uuid4().hex,
-        "cwd": str(_NEMCD_REPO_ROOT),
-    }
-    record = {"kind": "xs", "state": "open", "base_sha": _nemcd_head_sha(), "paths": []}
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(_hook_nudge_em_code_dispatch, "_is_bootstrap_or_out_of_repo", lambda file_path: False)
-        mp.setattr(xlb, "read_lane", lambda root, sid: record)
-        mp.setattr(xlb, "record_deny", lambda root, sid: 1)
-        mp.setattr(xlb, "touched_s_or_larger", lambda sid, root: False)
-        return _to_envelope_or_none(_hook_nudge_em_code_dispatch.op(payload))
-
-
-def _fire_nudge_em_code_dispatch_spent(kind: str, denies: int = 0) -> Optional[Dict[str, Any]]:
-    from coordinator_core.session import xs_lane_budget as xlb
-
-    payload = {
-        "tool_input": {"file_path": "coordinator_core/module_probe.py", "content": "".join("x%d = %d\n" % (i, i) for i in range(40))},
-        "session_id": "sess-nemcd-%s-%s" % (kind, uuid.uuid4().hex),
-        "cwd": str(_NEMCD_REPO_ROOT),
-    }
-    record = {"kind": kind, "state": "spent", "base_sha": _nemcd_head_sha(), "paths": [], "denies": denies}
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(_hook_nudge_em_code_dispatch, "_is_bootstrap_or_out_of_repo", lambda file_path: False)
-        mp.setattr(xlb, "read_lane", lambda root, sid: record)
-        mp.setattr(xlb, "record_deny", lambda root, sid: 1)
-        mp.setattr(xlb, "touched_s_or_larger", lambda sid, root: kind == "residue")
-        return _to_envelope_or_none(_hook_nudge_em_code_dispatch.op(payload))
-
-
-def _fire_nudge_em_code_dispatch_xs_presubmit() -> Optional[Dict[str, Any]]:
-    from coordinator_core.session import xs_lane_budget as xlb
-
-    payload = {
-        "tool_name": "Write",
         "tool_input": {"file_path": "coordinator_core/module_probe.py", "content": "x = 1\n"},
-        "session_id": "sess-nemcd-xs-presubmit-%s" % uuid.uuid4().hex,
+        "session_id": "sess-nemcd-fire-%s" % uuid.uuid4().hex,
         "cwd": str(_NEMCD_REPO_ROOT),
     }
-    record = {"kind": "xs", "state": "open", "base_sha": _nemcd_head_sha(), "paths": []}
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(_hook_nudge_em_code_dispatch, "_is_bootstrap_or_out_of_repo", lambda file_path: False)
-        mp.setattr(xlb, "read_lane", lambda root, sid: record)
-        mp.setattr(xlb, "touched_s_or_larger", lambda sid, root: False)
+        mp.setattr(_em_post_fire, "terminal_recovery_authorized", lambda root, sid: False)
+        mp.setattr(_em_post_fire, "fired", lambda sid, root: True)
+        mp.setattr(_em_post_fire, "is_product_path", lambda path, root, sid: True)
         return _to_envelope_or_none(_hook_nudge_em_code_dispatch.op(payload))
 
 
-def _fire_nudge_em_code_dispatch_route_unfired() -> Optional[Dict[str, Any]]:
-    from coordinator_core.session import engine_route_state as ers
-    from coordinator_core.session import xs_lane_budget as xlb
+def _fire_nudge_em_code_dispatch_size_stage() -> Optional[Dict[str, Any]]:
+    from coordinator_core import warp_live
+    from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as channel
 
     payload = {
-        "tool_input": {"file_path": "coordinator_core/module_probe.py", "content": "def foo():\n    return 42\n"},
-        "session_id": "sess-nemcd-route-unfired-%s" % uuid.uuid4().hex,
+        "agent_id": "a0123456789abcdef",
+        "tool_input": {"file_path": "coordinator_core/module_probe.py", "content": "x = 1\n"},
+        "session_id": "sess-nemcd-size-%s" % uuid.uuid4().hex,
         "cwd": str(_NEMCD_REPO_ROOT),
     }
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(_hook_nudge_em_code_dispatch, "_is_bootstrap_or_out_of_repo", lambda file_path: False)
-        mp.setattr(xlb, "read_lane", lambda root, sid: None)
-        mp.setattr(xlb, "touched_s_or_larger", lambda sid, root: True)
-        mp.setattr(ers, "session_route_phase", lambda *a, **k: ers.RoutePhase(ers.PHASE_UNFIRED))
+        mp.setattr(channel, "spawn_transcript_path", lambda p: "/wf/run-1/agent.jsonl")
+        mp.setattr(warp_live, "size_stage_run", lambda root, sid, run_dir: "run-1")
         return _to_envelope_or_none(_hook_nudge_em_code_dispatch.op(payload))
-
-
-def _fire_nudge_em_code_dispatch_xs_over() -> Optional[Dict[str, Any]]:
-    return _fire_nudge_em_code_dispatch_spent("xs")
-
-
-def _fire_nudge_em_code_dispatch_xs_closed() -> Optional[Dict[str, Any]]:
-    return _fire_nudge_em_code_dispatch_spent("xs", denies=2)
 
 
 def _fire_nudge_em_code_dispatch_control() -> Optional[Dict[str, Any]]:
@@ -5046,67 +4885,6 @@ def _fire_flag_em_poll_in_flight_with(transcript_tools: List[str], run_in_flight
             return _to_envelope_or_none(_run_maybe_async(_hook_flag_em_poll_in_flight._handler(payload)))
 
 
-def _fire_nudge_em_turn_budget_pre_fire() -> Optional[Dict[str, Any]]:
-    return _hook_envelope_from_message({"message": _hook_nudge_em_turn_budget.pre_fire_text(11, 10)})
-
-
-def _fire_em_prefire_survey_pre_fire() -> Optional[Dict[str, Any]]:
-    from coordinator_core.hooks import guard_em_prefire_survey as g
-
-    return _hook_envelope_from_message({"message": g.prefire_advisory_text(9, 8)})
-
-
-def _fire_em_prefire_survey_post_landing() -> Optional[Dict[str, Any]]:
-    from coordinator_core.hooks import guard_em_prefire_survey as g
-
-    return _hook_envelope_from_message({"message": g.postlanding_deny_text(4, 3)})
-
-
-def _fire_em_prefire_survey_within_budget() -> Optional[Dict[str, Any]]:
-    from unittest import mock
-
-    from coordinator_core.hooks import guard_em_prefire_survey as g
-
-    with tempfile.TemporaryDirectory(prefix="guard-message-corpus-eps-", dir=_neutral_scratch_parent()) as scratch:
-        root = Path(scratch)
-        (root / ".git").mkdir()
-        records = [{"type": "user", "message": {"role": "user", "content": "survey"}}]
-        for i in range(g.PREFIRE_EXPLORATORY_CALLS_MAX - 1):
-            records.append(
-                {
-                    "type": "assistant",
-                    "message": {
-                        "role": "assistant",
-                        "content": [
-                            {
-                                "type": "tool_use",
-                                "id": "tu-%d" % i,
-                                "name": "Read",
-                                "input": {"file_path": str(root / ("f%d.py" % i))},
-                            }
-                        ],
-                    },
-                }
-            )
-        transcript = root / "transcript.jsonl"
-        transcript.write_text("".join(_json.dumps(r) + "\n" for r in records), encoding="utf-8")
-        # Armed explicitly: an unarmed guard returns None before it counts, which would make this
-        # control pass without measuring the budget. Prior calls stay below the cap so the current
-        # call lands at or under it however the window counts it.
-        with mock.patch.object(g, "_armed", lambda payload, repo_root, sid: True):
-            envelope = g.evaluate(
-                {
-                    "tool_name": "Read",
-                    "tool_input": {"file_path": str(root / "last.py")},
-                    "tool_use_id": "tu-cur",
-                    "session_id": "sess-eps",
-                    "transcript_path": str(transcript),
-                    "cwd": str(root),
-                }
-            )
-        return envelope or None
-
-
 def _fire_resume_plugin_check(em_role: bool) -> Optional[Dict[str, Any]]:
     from coordinator_core.hooks import session_start_resume_plugin_check as mod
 
@@ -5125,13 +4903,6 @@ def _fire_resume_plugin_check_em() -> Optional[Dict[str, Any]]:
 
 def _fire_resume_plugin_check_non_em() -> Optional[Dict[str, Any]]:
     return _fire_resume_plugin_check(False)
-
-
-def _fire_nudge_em_turn_budget_quiet() -> Optional[Dict[str, Any]]:
-    text = _hook_nudge_em_turn_budget.advisory_text(
-        {"payload": {"agent_id": "subagent-1", "session_id": "s", "transcript_path": "t"}}
-    )
-    return _hook_envelope_from_message({"message": text}) if text else None
 
 
 def _fire_flag_em_poll_in_flight() -> Optional[Dict[str, Any]]:
@@ -7190,11 +6961,6 @@ HOOK_ROWS: List[HookRow] = [
     HookRow("guard_turn_intent", "control-no-group-em", False, _fire_guard_turn_intent_control),
     HookRow("idle_compact_advisory", "fire-injected", True, _fire_idle_compact_advisory_injected),
     HookRow("idle_compact_advisory", "control-not-injected", False, _fire_idle_compact_advisory_control),
-    HookRow("em_submit_injection", "fire-prompt-inject", True, _fire_em_submit_injection_prompt),
-    HookRow("em_submit_injection", "fire-first-probe", True, _fire_em_submit_injection_first_probe),
-    HookRow(
-        "em_submit_injection", "control-probe-without-prompt", False, _fire_em_submit_injection_control_probe_without_prompt
-    ),
     HookRow(
         "rewrite_sendmessage_peer_name", "fire-near-miss", True, _fire_rewrite_sendmessage_peer_name_near_miss
     ),
@@ -7261,13 +7027,8 @@ HOOK_ROWS: List[HookRow] = [
         False,
         _fire_enforce_agent_model_pin_control,
     ),
-    HookRow("nudge_em_code_dispatch", "fire-code-write", True, _fire_nudge_em_code_dispatch),
-    HookRow("nudge_em_code_dispatch", "fire-xs-budget-spent", True, _fire_nudge_em_code_dispatch_xs_over),
-    HookRow("nudge_em_code_dispatch", "fire-xs-hand-edits-closed", True, _fire_nudge_em_code_dispatch_xs_closed),
-    HookRow("nudge_em_code_dispatch", "fire-xs-presubmit", True, _fire_nudge_em_code_dispatch_xs_presubmit),
-    HookRow(
-        "nudge_em_code_dispatch", "fire-route-unfired", True, _fire_nudge_em_code_dispatch_route_unfired
-    ),
+    HookRow("nudge_em_code_dispatch", "fire-live-run-owned-path", True, _fire_nudge_em_code_dispatch),
+    HookRow("nudge_em_code_dispatch", "fire-size-stage-write", True, _fire_nudge_em_code_dispatch_size_stage),
     HookRow(
         "nudge_em_code_dispatch", "control-doc-write", False, _fire_nudge_em_code_dispatch_control
     ),
@@ -7323,13 +7084,8 @@ HOOK_ROWS: List[HookRow] = [
     ),
     HookRow("flag_em_poll_in_flight", "fire-second-poll", True, _fire_flag_em_poll_in_flight),
     HookRow("flag_em_poll_in_flight", "control-intervening-tool", False, _fire_flag_em_poll_in_flight_control),
-    HookRow("nudge_em_turn_budget", "fire-pre-fire", True, _fire_nudge_em_turn_budget_pre_fire),
-    HookRow("nudge_em_turn_budget", "quiet-subagent", False, _fire_nudge_em_turn_budget_quiet),
     HookRow("session_start_resume_plugin_check", "fire-em-without-agents", True, _fire_resume_plugin_check_em),
     HookRow("session_start_resume_plugin_check", "quiet-non-em", False, _fire_resume_plugin_check_non_em),
-    HookRow("guard_em_prefire_survey", "advisory-pre-fire", True, _fire_em_prefire_survey_pre_fire),
-    HookRow("guard_em_prefire_survey", "deny-post-landing", True, _fire_em_prefire_survey_post_landing),
-    HookRow("guard_em_prefire_survey", "allow-within-budget", False, _fire_em_prefire_survey_within_budget),
     HookRow("submit_engine_ask", "fire-scout-while-run-live", True, _fire_submit_engine_ask_scout_live),
     HookRow("submit_engine_ask", "fire-sizing-already-working", True, _fire_submit_engine_ask_sizing_in_flight),
     HookRow("submit_engine_ask", "fire-neither-ask-nor-sizing", True, _fire_submit_engine_ask_neither),

@@ -36,7 +36,7 @@ def test_dispatch_event_unmatched_event_answers_no_advisory():
 
 def test_dispatch_event_returns_a_table_op_deny(monkeypatch):
     deny = env.deny("PreToolUse", "no")
-    _stub_ops(monkeypatch, {"hooks.preuse_bash_dispatch": lambda e: deny, "hooks.em_submit_injection": lambda e: {}})
+    _stub_ops(monkeypatch, {"hooks.preuse_bash_dispatch": lambda e: deny, "hooks.em_presubmit_advisory": lambda e: {}})
     assert ed.dispatch_event({"hook_event_name": "PreToolUse", "tool_name": "Bash"}) == deny
 
 
@@ -45,7 +45,7 @@ def test_dispatch_event_allows_when_no_op_denies(monkeypatch):
         monkeypatch,
         {
             "hooks.preuse_bash_dispatch": lambda e: {},
-            "hooks.em_submit_injection": lambda e: env.context_only("PreToolUse", "hint"),
+            "hooks.em_presubmit_advisory": lambda e: env.context_only("PreToolUse", "hint"),
         },
     )
     out = ed.dispatch_event({"hook_event_name": "PreToolUse", "tool_name": "Bash"})
@@ -84,7 +84,7 @@ def test_dispatch_event_raising_guard_is_told_and_the_later_ops_still_run(monkey
         monkeypatch,
         {
             "hooks.preuse_bash_dispatch": boom,
-            "hooks.em_submit_injection": lambda e: env.context_only("PreToolUse", "kept"),
+            "hooks.em_presubmit_advisory": lambda e: env.context_only("PreToolUse", "kept"),
         },
     )
     out = ed.dispatch_event({"hook_event_name": "PreToolUse", "tool_name": "Bash"})
@@ -122,7 +122,7 @@ def test_dispatch_event_deadline_after_the_guards_answers_what_they_said(monkeyp
         monkeypatch,
         {
             "hooks.preuse_bash_dispatch": lambda e: env.context_only("PreToolUse", "a"),
-            "hooks.em_submit_injection": lambda e: deny,
+            "hooks.em_presubmit_advisory": lambda e: deny,
         },
     )
     out = ed.dispatch_event({"hook_event_name": "PreToolUse", "tool_name": "Bash"})
@@ -134,7 +134,6 @@ def test_workflow_row_resolves_in_manifest_order():
         "hooks.guard_brief_prescribed_method",
         "hooks.nudge_em_agent_dispatch",
         "hooks.em_presubmit_advisory",
-        "hooks.em_submit_injection",
         "hooks.guard_corpus_first",
         "hooks.preuse_workflow_dispatch",
     )
@@ -242,13 +241,12 @@ def test_matcher_resolution_is_a_full_match_and_empty_matches_all():
         "hooks.guard_git_merge_dirty_tree",
         "hooks.guard_editor_python_direct",
         "hooks.em_presubmit_advisory",
-        "hooks.em_submit_injection",
         "hooks.preuse_python_thread_caps",
         "hooks.preuse_bash_bulk_cpu_priority",
         _SPAWN,
         _FAMILY,
     )
-    assert ed.ops_for("PreToolUse", "PowerShell") == (  # no em_submit_injection
+    assert ed.ops_for("PreToolUse", "PowerShell") == (
         "hooks.preuse_bash_dispatch",
         "hooks.guard_git_merge_dirty_tree",
         "hooks.em_presubmit_advisory",
@@ -258,7 +256,7 @@ def test_matcher_resolution_is_a_full_match_and_empty_matches_all():
         _FAMILY,
     )
     assert ed.ops_for("PreToolUse", "BashX") == ()
-    assert ed.ops_for("PreToolUse", "Skill") == ("hooks.em_submit_injection", "hooks.preuse_skill_dispatch")
+    assert ed.ops_for("PreToolUse", "Skill") == ("hooks.preuse_skill_dispatch",)
     assert ed.ops_for("Stop", None) == ed.ops_for("Stop", "anything")
     assert ed.ops_for("SessionStart", "Bash") == ()
 
@@ -396,7 +394,7 @@ def test_later_op_sees_earlier_rewritten_tool_input_without_mutating_event(monke
         monkeypatch,
         {
             "hooks.preuse_bash_dispatch": lambda e: env.rewrite_input("PreToolUse", {"command": "b"}),
-            "hooks.em_submit_injection": second,
+            "hooks.em_presubmit_advisory": second,
             "hooks.preuse_bash_bulk_cpu_priority": lambda e: {},
         },
     )
@@ -519,10 +517,10 @@ def test_named_agent_keeps_allow_beside_the_rewrite(tmp_path):
     assert "name" not in hso["updatedInput"]
 
 
-def test_agent_in_a_git_cwd_carries_the_engine_ask_reminder_first(tmp_path):
+def test_agent_in_a_git_cwd_carries_no_engine_ask_reminder(tmp_path):
     repo = _repo(tmp_path / "repo")
     hso = ed.dispatch_event(_named_agent(repo))["hookSpecificOutput"]
-    assert hso["additionalContext"].startswith("[coordinator] Reminder: engine-ask")
+    assert "Reminder: engine-ask" not in hso.get("additionalContext", "")
     assert hso["permissionDecision"] == "allow"
 
 

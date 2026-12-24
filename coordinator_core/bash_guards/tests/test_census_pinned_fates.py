@@ -47,20 +47,18 @@ def _denies(result) -> bool:
 # --- block_subagent_destructive_action: regenerable build/cache dirs are guide-only ---------------
 
 
-# --- EM hand-write guards: a disruptive deny on an EM product write --------------------------------
+# --- live-run ownership: advisory, never a deny ---------------------------------------------------
 
 
-def test_em_hand_write_guards_are_disruptive_and_deny_a_fired_em_product_write() -> None:
+def test_live_run_ownership_guards_are_advisory_and_never_deny() -> None:
     for name in ("block-em-post-fire-product-write", "nudge-em-code-dispatch"):
-        assert deny_registry.GUARD_DENY_CLASS[name] == deny_registry.DISRUPTIVE
-    assert deny_registry.guard_deny_class("xs-lane-shell-write") is None
-    assert "xs-lane-shell-write" in deny_registry.ADVISORY_BY_RULING
-    assert deny_registry.guard_deny_class("guard-em-post-fire-shell-write") is None
+        assert deny_registry.guard_deny_class(name) is None
+        assert name in deny_registry.ADVISORY_BY_RULING
     from coordinator_core.hooks import _em_post_fire
 
     env = _em_post_fire.deny_envelope("sess-fates", "/x")
-    assert env["hookSpecificOutput"]["permissionDecision"] == "deny"
-    assert env["guardLevel"] == "floor"
+    assert env["hookSpecificOutput"]["permissionDecision"] == "allow"
+    assert env["guardLevel"] == "log"
 
 
 # --- block_subagent_destructive_action: the clone remedy must not refuse itself -------------------

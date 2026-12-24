@@ -284,6 +284,9 @@ CAUSE_CLEARED: dict[str, str] = {
     **{k: "human-answer-recorded" for k in (
         "room", "touchpoint", "split", "misaligned", "design-review", "objective_calibration",
         "objective_escalated", "plan-not-continuable", "nothing-executable",
+        # A restart meets the same stop: the EM's answer is what changes the outcome.
+        "objective_impossible", "needs_context", "stop_rule", "provider_refusal", "stage_agent_refused",
+        "out-of-worktree", "halt-on-run-owned-merge",
     )},
     # `research` is absent on purpose: its handoff is routing the fire entry owns, never a human answer.
 }

@@ -1,4 +1,4 @@
-"""hooks.em_engine_nag gives the answers recorded from the plugin's em-engine-nag.py."""
+"""hooks.em_engine_nag opens the task turn and never advises."""
 
 from __future__ import annotations
 
@@ -11,17 +11,6 @@ from coordinator_core.hooks import em_engine_nag as nag
 from coordinator_core.session import skill_engine_role
 
 _SID = "11111111-1111-4111-8111-111111111111"
-_RECORDED = {
-    "hookSpecificOutput": {
-        "hookEventName": "UserPromptSubmit",
-        "additionalContext": (
-            "EM nag: this prompt reads like novel work of uncertain size (above the "
-            "XS stop-rule). Dispatch is the default: submit it through the engine "
-            "(Workflow engine-ask; engine_ask.submit via coordinator-invoke / workflow.fire) rather than "
-            "hand-doing it -- see the sizing skill's dispatch-is-the-default rule."
-        ),
-    }
-}
 
 
 @pytest.fixture
@@ -41,10 +30,10 @@ def _fire(repo: Path, prompt: str = "build a nightly pipeline", **extra: object)
 @pytest.mark.parametrize(
     "prompt", ["build a nightly pipeline", "please add " + "x" * 240], ids=["cue", "long"]
 )
-def test_novel_prompt_nags_once_and_writes_the_scripts_marker(repo: Path, prompt: str) -> None:
-    assert _fire(repo, prompt) == _RECORDED
-    assert (_sdir(repo) / "em-engine-nag-barked.txt").read_text(encoding="utf-8") == "1\n"
+def test_a_novel_prompt_opens_a_turn_and_draws_no_nag(repo: Path, prompt: str) -> None:
     assert _fire(repo, prompt) == {}
+    assert (_sdir(repo) / "em-turn-state.json").is_file()
+    assert not (_sdir(repo) / "em-engine-nag-barked.txt").exists()
 
 
 def test_every_accepted_prompt_opens_a_task_turn_and_reaps_old_markers(repo: Path) -> None:
@@ -72,7 +61,7 @@ def test_non_em_and_harness_payloads_are_silent(repo: Path, extra: dict) -> None
     assert not _sdir(repo).exists()
 
 
-def test_an_engine_free_skill_is_not_nagged_and_the_turn_says_so(
+def test_the_turn_says_whether_an_engine_free_skill_was_invoked(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     plugin = repo / "plugin"
@@ -84,9 +73,8 @@ def test_an_engine_free_skill_is_not_nagged_and_the_turn_says_so(
 
     assert _fire(repo, "/coordinator:free build a nightly pipeline") == {}
     assert skill_engine_role.engine_free_in_force(str(repo), _SID) is True
-    assert not (_sdir(repo) / "em-engine-nag-barked.txt").exists()
 
-    assert _fire(repo, "/coordinator:plain build a nightly pipeline") == _RECORDED
+    assert _fire(repo, "/coordinator:plain build a nightly pipeline") == {}
     assert skill_engine_role.engine_free_in_force(str(repo), _SID) is False
 
 
@@ -107,4 +95,5 @@ def test_session_facts_come_from_payload_env_not_os_environ(
 ) -> None:
     monkeypatch.setenv("COORDINATOR_AGENT_ROLE", "worker")
     monkeypatch.setenv("COORDINATOR_AGENT_WORKER", "1")
-    assert _fire(repo) == _RECORDED
+    assert _fire(repo) == {}
+    assert (_sdir(repo) / "em-turn-state.json").is_file()

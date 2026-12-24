@@ -110,8 +110,7 @@ def test_one_bash_guard_call_holds_one_listing_scope(monkeypatch: pytest.MonkeyP
     from coordinator_core import warp_live
 
     seen: list = []
-    monkeypatch.setattr(guard, "_prefire_check", lambda *a: seen.append(warp_live._LISTING_SCOPE.get()))
     monkeypatch.setattr(guard, "_check", lambda *a: seen.append(warp_live._LISTING_SCOPE.get()))
     guard.check("git status", "sess-1", "/tmp", {"session_id": "sess-1"})
-    assert len(seen) == 2 and seen[0] is not None and seen[0] is seen[1]
+    assert len(seen) == 1 and seen[0] is not None
     assert warp_live._LISTING_SCOPE.get() is None

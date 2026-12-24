@@ -4652,7 +4652,7 @@ static void pr_guard_reads(pr_ctx_t *x, const char *cmd, pr_words_t *out) {
         const char *bare = pr_unquoted(x, seg), *p = bare, *cut = NULL, *resume = NULL;
         if (!bare || !(n = pr_next(&p))) continue;
         int git = 0;
-        for (const char *g = bare; (g = strstr(g, "git")) != NULL && !git; g++) git = (g == bare || !pr_word(g[-1])) && pr_ws(g[3]);
+        for (const char *g = bare; (g = strstr(g, "git")) != NULL && !git; g++) git = (g == bare || (!pr_word(g[-1]) && g[-1] != '.')) && pr_ws(g[3]);
         if (git) continue;
         if (pr_is_rm_segment(x, seg)) {
             /* `.*(^|\s)rm(\s|$)` once: the last such word the first line that has one reaches. */
@@ -4721,6 +4721,8 @@ static const char *pr_settings_reason(const pr_ctx_t *x, const char *canonical, 
     return "is a folder directly inside the coordinator settings home";
 }
 
+#define PR_GIT_STORE "is part of a repository's .git"
+
 /* What the judge compares every operand with, asked once. */
 static void pr_look_around(pr_ctx_t *x) {
     static const char *const temps[] = { "TMPDIR", "TEMP", "TMP" };
@@ -4743,6 +4745,19 @@ static void pr_look_around(pr_ctx_t *x) {
     pr_key(cur);
 }
 
+/* `_in_git_store`: `canonical` is a repository's `.git` or a directory in it. The engine lets single files in it go
+ * (locks, markers, caches), so a target that is no directory is left to the engine. */
+static int pr_in_git_store(const char *canonical) {
+    for (const char *s = strstr(canonical, "/.git"); s; s = strstr(s + 1, "/.git")) {
+        if (s[5] && s[5] != '/') continue;
+        char parent[PR_PATH];
+        snprintf(parent, sizeof parent, "%.*s", (int)(s - canonical), canonical);
+        if (s == canonical || s[-1] == ':') { size_t n = strlen(parent); parent[n] = '/'; parent[n + 1] = '\0'; }
+        if (pr_repo_root(parent)) return !s[5] || pr_stat(canonical) == PR_DIR;
+    }
+    return 0;
+}
+
 /* The judge: why deleting `canonical` (or, with `contents`, all in it) is refused, else NULL. */
 static const char *pr_judge(pr_ctx_t *x, const char *canonical, int contents, int *repo_root) {
     char key[PR_PATH];
@@ -4758,10 +4773,12 @@ static const char *pr_judge(pr_ctx_t *x, const char *canonical, int contents, in
             return contents ? "empties a directory that contains the home directory" : "contains the home directory";
     if (pr_maybe_scratch(x, canonical, key)) return NULL;
     int holds_repo = x->held_key[0] && pr_inside(x->held_key, key);
-    if (!holds_repo && !((contents || pr_guard_reads_key(x, key)) && pr_repo_root(canonical))) return NULL;
+    int store = !x->finds && pr_guard_reads_key(x, key) && pr_in_git_store(canonical);
+    if (!holds_repo && !store && !((contents || pr_guard_reads_key(x, key)) && pr_repo_root(canonical))) return NULL;
     if (!x->roots_known) x->roots_known = pr_scratch_roots(x) ? 1 : -1;
     if (pr_under_scratch_root(x, key)) return NULL;
     if (holds_repo) return contents ? "empties a directory that contains a repository" : "contains a repository";
+    if (store) return PR_GIT_STORE;
     if (contents) return "empties a repository root";
     *repo_root = 1;
     return "is the ROOT of a git repository";
@@ -4858,6 +4875,11 @@ static int pr_refuse_operand(pr_ctx_t *x, const char *operand, const char *here)
     int link_counts = dg_in(why, counts);
     if (!contents && !x->follows && !link_counts && !pr_sep(raw[strlen(raw) - 1]) && pr_askable(canonical) && pr_stat(canonical) == PR_LINK) return 0;
     if (x->finds) return pr_find_refused(x, operand, why);
+    if (di_eq(why, PR_GIT_STORE)) {
+        if (x->reason && x->rcap)
+            snprintf(x->reason, x->rcap, "BLOCKED: '%.300s' %s. Deleting it destroys history that nothing recovers.", operand, why);
+        return 1;
+    }
     if (x->reason && x->rcap)
         snprintf(x->reason, x->rcap, "BLOCKED: %s'%.300s' %s. Delete a named folder inside it instead.",
                  repo_root ? "" : "recursive delete of ", operand, why);
@@ -6244,15 +6266,23 @@ static int wa_row_could_apply(const door_leg_rule_t *row, const wa_payload_t *p,
 /* RETIRED_HOOK_OPS and RETIRED_LEGS of production_leg_ledger.py as `|` lists. Trap: this file
  * publishes byte for byte, so a name holding a private repo name is written as a `*` glob. */
 static const char door_retired_hook_ops[] =
-    "hooks.guard_doctrine_surface_bash_write|hooks.guard_kira_verdict_routed|"
-    "hooks.guard_review_integrator_sidecar_intake|hooks.nudge_harness_directive_dispatch|"
+    "hooks.em_submit_injection|hooks.guard_doctrine_surface_bash_write|"
+    "hooks.guard_em_prefire_survey|hooks.guard_kira_verdict_routed|"
+    "hooks.guard_review_integrator_sidecar_intake|hooks.nudge_em_code_dispatch|"
+    "hooks.nudge_em_turn_budget|hooks.nudge_harness_directive_dispatch|"
     "hooks.nudge_improvement_queue_write|hooks.nudge_unrouted_sizing|"
     "hooks.nudge_windows_subprocess_popup|hooks.repin_cloud_engine_root|hooks.session_heartbeat|"
     "hooks.session_start_register_*_root|hooks.stop_em_report_altitude";
+static const char door_retired_beside_submit[] = "hooks.em_submit_injection";
 static const char door_retired_legs[] = "em-presubmit-advisory|guard-corpus-first";
 
 int door_hook_op_is_retired(const char *op) {
     return op && *op && wa_list_has(door_retired_hook_ops, op, strlen(op));
+}
+
+int door_hook_op_is_silent(const char *op, int submission_kind) {
+    return door_hook_op_is_retired(op) &&
+           (submission_kind == DOOR_SUBMISSION_NONE || wa_list_has(door_retired_beside_submit, op, strlen(op)));
 }
 
 /* A caller's conditions file (`@<path>` leg): a JSON list of rows, each with `tools` and any of

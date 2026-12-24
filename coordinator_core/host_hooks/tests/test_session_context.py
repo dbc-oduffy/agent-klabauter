@@ -50,7 +50,8 @@ def test_verified_native_main_receives_codex_engine_authority(tmp_path, plugin_r
                                      observed={'native_main':True,'exec_worker':False})
     text = result['hookSpecificOutput']['additionalContext']
     assert 'You are the human-facing EM' in text
-    assert 'coordinator-invoke engine_ask.submit' in text
+    assert 'A PM quotation or query log is optional' in text
+    assert 'goes through the engine first' not in text
     assert 'Workflow({' not in text
 
 
@@ -110,7 +111,7 @@ def test_private_startup_provenance_covers_only_the_role_segment(monkeypatch):
         render_context=lambda _payload, _role, _route: text,
     )
     monkeypatch.setattr(session_context, "load_adapter", lambda *_: adapter)
-    monkeypatch.setattr(session_context, "engine_dispatch_steer", lambda *_: "Engine suffix")
+    monkeypatch.setattr(session_context, "native_child_steer",lambda *_: "Engine suffix")
     observed = {"native_main": True, "exec_worker": False}
     explicit_role = {"COORDINATOR_AGENT_ROLE": "em"}
     normal = session_context.context(BASE, explicit_role, observed=observed)["hookSpecificOutput"]

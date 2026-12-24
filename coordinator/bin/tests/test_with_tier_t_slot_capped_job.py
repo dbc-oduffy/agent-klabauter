@@ -41,7 +41,9 @@ def _arrange(wrapper, monkeypatch):
         return _Proc(), close
 
     monkeypatch.setattr(contained_run, "spawn_in_capped_job", fake_capped)
-    monkeypatch.setattr(wrapper.subprocess, "Popen", lambda argv, **kw: calls["popen"].append(argv) or _Proc())
+    calls["popen_env"] = []
+    monkeypatch.setattr(wrapper.subprocess, "Popen", lambda argv, **kw: (
+        calls["popen"].append(argv), calls["popen_env"].append(kw.get("env"))) and _Proc())
     monkeypatch.setattr(wrapper, "_win32_resolve_command", lambda c: list(c))
     monkeypatch.setattr(wrapper.tier_t_slots, "acquire_slot", lambda *a, **k: object())
     monkeypatch.setattr(wrapper.tier_t_slots, "release_slot", lambda s: None)
@@ -70,6 +72,33 @@ def test_non_pytest_command_stays_a_plain_popen(wrapper, monkeypatch):
     assert wrapper.main(["--", "npx", "vitest", "run"]) == 7
     assert calls["capped"] == []
     assert calls["popen"] == [["npx", "vitest", "run"]]
+
+
+def test_leading_assignments_become_the_pytest_childs_environment(wrapper, monkeypatch):
+    """The suite guard rewrites `OMP_NUM_THREADS=6 python -m pytest x` to `with-tier-t-slot -- OMP_NUM_THREADS=6 ...`."""
+    calls = _arrange(wrapper, monkeypatch)
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+    rc = wrapper.main(["--", "OMP_NUM_THREADS=6", "TAG=a=b", "EMPTY=", "python", "-m", "pytest", "t.py", "X=1"])
+    assert rc == 7 and calls["popen"] == []
+    (argv, kwargs), = calls["capped"]
+    assert argv == ["python", "-m", "pytest", "t.py", "X=1"]
+    assert (kwargs["env"]["OMP_NUM_THREADS"], kwargs["env"]["TAG"], kwargs["env"]["EMPTY"]) == ("6", "a=b", "")
+    assert "OMP_NUM_THREADS" not in os.environ
+
+
+def test_leading_assignments_reach_a_plain_child_and_none_inherits(wrapper, monkeypatch):
+    calls = _arrange(wrapper, monkeypatch)
+    assert wrapper.main(["--", "TAG=1", "npx", "vitest"]) == 7
+    assert wrapper.main(["--", "npx", "vitest"]) == 7
+    assert calls["popen"] == [["npx", "vitest"]] * 2
+    assert calls["popen_env"][0]["TAG"] == "1" and len(calls["popen_env"][0]) > 1
+    assert calls["popen_env"][1] is None
+
+
+def test_assignments_without_a_command_are_a_usage_error(wrapper, monkeypatch, capsys):
+    calls = _arrange(wrapper, monkeypatch)
+    assert wrapper.main(["--", "OMP_NUM_THREADS=6"]) == 2
+    assert calls["popen"] == calls["capped"] == [] and "no command after" in capsys.readouterr().err
 
 
 def test_close_runs_when_the_wait_raises(wrapper, monkeypatch):

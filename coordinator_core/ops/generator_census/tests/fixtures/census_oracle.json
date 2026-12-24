@@ -695,20 +695,6 @@
     "verdict": null
   },
   {
-    "detail": "coordinator_core/hooks/em_submit_injection.py declares GENERATES = [] (declared-empty, no artifacts)",
-    "generator": "coordinator_core/hooks/em_submit_injection.py",
-    "mutates": [],
-    "pairs": [],
-    "verdict": null
-  },
-  {
-    "detail": "coordinator_core/hooks/guard_em_prefire_survey.py declares GENERATES = [] (declared-empty, no artifacts)",
-    "generator": "coordinator_core/hooks/guard_em_prefire_survey.py",
-    "mutates": [],
-    "pairs": [],
-    "verdict": null
-  },
-  {
     "detail": "coordinator_core/hooks/idle_compact_advisory.py declares GENERATES = [] (declared-empty, no artifacts)",
     "generator": "coordinator_core/hooks/idle_compact_advisory.py",
     "mutates": [],
@@ -718,13 +704,6 @@
   {
     "detail": "coordinator_core/hooks/nudge_em_code_dispatch.py declares GENERATES = [] (declared-empty, no artifacts)",
     "generator": "coordinator_core/hooks/nudge_em_code_dispatch.py",
-    "mutates": [],
-    "pairs": [],
-    "verdict": null
-  },
-  {
-    "detail": "coordinator_core/hooks/nudge_em_turn_budget.py declares GENERATES = [] (declared-empty, no artifacts)",
-    "generator": "coordinator_core/hooks/nudge_em_turn_budget.py",
     "mutates": [],
     "pairs": [],
     "verdict": null

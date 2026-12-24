@@ -4,7 +4,7 @@ Params: ``{run_id: str, action: "start" | "refresh" | "recompose" | "abandon", d
 and names the halted run of that sizing (``halted_run.halted_run_to_resume``). A ``run_failed`` halt of a run that
 never staged is startable and abandonable.
 ``initial_only: true`` requires an explicit run id and an owned, never-started initial launch. It returns
-an initial start receipt once, without reviving a halt, rebinding a token or recomposing a script.
+an initial start receipt once, without reviving a halt, binding a token to another script or recomposing a script.
 Reply: ``{ok, run_id, action, fire_args | null, landed_sha | null, refusal | null}``; a refusal
 carries ``ok: false`` and a one-line ``refusal`` naming the cause. ``start`` returns ``script_path`` as an absolute path, a
 stage-loop start script under ``scratch/warp``: fire that path with no args (it carries
@@ -61,7 +61,7 @@ from coordinator_core.ops._path_guard import safe_id
 from coordinator_core.ops.dispatch_emit import em_context_record, emit_failure
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT, record_dir, run_stage_section
 from coordinator_core.ops.dispatch_emit.halted_run import (
-    _is_shell, is_unstarted_mint_halt, revive_unstarted_supersede, write_halt_marker,
+    HALTED_FILE, _is_shell, is_unstarted_mint_halt, revive_unstarted_supersede, write_halt_marker,
 )
 from coordinator_core.ops.dispatch_emit.nested_run_contract import RUN_SCRIPT_SUFFIX, staged_twin_rel
 
@@ -668,7 +668,9 @@ def start_args(repo_root: Path, run_id: str, *, wait: bool = True, mint: bool = 
     """``fire_args`` and ``script_path`` of the run's own script, waiting up to ``SCRIPT_WAIT_SECS`` for an emit still
     writing it. Carries ``runToken``: the escrowed token, else one minted and escrowed here.
     A predicate caller passes ``wait=False, mint=False``: no sleep, no token write, the escrowed token only.
-    Initial-only admission uses the initial script and its existing admitted token, never a resume rebind."""
+    Initial-only admission uses the initial script and its escrowed token. Only a launcher child's token is escrowed at
+    emit; for any other run whose fresh, unclaimed record names that script the reply carries no ``runToken`` and
+    ``_start`` mints it once the caller holds the start."""
     from coordinator_core.ops.dispatch_emit import run_token
 
     script_rel = f"{RUN_DIR_ROOT}/{run_id}{RUN_SCRIPT_SUFFIX}"
@@ -704,11 +706,17 @@ def start_args(repo_root: Path, run_id: str, *, wait: bool = True, mint: bool = 
     fire_args = {"repoRoot": repo_root.as_posix()}
     if initial_only:
         token = run_token.escrowed(repo_root, run_id)
-        if not token or not run_token._matches(run_token._read_rec(repo_root, run_id), run_id, token, script_rel, repo_root):
+        live = run_token._read_rec(repo_root, run_id) or {}
+        if token:
+            admitted = run_token._matches(live, run_id, token, script_rel, repo_root)
+        else:
+            admitted = (live.get("run_id") == run_id and run_token._fresh(live)
+                        and run_token._same_script(repo_root, str(live.get("script_path") or ""), script_rel))
+        if not admitted:
             return reply(run_id, ACTION_START, refusal=f"{REFUSAL_NO_RUN_TOKEN}: no admitted initial token for {run_id}")
     else:
         token = _start_token(repo_root, run_id, script_rel) if mint else run_token.escrowed(repo_root, run_id)
-    if mint and not token:
+    if mint and not token and not initial_only:
         return reply(run_id, ACTION_START, refusal=(
             f"{REFUSAL_NO_RUN_TOKEN}: no admitted run token is escrowed for {run_id}; a start without one is refused, "
             f"recompose the run: {OP_NAME} "
@@ -847,6 +855,29 @@ def _start_initial(repo_root: Path, run_id: str, *, dry_run: bool) -> dict:
     return _start(repo_root, run_id, wait=False, initial_caller=sid)
 
 
+def _release_initial_claim(repo_root: Path, run_id: str, before: bytes, claimed: bytes) -> bool:
+    """Undo this start's driver record after a failed mint: True when ``run-stage.json`` is back at ``before``.
+    Nothing is written unless the file still holds exactly ``claimed`` and no halt, fire or native handoff exists.
+    Trap: a ``staged`` run left with a driver and no token has no working call at all."""
+    from coordinator_core.atomic_replace import atomic_write_bytes
+    from coordinator_core.ops.dispatch_emit import staged_stall
+    from coordinator_core.ops.dispatch_emit.ask_contract import (
+        DURABLE_STAGE_LOCK_TIMEOUT, RUN_STAGE_FILE, RunStageLockTimeout,
+    )
+
+    try:
+        rd = record_dir(repo_root, run_id)
+        with run_stage_section(rd, timeout=DURABLE_STAGE_LOCK_TIMEOUT):
+            if ((rd / HALTED_FILE).exists() or (rd / RUN_STAGE_FILE).read_bytes() != claimed
+                    or staged_stall.fire_records_for_run(repo_root, run_id)
+                    or staged_stall.native_handoff_attached(repo_root, run_id)):
+                return False
+            atomic_write_bytes(rd / RUN_STAGE_FILE, before)
+            return True
+    except (RunStageLockTimeout, OSError, ValueError):
+        return False
+
+
 def _start(repo_root: Path, run_id: str, *, recomposed: bool = False, wait: bool = True,
            initial_caller: Optional[str] = None) -> dict:
     """The stage-loop start script for the run: ``script_path`` is that script, ``run_script`` the run's own,
@@ -864,7 +895,7 @@ def _start(repo_root: Path, run_id: str, *, recomposed: bool = False, wait: bool
             return _recompose(repo_root, run_id, False)
         return args
     if initial_caller is not None:
-        from coordinator_core.ops.dispatch_emit.ask_contract import RunStageLockTimeout, record_driver_session_at
+        from coordinator_core.ops.dispatch_emit.ask_contract import RUN_STAGE_FILE, RunStageLockTimeout, record_driver_session_at
         from coordinator_core.ops.dispatch_emit import run_token
         from coordinator_core.ops.workflow_fire.wait import _unfired_run_reply
 
@@ -874,13 +905,28 @@ def _start(repo_root: Path, run_id: str, *, recomposed: bool = False, wait: bool
                 observed = _unfired_run_reply(repo_root, run_id, None, caller_sid=initial_caller) or {}
                 if observed.get("state") != "never_started":
                     return _initial_refusal(run_id)
-                if run_token.escrowed(repo_root, run_id) != args["fire_args"]["runToken"]:
+                held = args["fire_args"].get("runToken")
+                if held is not None and run_token.escrowed(repo_root, run_id) != held:
                     return _initial_refusal(run_id)
-                record_driver_session_at(rd, initial_caller, initial_only=True)
+                before = (rd / RUN_STAGE_FILE).read_bytes()
+                claimed = record_driver_session_at(rd, initial_caller, initial_only=True).read_bytes()
         except RunStageLockTimeout as exc:
             return reply(run_id, ACTION_START, refusal=f"{REFUSAL_INITIAL_ONLY}: {exc}")
         except (OSError, ValueError):
             return _initial_refusal(run_id)
+        if held is None:
+            # Trap: a mint waits on its own locks (2 s), so it stays outside the stage section; it runs after the driver
+            # record because only the one winner may mint: a racing re-mint could drop the token the winner was given.
+            token = run_token.bind_resume_token(repo_root, run_id, args["script_path"])
+            if token is None and not _release_initial_claim(repo_root, run_id, before, claimed):
+                return _initial_refusal(run_id)
+            if (rd / HALTED_FILE).exists():
+                return _initial_refusal(run_id)
+            if token is None:
+                return reply(run_id, ACTION_START, refusal=(
+                    f"{REFUSAL_NO_RUN_TOKEN}: no token could be minted for {run_id}; retry: {OP_NAME} "
+                    f'{{"run_id":"{run_id}","action":"{ACTION_START}","initial_only":true}}'))
+            args["fire_args"]["runToken"] = token
     else:
         _record_caller_as_driver(repo_root, run_id)
     reader = reader_script_rel(repo_root, run_id, args["script_path"])

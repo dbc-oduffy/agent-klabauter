@@ -102,13 +102,6 @@ GUARD_DENY_CLASS: Dict[str, str] = {
     "deploy-dirty-tree": IRREVERSIBLE_EXTERNAL,
     "validate-commit": DISRUPTIVE,
     "stale-write": BOX_DEGRADING,
-    #: PM verbatim 2026-12-05 (DR-607), superseded by the PM rulings of 2026-12-14 (R3-R6): an EM
-    #: hand-writing product code is nagged, never denied, by the streak: the nag repeats on every
-    #: CONSECUTIVE_LIMITth (10th) counted edit and restarts the count. Prose (.md/.txt) is never
-    #: limited and nags only every PROSE_NAG_EVERY-th edit; data files never count; reads, peer
-    #: messages, engine ops and script runs are never counted. A distinct engine submission/fire
-    #: resets both streaks. The deny that remains here is the live-run, unfired-sizing and
-    #: closed/latched-lane branches.
 }
 
 
@@ -160,12 +153,8 @@ SUBAGENT_DENY_CLASS: Dict[str, str] = {
 #: commits): none guards one, so ``apply_guard_level`` logs their would-be deny. One line each.
 #: ``tests/test_guard_classification_ratchet.py`` fails on a guard in none of the four maps.
 ADVISORY_BY_RULING: Dict[str, str] = {
-    "xs-lane-shell-write": 'PM: "I said just an occasional nag." A shell write is recoverable.',
-    "nudge-em-code-dispatch": 'PM R3/R6/R7 (2026-12-14): "that\'s absurd"; an EM hand write is recoverable, nagged never denied.',
-    "block-em-post-fire-product-write": 'PM R3/R6/R7 (2026-12-14): "slowing everyone down"; a post-fire product write is recoverable, nagged never denied.',
-    #: PM, 2026-12-13: "I don't want agent fires to be blocked, that's fucking dumb.  I said just an
-    #: occasional nag" and "doctrine and docs should never be guarded like that".
-    "em-submit-injection": "engine-ask reminder before the first fire; the write or spawn can be redone",
+    "nudge-em-code-dispatch": "a size-stage spawn writing product code, an EM scratch test probe, or the reminder at every tenth EM code edit; the write can be redone",
+    "block-em-post-fire-product-write": "an EM write to a path a live run declares; recoverable",
     "block-derived-global-doctrine-write": "a derived copy; the next derive rewrites it",
     "block-home-root-write": "recoverable clutter at the home root",
     "block-home-root-bash-write": "recoverable clutter at the home root",
@@ -180,7 +169,6 @@ ADVISORY_BY_RULING: Dict[str, str] = {
     "guard-doctrine-changelog-prose": "doctrine prose style; recoverable",
     "guard-doctrine-surface-ratio": "doctrine weight ratio; recoverable",
     "guard-editor-python-direct": "routing nudge; editor Python is not destructive here",
-    "guard-em-prefire-survey": "an EM's read sprawl; no side effect",
     "guard-manufactured-blocker": "Stop-hook prose check; no side effect",
     "guard-named-dispatch-tool-restriction": "dispatch tool strip; correctable by rewrite",
     "guard-python-syntax-on-write": "an unparseable file on disk; recoverable by rewrite",
@@ -207,7 +195,6 @@ ADVISORY_BY_RULING: Dict[str, str] = {
     "block-dev-side-mirror-wiki": "work-state artifact write rule; recoverable by revert",
     "block-disarm-marker-sentinel-write": "sentinel marker file; recreatable",
     "block-duplicate-decision-record-id": "work-state artifact write rule; recoverable by revert",
-    "block-em-strict-dispatch-code-write": "dispatch or agent-scope rule; recoverable by redo",
     "block-fleet-delegation-write": "dispatch or agent-scope rule; recoverable by redo",
     "block-foreign-family-sidecar-write": "work-state artifact write rule; recoverable by revert",
     "block-goals-log-hand-write": "work-state artifact write rule; recoverable by revert",
@@ -437,10 +424,10 @@ def op_refusal_sites(ops_root: Path, package: str = "coordinator_core.ops") -> D
     """Every ``raise *Refus*`` in non-test modules under ``ops_root``, keyed ``module:Exception``."""
     found: Dict[str, int] = {}
     for path in sorted(ops_root.rglob("*.py")):
-        if "tests" in path.parts or path.name.startswith("test_") or path.name == "conftest.py":
+        rel = path.relative_to(ops_root)
+        if "tests" in rel.parts or path.name.startswith("test_") or path.name == "conftest.py":
             continue
-        rel = path.relative_to(ops_root).with_suffix("")
-        module = ".".join((package, *rel.parts))
+        module = ".".join((package, *rel.with_suffix("").parts))
         for match in _RAISE_REFUSAL.finditer(path.read_text(encoding="utf-8")):
             key = f"{module}:{match.group(1)}"
             found[key] = found.get(key, 0) + 1

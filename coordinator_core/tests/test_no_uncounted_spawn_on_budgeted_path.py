@@ -1277,10 +1277,6 @@ _BUDGETED_ENTRYPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
         "coordinator_core/hooks/record_askuserquestion_answer.py",
         ("_handler",),
     ),
-    "hooks.nudge_em_code_dispatch": (
-        "coordinator_core/hooks/nudge_em_code_dispatch.py",
-        ("_handler",),
-    ),
     "hooks.nudge_foreground_agent_dispatch": (
         "coordinator_core/hooks/nudge_foreground_agent_dispatch.py",
         ("_handler",),
@@ -1995,14 +1991,6 @@ _BUDGETED_ENTRYPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
         "coordinator_core/hooks/flag_em_poll_in_flight.py",
         ("_handler",),
     ),
-    "hooks.nudge_em_turn_budget": (
-        "coordinator_core/hooks/nudge_em_turn_budget.py",
-        ("_handler",),
-    ),
-    "hooks.guard_em_prefire_survey": (
-        "coordinator_core/hooks/guard_em_prefire_survey.py",
-        ("_handler",),
-    ),
     "hooks.submit_engine_ask": (
         "coordinator_core/hooks/submit_engine_ask.py",
         ("_handler",),
@@ -2657,8 +2645,6 @@ _LEGITIMIZED_SITES: dict[tuple[str, str, str, str, int], _Legitimation] = {
             "dispatch.ask_stage",
             "hooks.postuse_advisory_dispatch",
             "hooks.block_unenumerated_agent_type",
-            "hooks.nudge_em_turn_budget",
-            "hooks.guard_em_prefire_survey",
             # Legitimized, not removed: fires the bug-blitz grind detached, which must outlive the hook.
             "hooks.submit_bug_blitz",
             "hooks.preuse_search_dispatch",
@@ -3459,12 +3445,6 @@ _LEGITIMIZED_SITES: dict[tuple[str, str, str, str, int], _Legitimation] = {
             ("hooks.block_unenumerated_agent_type", "coordinator_core/git/run.py", "run_git",
              _GLOBAL_SUBPROCESS_SPAWN,
              "coordinator_core/hooks/tests/test_block_unenumerated_agent_type.py"),
-            ("hooks.nudge_em_turn_budget", "coordinator_core/git/run.py", "run_git",
-             _GLOBAL_SUBPROCESS_SPAWN,
-             "coordinator_core/hooks/tests/test_nudge_em_turn_budget.py"),
-            ("hooks.guard_em_prefire_survey", "coordinator_core/git/run.py", "run_git",
-             _GLOBAL_SUBPROCESS_SPAWN,
-             "coordinator_core/hooks/tests/test_guard_em_prefire_survey.py"),
             ("hooks.submit_engine_ask", "coordinator_core/git/run.py", "run_git",
              _GLOBAL_SUBPROCESS_SPAWN,
              "coordinator_core/hooks/tests/test_submit_engine_ask.py"),
@@ -8694,10 +8674,7 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # adopting a clone without verifying it points where the caller thinks.
     "install.clone_idempotent": 2,
     "install.detect_python3_appx_stub": 1,
-    # 1 -> 3: `op_dispatch_nag._measure` (tracked diff + untracked listing, throttled per session, advisory only)
-    # reached through invoke/__main__; plus `detached_spawn.spawn_detached`. 3 -> 2 on 2026-12-08: re-measured
-    # after the chained-child start left the status-read path (the chained start is no longer reached from invoke).
-    # 2 -> 1, 2026-12-12: re-measured reach-only static ceiling.
+    # Reach-only static ceiling.
     "invoke.from_argv": 1,
     "memo.fate_backfill": 1,
     "merge.quiet_activity_gate": 1,
@@ -8923,7 +8900,6 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     "dispatch.close_plan_checkpoints": 1,
     # Enrolled 2026-12-13 at their measured reach-only static counts (each newly registered op).
     "dispatch.record_halted_run_effected": 2,
-    "hooks.em_submit_injection": 1,
     "hooks.example_retrieval_repo_detect": 1,
     "hooks.session_start_group_em_autoenter": 1,
     # Plugin hook hosts: `foreign_hook_host._spawn`, at most one per root, none when it is up.

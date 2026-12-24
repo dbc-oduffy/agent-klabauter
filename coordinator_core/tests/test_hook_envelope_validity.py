@@ -468,9 +468,7 @@ DERIVED_SAFE_SITES = frozenset({
 
 #: Module-qualified calls to a builder (`epf.deny(...)`) whose module re-exports the shared
 #: builder it imports from `coordinator_core._hook_envelope`.
-QUALIFIED_BUILDER_SITES = frozenset({
-    "coordinator_core/hooks/em_submit_injection.py:156",
-})
+QUALIFIED_BUILDER_SITES: frozenset[str] = frozenset()
 
 
 def _hso_key_nodes(tree: ast.Module):

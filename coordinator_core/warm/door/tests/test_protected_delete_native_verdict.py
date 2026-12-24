@@ -165,7 +165,14 @@ if os.name == "nt":
 _REFUSE += [(B, c) for c in _FIND_REFUSE]
 _ALLOW += [(B, c) for c in _FIND_ALLOW]
 #: Refused by the engine's guards, allowed with the not-checked note when no engine answers.
-_KNOWN_GAPS = [(B, "find / -name x"), (B, "rm -rf $(echo /)"), (B, "rm -rf {repo}/.git")]
+_KNOWN_GAPS = [(B, "find / -name x"), (B, "rm -rf $(echo /)"), (B, "rm -rf {repo}/.git/HEAD"), (B, "rm {repo}/.git/HEAD")]
+#: A repository's `.git` and the folders in it: the engine's guard reads each of these as a removal of the git store.
+_GIT_STORE = ["rm -rf .git", "rm -rf ./.git/", "rm -fr {repo}/.git", 'rm -rf "{repo}/.git"', "rm -rf .git/objects", "rm -rf {repo}/.git/refs/",
+              "rm -rf build .git", "sudo rm -rf .git", "/bin/rm -rf .git", "ls; rm -rf .git", "cd {repo} && rm -rf .git", "rm -rf build/../.git",
+              "bash -c 'rm -rf .git'", "rm -rf .git 2>/dev/null", "rm -rf .git || true", "rm -rf .git && ls", "rm -rf .git build", "rm -rf .git/objects .git/refs"]
+_REFUSE += [(B, c) for c in _GIT_STORE] + [(P, "Remove-Item -Recurse -Force .git"), (P, "Remove-Item -Recurse -Force {repo}/.git/objects")]
+_ALLOW += [(B, "rm -rf .git-old"), (B, "rm -rf build/.git"), (B, "ls .git"), (B, "echo 'rm -rf .git'"),
+           (B, "rm -f .git/index.lock"), (B, "git commit -m 'rm -rf .git'"), (B, "rm -rf /tmp/some-repo/.git"), (B, "rm -rf .git/no-such-folder")]
 
 
 @pytest.fixture
@@ -313,7 +320,7 @@ def test_home_and_roots_stay_refused_in_those_forms(places, command, monkeypatch
 
 def test_the_fallback_refuses_nothing_the_guard_allows_across_compound_forms(beside, monkeypatch):
     guard = _guard_alone(monkeypatch)
-    paths = ["{repo}", '"{repo}"', "{repo}/", "{repo}/*", "~/{name}", "$HOME/{name}", "../{name}", "~", "/", "{home}/x"]
+    paths = ["{repo}", '"{repo}"', "{repo}/", "{repo}/*", "~/{name}", "$HOME/{name}", "../{name}", "~", "/", "{home}/x", "{repo}/.git", "~/{name}/.git/objects"]
     paths += ["{msys}", "/mnt{msys}", "{msys}/*"] if os.name == "nt" else []
     verbs = ["rm -rf %s", "/bin/rm -rf %s", "sudo -n rm -rf %s", "xargs rm -rf %s", "echo x | xargs sudo rm -rf %s", "timeout 5 rm -rf %s",
              "busybox rm -rf %s", "bash -c 'rm -rf %s'", "bash -c 'if x; then rm -rf %s; fi'", "eval 'rm -rf %s'", "cmd /c rd /s /q %s",

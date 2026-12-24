@@ -51,8 +51,9 @@ def _iso(epoch: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
 
 
-def build_fixture(root: Path, now: float, asks: int = ASKS) -> list:
-    """`asks` unresolved asks under `root`, sizing-less: even indexes halted, odd ones quiet. Returns their run ids."""
+def build_fixture(root: Path, now: float, asks: int = ASKS, writer_box: str = "box-benchmark") -> list:
+    """`asks` unresolved asks under `root`, sizing-less: even indexes halted by `writer_box`, odd ones quiet. Returns
+    their run ids. The sweep announces a halt only when this box wrote it."""
     from coordinator_core.ops.dispatch_emit import halted_run
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
@@ -66,7 +67,8 @@ def build_fixture(root: Path, now: float, asks: int = ASKS) -> list:
         stage = {"stage": "executor", "session_id": owner, "last_activity_at": stamp, "started_at": stamp}
         _write(directory / "run-stage.json", json.dumps(stage))
         if i % 2 == 0:
-            marker = {"status": halted_run.STATUS_HALTED, "halted": "commit", "reason": "commit did not complete"}
+            marker = {"status": halted_run.STATUS_HALTED, "halted": "commit", "reason": "commit did not complete",
+                      halted_run.HALT_WRITER_FIELD: writer_box}
             _write(directory / "halted.json", json.dumps(marker))
         run_ids.append(run_id)
     return run_ids
@@ -139,18 +141,20 @@ def _reset_caches() -> None:
 def measure(base: Path, asks: int = ASKS) -> Row:
     """Seed `asks` unresolved asks under `base`, tick until each has a notice, then time one `on_idle_tick`
     at the moment every notice is due for its reminder. Imports are paid by a two-ask repo first: the engine is warm."""
+    from coordinator_core.group_em import box_registry
     from coordinator_core.ops.dispatch_emit import stranded_wait, unlanded_ask
 
     now = time.time()
     counters = {"snapshot_builds": 0, "baton_loads": 0, "spawns": 0}
     with windows_shaped_environment(base, counters):
+        writer = box_registry.ensure_identity()
         warm = base / "warm"
-        build_fixture(warm, now, 2)
+        build_fixture(warm, now, 2, writer)
         _tick_until_noticed(warm, now, 2)
         _reset_caches()
 
         root = base / "repo"
-        build_fixture(root, now, asks)
+        build_fixture(root, now, asks, writer)
         moment = _tick_until_noticed(root, now, asks)
         due = moment + unlanded_ask.REMIND_EVERY_S + unlanded_ask.TICK_INTERVAL_S
         _drop_snapshot_cache()

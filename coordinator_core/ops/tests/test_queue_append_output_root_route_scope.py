@@ -23,6 +23,8 @@ Bug: state/bug-backlog/2026-08-19-published-caller-imports-a-mirror-only-name-fr
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 import tempfile
 
 import pytest
@@ -42,6 +44,64 @@ def test_in_process_route_honours_the_redirect(_redirect, monkeypatch: pytest.Mo
     monkeypatch.delenv(op_latency.ROUTE_ENV, raising=False)
     assert op_latency.execution_route() == op_latency.IN_PROCESS
     assert queue_append._output_root_override() == _redirect
+
+
+def test_pytest_startup_clears_inherited_server_route(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    override = tmp_path / "override"
+    override.mkdir()
+    fallback = tmp_path / "fallback"
+    (fallback / ".git").mkdir(parents=True)
+    child_test = tmp_path / "test_append_lesson.py"
+    child_test.write_text(
+        '''import os
+from pathlib import Path
+
+from coordinator_core.ipc import get_op_handler
+
+route_at_collection = os.environ.get("COORDINATOR_EXECUTION_ROUTE")
+
+
+def test_append_lesson():
+    root = Path(__file__).parent
+    result = get_op_handler("queue.append")(
+        {
+            "schema": "lessons",
+            "title": "Pytest route isolation",
+            "body": "Synthetic lesson for pytest route isolation.",
+            "scope": "universal",
+            "from_repo": "pytest",
+            "created": "2026-12-24",
+            "session_id": "",
+        },
+        repo_root=root / "fallback" / ".git",
+    )
+    assert not list((root / "fallback").rglob("*.yaml")), result
+    lesson = Path(result["out_path"])
+    assert lesson.parent == root / "override" / "state" / "lessons"
+    assert "Synthetic lesson for pytest route isolation." in lesson.read_text(encoding="utf-8")
+    assert route_at_collection is None
+''',
+        encoding="utf-8",
+    )
+    env = dict(os.environ)
+    env.pop("PYTEST_ADDOPTS", None)
+    env[op_latency.ROUTE_ENV] = op_latency.WARM_SERVER
+    env[queue_append._QUEUE_APPEND_OUTPUT_ROOT_ENV] = str(override)
+    result = subprocess.run(
+        [
+            sys.executable, "-m", "pytest", "-q", "-c", str(repo_root / "pyproject.toml"),
+            "-p", "conftest", "--confcutdir", str(tmp_path),
+            "--basetemp", str(tmp_path / "child-temp"), str(child_test),
+        ],
+        cwd=repo_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.parametrize("route", [op_latency.WARM_SERVER, op_latency.HTTP_SERVER])
