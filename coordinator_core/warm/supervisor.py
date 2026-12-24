@@ -1336,6 +1336,11 @@ def _make_handler(ctx: "_ServerContext"):
                         self._respond_json(hook_http.unserved_response(event_name))
                         return
 
+                retired = hook_http.retired_response(op_name, event)
+                if retired is not None:
+                    self._respond_json(retired)
+                    return
+
                 # THE CALLER'S ENVIRONMENT ARRIVES IN HEADERS, NOT IN THE BODY, and this
                 header_env, disarm_reason = hook_http.env_from_headers(self.headers)
                 if disarm_reason is not None:

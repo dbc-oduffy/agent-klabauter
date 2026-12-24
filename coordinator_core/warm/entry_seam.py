@@ -860,10 +860,18 @@ def reentrant_dispatch(
     """Invoke a registered op in-process, scoped to this call; drives an async handler to completion.
 
     Raises OpUnavailableError for an unregistered or suspended op; a handler's own errors propagate.
+    A removed hook op an older plugin copy still calls returns {} (`retired_in_silence`).
     """
     import inspect
 
-    handler = _resolve_handler(op_name)
+    try:
+        handler = _resolve_handler(op_name)
+    except OpUnavailableError:
+        from coordinator_core.hooks.production_leg_ledger import retired_in_silence
+
+        if retired_in_silence(op_name, params):
+            return {}
+        raise
     with _reentry_scope():
         result = handler(params, repo_root=repo_root)
         if inspect.isawaitable(result):

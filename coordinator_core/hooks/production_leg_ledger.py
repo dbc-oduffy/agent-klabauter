@@ -409,6 +409,16 @@ RETIRED_HOOK_OPS: Mapping[str, str] = {
 #: lost submission, they make the caller send an answered one twice.
 RETIRED_BESIDE_SUBMIT = frozenset({"hooks.em_submit_injection"})
 
+
+def retired_in_silence(op: str, event: object) -> bool:
+    """`op` is a removed hook op whose call for `event` is answered with nothing. Not so a `Workflow` call under
+    any name but those of `RETIRED_BESIDE_SUBMIT`: no other op takes a submission, so its caller must hear that
+    nothing ran."""
+    if op not in RETIRED_HOOK_OPS:
+        return False
+    return op in RETIRED_BESIDE_SUBMIT or not (isinstance(event, Mapping) and event.get("tool_name") == "Workflow")
+
+
 #: Legs dropped from `--when-applies`: name to reason. No retired leg has a rule row. Same mirrors.
 RETIRED_LEGS: Mapping[str, str] = {
     "em-presubmit-advisory": _DROPPED_LEG,

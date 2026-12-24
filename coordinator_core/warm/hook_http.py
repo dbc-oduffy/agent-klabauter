@@ -884,6 +884,13 @@ def _decision_to_response(event_name: str, result: Mapping[str, Any]) -> Dict[st
     return allow_response(event_name, result)
 
 
+def retired_response(op: str, event: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """The silent answer to a removed hook op that an older plugin copy still calls, else None."""
+    from coordinator_core.hooks.production_leg_ledger import retired_in_silence
+
+    return allow_response(event.get("hook_event_name")) if retired_in_silence(op, event) else None
+
+
 def interpret_result(
     event_name: str, frame: bytes, session_id: Optional[str] = None
 ) -> Dict[str, Any]:
