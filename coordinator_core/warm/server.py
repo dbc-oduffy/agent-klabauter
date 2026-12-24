@@ -6562,7 +6562,7 @@ _INTERNAL_ERROR_FRAME_LIMIT = 8
 _REPO_ROOT_FOR_FRAMES = Path(__file__).resolve().parents[2]
 
 
-def _frame_label(frame: Any) -> str:
+def _traceback_label(frame: Any) -> str:
     """'repo-relative-file:function:line' for one traceback frame summary."""
     name = frame.filename
     try:
@@ -6578,7 +6578,7 @@ def _internal_error_data(exc: BaseException, method: Any) -> dict:
     try:
         import traceback as _traceback
 
-        frames = [_frame_label(f) for f in _traceback.extract_tb(exc.__traceback__)[-_INTERNAL_ERROR_FRAME_LIMIT:]]
+        frames = [_traceback_label(f) for f in _traceback.extract_tb(exc.__traceback__)[-_INTERNAL_ERROR_FRAME_LIMIT:]]
         filename = getattr(exc, "filename", None)
         filename2 = getattr(exc, "filename2", None)
         return {

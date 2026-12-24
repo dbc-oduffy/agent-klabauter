@@ -159,6 +159,40 @@ def test_a_met_over_a_covering_instrument_is_still_recorded_met(tmp_path):
         assert _frontmatter(rel, root)["criterion"]["status"] == "met"
 
 
+@pytest.mark.parametrize("status", ["met", "not_met", "indeterminate"])
+def test_manual_rejudge_requires_a_verdict_and_keeps_open_evidence(tmp_path, status):
+    root = _repo(tmp_path, ["tools/a"])
+    rows = [{"id": "R1", "status": "not_met", "evidence": "a second platform is pending"}]
+    rel = rd.record_criterion_rejudge(
+        repo_root=root, plan_id="pln-x", head_sha="b" * 40, plan_path=_PLAN_REL,
+        criterion={
+            "status": status, "observation": "partial evidence",
+            "register_rows": rows, "differs_from_baseline": False,
+            "reason": "missing platform", "coverage": {"verdict": "UNCHECKABLE"},
+        },
+    )
+    criterion = _frontmatter(rel, root)["criterion"]
+    assert criterion["status"] == ("not_met" if status == "met" else status)
+    assert criterion["judge_status"] == status
+    assert "partial evidence" in criterion["observation"]
+    assert criterion["register_rows"] == rows
+    if status == "indeterminate":
+        assert criterion["differs_from_baseline"] is False
+        assert criterion["reason"] == "missing platform"
+        assert criterion["coverage"] == {"verdict": "UNCHECKABLE"}
+
+
+@pytest.mark.parametrize("status", [None, "not_run", "unknown"])
+def test_manual_rejudge_refuses_an_unrecognized_status(tmp_path, status):
+    root = _repo(tmp_path, ["tools"])
+    with pytest.raises(rd.ReverifyRefused, match="needs a plan_id and a criterion status"):
+        rd.record_criterion_rejudge(
+            repo_root=root, plan_id="pln-x", head_sha="b" * 40, plan_path=_PLAN_REL,
+            criterion={"status": status, "differs_from_baseline": True},
+        )
+    assert not (root / rd.VERDICT_DIR).exists()
+
+
 def test_a_not_met_is_never_promoted_by_the_coverage_check(tmp_path):
     root = _repo(tmp_path, ["tools"])
     rel = rd.record_criterion_rejudge(

@@ -3731,7 +3731,12 @@ typedef struct {
     int places_known;
     int roots_known;    /* 0 not read, 1 read, -1 in doubt */
     int unjudged;       /* asking `repository_target`, not the judge */
-    pr_words_t no_git;  /* folders without a `.git` */
+    pr_words_t no_git;  /* folders that are no repository */
+    pr_words_t build;   /* `StorageRoots.build` */
+    pr_words_t repos;   /* the `repos.*` paths */
+    pr_words_t remote_roots; /* `remote_roots.*`: 'D' for a trailing slash and star, else 'S', the host, "\n", the place */
+    const char *remote; /* judging what ssh runs: the host, and after a blank the `-o HostName=` one */
+    long long look_until; /* `pr_ms` when every `pr_holds_repository` of the command ends; 0 before the first */
     int finds, narrowed, follows; /* judging the starts of a deleting `find`, not an `rm`: see `pr_find_starts` */
 } pr_ctx_t;
 
@@ -4314,11 +4319,14 @@ static int pr_repo_root(const char *canonical) {
     return pr_canonical(text + 8, canonical, store) && pr_askable(store) && pr_child(store, "HEAD");
 }
 
+static int pr_scratch_name(const char *s, size_t k) {
+    return (k == 7 && dg_ieq(s, "scratch", 7)) || (k == 4 && dg_ieq(s, "temp", 4)) || (k == 3 && dg_ieq(s, "tmp", 3));
+}
+
 static int pr_maybe_scratch(const pr_ctx_t *x, const char *canonical, const char *key) {
     for (const char *s = canonical; *s;) {
         size_t k = strcspn(s, "/");
-        if ((k == 7 && dg_ieq(s, "scratch", 7)) || (k == 4 && dg_ieq(s, "temp", 4)) || (k == 3 && dg_ieq(s, "tmp", 3)))
-            return 1;
+        if (pr_scratch_name(s, k)) return 1;
         s += k + (s[k] == '/');
     }
     for (int i = 0; i < 3; i++)
@@ -5045,7 +5053,8 @@ static int pr_untracked(pr_ctx_t *x, const char *root, const char *rel) {
 
 /* STORAGE ROOTS -- C twin of `StorageRoots`, `_mounts`, `_drive` and `_mount_aliases`; the rules are
  * pinned by warm/tests/storage_root_forms.py, which runs through both. */
-enum { PR_K_KEPT = 1, PR_K_SCRATCH, PR_K_DURABLE, PR_K_LIST, PR_K_STORE, PR_K_REBUILDABLE, PR_K_REPO, PR_K_KIND = 7, PR_V_BARE = 8, PR_V_LIST = 16 };
+enum { PR_K_KEPT = 1, PR_K_SCRATCH, PR_K_DURABLE, PR_K_LIST, PR_K_STORE, PR_K_REBUILDABLE, PR_K_REPO, PR_K_REMOTE,
+       PR_K_KIND = 15, PR_V_BARE = 16, PR_V_LIST = 32 };
 #define PR_STORAGE "a registered storage root"
 typedef struct { const char *s; size_t n; } pr_span_t;
 
@@ -5056,6 +5065,11 @@ static int pr_ends(pr_span_t t, const char *tail) {
 
 static int pr_root_key(pr_span_t k, pr_span_t *store) {
     if (k.n > 6 && memcmp(k.s, "repos.", 6) == 0) return PR_K_REPO;
+    if (k.n > 13 && memcmp(k.s, "remote_roots.", 13) == 0) {
+        store->s = k.s + 13;
+        store->n = k.n - 13;
+        return PR_K_REMOTE;
+    }
     if (k.n > 7 && memcmp(k.s, "stores.", 7) == 0) {
         store->s = k.s + 7;
         store->n = k.n - 7;
@@ -5165,8 +5179,61 @@ static void pr_add_protected(pr_ctx_t *x, pr_span_t v) {
     if (deep) pr_add_root(x, &x->named.listed_deep, v, 0);
 }
 
-/* `_list_values`: the strings of the list that starts at `p`; of one that does not end, those before the break. */
-static void pr_add_list(pr_ctx_t *x, const char *p, const char *end) {
+/* Length of the home folder that the lower-cased `k` starts with: `_HOME_RE`. */
+static size_t pr_home_len(const char *k) {
+    size_t at = pr_starts(k, "/system/volumes/data/") ? 20 : 0, n;
+    if (pr_starts(k + at, "/home/")) n = at + 6;
+    else if (pr_starts(k + at, "/users/")) n = at + 7;
+    else if (pr_alpha(k[0]) && pr_starts(k + 1, ":/users/")) n = 9;
+    else return pr_starts(k, "/root") && (!k[5] || k[5] == '/') ? 5 : 0;
+    size_t name = strcspn(k + n, "/");
+    return name ? n + name : 0;
+}
+
+/* `_place`: the comparison key on another box; any home folder is `~`, upper and lower case are one. */
+static void pr_place(const pr_ctx_t *x, const char *canonical, char *out) {
+    char key[PR_PATH];
+    size_t n = strlen(canonical), home = 0;
+    if (n >= sizeof key) n = sizeof key - 1;
+    memcpy(key, canonical, n);
+    while (n && key[n - 1] == '/') n--;
+    if (!n) key[n++] = '/';
+    key[n] = '\0';
+    pr_lower(key);
+    for (int i = 0; i < 2 && !home; i++) {
+        size_t h = strlen(x->home_key[i]);
+        while (h && x->home_key[i][h - 1] == '/') h--;
+        if (h && h <= n && (!key[h] || key[h] == '/') && dg_ieq(key, x->home_key[i], h)) home = h;
+    }
+    if (!home) home = pr_home_len(key);
+    if (home) { out[0] = '~'; memcpy(out + 1, key + home, n - home + 1); }
+    else memcpy(out, key, n + 1);
+}
+
+/* `_Lists._add`: an entry of `remote_roots.<host>`. */
+static void pr_add_remote(pr_ctx_t *x, pr_span_t host, pr_span_t v) {
+    char canonical[PR_PATH], place[PR_PATH];
+    int deep = v.n > 1 && v.s[v.n - 1] == '*' && pr_sep(v.s[v.n - 2]);
+    if (deep) v.n -= 2;
+    char *raw = v.n ? pr_dup(x, v.s, v.n) : NULL;
+    if (!raw) return;
+    const char *folder = pr_expand_home(x, raw);
+    if (!*folder || strpbrk(folder, "*?$") || !pr_canonical(folder, NULL, canonical)) return;
+    pr_place(x, canonical, place);
+    char *entry = pr_alloc(x, host.n + strlen(place) + 2);
+    if (!entry) return;
+    entry[0] = deep ? 'D' : 'S';
+    memcpy(entry + 1, host.s, host.n);
+    entry[host.n + 1] = '\0';
+    pr_lower(entry + 1);
+    strcat(entry, "\n");
+    strcat(entry, place);
+    pr_push(x, &x->remote_roots, entry);
+}
+
+/* `_list_values`: the strings of the list that starts at `p`; of one that does not end, those before the break. With
+ * `host.s` the list is that host's, else `paths.protected_roots`. */
+static void pr_add_list(pr_ctx_t *x, pr_span_t host, const char *p, const char *end) {
     while (p < end) {
         if (pr_ws(*p) || *p == ',') p++;
         else if (*p == '#') while (p < end && *p != '\n') p++;
@@ -5174,7 +5241,8 @@ static void pr_add_list(pr_ctx_t *x, const char *p, const char *end) {
             pr_span_t v = { p + 1, 0 };
             while (v.s + v.n < end && v.s[v.n] != *p && v.s[v.n] != '\n') v.n++;
             if (v.s + v.n >= end || v.s[v.n] != *p) return;
-            pr_add_protected(x, v);
+            if (host.s) pr_add_remote(x, host, v);
+            else pr_add_protected(x, v);
             p = v.s + v.n + 1;
         } else return;
     }
@@ -5386,9 +5454,11 @@ static int pr_registered_roots(pr_ctx_t *x) {
                 pr_push(x, &marks, mark);
                 continue;
             }
-            if (kind == PR_K_LIST && (got_line & PR_V_LIST)) pr_add_list(x, v.s, end);
+            if ((kind == PR_K_LIST || kind == PR_K_REMOTE) && (got_line & PR_V_LIST)) pr_add_list(x, store, v.s, end);
             if (!kind || (got_line & (PR_V_LIST | PR_V_BARE))) continue;
             if (kind == PR_K_LIST) { pr_add_protected(x, v); continue; }
+            if (kind == PR_K_REMOTE) { pr_add_remote(x, store, v); continue; }
+            if (kind == PR_K_REPO) pr_add_root(x, &x->repos, v, 0);
             if (kind == PR_K_SCRATCH) pr_add_root(x, &x->named.scratch, v, 1);
             if (kind == PR_K_STORE) {
                 size_t had = stores.n;
@@ -5396,6 +5466,7 @@ static int pr_registered_roots(pr_ctx_t *x) {
                 if (stores.n > had) pr_push(x, &of, pr_dup(x, store.s, store.n));
             } else pr_add_root(x, kind == PR_K_DURABLE ? &x->named.durable : &x->named.kept, v, 0);
             if (kind == PR_K_KEPT || kind == PR_K_SCRATCH) pr_add_root(x, &x->named.others, v, 0);
+            if (kind == PR_K_KEPT) pr_add_root(x, &x->build, v, 0);
         }
     }
     free(text);
@@ -5687,11 +5758,46 @@ static int pr_below(const char *key, const char *root) {
     return di_eq(key, real) || pr_inside(key, real);
 }
 
-/* The judge of `repository_target`: 1 when `canonical` is there and lies in a git repository, 2 when it is a bare one; 0
- * also for a tool cache and anything in or below a scratch or temp folder. */
+static int pr_is_git_dir(const char *folder) {
+    return pr_child(folder, "HEAD") != PR_ABSENT && pr_child(folder, "objects") != PR_ABSENT && pr_child(folder, "refs") != PR_ABSENT;
+}
+
+typedef struct { size_t seen; long long until; int found; } pr_look_t;
+
+static int pr_look_at(void *at, const char *path, const char *name, int kind) {
+    pr_look_t *look = (pr_look_t *)at;
+    char p[2 * PR_PATH];
+    if (look->seen++ >= 4000 || pr_ms() > look->until) return 1;
+    /* PR_ABSENT is a junction: several Windows programs delete through one. */
+    if ((kind != PR_DIR && kind != PR_ABSENT) || snprintf(p, sizeof p, "%s/%s", path, name) >= PR_PATH) return 0;
+    return look->found = pr_child(p, ".git") == PR_FILE || pr_child(p, ".git/HEAD") != PR_ABSENT || pr_is_git_dir(p);
+}
+
+/* `_holds_repository`: one lies directly in `folder`. All looks of a command share 50 ms. */
+static int pr_holds_repository(pr_ctx_t *x, const char *folder) {
+    if (!x->look_until) x->look_until = pr_ms() + 50;
+    pr_look_t look = { 0, x->look_until, 0 };
+    pr_entries(folder, pr_look_at, &look);
+    return look.found;
+}
+
+static int pr_in_build_root(pr_ctx_t *x, const char *key) {
+    char real[PR_PATH];
+    for (size_t i = 0; i < x->build.n; i++) {
+        if (pr_inside(key, x->build.w[i])) return 1;
+        if (!pr_real_path(x->build.w[i], real)) continue;
+        pr_key(real);
+        if (pr_inside(key, real)) return 1;
+    }
+    return 0;
+}
+
+/* The judge of `repository_target`: 1 when `canonical` is there and lies in a git repository, 2 when a history goes with
+ * it: it lies in a bare one, or holds one directly and is not below the build root; 0 also for a tool cache and anything
+ * in or below a scratch or temp folder. */
 static int pr_in_repository(pr_ctx_t *x, const char *canonical) {
     static const char *const caches[] = { "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", NULL };
-    char at[PR_PATH], key[PR_PATH];
+    char at[PR_PATH], key[PR_PATH], folder[PR_PATH];
     if (!pr_real_path(canonical, at)) return 0;
     if (!x->roots_known) x->roots_known = pr_registered_roots(x);
     if (x->roots_known < 0) return 0;
@@ -5702,20 +5808,106 @@ static int pr_in_repository(pr_ctx_t *x, const char *canonical) {
     for (size_t i = 0; i < x->named.scratch.n; i++) if (pr_below(key, x->named.scratch.w[i])) return 0;
     const char *last = strrchr(at, '/');
     if (last && dg_in(last + 1, caches) && pr_is_dir(at)) return 0;
-    if (pr_child(at, "HEAD") != PR_ABSENT && pr_child(at, "objects") != PR_ABSENT && pr_child(at, "refs") != PR_ABSENT) return 2;
+    snprintf(folder, sizeof folder, "%s", at);
     while (!pr_listed(&x->no_git, at)) {
         if (pr_child(at, ".git") != PR_ABSENT) return 1;
+        if (pr_is_git_dir(at)) return 2;
         pr_push(x, &x->no_git, pr_dup(x, at, strlen(at)));
         char *s = strrchr(at, '/');
-        if (x->failed || !s || !s[1]) return 0;
+        if (x->failed) return 0;
+        if (!s || !s[1]) break;
         if (s == at || s[-1] == ':') s[1] = '\0'; else *s = '\0';
     }
+    return !pr_in_build_root(x, key) && pr_holds_repository(x, folder) ? 2 : 0;
+}
+
+/* A RECURSIVE DELETE THAT ssh RUNS ON ANOTHER BOX -- C twin of `coordinator_core/remote_rm_target.py`, which says the
+ * rules; both pass the table of `warm/tests/remote_delete_forms.py`.
+ * invariant: no path in a remote command is looked up on this box. */
+#define PR_FAR_ROOT "is a whole drive or filesystem"
+#define PR_FAR_HOME "is a home folder"
+#define PR_FAR_HOLDER "holds the home folders or the drives"
+
+/* `_Lists.of`: whether the list `name` holds for `names`, one or two host names. */
+static int pr_host_is(const char *names, const char *name, size_t n) {
+    if (pr_is(name, n, "any")) return 1;
+    for (const char *p = names; n && strlen(p) >= n; p++)
+        if (memcmp(p, name, n) == 0 && (p == names || strchr("-. ", p[-1])) && (!p[n] || strchr("-. ", p[n]))) return 1;
     return 0;
+}
+
+/* `_REPO_PARENT_RE` on the place `[s, s + n)`; a bare drive counts as its root. */
+static int pr_holds_repos(const char *s, size_t n) {
+    if (n >= 2 && s[0] == '~' && s[1] == '/') { s += 2; n -= 2; }
+    else if (n >= 2 && pr_alpha(s[0]) && s[1] == ':') {
+        if (n == 2) return 1;
+        s += 3;
+        n -= 3;
+    } else return 0;
+    return pr_is(s, n, "dev") || pr_is(s, n, "x");
+}
+
+/* `_MOUNT_RE`. */
+static int pr_is_mount(const char *key) {
+    int media = 0;
+    const char *p = NULL;
+    if (pr_starts(key, "/mnt/")) p = key + 5;
+    else if (pr_starts(key, "/media/")) { p = key + 7; media = 1; }
+    else if (pr_starts(key, "/run/media/")) { p = key + 11; media = 1; }
+    if (!p || !*p) return 0;
+    const char *below = strchr(p, '/');
+    return !below || (media && !strchr(below + 1, '/'));
+}
+
+/* `_reason`. */
+static const char *pr_remote_reason(const pr_ctx_t *x, const char *canonical) {
+    static const char *const holders[] = { "/home", "/users", "/system/volumes/data/home", "/system/volumes/data/users",
+                                           "/mnt", "/media", "/run/media", NULL };
+    char key[PR_PATH];
+    if (pr_root_spelling(canonical)) return PR_FAR_ROOT;
+    pr_place(x, canonical, key);
+    if (di_eq(key, "~")) return PR_FAR_HOME;
+    if (dg_in(key, holders) || (pr_alpha(key[0]) && di_eq(key + 1, ":/users"))) return PR_FAR_HOLDER;
+    if (pr_is_mount(key)) return PR_FAR_ROOT;
+    const char *last = strrchr(key, '/'), *name = last ? last + 1 : key;
+    size_t up = last ? (size_t)(last - key) : 0;
+    for (size_t i = 0; i < x->remote_roots.n; i++) {
+        const char *e = x->remote_roots.w[i], *root = strchr(e, '\n') + 1;
+        if (!pr_host_is(x->remote, e + 1, (size_t)(root - e) - 2)) continue;
+        if (di_eq(root, key) || pr_inside(root, key) || (e[0] == 'D' && strlen(root) == up && memcmp(root, key, up) == 0))
+            return "is or holds a protected folder of that box";
+    }
+    int git = 0;
+    for (const char *s = key; *s;) {
+        size_t k = strcspn(s, "/");
+        if (pr_scratch_name(s, k)) return NULL;
+        git |= pr_is(s, k, ".git");
+        s += k + (s[k] == '/');
+    }
+    if (git) return PR_GIT_STORE;
+    if (up == 1 && key[0] == '~' && !di_eq(name, "builds"))
+        return "is a folder directly in the home folder (~/scratch, ~/builds and ~/tmp are free)";
+    if (pr_holds_repos(key, strlen(key))) return "is a folder that holds repositories";
+    for (size_t i = 0; i < x->repos.n && pr_holds_repos(key, up); i++) {
+        const char *repo = strrchr(x->repos.w[i], '/');
+        if (repo && di_eq_ci(repo + 1, name)) return "has the name of one of our repositories";
+    }
+    return NULL;
+}
+
+static int pr_remote_refused(pr_ctx_t *x, const char *operand, const char *why) {
+    size_t host = strcspn(x->remote, " ");
+    if (x->reason && x->rcap)
+        snprintf(x->reason, x->rcap,
+                 "BLOCKED: over ssh to '%.*s', the delete of '%.300s' %s; no guard there checks it. "
+                 "Name a folder inside it, or ask a session on that box.", host > 100 ? 100 : (int)host, x->remote, operand, why);
+    return 1;
 }
 
 /* One operand of a recursive removal run in `here` (NULL: unknown). */
 static int pr_refuse_operand(pr_ctx_t *x, const char *operand, const char *here) {
-    if (x->finds && pr_find_root(operand)) return pr_find_refused(x, operand, "is a whole drive or the home directory");
+    if (x->finds && pr_find_root(operand))
+        return (x->remote ? pr_remote_refused : pr_find_refused)(x, operand, "is a whole drive or the home directory");
     char *shown = pr_dup(x, operand, strlen(operand));
     if (!shown) return 0;
     size_t n = strlen(shown), open = 0, shut = 0;
@@ -5758,6 +5950,13 @@ static int pr_refuse_operand(pr_ctx_t *x, const char *operand, const char *here)
     if (strpbrk(bare, "*?[")) return 0;
     char canonical[PR_PATH];
     if (!pr_canonical(target, here, canonical)) return 0;
+    if (x->remote) {
+        const char *there = pr_remote_reason(x, canonical);
+        /* `_lifted`. */
+        if (there && x->finds && x->narrowed && !di_eq(there, PR_FAR_ROOT) && !di_eq(there, PR_FAR_HOME) && !di_eq(there, PR_FAR_HOLDER))
+            there = NULL;
+        return there && !x->failed ? pr_remote_refused(x, operand, there) : 0;
+    }
     if (x->unjudged) {
         int found = pr_in_repository(x, canonical);
         if (!found || x->failed) return 0;
@@ -5807,8 +6006,8 @@ static int pr_heads_a_shell(pr_words_t w) {
     return 0;
 }
 
-/* `_as_judged`, in place: continued lines joined, heredoc bodies dropped. */
-static void pr_as_judged(char *t) {
+/* Continued lines joined, in place. */
+static void pr_join_lines(char *t) {
     char *w = t;
     for (char *r = t; *r; r++) {
         if (r[0] == '\r' && r[1] == '\n') continue;
@@ -5816,6 +6015,12 @@ static void pr_as_judged(char *t) {
         *w++ = *r;
     }
     *w = '\0';
+}
+
+/* `_as_judged`, in place: continued lines joined, heredoc bodies dropped. */
+static void pr_as_judged(char *t) {
+    char *w;
+    pr_join_lines(t);
     /* First pass measures: a heredoc that never closes removes nothing, as in the engine. */
     for (int write = 0; write < 2; write++) {
         const char *tag = NULL;
@@ -6017,7 +6222,7 @@ static int pr_walk(pr_ctx_t *x, const char *cmd, const char *base, int depth) {
         if (dg_in(verb, pr_shells) || dg_in(verb, pr_ps_hosts)) {
             const char *nested = depth < PR_MAX_DEPTH ? pr_nested(x, verb, args) : NULL;
             size_t held = x->nreads;
-            if (nested && *nested && !closed && pr_heads_a_shell(w)) {
+            if (nested && *nested && !closed && !x->remote && pr_heads_a_shell(w)) {
                 char *text = pr_dup(x, nested, strlen(nested));
                 if (!text) return 0;
                 pr_as_judged(text);
@@ -6058,6 +6263,18 @@ static int pr_delete_word(const char *t) {
     return 0;
 }
 
+/* `_HERE_STRING_BODY_RE`, in place: a PowerShell here-string body is data. */
+static void pr_drop_here_strings(char *text) {
+    for (char *p = text; (p = strchr(p, '@')) != NULL; p++) {
+        if ((p[1] != '"' && p[1] != '\'') || !(p[2] == '\n' || (p[2] == '\r' && p[3] == '\n'))) continue;
+        char end[4] = { '\n', p[1], '@', '\0' };
+        char *e = strstr(p + (p[2] == '\r' ? 4 : 3), end);
+        if (!e) continue;
+        *p = ' ';
+        memmove(p + 1, e + 3, strlen(e + 3) + 1);
+    }
+}
+
 enum { PR_ASK_DELETE, PR_ASK_FIND, PR_ASK_UNJUDGED };
 static int pr_protected(const char *cmd, size_t len, const char *cwd, char *reason, size_t rcap, int ask) {
     int finds = ask == PR_ASK_FIND;
@@ -6076,15 +6293,7 @@ static int pr_protected(const char *cmd, size_t len, const char *cwd, char *reas
     if (text && (finds || pr_delete_word(text))) {
         pr_look_around(&x);
         if (!x.failed) pr_guard_reads(&x, text, &x.reads[x.nreads++]);
-        /* `_HERE_STRING_BODY_RE`: a PowerShell here-string body is data. */
-        for (char *p = text; (p = strchr(p, '@')) != NULL; p++) {
-            if ((p[1] != '"' && p[1] != '\'') || !(p[2] == '\n' || (p[2] == '\r' && p[3] == '\n'))) continue;
-            char end[4] = { '\n', p[1], '@', '\0' };
-            char *e = strstr(p + (p[2] == '\r' ? 4 : 3), end);
-            if (!e) continue;
-            *p = ' ';
-            memmove(p + 1, e + 3, strlen(e + 3) + 1);
-        }
+        pr_drop_here_strings(text);
         if (!x.failed) r = pr_walk(&x, text, x.cwd && pr_canonical(x.cwd, NULL, base) ? base : NULL, 0);
     }
     pr_release(&x, NULL, 0);
@@ -6092,8 +6301,258 @@ static int pr_protected(const char *cmd, size_t len, const char *cwd, char *reas
     return r;
 }
 
+/* `_SSH_RE`: the word `ssh` in `[s, s + n)`. */
+static int pr_ssh_word(const char *s, size_t n) {
+    for (size_t i = 0; i + 3 <= n; i++)
+        if (dg_ieq(s + i, "ssh", 3) && (!i || !pr_word(s[i - 1])) && (i + 3 == n || !pr_word(s[i + 3]))) return 1;
+    return 0;
+}
+
+/* `_HEREDOC_RE` of `remote_rm_target` on one line: the closing word in `tag`, `tabs` for `<<-`. */
+static int pr_heredoc_opens(const char *line, size_t n, pr_span_t *tag, int *tabs) {
+    for (size_t i = 0; i + 2 < n; i++) {
+        if (line[i] != '<' || line[i + 1] != '<' || (i && line[i - 1] == '<')) continue;
+        for (int dash = line[i + 2] == '-'; dash >= 0; dash--) {
+            size_t j = i + 2 + (size_t)dash;
+            while (j < n && (line[j] == ' ' || line[j] == '\t')) j++;
+            size_t from = j;
+            if (j < n && (line[j] == '\'' || line[j] == '"')) {
+                const char *e = (const char *)memchr(line + j + 1, line[j], n - j - 1);
+                if (!e) continue;
+                from = j + 1;
+                j = (size_t)(e - line);
+            } else {
+                while (j < n && (pr_word(line[j]) || strchr(".+-", line[j]))) j++;
+                if (j == from) continue;
+            }
+            *tag = (pr_span_t){ line + from, j - from };
+            *tabs = dash;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* `_heredocs`: `cmd` without its heredoc bodies; `docs` gets the line that opens each and its body. */
+static const char *pr_heredocs(pr_ctx_t *x, const char *cmd, pr_words_t *docs) {
+    char *kept = pr_alloc(x, strlen(cmd)), *w = kept;
+    if (!kept) return "";
+    for (const char *line = cmd; line;) {
+        size_t n = strcspn(line, "\n");
+        const char *next = line[n] ? line + n + 1 : NULL;
+        pr_span_t tag = { NULL, 0 };
+        int tabs = 0;
+        if (w != kept || line != cmd) *w++ = '\n';
+        memcpy(w, line, n);
+        w += n;
+        for (const char *end = pr_heredoc_opens(line, n, &tag, &tabs) ? next : NULL; end;) {
+            size_t k = strcspn(end, "\n"), s = 0;
+            while (tabs && s < k && end[s] == '\t') s++;
+            const char *after = end[k] ? end + k + 1 : NULL;
+            if (k - s == tag.n && memcmp(end + s, tag.s, tag.n) == 0) {
+                pr_push(x, docs, pr_dup(x, line, n));
+                pr_push(x, docs, pr_dup(x, next, end > next ? (size_t)(end - next) - 1 : 0));
+                next = after;
+                break;
+            }
+            end = after;
+        }
+        line = next;
+    }
+    *w = '\0';
+    return x->failed ? "" : kept;
+}
+
+typedef struct { const char *names; pr_words_t words; const char *script; } pr_ssh_t;
+
+/* `_ssh`: 0 when `args` name no host. */
+static int pr_ssh(pr_ctx_t *x, pr_words_t args, pr_ssh_t *out) {
+    pr_words_t words = { NULL, 0 };
+    const char *host = NULL;
+    char *address = NULL;
+    size_t i;
+    memset(out, 0, sizeof *out);
+    for (i = 0; i < args.n; i++) {
+        const char *w = args.w[i], *r = w;
+        size_t n = strlen(w);
+        while (*r >= '0' && *r <= '9') r++;
+        if (pr_starts(w, "<<<")) out->script = w[3] ? w + 3 : i + 1 < args.n ? args.w[++i] : "";
+        else if (*r == '<' || *r == '>') i += w[n - 1] == '>' || w[n - 1] == '<' || (n >= 3 && di_eq(w + n - 3, "<<-"));
+        else pr_push(x, &words, w);
+    }
+    for (i = 0; i < words.n; i++) {
+        const char *w = words.w[i];
+        if (di_eq(w, "--")) {
+            i++;
+            if (!host && i < words.n) host = words.w[i++];
+            break;
+        }
+        if (w[0] == '-' && w[1]) {
+            size_t at = 1 + strcspn(w + 1, "BbcDEeFIiJLlmOoPpQRSWw");
+            const char *v = !w[at] ? "" : w[at + 1] ? w + at + 1 : i + 1 < words.n ? words.w[i + 1] : "";
+            if (w[at] == 'o' && !address && pr_starts_ci(v, "hostname") && (v[8] == '=' || v[8] == ' ')) {
+                v += 9;
+                while (pr_ws(*v)) v++;
+                size_t k = strcspn(v, " \t\r\n\f\v");
+                if (k) address = pr_dup(x, v, k);
+            }
+            i += w[at] && !w[at + 1];
+        } else if (!host) host = w;
+        else break;
+    }
+    if (!host || !*host || x->failed) return 0;
+    out->words.w = words.w + (i < words.n ? i : words.n);
+    out->words.n = i < words.n ? words.n - i : 0;
+    if (pr_starts(host, "ssh://")) host += 6;
+    if (strrchr(host, '@')) host = strrchr(host, '@') + 1;
+    /* `:\d+/?$` */
+    size_t n = strlen(host), e = n && host[n - 1] == '/' ? n - 1 : n, d = e;
+    while (d && host[d - 1] >= '0' && host[d - 1] <= '9') d--;
+    if (d < e && d && host[d - 1] == ':') n = d - 1;
+    const char *both[2] = { pr_dup(x, host, n), address };
+    char *names = both[0] ? pr_dup(x, pr_join(x, both, address ? 2 : 1), n + (address ? strlen(address) + 1 : 0)) : NULL;
+    if (!names || x->failed) return 0;
+    pr_lower(names);
+    out->names = names;
+    return 1;
+}
+
+static size_t pr_read_segments(pr_ctx_t *x, const char *text, pr_words_t **segs) {
+    size_t n = 0;
+    if (!pr_segments(x, text, 1, segs, &n)) pr_segments(x, text, 0, segs, &n);
+    return x->failed ? 0 : n;
+}
+
+/* `_reads_script`. */
+static int pr_reads_script(pr_ctx_t *x, pr_words_t words) {
+    if (!words.n) return 1;
+    pr_words_t *segs = NULL;
+    const char *text = pr_join(x, words.w, words.n);
+    size_t n = text ? pr_read_segments(x, text, &segs) : 0;
+    for (size_t s = 0; s < n; s++) {
+        pr_words_t args = { NULL, 0 };
+        const char *verb = pr_verb(x, segs[s], &args);
+        int ps = dg_in(verb, pr_ps_hosts), stdin_flag = 0, file = 0, options = 1;
+        if (!ps && !dg_in(verb, pr_shells)) continue;
+        const char *nested = pr_nested(x, verb, args);
+        for (size_t i = 0; i < args.n; i++) {
+            stdin_flag |= di_eq(args.w[i], "-s");
+            file |= di_eq_ci(args.w[i], "-file");
+            options &= args.w[i][0] == '-';
+        }
+        int none = !nested || !*nested;
+        if (ps ? (none || di_eq(nested, "-")) && !file : stdin_flag || (options && none)) return 1;
+    }
+    return 0;
+}
+
+/* `_PIPED_RE`. */
+static int pr_piped_to_ssh(const char *t) {
+    for (const char *bar = t; (bar = strchr(bar, '|')) != NULL; bar++) {
+        if (bar != t && bar[-1] == '|') continue;
+        const char *p = bar + 1;
+        if (*p == '&') p++;
+        for (;;) {
+            while (pr_ws(*p)) p++;
+            size_t n = 0;
+            while (p[n] && !pr_ws(p[n])) n++;
+            for (size_t i = 0; i + 3 <= n; i++)
+                if ((!i || pr_sep(p[i - 1])) && dg_ieq(p + i, "ssh", 3) && !pr_word(p[i + 3])) return 1;
+            size_t k = 0;
+            while (pr_word(p[k])) k++;
+            if (!k || k != n || !p[n]) break;
+            p += n;
+        }
+    }
+    return 0;
+}
+
+static int pr_ssh_find(pr_ctx_t *x, const char *cmd, int depth);
+
+/* `_on_the_other_box`: `words` and, on a line of its own, `script`, as `names` runs them. */
+static int pr_ssh_there(pr_ctx_t *x, const char *names, pr_words_t words, const char *script, int depth) {
+    const char *sent = pr_join(x, words.w, words.n);
+    char *text = sent ? pr_alloc(x, strlen(sent) + strlen(script) + 1) : NULL, *w = text, base[PR_PATH];
+    if (!text) return 0;
+    for (const char *r = sent; *r; r++) *w++ = *r;
+    if (*script) *w++ = '\n';
+    for (const char *r = script; *r; r++) *w++ = *r;
+    *w = '\0';
+    w = text;
+    for (const char *r = text; *r; r++) if (r[0] != '\\' || (r[1] != '$' && r[1] != '~')) *w++ = *r;
+    *w = '\0';
+    if (pr_ssh_find(x, text, depth + 1)) return 1;
+    pr_as_judged(text);
+    int asks[2] = { pr_delete_word(text), dg_has(text, strlen(text), "find") }, r = 0;
+    if (x->failed || (!asks[0] && !asks[1])) return 0;
+    if (!x->guard_home) pr_look_around(x);
+    if (!x->failed && !x->roots_known) x->roots_known = pr_registered_roots(x);
+    if (x->failed) return 0;
+    pr_drop_here_strings(text);
+    if (!*x->home[0] || !pr_canonical(x->home[0], NULL, base)) snprintf(base, sizeof base, "/home/unknown");
+    const char *outer = x->remote;
+    x->remote = names;
+    for (int finds = 0; finds < 2 && !r; finds++) {
+        x->finds = finds;
+        if (asks[finds]) r = pr_walk(x, text, base, 0);
+    }
+    x->finds = 0;
+    x->remote = outer;
+    return r;
+}
+
+/* `_find`. */
+static int pr_ssh_find(pr_ctx_t *x, const char *cmd, int depth) {
+    if (depth > PR_MAX_DEPTH || x->failed || !pr_ssh_word(cmd, strlen(cmd))) return 0;
+    pr_words_t docs = { NULL, 0 }, *segs = NULL, before = { NULL, 0 };
+    pr_ssh_t to;
+    const char *text = pr_heredocs(x, cmd, &docs);
+    for (size_t i = 0; i + 1 < docs.n && !x->failed; i += 2) {
+        size_t n = pr_read_segments(x, docs.w[i], &segs);
+        for (size_t s = 0; s < n && !x->failed; s++) {
+            pr_words_t args = { NULL, 0 };
+            if (di_eq(pr_verb(x, segs[s], &args), "ssh") && pr_ssh(x, args, &to) && pr_reads_script(x, to.words) &&
+                pr_ssh_there(x, to.names, to.words, docs.w[i + 1], depth)) return 1;
+        }
+    }
+    size_t n = pr_read_segments(x, text, &segs);
+    for (size_t s = 0; s < n && !x->failed; s++) {
+        pr_words_t w = segs[s], args = { NULL, 0 };
+        if (!w.n) continue;
+        if (di_eq(w.w[0], "(") || di_eq(w.w[0], ")")) { w.w++; w.n--; }
+        const char *verb = pr_verb(x, w, &args);
+        if (dg_in(verb, pr_shells) || dg_in(verb, pr_ps_hosts)) {
+            const char *nested = pr_nested(x, verb, args);
+            if (nested && pr_ssh_find(x, nested, depth + 1)) return 1;
+        } else if (di_eq(verb, "ssh") && pr_ssh(x, args, &to)) {
+            const char *script = to.script;
+            if (!script && before.n && pr_piped_to_ssh(text)) script = pr_join(x, before.w, before.n);
+            if (!script || !*script || !pr_reads_script(x, to.words)) script = "";
+            if (pr_ssh_there(x, to.names, to.words, script, depth)) return 1;
+        }
+        before = di_eq(verb, "echo") || di_eq(verb, "printf") ? args : (pr_words_t){ NULL, 0 };
+    }
+    return 0;
+}
+
+/* `remote_refusal`. */
+static int pr_ssh_deny(const char *cmd, size_t len, char *reason, size_t rcap) {
+    if (len > PR_MAX_COMMAND || !pr_ssh_word(cmd, len) || memchr(cmd, '\0', len)) return 0;
+    pr_ctx_t x;
+    memset(&x, 0, sizeof x);
+    x.reason = reason;
+    x.rcap = rcap;
+    char *text = pr_dup(&x, cmd, len);
+    if (text) pr_join_lines(text);
+    int r = text && pr_ssh_find(&x, text, 0) && !x.failed;
+    pr_release(&x, NULL, 0);
+    if (!r && reason && rcap) reason[0] = '\0';
+    return r;
+}
+
+/* `refusal`. */
 static int pr_delete_deny(const char *cmd, size_t len, const char *cwd, char *reason, size_t rcap) {
-    return pr_protected(cmd, len, cwd, reason, rcap, PR_ASK_DELETE);
+    return pr_ssh_deny(cmd, len, reason, rcap) || pr_protected(cmd, len, cwd, reason, rcap, PR_ASK_DELETE);
 }
 
 /* `find_refusal`. */

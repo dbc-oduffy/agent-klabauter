@@ -144,13 +144,18 @@ def _is_within(path: str, root: str) -> bool:
 
 
 def _resolves_under_machine_scratch_root(resolved: str) -> bool:
-    """True when `resolved` lies strictly below the machine-local `paths.scratch_root`.
+    """True when `resolved` lies strictly below the machine-local `paths.scratch_root`."""
+    return _resolves_under_machine_root(resolved, "paths.scratch_root")
+
+
+def _resolves_under_machine_root(resolved: str, key: str) -> bool:
+    """True when `resolved` lies strictly below the folder the machine-local registry names under `key`.
     In-process registry read, no spawn. An unset or unreadable key, or a root that is
     a filesystem root, never matches; the root itself is not exempt."""
     try:
         from coordinator_core import machine_resolver
 
-        raw = machine_resolver.registry_get("paths.scratch_root")
+        raw = machine_resolver.registry_get(key)
         if not raw:
             return False
         root = os.path.realpath(raw)

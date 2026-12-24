@@ -60,7 +60,8 @@ Contract:
 `--check-all` verb (batch registration verification, no dispatch of any
 kind): `hook-run --check-all` reads op names from stdin, one per line, or
 from `@<file>` when argv[1] is `@<path>`; blank lines and `#`-prefixed
-comments are ignored. Each name is resolved against the installed engine's
+comments are ignored. A retired name (`_RETIRED_HOOK_OPS`) counts as known:
+calling it is answered with silence. Each other name is resolved against the installed engine's
 registry (`coordinator_core.ops._registry_map.resolves`) WITHOUT dispatching
 it — no op body ever runs, no hook fires. This answers "is this name
 registered", not "does this hook work": registration is a necessary
@@ -68,7 +69,7 @@ precondition for a hook to fire at all, but a registered op can still refuse
 at runtime for reasons `--check-all` never probes (a required payload field
 absent, a scope gate, etc.) — resolving is not a claim that every resolved
 op executes cleanly. Exit codes:
-    0 — every name resolves (a summary line on stdout states the count and
+    0 — every name resolves or is retired (a summary line on stdout states the count and
         repeats the registration-is-not-execution boundary).
     2 — engine resolved, one or more names do not (or a name does not start
         with "hooks." — also reported as unresolved rather than crashing).
@@ -365,7 +366,7 @@ def _check_all(args: "list[str]") -> int:
     unresolved = []
     try:
         for name in names:
-            if not name.startswith("hooks.") or not resolves(name):
+            if name not in _RETIRED_HOOK_OPS and (not name.startswith("hooks.") or not resolves(name)):
                 unresolved.append(name)
     except Exception as exc:  # noqa: BLE001 -- probe failure is infrastructure (exit 3), not a finding
         sys.stderr.write("hook-run --check-all: probe failed: %s\n" % exc)

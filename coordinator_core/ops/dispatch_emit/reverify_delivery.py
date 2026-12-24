@@ -82,6 +82,7 @@ GENERATES = []
 
 _PHASE = "Delivery re-verify"
 _CRITERION_STATUSES = ("met", "not_met")
+_REJUDGE_STATUSES = (*_CRITERION_STATUSES, "indeterminate")
 _LEGACY_INDETERMINATE = "indeterminate"
 
 
@@ -96,6 +97,10 @@ _TESTS_FIELD = (
     ", tests: _tests ? { status: _tests.status ?? null, run: _tests.tests_run ?? null, "
     "failed: _tests.tests_failed ?? null, sidecar: _tests.sidecar_path ?? null, "
     "baseline_method: _tests.baseline_method ?? null, baseline: _tests.baseline ?? null } : null"
+)
+_OPEN_JUDGE_EVIDENCE = (
+    "reason", "differs_from_baseline", "baseline_output", "clauses", "withheld_clauses",
+    "falsifier", "observed", "roots_read", "failing", "failing_detail",
 )
 _CRITERION_FIELD = (
     ", criterion: _judge ? { status: _judge.status ?? null, "
@@ -1233,6 +1238,8 @@ def _recorded_criterion(repo_root: Path, criterion: dict) -> dict:
         "observation": criterion.get("observation"),
         "sidecar": None,
     }
+    if criterion["status"] == "indeterminate":
+        record.update({key: criterion[key] for key in ("coverage", *_OPEN_JUDGE_EVIDENCE) if key in criterion})
     rows = criterion.get("register_rows")
     if isinstance(rows, list):
         record["register_rows"] = [row for row in rows if isinstance(row, dict)]
@@ -1855,7 +1862,9 @@ def compose_rejudge_script(
         f"  return {{ reverify_delivery: {json.dumps(ident, sort_keys=True)}, "
         "criterion: _judge ? { status: _judge.status ?? null, observation: _judge.observation ?? null, "
         "register_rows: _judge.register_rows ?? null, coverage: _judge.coverage ?? null, "
-        "judged_files: _judge.judged_files ?? null } : null };\n"
+        "judged_files: _judge.judged_files ?? null, ...(_judge.status === 'indeterminate' ? { "
+        + ", ".join(f"{key}: _judge.{key}" for key in _OPEN_JUDGE_EVIDENCE)
+        + " } : {}) } : null };\n"
     )
 
 
@@ -2082,9 +2091,9 @@ def record_criterion_rejudge(
     if criterion:
         criterion = _met_over_red_coverage(criterion, plan_path, repo_root)
     status = (criterion or {}).get("status")
-    if not plan_id or status not in _CRITERION_STATUSES:
+    if not plan_id or status not in _REJUDGE_STATUSES:
         raise ReverifyRefused(
-            f"rejudge: needs a plan_id and a criterion status in {_CRITERION_STATUSES}, got {status!r}"
+            f"rejudge: needs a plan_id and a criterion status in {_REJUDGE_STATUSES}, got {status!r}"
         )
     try:
         judged_head = _head_sha(repo_root)
@@ -2293,7 +2302,11 @@ def main(argv: "Optional[list[str]]" = None) -> int:
                 repo_root=Path(args.repo_root) if args.repo_root else _repo_of_cwd(),
                 plan_id=ident.get("plan_id"),
                 head_sha=ident["head_sha"],
-                criterion={k: judged.get(k) for k in ("status", "observation", "register_rows", "coverage", "judged_files")},
+                criterion={
+                    key: judged[key]
+                    for key in ("status", "observation", "register_rows", "coverage", "judged_files", *_OPEN_JUDGE_EVIDENCE)
+                    if key in judged
+                },
                 session_id=args.session_id,
                 run_base_sha=ident.get("run_base_sha"),
                 plan_path=ident.get("plan_path"),

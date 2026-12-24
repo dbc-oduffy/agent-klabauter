@@ -1,6 +1,6 @@
 {
   "builder": "8c9b80f1-81aa-4884-8837-13e0a2b0043d",
-  "built_at": "2026-12-24T09:25:44+00:00",
+  "built_at": "2026-12-24T10:13:39+00:00",
   "command": [
     "python.exe",
     "-m",
@@ -27,15 +27,15 @@
   "compiler": "clang",
   "compiler_version": "clang version 22.1.8 (https://github.com/llvm/llvm-project ca7933e47d3a3451d81e72ac174dcb5aa28b59d1)",
   "door_c_sha256": "5bdf2229d5ae4bbd2b451f78e5bbada65436617b1d1b6bfcb1d95cb272f62588",
-  "engine_stamp": "sha:2bebee717dc58236ae69603da09f558ba4880b7f",
-  "image_sha256": "038a444c2ce41e1d7cf76ba1790b6a906db1f76b269062a2467f0c68d5844d18",
+  "engine_stamp": "sha:2d50e3f14673860cb6a750cd991353cb224b0cc7",
+  "image_sha256": "18cbfeebc961597d93f9a413c56996e266555facbada39ccf683fea8a1e38e43",
   "python_bin": "~/AppData/Local/Programs/Python/Python312/python.exe",
   "rendered_source_sha256": "5bdf2229d5ae4bbd2b451f78e5bbada65436617b1d1b6bfcb1d95cb272f62588",
   "require_warm": false,
   "sources": {
     "door.c": "5bdf2229d5ae4bbd2b451f78e5bbada65436617b1d1b6bfcb1d95cb272f62588",
-    "door_core.c": "33fa58d6b60f3baccca4d4eb60fc0774a15b133b3555970fce70f9da74c019ee",
-    "door_core.h": "0532c866e43f3c4b436a4a559903f61641830e14574ce781f96f4b1622be8995",
+    "door_core.c": "bd37c8962e0b74124d2acb816cf4287f0bed7e38c4abf5bd5cb4fcbc3f373efe",
+    "door_core.h": "1cae88e4c113941b6f6208f40da399b09984fa707ee5e61db77823166a53ae45",
     "door_env_set.h": "13614c8240fb847b3000642a624bd2447c04f2f939f9daebe021b6b60d6b2c60"
   }
 }

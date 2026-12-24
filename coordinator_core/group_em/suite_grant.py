@@ -87,6 +87,7 @@ RELAY_FAILED = "RELAY_FAILED"
 SCOPE_ROOT_MSYS_MANGLED = "SCOPE_ROOT_MSYS_MANGLED"
 REVOKE_KIND = "suite-grant-revoke"
 NO_PIN_REASON = "bad_signature:no_pin"
+WRONG_BOX_REASON = "wrong_grantee_box"
 SCOPE_ROOT_NOT_ABSOLUTE = "scope_root_not_absolute"
 
 _MSYS_ROOT = re.compile(
@@ -302,6 +303,29 @@ def _issuer_name(box: dict, home: Optional[Path]) -> str:
     return box_registry.local_box_id(home)
 
 
+def wrong_box_reason(home: Optional[Path]) -> str:
+    """``wrong_grantee_box`` plus the id of this box, so the issuer can sign for the box it reached."""
+    local = box_registry.local_box_id(home)
+    return WRONG_BOX_REASON if local == box_registry.LOCAL_BOX_ID else f"{WRONG_BOX_REASON}:{local}"
+
+
+def _reported_box(reply: object, stamped: object, home: Optional[Path]) -> Optional[str]:
+    """The id the far box gave in a ``wrong_grantee_box`` refusal, when this box may sign for it; else None.
+
+    ssh proved which machine answered, so its own id names the box the issuer meant. A box that names another one
+    gains nothing: that box verifies an envelope under the key of the member that delivers it. An id of this box,
+    or one the signed membership gives to another member, is never signed for."""
+    if not isinstance(reply, dict) or reply.get("ok") is True:
+        return None
+    kind, _, far = str(reply.get("reason", "")).partition(":")
+    if kind != WRONG_BOX_REASON or not box_registry._valid_id(far) or far == box_registry.LOCAL_BOX_ID:
+        return None
+    if box_registry.same_box(far, stamped) or names_this_box(far, home) or box_registry.is_own_box_id(far, home):
+        return None
+    member = member_box.member_for_issuer(far, home)
+    return far if member is None or box_registry.same_box(member, stamped) else None
+
+
 def _relay_grant(
     sid: str,
     holder: dict,
@@ -356,6 +380,10 @@ def _relay_grant(
         else:
             far = pinned.get("reason") if isinstance(pinned, dict) else None
             return IssueResult(False, f"{RELAY_FAILED}:{NO_PIN_REASON}:keypin_refused:{far or 'no_reply'}", None)
+    reported = _reported_box(reply, record["grantee_box_id"], home)
+    if reported is not None:
+        envelope = box_key.sign({**record, "grantee_box_id": reported}, home)
+        reply = transport.deliver_grant(box, envelope)
     if not isinstance(reply, dict) or reply.get("ok") is not True:
         far = reply.get("reason") if isinstance(reply, dict) else None
         return IssueResult(False, f"{RELAY_FAILED}:{far or 'no_reply'}", None)
@@ -487,7 +515,7 @@ def _receive_relayed_grant(
         if envelope.get("issuer_session_id") == grantee_sid:
             return {"ok": False, "reason": SELF_ISSUED}
         if not names_this_box(envelope.get("grantee_box_id"), home):
-            return {"ok": False, "reason": "wrong_grantee_box"}
+            return {"ok": False, "reason": wrong_box_reason(home)}
         issued, expires = _parse_iso(envelope.get("issued_at")), _parse_iso(envelope.get("expires_at"))
         current = time.time() if now is None else now
         if issued is None or expires is None or expires - issued > TTL_CEILING_MINUTES * 60:
@@ -646,7 +674,8 @@ def _revoke_remote(
     """Sign a revoke for ``box:session`` under this box's key and deliver it; the far box decides.
 
     An engine without ``issuer_member`` compares the raw id, so a grant it stored under this box's id answers
-    ``issuer_mismatch`` to the member name: that one reply is retried once under the id."""
+    ``issuer_mismatch`` to the member name: that one reply is retried once under the id. A far box that does not
+    know the name it was addressed by is asked again under the id it reports, as for the grant."""
     local = box_registry.local_box_id(home)
     box_id, grantee_sid = remote_identity.parse_key(grantee, local)
     if not _safe_sid(grantee_sid):
@@ -655,19 +684,23 @@ def _revoke_remote(
     if box is None:
         return IssueResult(False, unknown, None)
     transport = node_transport.select(box, directory)
+    target = box.get("box_id") or box_id
     for issuer_box in dict.fromkeys((_issuer_name(box, home), local)):
-        envelope = box_key.sign(
-            {
-                "kind": REVOKE_KIND,
-                "issuer_box_id": issuer_box,
-                "issuer_session_id": sid,
-                "grantee_session_id": grantee_sid,
-                "grantee_box_id": box.get("box_id") or box_id,
-                "revoked_at": _iso(time.time() if now is None else now),
-            },
-            home,
-        )
+        record = {
+            "kind": REVOKE_KIND,
+            "issuer_box_id": issuer_box,
+            "issuer_session_id": sid,
+            "grantee_session_id": grantee_sid,
+            "grantee_box_id": target,
+            "revoked_at": _iso(time.time() if now is None else now),
+        }
+        envelope = box_key.sign(record, home)
         reply = transport.deliver_revoke(box, envelope)
+        reported = _reported_box(reply, target, home)
+        if reported is not None:
+            target = reported
+            envelope = box_key.sign({**record, "grantee_box_id": target}, home)
+            reply = transport.deliver_revoke(box, envelope)
         if not isinstance(reply, dict) or reply.get("reason") != "issuer_mismatch":
             break
     if not isinstance(reply, dict) or reply.get("ok") is not True:

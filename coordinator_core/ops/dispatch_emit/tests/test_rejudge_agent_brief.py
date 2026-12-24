@@ -3,7 +3,9 @@ to the criterion judge matches the Workflow route's prompt, schema, ident and re
 
 from __future__ import annotations
 
+import hashlib
 import json
+from datetime import datetime, timezone
 import subprocess
 from pathlib import Path
 
@@ -13,6 +15,11 @@ import yaml
 from coordinator_core.ops.dispatch_emit import cli as cli_module
 from coordinator_core.ops.dispatch_emit import reverify_delivery as rd
 from coordinator_core.ops.dispatch_emit.ask_staged_prompts import bind_script_literals
+from coordinator_core.ops.dispatch_emit.verdict_supersession import (
+    criterion_at_current_bytes,
+    latest_criterion_record,
+    review_image,
+)
 from coordinator_core.ops.review_mint.execute_review import _prompt_literal
 from coordinator_core.ops.tests.test_rejudge_hand_worked_plan import _FLAGS, _case_one
 
@@ -115,6 +122,55 @@ def test_judge_json_accepts_the_whole_brief_as_ident_and_needs_no_run_record(tmp
         "--repo-root", str(repo),
     ]) == 0
     assert _record_fm(repo)["criterion"]["status"] == "met"
+
+
+def test_judge_file_records_open_evidence_and_supersedes_older_met(tmp_path, capsys, monkeypatch):
+    repo, plan = _case_one(tmp_path)
+    ident = _brief(repo, plan, capsys)["ident"]
+    review_rel = "review.md"
+    (repo / review_rel).write_text(
+        f"---\nplan_id: {ident['plan_id']}\nrecorded_at: 2000-01-01T00:00:00Z\n---\n",
+        encoding="utf-8",
+    )
+    ident["review_image"] = review_image(repo, review_rel)
+    files = [{
+        "path": plan.relative_to(repo).as_posix(),
+        "sha256": hashlib.sha256(plan.read_bytes()).hexdigest(),
+    }]
+    rd.record_criterion_rejudge(
+        repo_root=repo, plan_id=ident["plan_id"], head_sha=ident["head_sha"],
+        criterion={**_judged(), "judged_files": files}, judged_review=ident["review_image"],
+    )
+    assert criterion_at_current_bytes(repo, review_rel, ident["plan_id"])["status"] == "met"
+    judged = {
+        "status": "indeterminate", "observation": "Linux checks passed",
+        "reason": "multi-os-first-class awaits macOS", "baseline_output": "no exporter",
+        "clauses": [{"clause": "exports", "status": "met", "observed_ref": "XS/S/M"}],
+        "falsifier": {"verdict": "pass", "output_anchor": "three records"},
+        "judged_files": files,
+        "register_rows": [{"id": "R1", "status": "not_met", "evidence": "Linux output captured"}],
+        "differs_from_baseline": True,
+    }
+    scratch = tmp_path / "foreign"
+    scratch.mkdir()
+    monkeypatch.chdir(scratch)
+    raw = {**judged, "judge_status": "met", "sidecar": "untrusted"}
+    Path("judge.json").write_text(json.dumps(raw), encoding="utf-8")
+    Path("ident.json").write_text(json.dumps(ident), encoding="utf-8")
+
+    assert rd.main([
+        "record", "--judge-json", "judge.json", "--ident", "ident.json", "--repo-root", str(repo),
+    ]) == 0
+    rel = capsys.readouterr().out.strip()
+    recorded = yaml.safe_load((repo / rel).read_text(encoding="utf-8").split("---\n")[1])
+    assert recorded["kind"] == rd.REJUDGE_KIND
+    assert recorded["criterion"] == {
+        **judged, "judge_status": "indeterminate", "sidecar": None,
+    }
+    newest = latest_criterion_record(repo, ident["plan_id"], datetime.min.replace(tzinfo=timezone.utc))
+    assert newest["record_path"] == rel
+    assert newest["criterion"] == recorded["criterion"]
+    assert criterion_at_current_bytes(repo, review_rel, ident["plan_id"]) is None
 
 
 def test_judge_json_without_ident_is_refused(tmp_path, capsys):

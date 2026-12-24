@@ -60,10 +60,12 @@ def _registry_name_sets(home_path: Path) -> list[set]:
 
 
 def _matches(member: dict, user: Optional[str], name: str, registry: tuple = ()) -> bool:
-    """True when ``name`` names ``member``: by its roster box/host, or by any name set of a registry
+    """True when ``name`` names ``member``: by its roster box/host or signed ``box_id``, or by any name set of a registry
     row that shares one of those names (a box renamed since the roster was signed)."""
     fold = box_registry.fold_box_id
     names = {fold(member["box"]), fold(member["host"]), fold(member["host"].split(".")[0])}
+    if member.get("box_id"):
+        names.add(fold(member["box_id"]))
     canonical = _MEMBER_ID_ALIASES.get(fold(name))
     if canonical is not None:
         return canonical == fold(member["box"]) and (user is None or user == member["user"])

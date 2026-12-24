@@ -191,6 +191,7 @@ def test_receive_refuses_each_guard_reason_and_writes_nothing(two_boxes, case):
     else:
         envelope = _signed(two_boxes, grantee_session_id="sid-not-live")
     expected = {
+        "wrong_grantee_box": f"wrong_grantee_box:{two_boxes['idb']}",
         "grantee_not_live": suite_grant.GRANTEE_NOT_LIVE,
         "relative_root": _NOT_ABSOLUTE,
         "msys_root_on_posix": _NOT_ABSOLUTE,
@@ -741,6 +742,32 @@ def test_only_a_relay_box_is_told_the_member_name(monkeypatch, tmp_path, transpo
     monkeypatch.setattr(suite_grant.member_box, "own_member_name", lambda home=None: "machine-a")
     monkeypatch.setattr(box_registry, "local_box_id", lambda home=None: "box-00000001")
     assert suite_grant._issuer_name({"transport": transport}, tmp_path) == ("machine-a" if relayed else "box-00000001")
+
+
+@pytest.mark.parametrize(
+    ("reason", "signed_for"),
+    [
+        ("wrong_grantee_box:box-0000cafe", "box-0000cafe"),
+        ("wrong_grantee_box:box-0000beef", "box-0000beef"),  # signed for the member that was addressed
+        ("wrong_grantee_box:box-0000dead", None),  # signed for another member
+        ("wrong_grantee_box:machine-a", None),
+        ("wrong_grantee_box:GIPSY.local", None),
+        ("wrong_grantee_box:gipsy", None),  # nothing new to sign
+        ("wrong_grantee_box:box-00000001", None),  # the issuer itself
+        ("wrong_grantee_box:local", None),
+        ("wrong_grantee_box:", None),
+        ("wrong_grantee_box", None),  # an engine that reports no id
+        ("expired:box-0000cafe", None),
+    ],
+)
+def test_the_issuer_signs_again_only_for_the_id_of_the_box_it_reached(monkeypatch, tmp_path, reason, signed_for):
+    members = [{"box": "gipsy", "box_id": "box-0000beef"}, {"box": "machine-a", "box_id": "box-0000dead"}]
+    monkeypatch.setattr(suite_grant.member_box, "member_for_issuer",
+                        lambda far, home=None: suite_grant.member_box.member_name_for_issuer(members, far))
+    monkeypatch.setattr(suite_grant.member_box, "own_member_name", lambda home=None: None)
+    monkeypatch.setattr(box_registry, "local_box_id", lambda home=None: "box-00000001")
+    assert suite_grant._reported_box({"ok": False, "reason": reason}, "gipsy", tmp_path) == signed_for
+    assert suite_grant._reported_box({"ok": True, "reason": reason}, "gipsy", tmp_path) is None
 
 
 @pytest.mark.parametrize(

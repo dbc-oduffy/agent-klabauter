@@ -165,6 +165,117 @@ def test_empty_sha_is_not_applicable_and_ships_nothing(tmp_path: Path) -> None:
     assert (repo / PER_PLAN).read_bytes() == before
 
 
+@pytest.mark.parametrize(
+    ("scenario", "plan_changed", "shipped", "ship_status"),
+    [
+        ("non-final", True, [], None),
+        ("linked-plans", True, [], None),
+        ("final", True, [ROADMAP, PER_PLAN], "ran"),
+        ("skip", True, [PER_PLAN], "ran"),
+        ("partial", True, [ROADMAP], "failed"),
+        ("stamp-only", True, [], "not-applicable"),
+        ("no-op", False, [], "not-applicable"),
+        ("peer-edit", False, [], "not-applicable"),
+    ],
+)
+def test_resolve_reports_uncommitted_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str,
+    plan_changed: bool, shipped: list[str], ship_status: str | None,
+) -> None:
+    import asyncio
+    import subprocess
+
+    from coordinator_core.ipc import get_op_handler
+    from coordinator_core.ops.tests.test_plan_tasks_mutate import _PLAN_WITH_TASKS, _valid_task
+    from coordinator_core.win_portability import no_console_creationflags
+
+    import yaml
+
+    repo = _make_git_repo(tmp_path)
+
+    def git(*args: str) -> bytes:
+        return subprocess.check_output(["git", *args], cwd=repo, **no_console_creationflags())
+
+    plan = repo / PLAN
+    if scenario == "linked-plans":
+        external = tmp_path / "shared-plans"
+        external.mkdir()
+        (repo / "docs").mkdir(exist_ok=True)
+        try:
+            (repo / "docs/plans").symlink_to(external, target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"Cannot make a directory link here ({exc})")
+    plan.parent.mkdir(parents=True)
+    plan_text = _PLAN_WITH_TASKS.replace('status: draft', f'status: draft\ndeliverable_id: {DID}')
+    if scenario in ("non-final", "linked-plans"):
+        plan_text = plan_text.replace("\n```\n", "\n" + yaml.safe_dump([_valid_task()]) + "```\n", 1)
+    if scenario not in ("stamp-only", "no-op", "peer-edit"):
+        _baton(repo, ROADMAP, did=DID, state="shipped" if scenario == "skip" else "in_flight")
+        _baton(repo, PER_PLAN, did=DID)
+    if scenario == "partial":
+        path = repo / PER_PLAN
+        path.write_text(
+            path.read_text(encoding="utf-8").replace("status: claimed", "status: invalid"),
+            encoding="utf-8",
+        )
+    plan.write_text(plan_text, encoding="utf-8")
+
+    head = git("rev-parse", "HEAD")
+    resolve = get_op_handler("plan.tasks.mutate")
+    assert resolve is not None
+    params = {
+        "verb": "resolve", "plan_path": PLAN, "id": "C1", "disposition": "coded",
+        "disposition_ref": head.decode().strip(),
+    }
+    monkeypatch.chdir(tmp_path)
+    if scenario in ("stamp-only", "no-op", "peer-edit"):
+        assert asyncio.run(resolve(params, repo_root=repo / ".git"))["landed_stamp"] == "ok"
+        if scenario == "stamp-only":
+            plan.write_text(
+                plan.read_text(encoding="utf-8").replace("status: landed", "status: draft"),
+                encoding="utf-8",
+            )
+
+    def contents() -> dict[str, bytes]:
+        return {rel: (repo / rel).read_bytes() for rel in (PLAN, ROADMAP, PER_PLAN)
+                if (repo / rel).exists()}
+
+    if scenario == "peer-edit":
+        from coordinator_core.execute_plan_assemble import close_out_and_stamp
+
+        locked_rmw = close_out_and_stamp.locked_rmw
+
+        def peer_then_stamp(target, mutate, **kwargs):
+            locked_rmw(target, lambda old: old + "\nA peer edited the plan.\n", **kwargs)
+            return locked_rmw(target, mutate, **kwargs)
+
+        monkeypatch.setattr(close_out_and_stamp, "locked_rmw", peer_then_stamp)
+
+    before = contents()
+    if scenario == "peer-edit":
+        before[PLAN] += b"\nA peer edited the plan.\n"
+    refs = git("show-ref")
+    index = (repo / ".git" / "index").read_bytes()
+    result = asyncio.run(resolve(params, repo_root=repo / ".git"))
+    after = contents()
+    changed = {rel for rel in before.keys() | after.keys() if before.get(rel) != after.get(rel)}
+    assert result["exit_code"] == 0, result
+    assert changed == set(([PLAN] if plan_changed else []) + shipped), result
+    assert result["uncommitted_paths"] == ([PLAN] if plan_changed else []) + shipped, result
+    if ship_status is None:
+        assert "landed_stamp" not in result
+        assert "batons_shipped" not in result
+    else:
+        assert result["landed_stamp"] == "ok"
+        assert result["batons_shipped"]["status"] == ship_status
+        if scenario == "partial":
+            assert result["batons_shipped"]["batons"] == [ROADMAP, PER_PLAN]
+            assert PER_PLAN in result["batons_shipped"]["detail"]
+    assert git("rev-parse", "HEAD") == head
+    assert git("show-ref") == refs
+    assert (repo / ".git" / "index").read_bytes() == index
+
+
 def _rows(*pairs: tuple) -> str:
     out = ["", "```yaml plan-tasks"]
     for i, (disposition, ref) in enumerate(pairs):

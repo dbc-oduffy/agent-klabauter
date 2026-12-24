@@ -301,9 +301,23 @@ def _run_digest(
 @pytest.mark.parametrize(
     "falsifier_js, expected, decision",
     [
-        # The boolean wins over the agent's own status in both directions.
-        ("{status:'not_met', differs_from_baseline:true, observation:'ok'}", "met", None),
+        # `met` needs the status and the boolean; a changed baseline does not settle an open gate.
+        ("{status:'met', differs_from_baseline:true, observation:'ok'}", "met", None),
+        ("{status:'not_met', differs_from_baseline:true, observation:'ok'}", "not_met", "falsifier not met"),
+        (
+            "{status:'indeterminate', differs_from_baseline:true, observation:'ok', reason:'macOS not checked'}",
+            "indeterminate",
+            "falsifier indeterminate: macOS not checked",
+        ),
+        ("{status:'indeterminate', differs_from_baseline:false}", "indeterminate", "falsifier indeterminate"),
         ("{status:'met', differs_from_baseline:false, observation:'ok'}", "not_met", "falsifier not met"),
+        ("{differs_from_baseline:true}", "indeterminate", "falsifier indeterminate"),
+        ("{status:'unknown', differs_from_baseline:true}", "indeterminate", "falsifier indeterminate"),
+        ("{status:'not_run', differs_from_baseline:true}", "indeterminate", "falsifier indeterminate"),
+        ("{differs_from_baseline:false}", "indeterminate", "falsifier indeterminate"),
+        ("{}", "indeterminate", "falsifier indeterminate"),
+        ("{status:'unknown'}", "indeterminate", "falsifier indeterminate"),
+        ("{status:'not_run'}", "indeterminate", "falsifier indeterminate"),
         # A null result (halted run) is not_run.
         ("null", "not_run", None),
         # Legacy result with no boolean: the agent's status, regex-demoted.
@@ -319,7 +333,7 @@ def _run_digest(
         ("{status:'not_met', reason:'not wired up: op.x'}", "not_met", "falsifier not met: not wired up: op.x"),
     ],
 )
-def test_criterion_status_is_computed_from_differs_from_baseline(tmp_path, falsifier_js, expected, decision):
+def test_criterion_status_requires_an_explicit_verdict(tmp_path, falsifier_js, expected, decision):
     digest = _run_digest(tmp_path, falsifier_js=falsifier_js)
     assert digest["criterion"]["status"] == expected
     assert digest["decision_required"] == decision

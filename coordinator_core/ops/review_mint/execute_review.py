@@ -63,7 +63,13 @@ from coordinator_core.ops import requirement_register as _rr
 from coordinator_core.ops.requirement_register import JudgeEvidence
 from coordinator_core.frontmatter.primitives import split_frontmatter
 from coordinator_core.session import record_homes
-from coordinator_core.verify_coverage.contract import VERDICTS as COVERAGE_VERDICTS
+from coordinator_core.verify_coverage.contract import (
+    RED_VERDICTS,
+    REQUIREMENT_SCOPE_UNDECLARED,
+    REQUIREMENT_SCOPE_UNDECLARED_REMEDY,
+    UNCHECKABLE,
+    VERDICTS as COVERAGE_VERDICTS,
+)
 
 _DELIVERY_VERIFIER_AGENT_TYPE = "coordinator:delivery-verifier"
 
@@ -3262,8 +3268,8 @@ _JUDGE_PREAMBLE = (
     "the REQUIRED boolean `differs_from_baseline`: true only if what you observed "
     "differs from the baseline in the way the criterion describes, false otherwise "
     "(including when it matches the baseline), and copy the baseline you compared against as `baseline_output` "
-    "(empty string if none). The run's verdict is computed from that boolean; "
-    "`status` must agree with it. When claimed requirement rows are listed, also return "
+    "(empty string if none). `met` needs that boolean true; never set it false to hold "
+    "back `met`: a gate still open is 'indeterminate'. When claimed requirement rows are listed, also return "
     "`register_rows`: one {id, claim, status, wired, surface, observed_ref} per row you weighed, "
     "`claim` this-plan for a row this plan claims; `status` met only when the work is done, "
     "`wired` true only when a user-reachable entry point on the row's surface invokes it, and "
@@ -3276,11 +3282,13 @@ _JUDGE_PREAMBLE = (
     "shipped, why it matters, what the EM must still do), optional `lesson_candidates` (each "
     "{title, body, change_kind, target_wiki}, only for a lesson this run demonstrated), and "
     "`authored_by: terminal-judge`; omit all three when `status` is not met. "
-    "A clause you cannot observe because this run's guard denies the leg (a Playwright/e2e "
-    "suite, say) is not met on assertion: report it indeterminate and name the door "
-    "`coordinator-invoke criterion_evidence.record '{\"plan_path\":..., \"clause\":..., "
-    "\"command\":..., \"output_path\":...}'`, which the EM uses to record the command it ran "
-    "and its raw output. When the sidecar holds `criterion_evidence` entries, weigh each as "
+    "Report a clause indeterminate when this run's guard blocks the tests needed to observe it. "
+    "Return the complete list of blocked test commands in a single response. "
+    "Name the clause each command would verify. Give the EM this evidence recording example: "
+    "`coordinator-invoke criterion_evidence.record '{\"plan_path\":\"docs/plans/example.md\", "
+    "\"clause\":\"AC-1\", \"command\":\"pytest tests/test_example.py\", "
+    "\"output_path\":\"test-output.txt\", \"exit_code\":0}'`. The EM substitutes the actual plan, clause, command, "
+    "raw output path and integer exit code. When the sidecar holds `criterion_evidence` entries, weigh each as "
     "observed evidence (command plus output), never as the EM's say-so; the verdict stays yours."
 )
 
@@ -3332,6 +3340,25 @@ PM_WORDS_RULE = (
     f"{PM_WORDS_SEARCH} Return `coverage` {{verdict, requirement_sites, instrument_roots, "
     "missed_sites}; verdict COVERED only when every site is reached. `met` over a red coverage never completes the run."
 )
+
+
+def _pm_coverage_lead(coverage_report: Optional[dict]) -> str:
+    if not coverage_report:
+        return ""
+    verdict = coverage_report.get("verdict")
+    if verdict not in RED_VERDICTS or verdict == UNCHECKABLE:
+        return ""
+    missed_sites = json.dumps(coverage_report.get("missed_sites", []))
+    remedy = (
+        REQUIREMENT_SCOPE_UNDECLARED_REMEDY
+        if verdict == REQUIREMENT_SCOPE_UNDECLARED
+        else "Extend the instrument's roots or match rule to cover every missed site."
+    )
+    return (
+        f"Red PM coverage: {verdict}. This coverage verdict forces `not_met` if the judge returns `met`.\n"
+        f"missed_sites: {missed_sites}\n"
+        f"{remedy}\n\n"
+    )
 
 
 def pm_words_clause(coverage_report: Optional[dict], pm_verbatims: Optional[List[Tuple[str, str]]] = None) -> str:
@@ -3624,7 +3651,7 @@ def _criterion_judge_prompt(
         f"in `failing` and each one's first error line in `{FAILING_DETAIL_FIELD}`. "
     )
     prompt = (
-        f"{prompt_head}\n\n{_JUDGE_PREAMBLE}{interpreter}\n"
+        f"{_pm_coverage_lead(coverage_report)}{prompt_head}\n\n{_JUDGE_PREAMBLE}{interpreter}\n"
         f"{_tier1_clause(evidence)}\n"
         f"plan_path: {plan_path} (its sizing_object field names the sizing)\n"
         f"run_base_sha: {run_base_sha}\n"

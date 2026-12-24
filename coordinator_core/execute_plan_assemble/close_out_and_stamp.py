@@ -1411,6 +1411,7 @@ def _stamp_plan_landed(
     dry_run: bool = False,
     plan_text: Optional[str] = None,
     timeout: float = LOCK_TIMEOUT_SECS,
+    written_paths: Optional[list[str]] = None,
 ) -> int:
     """Flips a plan's `status:` frontmatter field to `landed` (D9) -- the
     intermediate status meaning "every chunk's code is on the branch, but
@@ -1452,7 +1453,9 @@ def _stamp_plan_landed(
 
     `timeout` (seconds) is forwarded to `locked_write.locked_rmw`'s own
     `timeout` on the disk-read path only (see below) -- test-only knob,
-    live callers rely on the default `LOCK_TIMEOUT_SECS`."""
+    live callers rely on the default `LOCK_TIMEOUT_SECS`.
+
+    If supplied, `written_paths` receives `plan_path` after a completed write."""
     # C1 (plan_tasks_mutate.resolve) now
     # calls this function from a hot path reached far more frequently and
     # from more concurrent contexts than the low-frequency close-out
@@ -1540,6 +1543,8 @@ def _stamp_plan_landed(
         if not dry_run and "noop_message" not in state:
             with open(plan_path, "w", encoding="utf-8", newline="") as f:
                 f.write(new_text)
+            if written_paths is not None:
+                written_paths.append(plan_path)
 
         if "noop_message" in state:
             print(state["noop_message"])
@@ -1570,6 +1575,8 @@ def _stamp_plan_landed(
     if "noop_message" in state:
         print(state["noop_message"])
         return 0
+    if written_paths is not None:
+        written_paths.append(plan_path)
     print(f"close-out-and-stamp: {plan_path} status \"{state['prior_status']}\" → landed")
     return 0
 

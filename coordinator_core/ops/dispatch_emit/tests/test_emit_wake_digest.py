@@ -656,7 +656,7 @@ def _criterion_status_regex(script: str) -> Pattern[str]:
     """The emitted contradiction guard's JS regex literal, as a Python pattern."""
     import re
 
-    m = re.search(r"\(_falsifierResult\.status === 'met' && /(.+?)/i\.test\(", script)
+    m = re.search(r"/([^/\n]+)/i\.test\(_falsifierResult\.observation", script)
     assert m, "criterion.status carries no met-vs-observation contradiction guard"
     return re.compile(m.group(1), re.IGNORECASE)
 
@@ -670,14 +670,13 @@ def test_a_met_criterion_whose_observation_says_baseline_matched_is_reported_not
     falsifier = {"how": "run it", "baseline_output": "absent", "expected_when_true": "present"}
     script = compose_script(waves, name="wf", description="falsifier", falsifier=falsifier, **REVIEW_KW)
 
-    assert "? 'not_met' : _falsifierResult.status))) : 'not_run')" in script
     guard = _criterion_status_regex(script)
     assert guard.search("baseline matches ('absent'). Exit criterion not yet met")
     assert guard.search("output matches the baseline")
     assert guard.search("criterion not met")
     assert not guard.search("output is 'present', differs from the baseline: criterion satisfied")
     # The same demoted value feeds decision_required, not only criterion.status.
-    assert script.count("'not_met' : _falsifierResult.status") >= 2
+    assert script.count(guard.pattern) >= 2
 
 
 def test_a_halted_or_unanswered_row_is_not_blanket_labelled_not_started() -> None:
@@ -694,20 +693,16 @@ def test_a_halted_or_unanswered_row_is_not_blanket_labelled_not_started() -> Non
     assert line.index("'no_answer'") < line.index("'blocked'") < line.index("'partial'")
 
 
-def test_criterion_status_is_computed_from_the_boolean_before_the_agents_status() -> None:
-    """The boolean leg precedes the legacy status/regex leg, and a null result is
-    `not_run` in the criterion block, the run record and decision_required alike."""
+def test_criterion_status_checks_the_explicit_verdict_before_the_boolean() -> None:
     waves = [[_row("C1", ["coordinator_core/ops/dispatch_emit/wave_map.py"])]]
     falsifier = {"how": "run it", "baseline_output": "absent", "expected_when_true": "present"}
     script = compose_script(waves, name="wf", description="falsifier", falsifier=falsifier, **REVIEW_KW)
     expr = (
-        "(_falsifierResult ? (_falsifierResult.differs_from_baseline === true ? 'met' : "
-        "(_falsifierResult.differs_from_baseline === false ? 'not_met' : "
+        "(_falsifierResult == null ? 'not_run' : "
+        "(_falsifierResult.status === 'met' ? "
+        "((_falsifierResult.differs_from_baseline === false || "
     )
     assert script.count(expr) >= 2  # criterion.status, decision_required
-    assert ": 'not_run')" in script
-    first = script.index(expr)
-    assert first < script.index("_falsifierResult.status === 'met'", first)
 
 
 def test_composed_script_routes_a_pass_with_skips_and_tells_the_agent_to_report_skips() -> None:

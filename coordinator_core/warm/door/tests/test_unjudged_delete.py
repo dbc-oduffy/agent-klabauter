@@ -156,6 +156,8 @@ def _built(w: Path) -> Path:
 
 
 def test_the_world_gets_its_answers_from_both(selftest: Path, places: Dict[str, str], world: Path) -> None:  # noqa: F811
+    (Path(places["{out}"]) / "registry" / "registry.local.toml").write_text(
+        f"\"paths.build_root\" = '{world.as_posix()}/builds'\n", encoding="utf-8")
     rows = forms.WORLD_ROWS + (forms.WORLD_LINK_ROWS if os.name != "nt" else [])
     payloads = [{**_payload("Bash", command.replace("{w}", world.as_posix()), places), "cwd": (world / cwd).as_posix()}
                 for command, cwd, _refused in rows]

@@ -42,6 +42,7 @@ from coordinator_core.bash_guards._dc_git_probe import (
     _rm_peer_claim_of,
 )
 from coordinator_core.protected_rm_target import _GIT_STORE, _in_git_store, protected_target
+from coordinator_core.bash_guards._rm_work_elsewhere import deny, held_deny, remote_deny
 from coordinator_core.bash_guards._dc_git_shared import _bt_leading_cd_prefix_cwd, _new_git_memo
 from coordinator_core.bash_guards._dc_shell_text import (
     _join_backslash_newlines,
@@ -74,6 +75,7 @@ from coordinator_core.bash_guards.destructive_rm_support import (
     _is_same_dir,
     _is_within,
     _ps_recurse_flag,
+    _resolves_under_machine_root,
     _resolves_under_machine_scratch_root,
     _resolves_under_repo_scratch,
     _rm_flush_touch,
@@ -154,6 +156,10 @@ def check_destructive_rm(
         return None
     cmd = _crlf_strip(cmd)
     cmd = _join_backslash_newlines(cmd)
+    # Ahead of the heredoc strip: a heredoc can be the script another box runs.
+    _remote = None if _unwrapped or _override("COORDINATOR_ALLOW_RM", payload=payload) else remote_deny(cmd)
+    if _remote:
+        return _remote
     cmd = _strip_heredoc_bodies(cmd)
 
     # The `\brm\b` gate is BASH-shaped: PowerShell's `Remove-Item` and its
@@ -194,12 +200,7 @@ def check_destructive_rm(
         else _protected_rm_target(cmd, _rm_session_cwd)
     )
     if _protected:
-        _text = "BLOCKED: recursive delete of '%s' %s. Delete a named folder inside it instead." % _protected
-        return _alt_record(
-            "deny", "destructive-rm", _text, (),
-            report="the removal you need", authorize="deleting a protected directory",
-            em_text=_text,
-        )
+        return deny("BLOCKED: recursive delete of '%s' %s. Delete a named folder inside it instead." % _protected, "deleting a protected directory")
     # A leading `cd <dir> &&` moves the executed command's cwd, and with it the repo.
     _rm_cwd = _bt_leading_cd_prefix_cwd(cmd, _rm_session_cwd) or _rm_session_cwd
 
@@ -680,6 +681,9 @@ def check_destructive_rm(
                     clone_failed = (
                         None
                         if tgt_is_bare
+                        else _unborn_scratch_repo.clone_failures(tgt_abs, _memo_run_git)
+                        if _resolves_under_machine_root(tgt_abs, "paths.build_root")
+                        and os.path.isdir(os.path.join(tgt_abs, ".git"))
                         else _unborn_scratch_repo.scratch_clone_failures(tgt_abs, _memo_run_git)
                     )
                     if clone_failed == []:
@@ -882,8 +886,13 @@ def check_destructive_rm(
     _late: List[Dict[str, Any]] = []
 
     def _late_judge(canonical: str, _contents: bool, _texts: Tuple[str, ...]) -> Optional[str]:
-        store = not rm_override and _in_git_store(canonical)
+        folder = _abs_path(canonical) if os.path.isdir(canonical) else ""
+        store = not rm_override and (_in_git_store(canonical) or bool(folder) and _repos.in_git_dir(folder))
         if not store and _rm_untracked.record_folder(canonical) is None:
+            held = held_deny(folder, _memo_run_git) if folder and not (rm_override or _is_scratch_or_temp(canonical)) else None
+            if held:
+                _late.append(held)
+                return "holds a repository"
             return None
         if _is_scratch_or_temp(canonical):
             return None
@@ -899,15 +908,9 @@ def check_destructive_rm(
     if _late_target and _late_target[1] != _GIT_STORE:
         return _late[-1]
     if _late_target:
-        _text = (
+        return deny(
             "BLOCKED: 'rm' would delete part of the git store at '%s'. This corrupts/destroys repository history "
-            "irreversibly — no checkout, reflog, or stash recovers it." % _late_target[0]
-        )
-        return _alt_record(
-            "deny", "destructive-rm", _text, (),
-            report="the git-store removal you need", authorize="deleting part of the git store",
-            em_text=_text,
-        )
+            "irreversibly — no checkout, reflog, or stash recovers it." % _late_target[0], "deleting part of the git store")
 
     # BX-13: a `sh -c '...'`/`bash -c "..."` (etc.) wrapper's quoted argument
     # is executed, not inert text -- unwrap and re-scan it too.

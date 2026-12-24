@@ -578,10 +578,10 @@ int door_protected_delete_verdict(const char *payload, size_t plen, char *reason
     "The guard's worker stopped before it gave a verdict on '%.300s', which is inside a git repository; untracked files " \
     "there cannot be restored. Run it again."
 #define DOOR_BARE_REFUSAL \
-    "The guard gave no verdict in time on '%.300s', which is a bare git repository; its history cannot be restored. " \
+    "The guard gave no verdict in time on '%.300s', which holds the history of a git repository; it cannot be restored. " \
     "Run it again."
 #define DOOR_BARE_WORKER_LOST \
-    "The guard's worker stopped before it gave a verdict on '%.300s', which is a bare git repository; its history cannot " \
+    "The guard's worker stopped before it gave a verdict on '%.300s', which holds the history of a git repository; it cannot " \
     "be restored. Run it again."
 #define DOOR_WORK_LOSS_TEXT 640
 int door_work_loss_without_verdict(const char *payload, size_t plen, int why, char *form, size_t cap,

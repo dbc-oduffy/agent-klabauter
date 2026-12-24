@@ -87,7 +87,7 @@ def _revoke_checks(envelope: dict, home: Path, member: Optional[str]) -> Optiona
     ):
         return "bad_record"
     if not suite_grant.names_this_box(envelope.get("grantee_box_id"), home):
-        return "wrong_grantee_box"
+        return suite_grant.wrong_box_reason(home)
     return None
 
 

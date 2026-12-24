@@ -34,14 +34,15 @@ DELETE_WORKER_LOST = (
     "there cannot be restored. Run it again."
 )
 BARE_REFUSAL = (
-    "The guard gave no verdict in time on '%.300s', which is a bare git repository; its history cannot be restored. "
+    "The guard gave no verdict in time on '%.300s', which holds the history of a git repository; it cannot be restored. "
     "Run it again."
 )
 BARE_WORKER_LOST = (
-    "The guard's worker stopped before it gave a verdict on '%.300s', which is a bare git repository; its history cannot "
+    "The guard's worker stopped before it gave a verdict on '%.300s', which holds the history of a git repository; it cannot "
     "be restored. Run it again."
 )
-#: A recursive delete of something in a git repository, or of a bare one (`protected_rm_target.repository_target`).
+#: A recursive delete of something in a git repository or a bare one, or of a folder that holds one
+#: (`protected_rm_target.repository_target`).
 DELETE = "recursive delete"
 
 _OVERRIDES = {

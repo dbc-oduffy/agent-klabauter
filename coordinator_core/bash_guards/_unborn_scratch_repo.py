@@ -112,13 +112,37 @@ def scratch_clone_failures(root: str, run_git: GitRunner) -> list[str] | None:
     via `ls-remote` before UNPUSHED is decided. Spawns: 2 (rev-list, status) when clean, 4 when a
     tag is ahead. Ignored files are not checked.
     """
-    gitdir = os.path.join(root, ".git")
-    if not os.path.isdir(gitdir) or not _in_scratch(root):
+    if not os.path.isdir(os.path.join(root, ".git")) or not _in_scratch(root):
         return None
+    return clone_failures(root, run_git)
+
+
+def _has_stash(gitdir: str) -> bool:
+    if os.path.exists(os.path.join(gitdir, "refs", "stash")):
+        return True
+    try:
+        with open(os.path.join(gitdir, "packed-refs"), encoding="utf-8", errors="replace") as fh:
+            return any(line.rstrip().endswith(" refs/stash") for line in fh)
+    except FileNotFoundError:
+        return False
+
+
+def clone_failures(root: str, run_git: GitRunner) -> list[str]:
+    """`scratch_clone_failures` for the repository at `root`, wherever it lies. A bare one has no files to ask about.
+    Where `.git` is a file the history lies elsewhere and stays, so only the files count."""
+    gitdir = os.path.join(root, ".git")
+    bare = not os.path.lexists(gitdir)
+    if bare:
+        gitdir = root
+    elif not os.path.isdir(gitdir):
+        return _file_failures(root, run_git)
     failed: list[str] = []
 
-    if os.path.exists(os.path.join(gitdir, "refs", "stash")):
-        failed.append(STASH)
+    try:
+        if _has_stash(gitdir):
+            failed.append(STASH)
+    except OSError:
+        return [UNREADABLE]
 
     tips = ["--branches", "--tags"]
     try:
@@ -132,11 +156,19 @@ def scratch_clone_failures(root: str, run_git: GitRunner) -> list[str] | None:
         pushed = _remote_advertised_tag_commits(run_git, root)
         if pushed:
             ahead = _git(run_git, root, "rev-list", "--max-count=1", *tips, "--not", "--remotes", *pushed)
-    status = _git(run_git, root, "status", "--porcelain=v1", "--untracked-files=all", "--no-renames")
-    if ahead is None or status is None:
+    files = [] if bare else _file_failures(root, run_git)
+    if ahead is None or files == [UNREADABLE]:
         return [UNREADABLE]
     if ahead.strip():
         failed.insert(0, UNPUSHED)
+    return failed + files
+
+
+def _file_failures(root: str, run_git: GitRunner) -> list[str]:
+    status = _git(run_git, root, "status", "--porcelain=v1", "--untracked-files=all", "--no-renames")
+    if status is None:
+        return [UNREADABLE]
+    failed: list[str] = []
     lines = [ln for ln in status.splitlines() if ln]
     if any(ln.startswith("??") for ln in lines):
         failed.append(UNTRACKED)

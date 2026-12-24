@@ -4,6 +4,7 @@ them."""
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 from pathlib import Path
@@ -18,7 +19,6 @@ from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
-_NOT_YET = pytest.mark.xfail(strict=True, reason="allowed today: the history in it exists nowhere else")
 
 
 def _git(cwd: Path, *args: str) -> None:
@@ -63,6 +63,7 @@ def tree(tmp_path_factory: pytest.TempPathFactory) -> Path:
     _link(out / "tolink", out / "link")
     _link(out / "rootlink", repo)
 
+    (base / "parent" / "an-ordinary-one").mkdir(parents=True)
     _repo(base / "parent" / "one")
     _repo(base / "parent" / "deeper" / "two")
     _git(base, "clone", "-q", "--bare", str(repo), str(out / "bare"))
@@ -70,6 +71,13 @@ def tree(tmp_path_factory: pytest.TempPathFactory) -> Path:
     _git(repo, "worktree", "add", "-q", str(out / "linked"), "-b", "side")
     _write(out / "linked" / "w" / "new.txt")
 
+    _git(base, "clone", "-q", str(repo), str(base / "clones" / "pushed"))
+    _git(repo, "worktree", "add", "-q", str(base / "trees" / "clean"), "-b", "other-side")
+    (base / "hollow" / "none" / ".git").mkdir(parents=True)
+    _git(base, "clone", "-q", str(repo), str(base / "stashed" / "one"))
+    (base / "stashed" / "one" / "clean" / "f.txt").write_text("changed\n", encoding="utf-8")
+    _git(base / "stashed" / "one", "stash", "-q")
+    _git(base / "stashed" / "one", "pack-refs", "--all")
     for root in ("scratch-root", "build-root"):
         _git(base, "clone", "-q", str(repo), str(base / root / "job" / "clone"))
     _git(base, "clone", "-q", str(repo), str(base / "build-root" / "job" / "unpushed"))
@@ -98,12 +106,14 @@ def refused(tree: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.mark.parametrize("target", [
-    pytest.param("parent", marks=_NOT_YET, id="a-folder-of-unregistered-repositories"),
-    pytest.param("parent/deeper", marks=_NOT_YET, id="the-same-one-level-down"),
-    pytest.param("out/bare/objects", marks=_NOT_YET, id="the-objects-of-a-bare-repository"),
-    pytest.param("out/bare/refs", marks=_NOT_YET, id="the-refs-of-a-bare-repository"),
-    pytest.param("out/store", marks=_NOT_YET, id="a-separate-git-dir"),
-    pytest.param("out/store/objects", marks=_NOT_YET, id="the-objects-of-a-separate-git-dir"),
+    pytest.param("parent", id="a-folder-of-unregistered-repositories"),
+    pytest.param("parent/deeper", id="the-same-one-level-down"),
+    pytest.param("out/bare/objects", id="the-objects-of-a-bare-repository"),
+    pytest.param("out/bare/refs", id="the-refs-of-a-bare-repository"),
+    pytest.param("out/store", id="a-separate-git-dir"),
+    pytest.param("out/store/objects", id="the-objects-of-a-separate-git-dir"),
+    pytest.param("stashed", id="a-folder-of-a-clone-with-a-packed-stash"),
+    pytest.param("parent/one", id="an-unregistered-repository"),
     "build-root/job/unpushed",
     "repo", "repo/inner", "out/bare", "out/sep", "out/linked", "out/rootlink/",
     "repo/sub", "repo/inner/sub", "repo/empty", "repo/empty/w", "out/sep/sub", "out/linked/w",
@@ -116,12 +126,71 @@ def test_what_git_cannot_bring_back_is_refused(refused, target: str) -> None:
 
 @pytest.mark.parametrize("target", [
     "scratch-root/job", "scratch-root/job/clone", "build-root/job",
-    pytest.param("build-root/job/clone", id="a-clone-under-the-build-root-that-holds-nothing-of-its-own", marks=(
-        pytest.mark.xfail(strict=True, reason="refused today: only a repository's own scratch folder asks this"))),
+    pytest.param("build-root/job/clone", id="a-clone-under-the-build-root-that-holds-nothing-of-its-own"),
     "repo/clean", "out/plain", "out/rootlink/clean",
+    pytest.param("clones", id="a-folder-of-a-clone-that-holds-nothing-of-its-own"),
+    pytest.param("trees", id="a-folder-of-a-clean-worktree"),
+    pytest.param("hollow", id="an-empty-git-folder-is-no-repository"),
 ])
 def test_what_is_lost_without_harm_stays_free(refused, target: str) -> None:
     assert refused(target) is None
+
+
+def test_the_contents_and_the_link_with_a_slash_are_asked_too(refused, tree: Path) -> None:
+    base = tree.as_posix()
+    for command in ("rm -rf %s/parent/*", "rm -rf %s/out/bare/*", "rm -rf %s/parent/", "cd %s && rm -rf parent"):
+        verdict = envelope_of(_dc_rm.check_destructive_rm(
+            command % base, session_id="asker", payload={"cwd": base, "tool_name": "Bash"}))
+        assert verdict and verdict["hookSpecificOutput"]["permissionDecision"] == "deny", command
+
+
+def test_an_ordinary_folder_before_a_repository_does_not_end_the_look(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for folder in ("a/plain", "b/.git", "c/.git", "d"):
+        (tmp_path / folder).mkdir(parents=True)
+    (tmp_path / "c" / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    scan, stat = os.scandir, os.stat
+
+    @contextlib.contextmanager
+    def in_order(folder):
+        with scan(folder) as entries:
+            yield sorted(entries, key=lambda entry: entry.name)
+
+    def as_windows(path, *args, **kwargs):
+        try:
+            return stat(path, *args, **kwargs)
+        except FileNotFoundError as exc:
+            if not os.path.isdir(os.path.dirname(path)):
+                exc.winerror = 3
+            raise
+
+    with monkeypatch.context() as patched:
+        patched.setattr(_rm_repo_lookup.os, "scandir", in_order)
+        patched.setattr(_rm_repo_lookup.os, "stat", as_windows)
+        found, finished = _rm_repo_lookup.held_repositories(str(tmp_path))
+    assert ([Path(f).name for f in found], finished) == (["c"], True)
+
+
+def test_many_repositories_are_not_all_asked(refused, tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.bash_guards import _rm_work_elsewhere
+
+    assert refused("clones") is None
+    asked = []
+    monkeypatch.setattr(_rm_work_elsewhere._unborn_scratch_repo, "clone_failures", lambda *a: asked.append(a) or [])
+    for name in range(_rm_work_elsewhere._MOST_ASKED):
+        (tree / "many" / str(name) / ".git").mkdir(parents=True)
+        (tree / "many" / str(name) / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    assert refused("many") is None and len(asked) == _rm_work_elsewhere._MOST_ASKED
+    (tree / "many" / "more" / ".git").mkdir(parents=True)
+    (tree / "many" / "more" / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    assert "too many to check" in str(refused("many"))
+
+
+def test_a_folder_too_large_to_look_through_is_allowed_and_told(refused, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_rm_repo_lookup, "_LOOK_ENTRIES", 0)
+    _dc_rm._dc_git_probe._records_unread.set(False)
+    assert refused("parent") is None and _dc_rm._dc_git_probe._records_unread.get()
+    _dc_rm._dc_git_probe._records_unread.set(False)
+    assert refused("out/plain") is None and not _dc_rm._dc_git_probe._records_unread.get()
 
 
 @pytest.mark.parametrize("target", ["out/link", "out/rootlink"])

@@ -202,7 +202,7 @@ def test_revoke_naming_a_different_box_is_refused(homes, other) -> None:
     path = _stored(homes)
     _pin_issuer(homes)
     out = relayed_grant_peer.receive_relayed_revoke(_revoke(homes, grantee_box_id=other), homes["far"])
-    assert (out["ok"], out["reason"]) == (False, "wrong_grantee_box")
+    assert (out["ok"], out["reason"]) == (False, "wrong_grantee_box:Machine-b")
     assert path.exists()
 
 
@@ -219,6 +219,8 @@ def test_revoke_refusals_leave_the_grant_in_place(homes, over, reason) -> None:
     path = _stored(homes)
     _pin_issuer(homes)
     out = relayed_grant_peer.receive_relayed_revoke(_revoke(homes, **over), homes["far"])
+    if reason == "wrong_grantee_box":
+        reason = f"{reason}:{homes['far_id']}"
     assert (out["ok"], out["reason"]) == (False, reason)
     assert path.exists() and not path.with_name("sess1.revoked.json").exists()
 

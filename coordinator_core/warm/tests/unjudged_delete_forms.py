@@ -40,14 +40,13 @@ ROWS: List[Tuple[str, str, Optional[str]]] = [
 WORLD_FOLDERS: List[str] = [
     "repo/.git", "repo/src/sub", "repo/node_modules/a", "repo/build", "repo/dist", "repo/.venv", "repo/__pycache__",
     "repo/scratch/x", "repo/tmp/x", "wt/src", "bare.git/objects", "bare.git/refs", "holder/inner/.git", "holder/inner/src",
+    "hollow/inner/.git", "builds/job/inner/.git", "builds/job/inner/src",
     "plain/a",
 ]
-WORLD_FILES: List[str] = ["repo/f", "wt/.git", "bare.git/HEAD", "bare.git/config", "plain/a/f"]
+WORLD_FILES: List[str] = ["repo/f", "wt/.git", "holder/inner/.git/HEAD", "builds/job/inner/.git/HEAD", "bare.git/HEAD", "bare.git/config", "plain/a/f"]
 WORLD_LINKS: List[Tuple[str, str]] = [("plain/torepo", "repo"), ("plain/tosrc", "repo/src"), ("repo/outlink", "plain/a")]
 
-#: The holder of an unregistered repository and a folder in a bare one are free, as when the guard answers: refusing them
-#: late only would send the session round once. A registered one below the target is refused as a storage root.
-#: (command, the folder below `{w}` it runs in, whether it is refused). Links come last, from `WORLD_LINK_ROWS`.
+#: `{w}/builds` is the registered build root: a folder in it that holds a repository is free, as when the guard answers.
 WORLD_ROWS: List[Tuple[str, str, bool]] = [
     ("rm -rf {w}/repo", "plain", True),
     ("rm -rf {w}/repo/src", "plain", True),
@@ -60,11 +59,16 @@ WORLD_ROWS: List[Tuple[str, str, bool]] = [
     ("rm -rf {w}/wt", "plain", True),
     ("rm -rf {w}/wt/src", "plain", True),
     ("rm -rf {w}/holder/inner/src", "plain", True),
-    ("rm -rf {w}/holder", "plain", False),
-    ("rm -rf {w}/holder/", "plain", False),
-    ("rm -rf {w}/holder/*", "plain", False),
+    ("rm -rf {w}/holder", "plain", True),
+    ("rm -rf {w}/holder/", "plain", True),
+    ("rm -rf {w}/holder/*", "plain", True),
     ("rm -rf {w}/bare.git", "plain", True),
-    ("rm -rf {w}/bare.git/objects", "plain", False),
+    ("rm -rf {w}/bare.git/objects", "plain", True),
+    ("rm -rf {w}/bare.git/*", "plain", True),
+    ("rm -rf {w}/hollow", "plain", False),
+    ("rm -rf {w}/builds/job", "plain", False),
+    ("rm -rf {w}/builds/job/inner/src", "plain", True),
+    ("rm -rf {w}/builds/job/inner", "plain", True),
     ("rm -rf {w}/repo/__pycache__", "plain", False),
     ("rm -rf {w}/repo/scratch/x", "plain", False),
     ("rm -rf {w}/repo/tmp/x", "plain", False),

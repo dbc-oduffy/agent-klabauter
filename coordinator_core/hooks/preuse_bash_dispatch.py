@@ -166,7 +166,7 @@ def _handler(params: dict, repo_root=None) -> dict:
 #: `warm.server._settle_unjudged` and the door know a reply without a verdict by this text.
 NO_VERDICT_NOTICE = "coordinator: guard did not finish in time; allowed, not evaluated."
 #: Its own text: the rest of the command was judged, and asking again would run out of time again.
-RECORDS_NOTICE = "coordinator: a record folder was too large to search for untracked files; allowed, that part not evaluated."
+RECORDS_NOTICE = "coordinator: a folder was too large to search for untracked files or repositories; allowed, that part not evaluated."
 _CRASH_NOTICE = f"coordinator: the shell guards crashed; allowed, not evaluated. {NOT_RUN_NOTICE}"
 
 

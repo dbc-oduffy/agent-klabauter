@@ -3135,7 +3135,7 @@ def _resolve_field_defects(resolutions: list) -> list:
     return problems
 
 
-def _ship_batons_after_landing(worktree: Path, plan: Path) -> dict:
+def _ship_batons_after_landing(worktree: Path, plan: Path, written_paths: list[str]) -> dict:
     """Ship the just-landed plan's batons; never raises, a failure is ``{"status": "failed", ...}``."""
     try:
         from coordinator_core.ops.plan_landing_batons import (
@@ -3146,7 +3146,7 @@ def _ship_batons_after_landing(worktree: Path, plan: Path) -> dict:
         root = Path(worktree)
         rel = Path(plan).resolve().relative_to(root.resolve()).as_posix()
         sha = landing_sha(root, Path(plan).read_text(encoding="utf-8"))
-        return ship_landed_plan_batons(root, rel, sha or "")
+        return ship_landed_plan_batons(root, rel, sha or "", written_paths=written_paths)
     except Exception as exc:  # noqa: BLE001 — a derived side effect must never fail resolve
         _LOG.warning("plan.tasks.mutate resolve: baton ship failed for %s: %s", plan, exc)
         return {"status": "failed", "detail": str(exc), "batons": []}
@@ -3495,9 +3495,19 @@ def _resolve(
 
     crlf = _uses_crlf(path)
 
+    from coordinator_core.write_guards._case_fold_path import strip_extended_length_prefix
+
+    # invariant: use the same resolved plans root and comparison spelling as contained_path.
+    plans = Path("docs/plans")
+    plans_root = Path(strip_extended_length_prefix(str((worktree / plans).resolve())))
+    plan_rel = plans / Path(strip_extended_length_prefix(str(path))).relative_to(plans_root)
+    plan_changed = False
+
     def rewrite(old: str) -> str:
+        nonlocal plan_changed
         new = _carry_prep_certificate(old, mutate(old))
-        return new.replace("\n", "\r\n") if crlf and new != old else new
+        plan_changed = new != old
+        return new.replace("\n", "\r\n") if crlf and plan_changed else new
 
     try:
         locked_rmw(path, rewrite, repo_root=repo_root)
@@ -3515,6 +3525,8 @@ def _resolve(
     if _state.get("narrow_hint"):
         result["narrow_criterion"] = _state["narrow_hint"]
 
+    stamped_paths: list[str] = []
+    written_batons: list[str] = []
     # `status: landed` via the EXISTING sole writer
     if _state["applied"] and _state["all_resolved"]:
         try:
@@ -3522,10 +3534,10 @@ def _resolve(
                 _stamp_plan_landed,
             )
 
-            stamp_rc = _stamp_plan_landed(str(path))
+            stamp_rc = _stamp_plan_landed(str(path), written_paths=stamped_paths)
             result["landed_stamp"] = "ok" if stamp_rc == 0 else "error"
             if stamp_rc == 0:
-                result["batons_shipped"] = _ship_batons_after_landing(worktree, path)
+                result["batons_shipped"] = _ship_batons_after_landing(worktree, path, written_batons)
         except Exception as exc:  # noqa: BLE001 — a derived side effect must never fail resolve
             _LOG.warning(
                 "plan.tasks.mutate resolve: landed-stamp attempt failed for %s: %s",
@@ -3534,6 +3546,9 @@ def _resolve(
             )
             result["landed_stamp"] = f"error: {exc}"
 
+    result["uncommitted_paths"] = (
+        [plan_rel.as_posix()] if plan_changed or stamped_paths else []
+    ) + written_batons
     return result
 
 
@@ -3714,6 +3729,8 @@ async def _handler_core(params: dict, repo_root: Optional[Path] = None) -> dict:
             `_ok`'s own docstring): it names any pre-existing schema-invalid
             row this call did not touch (2026-08-16, untouched-invalid-row
             deadlock fix).
+        Successful resolves also include "uncommitted_paths", the repo-relative
+            paths of the plan and handoffs changed by this invocation.
         {"exit_code": 1, "applied": False, "error":   str} on error.
 
     P9 WORKTREE DERIVATION: repo_root arrives as the git common dir

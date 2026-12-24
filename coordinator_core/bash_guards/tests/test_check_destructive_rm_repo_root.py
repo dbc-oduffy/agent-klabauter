@@ -42,6 +42,7 @@ import sys
 
 import pytest
 
+from coordinator_core.bash_guards import _dc_rm, destructive_rm_support
 from coordinator_core.bash_guards.dispatch_checks import (
     _is_same_dir,
     check_destructive_rm,
@@ -308,9 +309,14 @@ class TestTildeAndHomeVarTargets:
         _redirect_home(monkeypatch, str(home))
         assert not _denied("rm -rf $FOO/checkout")
 
-    def test_glob_target_still_skipped(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("scratch", [True, False])
+    def test_a_glob_over_a_repository_with_its_only_copy(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scratch: bool
+    ) -> None:
+        for module in (_dc_rm, destructive_rm_support):
+            monkeypatch.setattr(module, "_is_scratch_or_temp", lambda *_a, **_k: scratch, raising=False)
         repo = _make_repo(str(tmp_path / "checkout"))
-        assert not _denied(f"rm -rf {os.path.dirname(repo)}/*")
+        assert _denied(f"rm -rf {os.path.dirname(repo)}/*") is not scratch
 
 
 class TestBareRepoRoot:

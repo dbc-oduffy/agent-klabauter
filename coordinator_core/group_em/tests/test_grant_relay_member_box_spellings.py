@@ -204,7 +204,7 @@ def test_receiver_whose_own_id_carries_a_suffix_accepts_every_spelling(receiver,
 @pytest.mark.parametrize("stamped", ["mac-mini", "Machineb2", "Machine-b-lan2", "other.local", "-lan", "local", ""])
 def test_receiver_still_refuses_another_box_and_check_reads_ungranted(receiver, stamped) -> None:
     envelope = _envelope(receiver, stamped)
-    assert suite_grant.receive_relayed_grant(envelope, now=NOW) == {"ok": False, "reason": "wrong_grantee_box"}
+    assert suite_grant.receive_relayed_grant(envelope, now=NOW) == {"ok": False, "reason": "wrong_grantee_box:Machine-b"}
     planted = suite_grant._relayed_path(SID, None, receiver["b"])
     planted.parent.mkdir(parents=True, exist_ok=True)
     planted.write_text(json.dumps({"envelope": envelope, "scope_root": str(receiver["repo"])}), encoding="utf-8")

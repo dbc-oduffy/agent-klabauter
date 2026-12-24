@@ -8,6 +8,7 @@ repository" there."""
 from __future__ import annotations
 
 import os
+import time
 from typing import Callable, Dict, List, Optional, Tuple
 
 #: Each makes git's answer depend on more than the folders above the target.
@@ -38,6 +39,14 @@ class RepoLookup:
         rc, out = self._run_git(["-C", at or folder, "rev-parse", "--show-toplevel"])
         return out.strip() if rc == 0 else ""
 
+    def in_git_dir(self, folder: str) -> bool:
+        """`folder` is a bare repository or a separate git dir, or lies in one."""
+        at = self._where(folder)
+        try:
+            return bool(at) and not _there(at + "/.git") and _is_git_dir(at)
+        except (OSError, ValueError):
+            return False
+
     def is_outside(self, path: str) -> bool:
         """No repository holds `path`; False when the lookup failed."""
         return self._where(path if os.path.isdir(path) else os.path.dirname(path)) is None
@@ -64,6 +73,34 @@ class RepoLookup:
                 at = self._ask_at[os.path.dirname(below)]
                 self._ask_at[below] = below if at and _on_another_disk(below) else at
         return self._ask_at[folder]
+
+
+#: `held_repositories` stops there. Far above any folder of repositories, and a few ms for a large package folder.
+_LOOK_ENTRIES, _LOOK_SECONDS = 4000, 0.1
+
+
+def _is_repository(folder: str) -> bool:
+    """An empty `.git` folder makes none.
+    trap: Windows reports a file in a folder that is not there as another error than a missing file, and `_there`
+    raises on it."""
+    git = folder + "/.git"
+    return os.path.isfile(git) or (os.path.isdir(git) and _there(git + "/HEAD")) or _is_git_dir(folder)
+
+
+def held_repositories(folder: str) -> Tuple[List[str], bool]:
+    """(the repositories directly in `folder`, whether all of it was looked at). No process start."""
+    found: List[str] = []
+    until = time.monotonic() + _LOOK_SECONDS
+    try:
+        with os.scandir(folder) as entries:
+            for seen, entry in enumerate(entries):
+                if seen >= _LOOK_ENTRIES or time.monotonic() > until:
+                    return found, False
+                if entry.is_dir(follow_symlinks=False) and _is_repository(entry.path):
+                    found.append(entry.path)
+    except (OSError, ValueError):
+        return found, False
+    return found, True
 
 
 def _there(path: str) -> bool:

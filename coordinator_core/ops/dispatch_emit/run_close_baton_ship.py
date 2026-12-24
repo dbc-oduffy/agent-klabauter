@@ -63,17 +63,21 @@ def _has_ledger_row(text: str, run_id: str, sha: str) -> bool:
     return False
 
 
-def _ship_baton(root: Path, rel: str, run_id: str, sha: str, text: str) -> Optional[str]:
-    """Apply the owed stamp / ship / ledger-row verbs in one locked write; return the refusal text."""
+def _ship_baton(
+    root: Path, rel: str, run_id: str, sha: str, text: str,
+) -> tuple[bool, Optional[str]]:
+    """Apply the owed verbs in one locked write; return whether bytes changed and any refusal."""
     from coordinator_core.locked_write import LockTimeout, MutateAbort, locked_rmw
 
     need_stamp = not _stamped(text, sha)
     need_row = not _has_ledger_row(text, run_id, sha)
     if not (need_stamp or need_row):
-        return None
+        return False, None
     stage = ["stamp"]
+    changed = False
 
     def compose(old: str) -> str:
+        nonlocal changed
         from coordinator_core.ops.handoff_append_session_ledger import append_apply, append_apply_unclaimed
         from coordinator_core.ops.handoff_stamp import stamp_apply
         from coordinator_core.ops.handoff_transition import ship_apply
@@ -96,6 +100,7 @@ def _ship_baton(root: Path, rel: str, run_id: str, sha: str, text: str) -> Optio
                 {"handoff_path": rel, "summary": _marker(run_id, sha), "closing_ceremony": _CEREMONY},
                 repo_root=root,
             )
+        changed = new != old
         return new
 
     try:
@@ -103,10 +108,10 @@ def _ship_baton(root: Path, rel: str, run_id: str, sha: str, text: str) -> Optio
     except MutateAbort as exc:
         reply = exc.args[0] if exc.args else None
         error = reply.get("error") if isinstance(reply, dict) else reply
-        return f"{stage[0]} refused: {error}"
+        return False, f"{stage[0]} refused: {error}"
     except (LockTimeout, OSError) as exc:
-        return f"{stage[0]} refused: {exc}"
-    return None
+        return False, f"{stage[0]} refused: {exc}"
+    return changed, None
 
 
 def _posix(rel: str) -> str:
@@ -200,13 +205,15 @@ def ship_delivered(
 
 
 def baton_ship_leg(
-    root: Path, run_id: str, claimed_batons: Sequence[str], sha: str
+    root: Path, run_id: str, claimed_batons: Sequence[str], sha: str,
+    *, written_paths: list[str] | None = None,
 ) -> LegResult:
     """Stamp each claimed baton shipped at *sha* and append its Session Ledger row.
 
     ``not-applicable`` with no claimed baton; ``discharged`` when every baton already carries
     this sha's stamp and this run's ledger row; ``failed`` naming the first baton that refused;
     otherwise ``ran``. Reruns write nothing for a baton already done.
+    If supplied, ``written_paths`` records completed writes, including before a later refusal.
     """
     if not claimed_batons:
         return LegResult("not-applicable", "run claims no baton")
@@ -219,9 +226,11 @@ def baton_ship_leg(
             return LegResult("failed", f"{rel}: baton not readable")
         if _stamped(text, sha) and _has_ledger_row(text, run_id, sha):
             continue
-        error = _ship_baton(root, rel, run_id, sha, text)
+        changed, error = _ship_baton(root, rel, run_id, sha, text)
         if error is not None:
             return LegResult("failed", f"{rel}: {error}")
+        if changed and written_paths is not None:
+            written_paths.append(_posix(rel))
         wrote = True
     names = ", ".join(claimed_batons)
     if not wrote:

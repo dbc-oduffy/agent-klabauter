@@ -563,7 +563,29 @@ def test_a_grant_stamped_with_another_members_name_is_wrong_grantee_box(unsigned
     resigned = box_key.sign({**env, "grantee_box_id": "machine-a"}, w["home_a"])
     _as(w, "b", PEER)
     reply = suite_grant.receive_relayed_grant(resigned, peer="machine-a", home=w["home_b"])
-    assert reply == {"ok": False, "reason": "wrong_grantee_box"}
+    assert reply == {"ok": False, "reason": f"wrong_grantee_box:{box_registry.local_box_id(w['home_b'])}"}
+
+
+def test_a_box_whose_key_is_in_no_signed_row_is_granted_under_the_id_it_reports(unsigned_world, capsys):
+    w = unsigned_world
+    b_id = box_registry.local_box_id(w["home_b"])
+    machine_a = w["keys"]["machine-a"][1].split()[1]
+    held = {str(w["home_a"]): {machine_a}, str(w["home_b"]): {"AAAAinNoRow"}}
+    w["mp"].setattr(member_box, "_own_relay_bodies", lambda: held[os.environ["COORDINATOR_SETTINGS_HOME"]])
+    replies = _pinned_world(w, "machine-a", "machine-a")
+    _no_spawn(w)
+    code, out = _grant(w, capsys)
+    assert code == 0, out
+    assert [m for m, _ in replies] == ["grant", "keypin", "grant", "grant"]
+    assert replies[2][1]["reason"] == f"wrong_grantee_box:{b_id}"
+    assert _stored(w)["envelope"]["grantee_box_id"] == b_id
+    code, out = _check(w, capsys)
+    assert code == 0 and "basis: group-em-grant" in out
+    _as(w, "a", HOLDER)
+    assert w["cli"].main(["group-em-revoke", w["target"]]) == 0
+    capsys.readouterr()
+    code, out = _check(w, capsys)
+    assert code != 0 and "revoked" in out
 
 
 def test_a_member_cannot_use_a_key_pinned_for_another_member(unsigned_world, capsys):

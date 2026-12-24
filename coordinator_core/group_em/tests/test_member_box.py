@@ -180,6 +180,14 @@ def test_mini_legacy_id_requires_signed_member_and_matching_user(tmp_path: Path,
     assert member_box.member_box_id("mallory@box-65fdb5b0", home=tmp_path) is None
 
 
+def test_a_signed_box_id_names_its_member(tmp_path: Path, wired) -> None:
+    wired(members=({**MEMBER, "box_id": "box-0000beef"},))
+    assert member_box.member_box_id("box-0000beef", home=tmp_path) == "machine-b"
+    assert member_box.member_box_id("mallory@box-0000beef", home=tmp_path) is None
+    assert member_box.member_box_id("box-0000dead", home=tmp_path) is None
+    assert member_box.resolve_member_box("box-0000beef", home=tmp_path)["box"]["box_id"] == "machine-b"
+
+
 def test_registry_alias_does_not_bypass_the_user_check(tmp_path: Path, wired) -> None:
     wired(members=(RENAMED,))
     _registry_row(tmp_path, "box-df624266", "Gypsy", ["machine-a"])

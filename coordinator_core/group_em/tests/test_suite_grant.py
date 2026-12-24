@@ -430,7 +430,7 @@ def test_receive_refuses_expired_ceiling_wrong_box_and_not_live(boxes) -> None:
     assert _receive(boxes, _envelope(boxes), now=NOW + 7200)["reason"] == "expired"
     over = _envelope(boxes, expires_at=suite_grant._iso(NOW + 721 * 60))
     assert _receive(boxes, over)["reason"] == "bad_ttl"
-    assert _receive(boxes, _envelope(boxes, grantee_box_id="box-else"))["reason"] == "wrong_grantee_box"
+    assert _receive(boxes, _envelope(boxes, grantee_box_id="box-else"))["reason"].startswith("wrong_grantee_box:")
     boxes["live"].discard(PEER)
     assert _receive(boxes, _envelope(boxes))["reason"] == suite_grant.GRANTEE_NOT_LIVE
     assert not (boxes["b"] / "suite-grants").exists()

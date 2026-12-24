@@ -20,6 +20,7 @@ import posixpath
 import re
 import stat
 import sys
+import time
 from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
 #: A final component that matches everything in its directory.
@@ -362,6 +363,7 @@ def _heads_a_shell(words: List[str]) -> bool:
 def protected_target(
     cmd: str, session_cwd: str, judge: Callable[..., Optional[str]], base: Optional[str] = FROM_SESSION, depth: int = 0,
     askable: Callable[[str], bool] = _statable, texts: Tuple[str, ...] = (), finds: bool = False,
+    lifted: Optional[Callable[..., Optional[str]]] = None,
 ) -> Optional[Tuple[str, str]]:
     """(operand as typed, reason) for the first recursive removal in `cmd` that
     names a protected directory or the contents of one, else None. Follows `cd`
@@ -370,7 +372,7 @@ def protected_target(
     No process start and no directory listing. `judge(canonical, contents, texts)` gives the reason or None;
     `texts` are the command and the `sh -c` texts around this removal that the guard reads as commands too.
     `askable` says whether a path may be looked up on disk. With `finds` it judges the start folders of every
-    `find` that deletes, as `rm -rf` of what is in them, and no other removal."""
+    `find` that deletes, as `rm -rf` of what is in them, and no other removal; `lifted` replaces `_find_reason`."""
     texts = texts or (cmd,)
     if base == FROM_SESSION:
         base = _canonical(session_cwd)
@@ -406,7 +408,7 @@ def protected_target(
             nested = _nested_command(verb, args) if depth < 4 else None
             found = protected_target(
                 nested, session_cwd, judge, here, depth + 1, askable,
-                texts + (nested,) if not closed and _heads_a_shell(words) else texts, finds,
+                texts + (nested,) if not closed and _heads_a_shell(words) else texts, finds, lifted,
             ) if nested else None
             if found:
                 return found
@@ -445,7 +447,7 @@ def protected_target(
                 continue
             reason = judge(canonical, contents or finds, texts)
             if finds:
-                reason = _find_reason(reason, canonical, narrowed, lambda parent: judge(parent, True, texts))
+                reason = (lifted or _find_reason)(reason, canonical, narrowed, lambda parent: judge(parent, True, texts))
             # A link without a trailing slash is unlinked, never followed.
             if (
                 reason and reason not in _LINK_COUNTS and not contents and not follows and not raw.endswith(("/", "\\"))
@@ -924,6 +926,7 @@ class StorageRoots:
 
     def __init__(self) -> None:
         self.by_name = _Sets(*(set() for _field in _Sets._fields))
+        self.build: set = set()
         self._by_drive: Dict[str, _Sets] = {}
         self._no_link: set = set()
         self.mounts = _mounts() if sys.platform.startswith("linux") else []
@@ -949,6 +952,8 @@ class StorageRoots:
                     self.by_name.kept.update(_named(value))
                     if line["kind"].endswith(b"scratch_root"):
                         self.by_name.scratch.update(_key_set([value]))
+                    else:
+                        self.build.update(_named(value))
         if not self.by_name.durable:
             self.by_name.durable.update(_key_set([home.rstrip("/\\") + "/durable" for home in _home_paths()[:1]]))
         self.by_name.kept.update(self.by_name.durable)
@@ -1178,8 +1183,13 @@ def _native_judge(session_cwd: str, finds: bool = False) -> Callable[[str, bool,
 
 def refusal(cmd: str, session_cwd: str) -> Optional[str]:
     """The refusal text for a recursive delete in `cmd` that names a protected directory, else None."""
+    from coordinator_core.remote_rm_target import remote_refusal
+
     if len(cmd) > _MAX_COMMAND:
         return None
+    remote = remote_refusal(cmd)
+    if remote:
+        return remote
     cmd = _as_judged(cmd)
     if not _DELETE_WORD_RE.search(cmd):
         return None
@@ -1344,14 +1354,36 @@ def native_refusal(payload: object) -> Optional[str]:
         return None
 
 
-_BARE = "is a bare git repository"
+_HISTORY = "holds the history of a git repository"
+#: `_holds_repository` stops there; the seconds are for all looks of one command.
+_LOOK_ENTRIES, _LOOK_SECONDS = 4000, 0.05
 #: The caches `_dc_rm._REGENERABLE_CACHE_DIRS` lets go.
 _TOOL_CACHES = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"})
 
 
+def _is_git_dir(folder: str) -> bool:
+    return all(os.path.lexists(folder.rstrip("/") + name) for name in ("/HEAD", "/objects", "/refs"))
+
+
+def _holds_repository(folder: str, until: float) -> bool:
+    """A repository lies directly in `folder`. Twin of `_rm_repo_lookup.held_repositories`."""
+    try:
+        with os.scandir(folder) as entries:
+            for seen, entry in enumerate(entries):
+                if seen >= _LOOK_ENTRIES or time.monotonic() > until:
+                    return False
+                if entry.is_dir(follow_symlinks=False) and (
+                    os.path.isfile(entry.path + "/.git") or os.path.lexists(entry.path + "/.git/HEAD") or _is_git_dir(entry.path)
+                ):
+                    return True
+    except (OSError, ValueError):
+        pass
+    return False
+
+
 def repository_target(cmd: str, session_cwd: str) -> Optional[Tuple[str, bool]]:
-    """(target as typed, whether it is a bare repository) for the first target of a recursive delete in `cmd` that is
-    there and lies in a git repository or is a bare one, else None.
+    """(target as typed, whether a history goes with it) for the first target of a recursive delete in `cmd` that is
+    there and lies in a git repository or a bare one, or holds one directly and is not below the build root, else None.
     A link that goes alone, a tool cache and anything in or below a scratch or temp folder never count, nor does what
     cannot be read from the text or looked up. Looks at `.git` once per folder; no process start."""
     if len(cmd) > _MAX_COMMAND:
@@ -1361,6 +1393,8 @@ def repository_target(cmd: str, session_cwd: str) -> Optional[Tuple[str, bool]]:
         return None
     free: List[Optional[set]] = []
     without: set = set()
+    built_roots: List[set] = []
+    until: List[float] = []
 
     def real_of(path: str) -> Optional[str]:
         try:
@@ -1376,6 +1410,12 @@ def repository_target(cmd: str, session_cwd: str) -> Optional[Tuple[str, bool]]:
             free.append(None if scratch is None else named | _key_set([real_of(root) for root in named]))
         return free[0]
 
+    def builds() -> set:
+        if not built_roots:
+            named = StorageRoots().build
+            built_roots.append(named | _key_set([real_of(root) for root in named]))
+        return built_roots[0]
+
     def judge(canonical: str, _contents: bool, _texts: Tuple[str, ...]) -> Optional[str]:
         real = real_of(canonical)
         roots = free_roots() if real else None
@@ -1383,15 +1423,18 @@ def repository_target(cmd: str, session_cwd: str) -> Optional[Tuple[str, bool]]:
             return None
         if real.rsplit("/", 1)[-1] in _TOOL_CACHES and os.path.isdir(real):
             return None
-        if all(os.path.lexists(real.rstrip("/") + name) for name in ("/HEAD", "/objects", "/refs")):
-            return _BARE
         folder = real
         while folder not in without:
             if os.path.lexists(folder.rstrip("/") + "/.git"):
                 return "lies in a git repository"
+            if _is_git_dir(folder):
+                return _HISTORY
             without.add(folder)
             folder = os.path.dirname(folder)
-        return None
+        built = any(key != root and _under(key, root) for key in [_path_key(real)] for root in builds())
+        if not until:
+            until.append(time.monotonic() + _LOOK_SECONDS)
+        return _HISTORY if not built and _holds_repository(real, until[0]) else None
 
     found = protected_target(cmd, session_cwd, judge, askable=_askable)
-    return (found[0], found[1] == _BARE) if found else None
+    return (found[0], found[1] == _HISTORY) if found else None

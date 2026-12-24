@@ -76,11 +76,14 @@ def landing_sha(root: Path, plan_text: str) -> Optional[str]:
     return head_sha(Path(root))
 
 
-def ship_landed_plan_batons(root: Path, plan_rel: str, sha: str) -> dict:
+def ship_landed_plan_batons(
+    root: Path, plan_rel: str, sha: str, *, written_paths: list[str] | None = None,
+) -> dict:
     """Ship the plan's unshipped batons at *sha*; returns ``{status, detail, batons}``.
 
     ``status`` is the ``baton-ship`` leg's: ``ran`` | ``discharged`` | ``failed`` |
-    ``not-applicable`` (no unshipped baton, or no sha). ``batons`` lists every baton attempted.
+    ``not-applicable`` (no unshipped baton, or no sha). ``batons`` lists the candidates passed to the leg.
+    If supplied, ``written_paths`` receives the repo-relative paths actually changed.
     """
     from coordinator_core.ops.dispatch_emit.run_close_baton_ship import baton_ship_leg
 
@@ -91,5 +94,5 @@ def ship_landed_plan_batons(root: Path, plan_rel: str, sha: str) -> dict:
     if not batons:
         return {"status": "not-applicable", "detail": "plan has no unshipped baton", "batons": []}
     stem = Path(_posix(plan_rel)).stem
-    result = baton_ship_leg(root, f"plan-landed-{stem}", batons, sha)
+    result = baton_ship_leg(root, f"plan-landed-{stem}", batons, sha, written_paths=written_paths)
     return {"status": result.status, "detail": result.detail, "batons": batons}

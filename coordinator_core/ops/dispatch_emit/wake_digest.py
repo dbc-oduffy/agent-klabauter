@@ -329,18 +329,17 @@ def _tests_status_expr(test_var: Optional[str], verification_var: str, test_abse
 
 
 def _criterion_status_expr(falsifier_var: Optional[str]) -> str:
-    """JS expression for the criterion status. `met` is COMPUTED from the agent's required
-    boolean `differs_from_baseline` (it stamps a plan implemented), never trusted from its
-    self-reported `status`; a result without the boolean falls back to that status, demoted
-    when its own observation contradicts it."""
+    """Only an explicit met verdict can close the criterion."""
     if falsifier_var is None:
         return "'not_run'"
+    status = f"{falsifier_var}.status"
+    differs = f"{falsifier_var}.differs_from_baseline"
+    contradiction = f"{_CRITERION_CONTRADICTION_RE_JS}.test({falsifier_var}.observation ?? '')"
     return (
-        f"({falsifier_var} ? ({falsifier_var}.differs_from_baseline === true ? 'met' : "
-        f"({falsifier_var}.differs_from_baseline === false ? 'not_met' : "
-        f"(({falsifier_var}.status === 'met' && "
-        + _CRITERION_CONTRADICTION_RE_JS
-        + f".test({falsifier_var}.observation ?? '')) ? 'not_met' : {falsifier_var}.status))) : 'not_run')"
+        f"({falsifier_var} == null ? 'not_run' : "
+        f"({status} === 'met' ? "
+        f"(({differs} === false || ({differs} !== true && {contradiction})) ? 'not_met' : 'met') : "
+        f"({status} === 'not_met' ? 'not_met' : 'indeterminate')))"
     )
 
 

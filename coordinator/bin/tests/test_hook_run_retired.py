@@ -126,6 +126,17 @@ def test_retired_legs_start_the_command_with_stdin_on_a_submission_or_doubt(no_s
     assert started == [(["the-command"], payload.encode("utf-8"))]
 
 
+def test_check_all_knows_every_retired_name_and_still_reports_an_unknown_one(monkeypatch, capsys):
+    """DoE's hook-launch-select.py sends all hooks through Python when a name in its hooks.json is unresolved."""
+    monkeypatch.setattr(hook_run, "_resolve_engine_identity", lambda: (_REPO, "0" * 40))
+    monkeypatch.setattr("sys.stdin", _Stdin("".join(op + "\n" for op in sorted(RETIRED_HOOK_OPS))))
+    assert hook_run.main(["hook-run", "--check-all"]) == 0
+    capsys.readouterr()
+    monkeypatch.setattr("sys.stdin", _Stdin("hooks.no_such_op\n" + min(RETIRED_HOOK_OPS) + "\n"))
+    assert hook_run.main(["hook-run", "--check-all"]) == 2
+    assert capsys.readouterr().out == "hooks.no_such_op\n"
+
+
 def test_no_name_is_both_retired_and_registered():
     assert not [op for op in RETIRED_HOOK_OPS if resolves(op)]
     ruled = {rule.leg for rule in PRODUCTION_LEG_RULES}
