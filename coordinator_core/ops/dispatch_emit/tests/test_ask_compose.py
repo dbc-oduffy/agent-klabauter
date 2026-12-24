@@ -311,7 +311,7 @@ def test_the_verify_agent_runs_on_the_xs_arm_where_the_scoped_test_does_not():
         "const _testOwed = () => (((_gate.arm !== 'xs' && !_xsTail) || _reviewApplied > 0 || "
         f"{ask_compose.XS_TEST_TARGET_JS}) && (_manifest.test_targets ?? []).length);"
     ) in script
-    assert "const _testWanted = !!_testOwed();" in script
+    assert "_testWanted = !!_testOwed();" in script
     assert "if (_testWanted && _verify && _verify.test) { _testResult = _verify.test; }" in script
     assert "_falsifierResult = (_verify && _verify.judge)" in script
 
@@ -321,7 +321,7 @@ def test_the_verdict_follows_the_verify_agents_own_scoped_test_run():
     inside the one agent's prompt, and the re-run for a review fix is the same `_testWanted` guard."""
     script = _compose(**_JUDGE_KW)
     assert "_reviewApplied = _waveList().reduce(" in script
-    assert script.index("const _reviewApplied") < script.index("const _testWanted") < script.index("label: 'verify'")
+    assert script.index("const _reviewApplied") < script.index("_testWanted = !!_testOwed()") < script.index("_verify = await _vAsk()")
     assert script.index("(1) TESTS.") < script.index("(2) DOCS.") < script.index("(3) VERDICT.")
     assert "Run the scoped test targets: [" in script and "_manifest.test_targets" in script
     assert "_testLeg" not in script and "await _testLeg" not in script

@@ -156,7 +156,7 @@ def test_in_run_commit_composes_docs_in_the_verify_agent_then_commit_before_the_
         script.index("phase('commit')"),
         script.rindex("  return { arm:"),
     )
-    assert "label: 'docs'" not in script and "const _docsWanted" in script
+    assert "label: 'docs'" not in script and "let _docsWanted;" in script
     assert docs < script.index("  _nextAction = ") < commit < ret
     opts = _agent_opts(script, "commit")
     assert "agentType: 'coordinator:git-commit-agent'" in opts and "model: 'haiku'" in opts
@@ -172,7 +172,7 @@ def test_in_run_commit_composes_docs_in_the_verify_agent_then_commit_before_the_
 
 def _tail(script: str) -> tuple[str, str]:
     """(the verify leg's text, the script text after it)."""
-    start = script.rindex("\n    phase('Verify');") + 1
+    start = script.rindex("\n  let _testWanted;") + 1
     end = script.index("\n  }\n", start) + len("\n  }\n")
     return script[start:end], script[end:]
 
@@ -228,7 +228,7 @@ def test_an_unjudged_run_folds_the_ledger_check_into_the_verify_agent() -> None:
 
 def test_the_tail_without_a_judge_or_commit_carries_neither_judge_nor_docs_instructions() -> None:
     call, _ = _tail(_compose())
-    assert "label: 'verify'" in call and "const _docsWanted" not in call
+    assert "label: 'verify'" in call and "let _docsWanted;" not in call
     assert "coordinator:criterion-judge" not in call and "TIER 1" not in call
 
 
@@ -244,7 +244,7 @@ def test_the_verify_prompt_binds_its_write_set_to_the_declared_docs_and_the_note
 
 def test_docs_instructions_sit_under_the_pre_tail_guard_and_carry_no_tail_result() -> None:
     call, _ = _tail(_compose(in_run_commit=True, **_JUDGE_KW))
-    assert f"const _docsWanted = !!({ask_compose._DOCS_PRE_TAIL_GUARD});" in call
+    assert f"_docsWanted = !!({ask_compose._DOCS_PRE_TAIL_GUARD});" in call
     docs = call[call.index("_docsWanted ? (") : call.index("(3) VERDICT.")]
     assert "_ledger" not in docs and "_testResult" not in docs and "_falsifier" not in docs.lower()
 

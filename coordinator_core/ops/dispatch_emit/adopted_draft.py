@@ -68,6 +68,20 @@ def record_adoption(root: Path, run_json: Path, entries: Mapping[str, str]) -> b
     return added[0]
 
 
+def unchanged_paths(root: Path, run_id: str) -> frozenset:
+    """The adopted-draft paths of ``run_id`` whose live bytes are still exactly the recorded print: the ones a stage
+    may take whole (``hand_edit_record.record_adopted``). A path edited since the submit is not among them."""
+    from coordinator_core.ops.dispatch_emit import ask_contract
+    from coordinator_core.ops.dispatch_emit.kept_work import fingerprint
+
+    try:
+        run = ask_contract._read_json_object(ask_contract.record_dir(root, run_id) / "run.json")
+    except (OSError, ValueError):
+        return frozenset()
+    recorded = _clean(run.get(ADOPTED_DRAFT_FIELD)) if isinstance(run, dict) else {}
+    return frozenset(rel for rel, blob in recorded.items() if fingerprint(root, rel) == blob)
+
+
 def adopted_paths(root: Path, run_id: str) -> frozenset:
     """The adopted-draft paths of ``run_id`` whose live blob matches or descends from the recorded print.
 

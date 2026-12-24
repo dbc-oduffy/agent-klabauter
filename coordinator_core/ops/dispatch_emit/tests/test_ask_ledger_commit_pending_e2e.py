@@ -15,7 +15,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.requirements_ledger import Item, Ledger, judge
-from coordinator_core.ops.dispatch_emit.tests._node_support import literal_script_text
+from coordinator_core.ops.dispatch_emit.tests._node_support import ledger_declarations, literal_script_text
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose import _JUDGE_KW, _compose
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -29,6 +29,7 @@ const agent = async (_prompt, opts) => {
   _seen.labels.push(opts.label);
   if (opts.label === 'verify') {
     if (_VERIFY_STUB && _VERIFY_STUB.__throw) throw new Error('verify agent crashed');
+    if (String(_prompt).includes('Judge the criterion again')) return _VERIFY_STUB?.rejudge ?? null;
     return _VERIFY_STUB;
   }
   if (opts.label === 'verify-acceptance') return {results: %(acceptance_results)s};
@@ -56,7 +57,7 @@ const _briefPrecedenceTail = '';
 let _splitExit = null;
 const _lateViaOp = true, _lateFold = { ids: null, ran: false }, _lateFoldTake = () => {}, _lateFoldText = () => '', _docsPrompt = () => '';
 let _lateIds = [], _verifyLateIds = [], _lateLeg = null, _lateUnplanned = [];
-let _ragDegraded = []; const _pmVerbatimIds = []; const _checkpointFixIds = []; const _JUDGE_SCHEMA = {};
+let _ragDegraded = []; const _checkpointFixIds = []; const _JUDGE_SCHEMA = {};
 const _lateRead = async () => [];
 const _lateReadAfter = async () => ({ids: [], rework: []});
 const _terminalTestsWanted = false;
@@ -64,7 +65,6 @@ let _reverifyJoined = false; const _joinReverify = async () => null; const _revi
 const _reviewBlockedHalt = () => {}; const _reviewInfraHalts = () => {};
 let _alreadyDelivered = null, _allLandedResume = false, _consumedReturns = {}, _footprintReviewed = false, _foreignReds = [];
 const _verdictText = () => '';
-const _judgeRules = %(judge_rules)s;
 let _haltedByHold = false, _integrationNotRun = [], _ledgerExec = false, _xsTail = false;
 let _writes = [];
 const _noteNoChange = async () => {};
@@ -103,12 +103,13 @@ def _segment(in_run_commit: bool = True, judged: bool = False) -> str:
         prompt=None, sizing_rel="state/sizings/x.yaml", in_run_commit=in_run_commit, xs_minimal=False,
         **(_JUDGE_KW if judged else {})
     )
-    start = script.index("  if (!_halted && _manifest && !_manifest.error) {\n    phase(", script.index("phase('Review wave')"))
+    start = script.index("  let _testWanted;", script.index("phase('Review wave')"))
     ret = script.index("  return { arm:", start)
     stop = script.index("};", script.index("get terminal_commit_cli", ret)) + 2
     hoisted = "".join(
         m.group(0) + "\n" for m in re.finditer(r"^const (?:_posixRel|_targetedTests|_docPaths|_owedHandback|_refireCmd|_agentHead\d*|_RX\d+|_PF\d+|_BB\d+|_SJ\d+|_baselineClears|_batchTargets) = .*;$", script[:start], re.M)
     )
+    hoisted += ledger_declarations(script[:start], judged=judged)
     acceptance = script.find("  const _ACCEPT_ROWS = ", 0, start)
     if acceptance >= 0:
         demote = script.index("  const _demoteRed =", acceptance)
@@ -128,6 +129,7 @@ def _run(
     test_result: dict | None = None,
     test_targets: tuple[str, ...] = (),
     acceptance_results: tuple[dict, ...] = (),
+    rejudge: dict | None = None,
 ) -> list[dict]:
     """One result per verdict stub in `stubs`: halted_by, phases run, verify spawns, and the verdict handed to the commit.
 
@@ -146,7 +148,6 @@ def _run(
         "agent_defs": ask_compose._AGENT_DEFS_HELPER_JS,
         "helper": ask_compose._usage_limit_helper_js(),
         "cap": ask_compose.CAP_HELPER_JS,
-        "judge_rules": ask_compose._emit._JUDGE_VERDICT_RULES_JS,
         "unmet_rows": ask_compose.UNMET_ROWS_DETAIL_JS,
         "commit_ledger": ask_compose.COMMIT_LEDGER_DETAIL_JS,
     }
@@ -165,6 +166,10 @@ def _run(
         ledger = {k: stub[k] for k in ("items", "all_of_pm_ask", "conflicts") if k in stub}
         return {"judge": stub, **ledger, **docs}
 
+    cases = [reply(stub) for stub in stubs]
+    if rejudge is not None:
+        for case in cases:
+            case["rejudge"] = reply(rejudge)
     program = (
         "const _CASES = JSON.parse(process.env.CASES);\n"
         "async function _once(_VERIFY_STUB) {\n" + prelude + body + "\n}\n"
@@ -174,7 +179,7 @@ def _run(
     proc = subprocess.run(
         [_node(), "-"],
         input=program, capture_output=True, text=True, encoding="utf-8", timeout=60,
-        env={**os.environ, "CASES": json.dumps([reply(s) for s in stubs])},
+        env={**os.environ, "CASES": json.dumps(cases)},
         **no_console_creationflags(),
     )
     assert proc.returncode == 0, proc.stderr

@@ -107,6 +107,44 @@ def box(tmp_path):
     return checkout, home
 
 
+@pytest.mark.parametrize("content", ['{"reason": "paid run"}', "not json"])
+def test_a_set_roll_hold_fetches_moves_and_installs_nothing(tmp_path, monkeypatch, content):
+    from coordinator_core.warm import engine_roll
+
+    hold = tmp_path / "hold.json"
+    monkeypatch.setattr(engine_roll, "hold_path", lambda: hold)
+    calls = []
+    monkeypatch.setattr(apply, "fetch", lambda _c: calls.append("fetch") or "")
+    monkeypatch.setattr(apply, "probe", lambda _c: calls.append("probe") or apply.Probe("a", "origin/main", 0, 1, False))
+    monkeypatch.setattr(apply, "_rev", lambda _c, ref: "b")
+    monkeypatch.setattr(
+        apply, "_git", lambda _c, *args, remote=False: calls.append(args[0]) or SimpleNamespace(returncode=0, stdout="", stderr="")
+    )
+    monkeypatch.setattr(apply, "unimatrix_stale", lambda *_a: ["old.py"])
+    monkeypatch.setattr(apply, "verify_installed_stamps", lambda *_a: {"ok": True})
+    names = {kf.INSTALLER_UNIMATRIX: lambda *_a: calls.append("install")}
+
+    hold.write_text(content, encoding="utf-8")
+    held = apply.apply_freshness(tmp_path, tmp_path, live_runs=lambda: 0, installers=names)
+    assert calls == [] and held.moved is False
+    assert held.reason == "hold set: " + ("paid run" if "paid" in content else str(hold))
+
+    hold.unlink()
+    apply.apply_freshness(tmp_path, tmp_path, live_runs=lambda: 0, installers=names)
+    assert calls[:2] == ["fetch", "probe"] and "merge" in calls and "install" in calls
+
+
+def test_an_unreadable_roll_hold_counts_as_set(tmp_path, monkeypatch):
+    from coordinator_core.warm import engine_roll
+
+    def refuse():
+        raise OSError("no settings home")
+
+    monkeypatch.setattr(engine_roll, "hold_path", refuse)
+    monkeypatch.setattr(apply, "fetch", lambda _c: pytest.fail("fetched under a hold"))
+    assert apply.apply_freshness(tmp_path, tmp_path, installers={}).reason.startswith("hold set: unreadable")
+
+
 def _roll(monkeypatch, box, changed=None):
     """apply_freshness over a stubbed git: a fast-forward touching `changed`, or current when None."""
     checkout, home = box

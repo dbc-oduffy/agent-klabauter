@@ -170,6 +170,14 @@ def test_the_falsifier_agent_must_return_a_boolean_comparison_not_prose() -> Non
     assert schema["properties"]["differs_from_baseline"] == {"type": "boolean"}
     assert schema["properties"]["baseline_output"]["type"] == "string"
     assert {"differs_from_baseline", "baseline_output"} <= set(schema["required"])
+    rule = re.search(r"Set `status` to .*? When `status` is not_met", call).group().replace("\\'", "'")
+    assert "only with `differs_from_baseline` true" in rule and "indeterminate' for an open gate" in rule
+    prior = (
+        "Set `status` to 'met' only when `differs_from_baseline` is true, 'not_met' when it is false, "
+        "'indeterminate' if you could not run the observation. Do not gate on exit code alone. "
+        "When `status` is not_met"
+    )
+    assert len(rule.encode("utf-8")) <= len(prior.encode("utf-8"))
 
 
 def test_blocked_chunks_land_in_their_own_array_and_partial_stays_incomplete() -> None:

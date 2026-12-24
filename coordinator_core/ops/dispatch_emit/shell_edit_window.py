@@ -54,6 +54,7 @@ _TRANSPARENT_GIT = frozenset({"status", "diff", "log", "show", "ls-files", "rev-
 _NAMED_WRITERS = frozenset({"tee", "rm", "touch"})
 _READERS = frozenset("cat echo printf grep rg ls head tail wc cd pwd true false test [ sleep".split())
 _LITERAL_RE = re.compile(r"[A-Za-z0-9_.\-/\\:]*[A-Za-z0-9_\-]\.[A-Za-z0-9]{1,8}")
+_RUN_RE = re.compile(r"[A-Za-z0-9_.\-/\\:]+")
 _SCRIPT_SUFFIXES = (".py", ".sh", ".js", ".mjs", ".ps1", ".rb", ".pl")
 _SEGMENT_RE = re.compile(r"&&|\|\||[;|\n]|(?<![<>&|])&(?![&>])")
 _QUOTED_RE = re.compile(r"'[^']*'|\"[^\"$]*\"")
@@ -359,26 +360,49 @@ def _rel(root: Path, token: str, cwd: str) -> Optional[str]:
     return None if rel == "." or ".git" in rel.lower().split("/") else rel
 
 
-def _may_name(base: str, token: str, dirs: dict) -> bool:
-    """False when ``_literals`` is sure to drop `token`: one or two stats in place of resolving it."""
-    if ".." in token:
+def _listed(folder: str, listings: dict) -> Optional[frozenset]:
+    """The case-folded entry names of `folder`, listed once per call; none for a missing one, None when it cannot be listed."""
+    if folder not in listings:
+        try:
+            listings[folder] = frozenset(name.casefold() for name in os.listdir(folder))
+        except (FileNotFoundError, NotADirectoryError):
+            listings[folder] = frozenset()
+        except OSError:
+            listings[folder] = None
+    return listings[folder]
+
+
+def _tokens(text: str) -> set:
+    """Every ``_LITERAL_RE`` match; the pattern only runs over the words that hold a dot."""
+    return {token for run in set(_RUN_RE.findall(text)) if "." in run for token in _LITERAL_RE.findall(run)}
+
+
+def _may_name(base: str, token: str, listings: dict) -> bool:
+    """False when ``_literals`` is sure to drop `token`, read from directory listings: a script names a
+    thousand dotted words, and in the busy server a stat for each took the hook's whole time limit."""
+    if ".." in token or "\\" in token or ":" in token or token.startswith("/"):
         return True
-    path = os.path.join(base, token)
-    if os.path.isfile(path):
+    top, slash, _rest = token.partition("/")
+    names = _listed(base, listings)
+    if names is None:
         return True
-    if "/" not in token or os.path.exists(path):
+    # trap: Windows opens `sub./x` as `sub/x`, and a case-blind disk is not only a Windows matter.
+    if top != "." and not top.endswith(".") and top.casefold() not in names:
         return False
-    parent = os.path.dirname(path)
-    if parent not in dirs:
-        dirs[parent] = os.path.isdir(parent)
-    return dirs[parent]
+    if not slash:
+        return True
+    parent = os.path.dirname(os.path.join(base, token))
+    key = (parent,)
+    if key not in listings:
+        listings[key] = os.path.isdir(parent)
+    return listings[key]
 
 
 def _literals(root: Path, text: str, cwd: str) -> set:
     found = set()
-    base, dirs = str(cwd or root), {}
-    for token in set(_LITERAL_RE.findall(text)):
-        rel = _rel(root, token, cwd) if _may_name(base, token, dirs) else None
+    base, listings = str(cwd or root), {}
+    for token in _tokens(text):
+        rel = _rel(root, token, cwd) if _may_name(base, token, listings) else None
         if rel is None:
             continue
         target = root / rel

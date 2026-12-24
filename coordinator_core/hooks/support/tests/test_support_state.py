@@ -148,6 +148,33 @@ class TestBinImplDrift:
         assert installed.read_text(encoding="utf-8") == "NEW\n"
         assert stat.S_IMODE(installed.stat().st_mode) == mode_before
 
+    def test_a_set_roll_hold_refreshes_nothing_and_leaves_the_check_due(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from coordinator_core.hooks import sessionstart_bin_drift_refresh as op
+        from coordinator_core.warm import engine_roll
+
+        templates_bin = tmp_path / "plugin" / "templates" / "bin"
+        templates_bin.mkdir(parents=True)
+        (templates_bin / "machine-local").write_text("NEW\n", encoding="utf-8")
+        monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(tmp_path / "plugin"))
+        home = tmp_path / "home"
+        installed = home / "bin" / "machine-local"
+        installed.parent.mkdir(parents=True)
+        installed.write_text("OLD\n", encoding="utf-8")
+        hold = tmp_path / "hold.json"
+        hold.write_text("{}", encoding="utf-8")
+        monkeypatch.setattr(op, "settings_home", lambda: home)
+        monkeypatch.setattr(engine_roll, "hold_path", lambda: hold)
+
+        op._handler({})
+        assert [p.name for p in installed.parent.iterdir()] == ["machine-local"]
+        assert installed.read_text(encoding="utf-8") == "OLD\n"
+
+        hold.unlink()
+        op._handler({})
+        assert installed.read_text(encoding="utf-8") == "NEW\n"
+
     def test_never_seeds_a_file_not_already_installed(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         plugin_root = tmp_path / "plugin"
         templates_bin = plugin_root / "templates" / "bin"

@@ -55,9 +55,8 @@ def _review(judged: dict) -> dict:
     review = copy.deepcopy(driver.INLINE_REVIEW)
     review["criterion"] = {
         **review["criterion"],
-        "status": judged["status"],
-        "reason": judged.get("reason"),
-        "register_rows": [],
+        **judged,
+        "register_rows": judged.get("register_rows", []),
     }
     return review
 
@@ -94,6 +93,51 @@ def _run_close_job(repo, out) -> dict:
     )
     settled = json.loads((repo / close_job_path(run_id)).read_text(encoding="utf-8"))
     return {leg: (r["status"], r["detail"]) for leg, r in settled["legs"].items()}
+
+
+@pytest.mark.parametrize("derive", [False, True])
+def test_indeterminate_with_a_met_ledger_lands_work_but_leaves_the_gate_open(tmp_path, monkeypatch, derive, capsys):
+    judged = _judged("fail")
+    assert judged["status"] == "indeterminate"
+    if derive:
+        judged = _judged("pass")
+        judged["clauses"] = []
+        review = _review
+
+        def with_empty_clauses(result):
+            doc = review(result)
+            doc["criterion"]["clauses"] = result["clauses"]
+            return doc
+
+        monkeypatch.setitem(globals(), "_review", with_empty_clauses)
+    run_job = _run_close_job
+
+    def with_ledger(repo, out):
+        path = repo / close_job_path(out["close"]["run_id"])
+        job = json.loads(path.read_text(encoding="utf-8"))
+        job.setdefault("inputs", {})["ledger_met"] = "ledger-met: R1"
+        path.write_text(json.dumps(job), encoding="utf-8")
+        return run_job(repo, out)
+
+    monkeypatch.setitem(globals(), "_run_close_job", with_ledger)
+    repo, out, legs = _run(tmp_path, monkeypatch, judged)
+    assert out["committed"] and out["criterion_status"] == "indeterminate"
+    plan = (repo / driver.PLAN_REL).read_text(encoding="utf-8")
+    assert "status: implemented" not in plan and "exit_criterion_met:" not in plan
+    assert "status: indeterminate" in plan.partition("review_stamp:")[2]
+    for leg in ("plan-reconciliation", "baton-ship", "completion-entry"):
+        assert legs[leg][0] == "failed" and "indeterminate" in legs[leg][1]
+    assert "--rejudge" in legs["completion-entry"][1]
+
+    from coordinator_core.ops import plan_status_transition
+
+    assert plan_status_transition.stamp_implemented(
+        str(repo / driver.PLAN_REL), no_commit=True, ledger_met="ledger-met: R1",
+        falsifier_verdict="pass", falsifier_output="ledger-met: R1", prose="ledger",
+        cascade=False,
+    ) != 0
+    assert "review_stamp criterion is indeterminate" in capsys.readouterr().err
+    assert (repo / driver.PLAN_REL).read_text(encoding="utf-8") == plan
 
 
 def _rejudge_files(repo) -> list:
@@ -135,3 +179,30 @@ def test_the_same_run_with_a_falsifier_fail_closes_none_of_them(tmp_path: Path, 
     assert "status: met" not in stamp
     assert "status: implemented" not in (repo / driver.PLAN_REL).read_text(encoding="utf-8")
     assert _rejudge_files(repo) == []
+
+
+def test_withheld_work_lands_without_certifying_the_whole_plan(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit.tests.test_withheld_clauses_do_not_halt_criterion import (
+        _PLAN_TEXT, _WITHHELD, _not_met, _rules,
+    )
+
+    held = "- id: C12" + _PLAN_TEXT.split("- id: C12", 1)[1].split("```", 1)[0]
+    anchor = "  deferred: false\n"
+    monkeypatch.setattr(driver, "_PLAN", driver._PLAN.replace(anchor, anchor + held, 1))
+    judged = _rules(_not_met(
+        falsifier={"verdict": "pass", "output_anchor": "a.py exists"}, differs_from_baseline=True,
+    ), ["C12"])
+    assert judged["status"] == "met" and judged["withheld_clauses"] == _WITHHELD
+
+    repo, out, legs = _run(tmp_path, monkeypatch, judged)
+    job = repo / close_job_path(out["close"]["run_id"])
+    assert json.loads(job.read_text(encoding="utf-8"))["criterion"]["withheld_clauses"] == _WITHHELD
+    plan = (repo / driver.PLAN_REL).read_text(encoding="utf-8")
+    assert "status: executing" in plan
+    assert "disposition: coded" in plan.split("- id: C3", 1)[1].split("- id: C12", 1)[0]
+    assert "disposition: open" in plan.split("- id: C12", 1)[1]
+    assert "status: met" not in plan.partition("review_stamp:")[2]
+    assert legs["close-commit"][0] == "ran"
+    for leg in ("review-stamp", "plan-reconciliation", "completion-entry", "baton-ship"):
+        status, detail = legs[leg]
+        assert status == "queued" and "callers switched" in detail and "C12" in detail

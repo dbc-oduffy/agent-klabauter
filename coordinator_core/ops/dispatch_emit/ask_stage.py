@@ -3958,7 +3958,14 @@ def stage(
             if session_adopted:
                 write_baseline = {p: v for p, v in write_baseline.items() if p not in session_adopted}
                 foreign_at_baseline = {p: v for p, v in foreign_at_baseline.items() if p not in session_adopted}
-        adopted = [*_file_writes(root, [r for r in manifest_rows if r.adopts_stranded]), *session_adopted]
+        from coordinator_core.ops.dispatch_emit import adopted_draft
+
+        # A draft the ask itself names is the run's own work; unrecorded, the landing refuses its lines.
+        draft = adopted_draft.unchanged_paths(root, run_id)
+        adopted = [
+            *_file_writes(root, [r for r in manifest_rows if r.adopts_stranded]), *session_adopted,
+            *(p for p in (_file_writes(root, manifest_rows) if draft else ()) if p in draft),
+        ]
         if adopted or _stage_inherits_baseline(root, record):
             from coordinator_core.ops.dispatch_emit import hand_edit_record
 

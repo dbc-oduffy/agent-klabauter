@@ -259,3 +259,25 @@ def test_spawn_count_current_clean_is_two(world, monkeypatch):
     monkeypatch.setattr(apply, "_git", spy)
     _one(world["box"])
     assert calls == ["status", "rev-list"]
+
+
+def test_a_set_roll_hold_neither_fetches_nor_moves_and_still_advises(world, monkeypatch, tmp_path):
+    from coordinator_core.warm import engine_roll
+
+    hold = tmp_path / "hold.json"
+    hold.write_text('{"reason": "paid run"}', encoding="utf-8")
+    monkeypatch.setattr(engine_roll, "hold_path", lambda: hold)
+    box = world["box"]
+    head = _g(box, "rev-parse", "HEAD")
+    new = _advance_origin(world["seed"], "a.txt", "a2\n")
+
+    assert _one(box, do_fetch=True)["action"] == "current"
+    assert _g(box, "rev-parse", "origin/main") == head
+
+    _sync_ref(box)
+    result = apply.apply_all({"repos.box": str(box)}, do_fetch=True)
+    assert result["rows"][0]["moved"] is False and _g(box, "rev-parse", "HEAD") == head
+    assert "not moved, hold set: paid run" in result["advisories"][0]
+
+    hold.unlink()
+    assert _one(box, do_fetch=True)["moved"] is True and _g(box, "rev-parse", "HEAD") == new

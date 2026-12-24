@@ -67,6 +67,15 @@ DETAIL_CAP = 160
 _TOKEN_EDGES = "\"'()[]{}<>,;`"
 
 
+def ledger_discharges(status: object, ledger_met: object) -> bool:
+    """A passed ledger can stand in only where the run has no criterion verdict."""
+    return status in (None, "not_run") and isinstance(ledger_met, str) and bool(ledger_met.strip())
+
+
+def rejudge_instruction(plan: object) -> str:
+    return f'Judge the criterion again with emit-dispatch-workflow --plan "{plan}" --rejudge --as-agent-brief.'
+
+
 def _unhygienic_token(text: str) -> Optional[str]:
     for raw in text.split():
         token = raw.strip(_TOKEN_EDGES)

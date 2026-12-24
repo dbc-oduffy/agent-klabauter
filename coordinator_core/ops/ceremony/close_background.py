@@ -44,7 +44,7 @@ import re
 import sys
 import time
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
@@ -76,6 +76,12 @@ BACKGROUND_LEGS: tuple[str, ...] = (
     "scratch-reap",
 )
 
+_WHOLE_PLAN_LEGS = frozenset({
+    "review-stamp", "sizing-ship", "plan-reconciliation", "deliverable-cascade",
+    "completion-entry", "baton-ship", "baton-drain", "post-close",
+})
+_PARTIAL_CLOSE = "partial close: "
+
 
 def owed_on_reclose(statuses: Mapping[str, str]) -> list[str]:
     """The background legs a re-close re-runs: those ``queued`` or ``failed``, plus a ``not-applicable``
@@ -83,6 +89,8 @@ def owed_on_reclose(statuses: Mapping[str, str]) -> list[str]:
     owed = {leg for leg in BACKGROUND_LEGS if statuses.get(leg) in ("queued", "failed")}
     if "plan-reconciliation" in owed and statuses.get("sizing-ship") == "not-applicable":
         owed.add("sizing-ship")
+    if owed & _WHOLE_PLAN_LEGS and "close-commit" in statuses:
+        owed.add("close-commit")
     return [leg for leg in BACKGROUND_LEGS if leg in owed]
 
 
@@ -118,6 +126,7 @@ class JobContext:
     record: Mapping[str, Any] = field(default_factory=dict)
     written: list = field(default_factory=list)
     trailers: list = field(default_factory=list)
+    withheld_wait: str = ""
     """``record`` is the parsed close-job record; ``written`` the repo-relative paths the legs wrote
     (what ``close-commit`` lands); ``trailers`` the lines the close commit's message carries."""
 
@@ -347,6 +356,68 @@ def _spine_rows(text: str) -> list:
     except Exception:  # noqa: BLE001
         return []
     return [r for r in rows if isinstance(r, dict) and r.get("id")] if isinstance(rows, list) else []
+
+
+def _withheld_wait(ctx: JobContext) -> str:
+    """Name the settled criterion's withheld clauses whose owners still owe delivery on this plan."""
+    clauses = (_criterion(ctx) or {}).get("withheld_clauses")
+    if clauses is None or clauses == []:
+        return ""
+    from coordinator_core.ops.dispatch_emit.spine_read import (
+        AmbiguousExternalGateError, _frontmatter_external_gates, drop_em_discharged, with_canonical_disposition,
+    )
+
+    clauses = clauses if isinstance(clauses, list) else [clauses]
+    plan = _plan_rel(ctx)
+    source = (_read(ctx, plan) or "") if plan else ""
+    rows = {r["id"]: with_canonical_disposition(r) for r in _spine_rows(source) if isinstance(r["id"], str)}
+    owners = {
+        rid for clause in clauses if isinstance(clause, dict) and isinstance(clause.get("rows"), list)
+        for rid in clause["rows"] if isinstance(rid, str) and rid
+    }
+    delivered = {rid for rid in owners & rows.keys() if rows[rid].get("disposition") in ("coded", "delivered_elsewhere")}
+    open_ids = [rid for rid in sorted(owners & rows.keys()) if rows[rid].get("disposition") == "open"]
+    try:
+        gates = _frontmatter_external_gates(source, set(rows))
+        if plan and open_ids:
+            remaining = drop_em_discharged(ctx.root / plan, source, list(rows.values()), open_ids)
+            delivered.update(set(open_ids) - set(remaining))
+    except AmbiguousExternalGateError:
+        gates = {}
+    sibling_waits = _sibling_wait_notes(_inputs(ctx).get("sibling_blocked"))
+
+    def dependency(rid: Any) -> str:
+        if not isinstance(rid, str) or rid not in rows:
+            return f"unresolved owner {rid}"
+        row = rows[rid]
+        inline = row.get("external_gate")
+        fields = [
+            " ".join(str(g[key]) for key in ("owner_repo", "requires", "closure_key") if g.get(key))
+            for g in [*(inline if isinstance(inline, list) else []), *gates.get(rid, ())]
+            if isinstance(g, dict) and g.get("cleared") is not True
+        ]
+        wait = ", ".join(filter(None, fields)) or ("needs_slot" if row.get("needs_slot") is True else "delivery")
+        return f"{rid} ({wait}){sibling_waits.get(rid, '')}"
+
+    waiting = []
+    for clause in clauses:
+        ids = clause.get("rows") if isinstance(clause, dict) else None
+        pending = [dependency(rid) for rid in ids if not isinstance(rid, str) or rid not in delivered] if isinstance(ids, list) else []
+        if not ids or not isinstance(ids, list):
+            pending = ["unresolved owner"]
+        if pending:
+            label = (clause.get("id") or clause.get("clause") or clause) if isinstance(clause, dict) else clause
+            waiting.append(f"{label} waits for {', '.join(pending)}")
+    return _PARTIAL_CLOSE + "; ".join(waiting) if waiting else ""
+
+
+def _withheld_register_ids(criterion: Mapping[str, Any]) -> set[str]:
+    clauses = criterion.get("withheld_clauses")
+    return {
+        rid for clause in (clauses if isinstance(clauses, list) else [])
+        if isinstance(clause, dict) and isinstance(clause.get("register_rows"), list)
+        for rid in clause["register_rows"] if isinstance(rid, str)
+    }
 
 
 def _open_ids(rows: Sequence[dict]) -> set:
@@ -716,7 +787,8 @@ def _coded_stamp(ctx: JobContext) -> LegResult:
             return _leg("failed", f"{plan}: stamped spine refused: {exc}", ctx)
         if not flipped_all:
             continue
-        updated = _land_if_withheld(updated, ctx.root)
+        if plan != plan_rel or not ctx.withheld_wait:
+            updated = _land_if_withheld(updated, ctx.root)
         invalid = check_plan_tasks_source(updated)
         if invalid is not None and check_plan_tasks_source(original) is None:
             return _leg("failed", f"{plan}: stamped spine fails schema: {invalid}", ctx)
@@ -811,8 +883,15 @@ def _plan_flip(ctx: JobContext) -> LegResult:
 
     judged = _criterion(ctx)
     if judged is not None:
+        settled = copy.deepcopy(judged)
+        if withheld_ids := _withheld_register_ids(settled):
+            # The live register can now prove rows the historical judge carried open.
+            settled["register_rows"] = [
+                r for r in (settled.get("register_rows") or ())
+                if isinstance(r, dict) and (r.get("id") not in withheld_ids or r.get("status") == "met")
+            ]
         reason = register_gate.register_gate(
-            ctx.root, plan_rel, {"criterion": copy.deepcopy(judged)}, tuple(inputs.get("ledger_judged") or ()),
+            ctx.root, plan_rel, {"criterion": settled}, tuple(inputs.get("ledger_judged") or ()),
             run_id=ctx.run_id,
         )
         if reason:
@@ -830,7 +909,9 @@ def _plan_flip(ctx: JobContext) -> LegResult:
     if status == "met":
         observation = str(criterion.get("observation") or "").strip()
         source = criterion.get("sidecar") or "the run's criterion leg"
-    elif ledger_met and ledger_met.strip() and status != "not_met":
+    elif status == "indeterminate" or (judged or {}).get("status") == "indeterminate":
+        return _leg("failed", f"criterion indeterminate. {run_close.rejudge_instruction(plan_rel)}", ctx)
+    elif run_close.ledger_discharges(status, ledger_met):
         observation, source = ledger_met.strip(), "requirements ledger"
     else:
         return _leg("failed", "review_stamp criterion is not met")
@@ -1121,6 +1202,19 @@ def _sizing_ship(ctx: JobContext) -> LegResult:
     notes: list = []
     criterion = _criterion(ctx)
     ledger_rows = _ledger_met_rows(ctx)
+    if criterion and (
+        withheld := _withheld_register_ids(criterion) | register_gate.withheld_register_rows(ctx.root, plan_rel, criterion)
+    ):
+        if ctx.withheld_wait:
+            ledger_rows = [r for r in ledger_rows if r["id"] not in withheld]
+        criterion = {
+            **criterion,
+            "register_rows": [
+                r for r in (criterion.get("register_rows") or [])
+                if isinstance(r, dict)
+                and (r.get("id") not in withheld or (not ctx.withheld_wait and r.get("status") == "met"))
+            ],
+        }
     if ledger_rows:
         ledger_ids = {r["id"] for r in ledger_rows}
         # The ledger verdict is the one source for a row it judged met: the criterion's own verdict on that id is dropped from both writes.
@@ -1140,7 +1234,7 @@ def _sizing_ship(ctx: JobContext) -> LegResult:
             notes.append("ledger-met register rows written")
         elif settled.get("register_writeback_error"):
             return _leg_full("failed", f"ledger-met rows: {settled['register_writeback_error']}", ctx)
-    if _inputs(ctx).get("incomplete"):
+    if _inputs(ctx).get("incomplete") and not ctx.withheld_wait:
         return _leg_full(
             "ran" if notes else "not-applicable", "; ".join([*notes, "run incomplete: sizing stays live"]), ctx
         )
@@ -1150,6 +1244,8 @@ def _sizing_ship(ctx: JobContext) -> LegResult:
         notes.append("register rows written")
     elif wrote.get("register_writeback_error"):
         notes.append(f"register write-back refused: {wrote['register_writeback_error']}")
+    if ctx.withheld_wait:
+        return _leg_full("queued", "; ".join([ctx.withheld_wait, *notes]), ctx)
     try:
         reply = reentrant_dispatch("sizing.ship", {"sizing_path": sizing_rel}, repo_root=ctx.common_dir)
     except Exception as exc:  # noqa: BLE001 -- recorded; the landing stands
@@ -1231,7 +1327,7 @@ def _baton_ship(ctx: JobContext) -> LegResult:
     refuse = None
     if not ctx.terminal_sha:
         refuse = "no terminal commit to ship the batons at"
-    elif not (status == "met" or (bool(ledger_met) and status != "not_met")):
+    elif not (status == "met" or run_close.ledger_discharges(status, ledger_met)):
         refuse = f"criterion {status or 'absent'}: batons not shipped"
     from coordinator_core.ops.dispatch_emit.run_close_baton_ship import ship_delivered
 
@@ -1767,10 +1863,25 @@ def _sizing_unshipped(ctx: JobContext) -> bool:
 
 
 def _legs_owed(ctx: JobContext, record: Any) -> list[str]:
-    """The queued legs, plus ``sizing-ship`` and the ``close-commit`` landing its write when the leg was
-    recorded ``not-applicable`` or ``failed`` yet the cited sizing is still unshipped on disk."""
+    """The queued legs, held whole-plan legs, and the close commit for their writes."""
     owed = set(_queued_legs(ctx.root, ctx.run_id, record=record))
     legs = record.get("legs") if isinstance(record, dict) else None
+    waiting = {
+        leg for leg, value in (legs or {}).items()
+        if leg in _WHOLE_PLAN_LEGS and isinstance(value, dict)
+        and str(value.get("detail", "")).startswith(_PARTIAL_CLOSE)
+    }
+    if waiting and not ctx.withheld_wait:
+        if "close-commit" in legs:
+            owed.add("close-commit")
+        if waiting - owed:
+            from coordinator_core.ops.dispatch_emit.land_run import _CLOSE_JOB_WINDOW_MINUTES
+
+            # A dependency may outlive the original job window. Re-arm the ordinary
+            # continuation and review queue as soon as the dependency is satisfied.
+            deadline = datetime.now().astimezone() + timedelta(minutes=_CLOSE_JOB_WINDOW_MINUTES)
+            run_close.amend_close_job(ctx.root, ctx.run_id, queue=waiting, deadline=deadline)
+    owed.update(waiting)
     entry = legs.get("sizing-ship") if isinstance(legs, dict) else None
     if (
         isinstance(entry, dict)
@@ -1808,15 +1919,22 @@ def run_background(
     outcomes: dict[str, LegResult] = {}
     record = _load_record(ctx.root, ctx.run_id)
     ctx = replace(ctx, record=record if isinstance(record, dict) else {})
+    if not ctx.claimed_batons:
+        claimed = ctx.record.get("claimed_batons")
+        if isinstance(claimed, list):
+            ctx = replace(ctx, claimed_batons=tuple(b for b in claimed if isinstance(b, str)))
     if ctx.terminal_sha is None:
         sha = record.get("terminal_sha") if isinstance(record, dict) else None
         if isinstance(sha, str) and sha:
             ctx = replace(ctx, terminal_sha=sha)
+    ctx = replace(ctx, withheld_wait=_withheld_wait(ctx))
     ran_any = False
     deferred: list[str] = []
     for leg in _legs_owed(ctx, record):
         spent = cpu_ms() - started
-        if leg not in UNBUDGETED_LEGS and spent >= budget_ms:
+        if ctx.withheld_wait and leg in _WHOLE_PLAN_LEGS and leg != "sizing-ship":
+            result = _leg_full("queued", ctx.withheld_wait, ctx)
+        elif leg not in UNBUDGETED_LEGS and spent >= budget_ms:
             reason = f"job process time {spent:.0f}ms reached {budget_ms:.0f}ms"
             count = _deferrals(record, leg) + 1
             if count >= MAX_STALLED_DEFERRALS and not ran_any:
@@ -1827,6 +1945,8 @@ def run_background(
         else:
             try:
                 result = table[leg](ctx)
+                if ctx.withheld_wait and leg == "sizing-ship" and result.status == "not-applicable":
+                    result = _leg_full("queued", ctx.withheld_wait, ctx)
             except Exception as exc:  # a raising leg is recorded; the others still run
                 result = _failed("", exc)
             ran_any = True
@@ -1931,7 +2051,10 @@ def _context(root: Path, common_dir: Path, params: Mapping[str, Any]) -> JobCont
 
 
 def _summary(run_id: str, outcomes: Mapping[str, LegResult]) -> dict[str, Any]:
-    return {"run_id": run_id, "legs": {leg: r.to_dict() for leg, r in outcomes.items()}}
+    summary = {"run_id": run_id, "legs": {leg: r.to_dict() for leg, r in outcomes.items()}}
+    if any(r.status == "queued" and r.detail.startswith(_PARTIAL_CLOSE) for r in outcomes.values()):
+        summary["outcome"] = "partial"
+    return summary
 
 
 @register_op("close.background")

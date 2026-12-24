@@ -427,3 +427,32 @@ def test_words_that_name_no_file_are_dropped_without_resolving_them(repo: Path, 
 
     assert found == sew._literals(repo, " ".join(words), str(repo)) == {"sub/there.py", "sub/new.py"}
     assert few == 5
+
+
+def test_a_script_of_a_thousand_dotted_words_costs_one_listing_not_a_stat_each(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (repo / "real.py").write_text("x\n", encoding="utf-8")
+    asked: list = []
+    for owner, names in ((os, ("stat", "lstat", "listdir", "scandir")), (os.path, ("isfile", "isdir", "exists", "realpath"))):
+        for name in names:
+            real = getattr(owner, name)
+            monkeypatch.setattr(owner, name, lambda p, *a, _real=real, **k: asked.append(p) or _real(p, *a, **k))
+    words = [f"self.attr{i}" for i in range(1000)] + [f"none{i}/file.py" for i in range(200)] + ["real.py"]
+
+    found = sew._literals(repo, " ".join(words), str(repo))
+
+    assert found == {"real.py"}
+    assert len(asked) < 40, len(asked)
+
+
+def test_a_miscased_or_dotted_first_part_is_still_looked_at(repo: Path) -> None:
+    (repo / "sub").mkdir()
+    (repo / "sub" / "there.py").write_text("x\n", encoding="utf-8")
+
+    for token in ("Sub/there.py", "sub./there.py", "./sub/there.py", "SUB/THERE.PY"):
+        kept = sew._may_name(str(repo), token, {})
+        assert kept or not os.path.isfile(repo / token), token
+        assert kept or token == "sub./there.py" or not os.path.isdir((repo / token).parent), token
+    (repo / "real.py").write_text("x\n", encoding="utf-8")
+    assert sew._may_name(str(repo), "REAL.PY", {})

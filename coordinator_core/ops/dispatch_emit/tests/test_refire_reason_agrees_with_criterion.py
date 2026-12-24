@@ -22,7 +22,9 @@ def _judged(items: list[dict], **extra) -> dict:
 
 def test_stale_not_met_criterion_settles_when_reconcile_flips_the_last_item():
     item = _item("R1", "not_met", remaining=[_DOC])
-    (out,) = _run([_judged([item])], judged=True, doc_writes=(_DOC,), doc_paths=(_DOC,))
+    (out,) = _run(
+        [_judged([item], clauses=[{"status": "met"}])], judged=True, doc_writes=(_DOC,), doc_paths=(_DOC,),
+    )
     assert out["halted_by"] is None, out["halted_by"]
     assert out["ledger"]["items"][0]["status"] == "met"
     assert out["revise_and_refire"] is None
@@ -31,7 +33,9 @@ def test_stale_not_met_criterion_settles_when_reconcile_flips_the_last_item():
 
 def test_settled_criterion_reads_met_in_the_next_action_params():
     item = _item("R1", "not_met", remaining=[_DOC])
-    (out,) = _run([_judged([item])], judged=True, doc_writes=(_DOC,), doc_paths=(_DOC,))
+    (out,) = _run(
+        [_judged([item], clauses=[{"status": "met"}])], judged=True, doc_writes=(_DOC,), doc_paths=(_DOC,),
+    )
     assert out["revise_and_refire"] is None
     assert out["next_action"]["kind"] != "revise_and_refire"
     assert out["ledger"]["items"][0]["status"] == "met"
@@ -76,15 +80,40 @@ def test_a_reachability_demotion_reads_its_own_reason_and_is_never_settled():
     assert not revise["reason"].startswith("criterion not_met")
 
 
-def test_stale_not_met_over_a_ledger_met_from_the_start_settles_without_a_reconcile_flip():
+def test_a_ledger_met_from_the_start_cannot_settle_a_not_met_judgment():
     judge = _judge_result(
         [_item("R1", "met")], clauses=[{"status": "met"}], falsifier={"verdict": "pass"},
     )
     (out,) = _run([judge], judged=True)
-    assert out["halted_by"] is None, out["halted_by"]
-    assert out["revise_and_refire"] is None
-    assert "commit" in out["phases"]
+    assert out["verify_spawns"] == 1
+    assert out["halted_by"]["halted"] == "criterion_not_met"
+    assert out["revise_and_refire"]["reason"] == "criterion not_met: r"
     assert out["ledger"]["items"][0]["status"] == "met"
+
+
+@pytest.mark.parametrize("answer", ["silent", "empty", "met"])
+def test_delivery_after_a_judge_without_clauses_asks_once_and_needs_an_answer(answer):
+    item = _item("R1", "not_met", remaining=[_DOC])
+    prior = _judged([item], clauses=[])
+    fresh = None if answer == "silent" else _judge_result(
+        [_item("R1", "met")], status="met", reason="seen", observed=["doc updated"],
+        clauses=[{"status": "met", "clause": "change the doc"}] if answer == "met" else [],
+        falsifier={"verdict": "pass", "output_anchor": "doc updated"}, differs_from_baseline=True,
+    )
+    (out,) = _run(
+        [prior], judged=True, doc_writes=(_DOC,), doc_paths=(_DOC,), rejudge=fresh,
+    )
+    assert out["verify_spawns"] == 2
+    if answer == "met":
+        assert out["revise_and_refire"] is None and "commit" in out["phases"]
+    else:
+        assert out["revise_and_refire"]["reason"] == "criterion not_met: r"
+
+
+def test_no_clauses_no_new_delivery_no_new_question():
+    (out,) = _run([_judged([_item("R1", "met")], clauses=[])], judged=True)
+    assert out["verify_spawns"] == 1
+    assert out["revise_and_refire"]["reason"] == "criterion not_met: r"
 
 
 def test_an_unmet_clause_keeps_a_met_ledger_criterion_open():

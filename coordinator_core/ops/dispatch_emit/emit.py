@@ -4490,6 +4490,7 @@ _UNJUDGED_CAUSE_JS = (
 #: of `status`.
 _JUDGE_VERDICT_RULES_JS = (
     "((r, g, p) => { if (!r || typeof r !== 'object') return r; "
+    "r = { ...r, judge_status: r.status }; let withheldOnly = false; "
     # Clauses only a withheld row delivers stay open beside a met criterion; any other
     # unmet clause keeps the verdict not_met. `p` lists the PM-verbatim register row ids:
     # a withheld clause naming one is never reconciled to met.
@@ -4500,7 +4501,7 @@ _JUDGE_VERDICT_RULES_JS = (
     "&& !(Array.isArray(p) && r.withheld_clauses.some(w => [...(w.rows || []), ...(w.register_rows || [])].some(id => p.includes(id)))) "
     "&& !String(r.reason ?? '').startsWith('not wired up: ') "
     "&& [undefined, 'pass', 'not_present'].includes(r.falsifier && r.falsifier.verdict)) "
-    "{ r = { ...r, status: 'met', reconciled_from: 'not_met' }; } "
+    "{ withheldOnly = true; r = { ...r, status: 'met', differs_from_baseline: null, reconciled_from: 'not_met' }; } "
     # DoE C1 (judge-reachability-check): a met judge naming an unreachable entry
     # or a broken click path is not_met; `undecidable` never moves the status.
     "if (r.status === 'met' && r.reachability) { const rc = r.reachability; "
@@ -4516,10 +4517,10 @@ _JUDGE_VERDICT_RULES_JS = (
     # The judge's `output_anchor` is the captured falsifier command output; it becomes `falsifier.output`.
     "const fo = r.falsifier || {}; "
     "const out = [fo.output, fo.output_anchor].find(x => typeof x === 'string' && x.trim()); "
-    "if (!out) why.push('no captured falsifier output'); "
+    "if (!out && !(withheldOnly && r.falsifier === undefined)) why.push('no captured falsifier output'); "
     "if (why.length) { const reason = 'met demoted: ' + why.join(', '); log(reason); "
     "return { ...r, status: 'indeterminate', differs_from_baseline: null, reason }; } "
-    "r = { ...r, falsifier: { ...fo, output: out } }; "
+    "if (out) r = { ...r, falsifier: { ...fo, output: out } }; "
     "if (unrun) { const reason = ('met; recorded falsifier did not run as authored: ' "
     "+ String((r.falsifier && r.falsifier.output_anchor) ?? '')).slice(0, 200); log(reason); "
     "return { ...r, status: 'met', differs_from_baseline: true, reason }; } return r; } "
@@ -5152,10 +5153,9 @@ def _falsifier_agent_call_expr(
         f"output you compared against (empty string if none) as "
         f"`baseline_output`. Set the REQUIRED boolean `differs_from_baseline` "
         f"to true only if the observation differs from the baseline in the way "
-        f"the expected-when-true text describes. Set `status` to 'met' only "
-        f"when `differs_from_baseline` is true, 'not_met' when it is false, "
-        f"'indeterminate' if you could not run the observation. Do not gate "
-        f"on exit code alone. When `status` is not_met and the observation ran "
+        f"the expected-when-true text describes. Set `status` to 'met' only with "
+        f"`differs_from_baseline` true, 'indeterminate' for an open gate or unrun observation, "
+        f"else 'not_met'. Exit code alone proves nothing. When `status` is not_met and the observation ran "
         f"pytest, list each failing node id in `failing` and each one's first "
         f"error line in `{FAILING_DETAIL_FIELD}`."
         + _emit_sidecar_clause(plan_path, "test:terminal-falsifier")

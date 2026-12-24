@@ -108,6 +108,21 @@ def test_the_stage_records_the_adopted_bytes_and_a_later_stage_keeps_them(repo):
     assert hand_edit_record.adopted_blobs(repo, RUN) == first
 
 
+def test_the_stage_records_a_draft_the_ask_names_unless_it_changed_since_the_submit(repo):
+    from coordinator_core.ops.dispatch_emit import adopted_draft, hand_edit_record
+
+    run_json = ask_stage.record_dir(repo, RUN) / "run.json"
+    run_json.parent.mkdir(parents=True, exist_ok=True)
+    run_json.write_text(json.dumps({"run_id": RUN}), encoding="utf-8")
+    named = _git(["hash-object", OWN_A], repo).strip()
+    assert adopted_draft.record_adoption(repo, run_json, {OWN_A: named, OWN_B: named})
+    _put(repo, OWN_B, "V = 3  # typed after the submit\n")
+    _stage(repo)
+
+    recorded = hand_edit_record.adopted_blobs(repo, RUN)
+    assert set(recorded) == {OWN_A} and recorded[OWN_A]["blob"] == named
+
+
 def test_a_path_a_live_peer_claims_stays_foreign_and_baselined(repo):
     staged = _stage(repo, session_id=S)
 

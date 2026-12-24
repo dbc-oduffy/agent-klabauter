@@ -8,8 +8,8 @@ Negative-spec:
   - No process spawn. File writes only, through ``completion_entry``'s locked helpers.
   - No composed prose: the prose is the judge's ``completion_summary``, else a ``met``
     criterion's ``observation`` (a recorded re-judge carries only that), else the caller's
-    ``ledger_met`` line for an undecided (not ``not_met``) criterion, copied verbatim, never
-    composed from the plan or the verdict. None of these, or a ``not_met`` criterion, is
+    ``ledger_met`` line for an absent or unrun criterion, copied verbatim, never
+    composed from the plan or the verdict. An open judgment is
     ``failed`` and writes nothing.
   - The returned paths are for the caller's ``also_commit``; a caller whose commit does not
     land removes them.
@@ -21,7 +21,7 @@ import re
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
-from coordinator_core.ops.dispatch_emit.run_close import LegResult, bare_run_id
+from coordinator_core.ops.dispatch_emit.run_close import LegResult, bare_run_id, ledger_discharges, rejudge_instruction
 
 AUTHORED_BY = "terminal-judge"
 _COMPLETED_DIR = "archive/completed"
@@ -58,10 +58,12 @@ def _plan_title(root: Path, plan_rel: str, run_id: str) -> str:
     return title or run_id
 
 
-def _remedy(reason: str, title: str, plan_rel: str) -> str:
+def _remedy(reason: str, title: str, plan_rel: str, *, rejudge: bool = False) -> str:
     from coordinator_core.ops.ceremony.completion_entry import _completion_entry_rel_path
 
     entry = _posix(str(_completion_entry_rel_path(title)))
+    if rejudge:
+        return f"{reason}. {rejudge_instruction(plan_rel)} No entry written at {entry}."
     return (
         f"{reason}; no entry written at {entry}; re-close the landed run "
         f"(dispatch.land_run with its script_path and task_output_path), or re-judge: "
@@ -138,9 +140,7 @@ def completion_entry_leg(
     """Return ``(LegResult, written_paths)`` for the completion-entry leg.
 
     ``failed`` when *criterion* is not ``met`` or carries neither a ``completion_summary`` nor
-    an ``observation``; a criterion that is neither ``met`` nor ``not_met`` (absent,
-    ``indeterminate``) is instead discharged by a non-blank *ledger_met*, which is then the prose.
-    A ``not_met`` criterion fails regardless of *ledger_met*.
+    an observation. A non-blank ledger supplies the entry only for an absent or unrun criterion.
     ``discharged`` when this run id's entry already exists; otherwise ``ran`` naming the
     new entry, which is also the single written path.
     """
@@ -148,11 +148,11 @@ def completion_entry_leg(
     status = str(criterion.get("status") or "absent")
     summary = criterion.get("completion_summary")
     title = _plan_title(root, plan_rel, run_id)
-    ledger_prose = ledger_met if isinstance(ledger_met, str) and ledger_met.strip() else None
-    if status != "met" and not (ledger_prose and status != "not_met"):
-        return LegResult("failed", _remedy(f"criterion {status}", title, plan_rel)), []
     if status != "met":
-        summary = ledger_prose
+        if not ledger_discharges(criterion.get("status"), ledger_met):
+            detail = _remedy(f"criterion {status}", title, plan_rel, rejudge=status == "indeterminate")
+            return LegResult("failed", detail), []
+        summary = ledger_met
     if not isinstance(summary, str) or not summary.strip():
         summary = criterion.get("observation")
     if not isinstance(summary, str) or not summary.strip():

@@ -58,3 +58,12 @@ def literal_script_text(monkeypatch) -> None:
 
     monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
     monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+
+
+def ledger_declarations(script: str, *, judged: bool) -> str:
+    """Keep the verification slices on the same PM ids and rules as the emitted script."""
+    helpers = ["const _pmVerbatimIds =", "const _rememberPM ="]
+    if judged:
+        helpers.extend(["let _didJudge =", "const _heldForJudge =", "const _rawJR =", "const _judgeRules ="])
+    lines = script.splitlines()
+    return "".join(next(line for line in lines if line.strip().startswith(helper)) + "\n" for helper in helpers)

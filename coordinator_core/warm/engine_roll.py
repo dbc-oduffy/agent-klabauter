@@ -73,6 +73,21 @@ def hold_path() -> Path:
     return machine_local_dir() / HOLD_NAME
 
 
+def standing_hold() -> Optional[str]:
+    """The reason of a set hold (its path when it names none), or None. Every updater asks this one
+    function before it fetches, moves or installs; a hold that cannot be read counts as set."""
+    try:
+        held = hold_path()
+        if not held.exists():
+            return None
+    except Exception as exc:  # noqa: BLE001 -- fail closed
+        return f"unreadable ({type(exc).__name__}: {exc})"
+    try:
+        return str(json.loads(held.read_text(encoding="utf-8")).get("reason") or "") or str(held)
+    except (OSError, ValueError, AttributeError):
+        return str(held)
+
+
 def live_fire_pids() -> list[int]:
     """Pids of this box's running headless fire drivers, from one process scan (interpreters only)."""
     import psutil
@@ -92,13 +107,9 @@ def live_fire_pids() -> list[int]:
 def _standing_wait(now: bool, *, own_hold: bool = False) -> Optional[dict]:
     """The payload naming why this box may not move yet (a set hold, a live fire, else a live in-session run), or None.
     `own_hold`: the caller is a rollback, which keeps the hold set while it moves."""
-    held = hold_path()
-    if held.exists() and not own_hold:
-        try:
-            reason = str(json.loads(held.read_text(encoding="utf-8")).get("reason") or "")
-        except (OSError, ValueError, AttributeError):
-            reason = ""
-        return {"outcome": "roll_held", "ok": False, "reason": f"hold set: {reason or held}"}
+    held = None if own_hold else standing_hold()
+    if held is not None:
+        return {"outcome": "roll_held", "ok": False, "reason": f"hold set: {held}"}
     pids = [] if now else live_fire_pids()
     if pids:
         listed = ", ".join(str(p) for p in pids)

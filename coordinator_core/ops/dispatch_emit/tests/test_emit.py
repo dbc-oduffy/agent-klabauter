@@ -997,7 +997,9 @@ def test_compose_script_falls_back_to_the_plans_falsifier_when_no_test_target_re
     assert "No terminal test phase" not in script
 
 
-def test_criterion_status_guards_a_null_falsifier_result_on_the_halted_path() -> None:
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_criterion_status_guards_a_null_falsifier_result_on_the_halted_path(tmp_path) -> None:
     """When a falsifier stage is present, the terminal `return`'s
     `criterion.status` must guard `_falsifierResult` the same way
     `tests.status` guards its own stage-result var (`_testResult ? ... :
@@ -1013,8 +1015,12 @@ def test_criterion_status_guards_a_null_falsifier_result_on_the_halted_path() ->
     script = compose_script(
         waves, name="wf", description="halted with falsifier", falsifier=falsifier, **REVIEW_KW
     )
-    assert "criterion: { status: (_falsifierResult ? (_falsifierResult.differs_from_baseline === true ? 'met' : " in script
-    assert "'not_met' : _falsifierResult.status))) : 'not_run')" in script
+    from coordinator_core.ops.dispatch_emit import wake_digest
+    from coordinator_core.ops.dispatch_emit.tests.test_wake_digest_contract import _run_digest
+
+    expression = wake_digest._criterion_status_expr("_falsifierResult")
+    assert expression in script
+    assert _run_digest(tmp_path, falsifier_js="null")["criterion"]["status"] == "not_run"
 
 
 def test_compose_script_omits_the_terminal_phase_for_a_prose_only_spine() -> None:

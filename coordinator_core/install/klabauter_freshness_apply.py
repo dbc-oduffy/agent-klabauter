@@ -414,7 +414,8 @@ def apply_freshness(
 ) -> FreshnessResult:
     """Compare `checkout` to its upstream and act on the verdict.
 
-    Fetches (unless `do_fetch` is False), probes once, and fast-forwards only a
+    A set engine-roll hold ends the call before anything is fetched, moved or installed. Else it
+    fetches (unless `do_fetch` is False), probes once, and fast-forwards only a
     behind, clean, non-diverged tree with no engine leg in flight (staged runs between legs
     do not block it). Dirty and diverged trees surface once per `SurfacedKey`. Stale
     installed unimatrix copies are
@@ -427,6 +428,12 @@ def apply_freshness(
     live_runs = live_runs or (lambda: engine_leg_in_flight(engine_root or checkout))
     result = FreshnessResult(hostname=hostname or socket.gethostname())
 
+    from coordinator_core.warm.engine_roll import standing_hold
+
+    held = standing_hold()
+    if held is not None:
+        result.reason = f"hold set: {held}"
+        return result
     if do_fetch:
         result.fetch_error = fetch(checkout)
     snap = probe(checkout)

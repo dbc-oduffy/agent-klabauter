@@ -2260,9 +2260,9 @@ STALL_ONLY_COERCE_JS = (
 _GATED_IDS_JS = "(((_manifest?.gated ?? []).map((g) => g.id).join(', ')) || 'none')"
 _OWED_IDS_JS = "(((_manifest?.owed ?? []).map((o) => o.id).join(', ')) || 'none')"
 _WITHHELD_SET_JS = "[...(_manifest?.gated ?? []), ...(_manifest?.slot_withheld ?? [])]"
-_GATED_LIST_JS = _WITHHELD_SET_JS + ".map((g) => g.id)"
+_GATED_LIST_JS = "_heldForJudge().map(g => g.id)"
 _WITHHELD_ROWS_JS = (
-    "(" + _WITHHELD_SET_JS + ".length ? '\\nWithheld rows: ' + " + _WITHHELD_SET_JS + ".map((g) => g.id + ' (' + (g.title || 'untitled') + ')' "
+    "(_heldForJudge().length ? '\\nWithheld rows: ' + _heldForJudge().map((g) => g.id + ' (' + (g.title || 'untitled') + ')' "
     "+ ((g.register_rows ?? []).length ? ' [register ' + g.register_rows.join(', ') + ']' : '')).join('; ') + '. ' + "
     + json.dumps(WITHHELD_RULE)
     + " : '')"
@@ -4482,25 +4482,52 @@ def _uncovered_verdict_js(fv: str) -> str:
     )
 
 
-def _criterion_latest_test_reconcile_js() -> str:
-    """JS promoting a `not_met` falsifier verdict that names failing tests to `met` when the run's later
-    `_testResult` is green (`pass` / `pass-with-skips`). A red or absent `_testResult`, a falsifier with no
-    failing list, a `not wired up:` reason and a verdict naming a red coverage leave the verdict alone. A `met`
-    over a red coverage becomes `not_met`, so the criterion stays open for a refire or halt. Reuses the held
-    result: no new leg."""
+def _criterion_latest_test_reconcile_js(*, rejudge: str = "") -> str:
+    """Only exact test references can reconcile directly. Other spellings need a fresh judgment."""
     fv = _emit._FALSIFIER_RESULT_VAR
     tv = _emit._TEST_RESULT_VAR
+    decide = rejudge or (
+        f"{fv} = {{ ...p, status: 'met', differs_from_baseline: null, reconciled_from: p.status, "
+        "reason, clauses, test_reconciliation: evidence };"
+    )
     return (
-        f"  if ({fv} && {fv}.status === 'not_met' && !String({fv}.reason ?? '').startsWith('not wired up: ') "
-        f"&& (Array.isArray({fv}.failing) ? {fv}.failing.length > 0 : (typeof {fv}.failing === 'string' && {fv}.failing)) "
-        f"&& !{_uncovered_verdict_js(fv)} "
-        f"&& typeof {tv} !== 'undefined' && {tv} && ['pass', 'pass-with-skips'].includes({tv}.status) "
-        "&& !(typeof _pmVerbatimIds !== 'undefined' && typeof _ledger !== 'undefined' && _ledger "
-        "&& (_ledger.items ?? []).some((i) => i && _pmVerbatimIds.includes(i.id) && i.status !== 'met'))) "
-        f"{{ {fv} = {{ ...{fv}, status: 'met', reconciled_from: 'not_met', "
-        f"reason: 'later test result ' + {tv}.status + ' supersedes the falsifier failures' }}; }}\n"
+        f"  if ({fv}?.status === 'not_met' && !String({fv}.reason ?? '').startsWith('not wired up: ') "
+        f"&& !{fv}.reachability?.unreachable?.length && !{fv}.reachability?.broken_click_paths?.length "
+        f"&& !{fv}.withheld_clauses?.length && Array.isArray({fv}.clauses) && !{_uncovered_verdict_js(fv)}) {{\n"
+        f"    const passed = typeof {tv} !== 'undefined' && ['pass', 'pass-with-skips'].includes({tv}?.status);\n"
+        f"    const p = {fv};\n"
+        "    const failing = new Set((Array.isArray(p.failing) ? p.failing : []).filter(id => "
+        "typeof id === 'string' && id.trim() && id.trim() === id));\n"
+        + (f"    const pm = _pmVerbatimIds, ledger = _ledger?.items ?? [], gated = {_GATED_LIST_JS};\n" if rejudge else
+           "    const pm = typeof _pmVerbatimIds !== 'undefined' ? _pmVerbatimIds : [];\n"
+           "    const ledger = typeof _ledger !== 'undefined' ? (_ledger?.items ?? []) : [];\n")
+        + "    const open = r => ['not_met', 'open', 'partial', 'indeterminate', 'inconclusive', 'drifted'].includes(r?.status);\n"
+        "    const testOnly = r => open(r) && !pm.includes(r.id) && !r.withheld_by && !r.owed_by?.length;\n"
+        "    const register = p.register_rows ?? [];\n"
+        "    const refs = match => p.clauses.some(open) "
+        "&& p.clauses.every(c => c?.status === 'met' || (open(c) && match(c.observed_ref))) "
+        "&& Array.isArray(register) && register.every(r => r?.status === 'met' || (testOnly(r) && match(r.observed_ref))) "
+        "&& Array.isArray(ledger) && ledger.every(r => r?.status === 'met' || (testOnly(r) "
+        "&& Array.isArray(r.remaining) && r.remaining.length && r.remaining.every(match)));\n"
+        "    const exact = refs(id => failing.has(id));\n"
+        + ("    const delivered = !gated.length && !p.clauses.length && _reconcileJudged();\n" if rejudge else "")
+        + ("    if (delivered || (" if rejudge else "    if ((")
+        + "passed && failing.size && (exact"
+        + (
+            " || (!gated.length && refs(id => typeof id === 'string' && id.trim()))"
+            if rejudge else ""
+        )
+        + "))) {\n"
+        f"      const reason = exact ? 'later test result ' + {tv}.status + ' supersedes the falsifier failures' "
+        ": 'rejudge: test IDs differ';\n"
+        "      const clauses = p.clauses.map(c => !exact || c.status === 'met' ? c : "
+        "{ ...c, status: 'met', reconciled_from: c.status });\n"
+        "      const evidence = { original_status: p.status, original_reason: p.reason ?? null, reason, clauses };\n"
+        f"      {decide}\n"
+        "    }\n"
+        "  }\n"
         f"  if ({fv} && {fv}.status === 'met' && {json.dumps([v for v in _COVERAGE_RED_VERDICTS if v != 'UNCHECKABLE'])}.includes({fv}.coverage?.verdict)) "
-        f"{{ {fv} = {{ ...{fv}, status: 'not_met', reconciled_from: 'met', "
+        f"{{ {fv} = {{ ...{fv}, status: 'not_met', differs_from_baseline: null, reconciled_from: 'met', "
         f"reason: 'met over uncovered paths: ' + String({fv}.coverage?.verdict ?? {fv}.reason ?? '') }}; }}"
     )
 
@@ -5191,6 +5218,10 @@ def _criterion_judge_brief(
         raise AskComposeRefused("criterion judge prompt no longer names the evidence sidecar exactly once")
     marker = _emit._SHARED_PATH_MARKER_DELIM
     prompt = prompt.replace(_EVIDENCE_SLOT, f"{marker}{_RUNTIME_EVIDENCE_PATH_JS}{marker}")
+    prompt += (
+        "\nFor a test-only gap, put the exact failing pytest node ID in the clause's "
+        "and register row's observed_ref, and in the ledger item's remaining.\n"
+    )
     return prompt.replace(_PLAN_SLOT, f"{marker}{_RUNTIME_PLAN_PATH_JS}{marker}"), schema
 
 
@@ -6343,7 +6374,7 @@ def _remnant_complete_js(
         else "const rmDocsWanted = false;"
     )
     judge = (
-        f"if (rv.judge) {fv} = _judgeRules(rv.judge, {_GATED_LIST_JS});" if judged else ""
+        f"if (rv.judge) {fv} = _judgeRules(rv.judge, {_GATED_LIST_JS}, rv);" if judged else ""
     )
     return (
         _REMNANT_COMPLETE_JS
@@ -6382,12 +6413,13 @@ _NO_CHANGE_HALT_JS = (
     "Object.assign(_halted, { halted: 'partial-delivery', "
     "reason: 'partial delivery: declared files are on disk and not committed: ' + _pdFiles.join(', '), files: _pdFiles }); } "
 )
-#: A `not_met` item naming no remaining line, with recorded evidence or root_read under a green `_testResult`, reads
+#: A non-PM `not_met` item naming no remaining line, with recorded evidence or root_read under a green `_testResult`, reads
 #: `met`; with no evidence or a red/absent test leg it stays `not_met` and `_ledgerBlocking` holds it.
 NOT_MET_NO_REMAINING_MET_JS = (
     "for (const i of (_ledger?.items ?? [])) {\n"
     f"      if (!i || i.status !== 'not_met' || {_HAS_OWED_BY_JS} || "
     "(Array.isArray(i.remaining) && i.remaining.some((r) => String(r ?? '').trim()))) continue;\n"
+    "      if (_pmVerbatimIds.includes(i.id)) continue;\n"
     "      const _nrEv = [i.evidence, [].concat(i.root_read ?? []).join(', ')].map((x) => String(x ?? '').trim()).filter(Boolean).join('; ');\n"
     "      if (!_nrEv || typeof _testResult === 'undefined' || !['pass', 'pass-with-skips'].includes(_testResult?.status)) continue;\n"
     "      i.status = 'met'; delete i.remaining; i.reason = 'met: verdict named no remaining line; evidence ' + _nrEv;\n"
@@ -8979,6 +9011,12 @@ def compose_ask_script(
     b.append(f"  {UNMET_ROWS_DETAIL_JS}")
     b.append(f"  {COMMIT_LEDGER_DETAIL_JS}")
     b.append(f"  const _pmVerbatimIds = {json.dumps(_pm_verbatim_row_ids(repo_root, sizing_rel))};")
+    # A fresh ask can receive its first sizing after the script has been composed.
+    b.append(
+        "  const _rememberPM = v => { for (const i of (Array.isArray(v?.items) ? v.items : [])) "
+        "if (i?.id && /^pm_verbatims(?: turn [0-9]+)?(?:#method-step:.+)?$/.test(i.anchor) "
+        "&& !_pmVerbatimIds.includes(i.id)) _pmVerbatimIds.push(i.id); };"
+    )
     b.append(f"  const _pmUnruledIds = {json.dumps(_pm_unruled_row_ids(repo_root, sizing_rel))};")
     b.append("  let _consumedReturns = {};")
     b.append("  let _recoveryWithheld = [];")
@@ -9053,11 +9091,15 @@ def compose_ask_script(
         b.append(f"  let {name} = {'[]' if name == WAVE_NOT_RUN_VAR else 'false' if name == INTEGRATION_NOT_RUN_VAR else 'null'};")
     if judged:
         b.append(f"  let {_emit._FALSIFIER_RESULT_VAR} = null;")
+        b.append("  let _didJudge = false;")
+        b.append(f"  const _heldForJudge = () => {_WITHHELD_SET_JS};")
         b.append(
             f"  const _rawJR = {_emit._JUDGE_VERDICT_RULES_JS};\n"
-            "  const _judgeRules = (j, g, v) => { if (j?.status === 'met' && j?.falsifier?.verdict === 'not_present' && !String(j.falsifier.output_anchor ?? '').trim()) { "
+            "  const _judgeRules = (j, g, v) => { _rememberPM(v); "
+            "if (j?.status === 'met' && j?.falsifier?.verdict === 'not_present' && !String(j.falsifier.output_anchor ?? '').trim()) { "
             "const _a = [].concat(j.observed ?? []).map((e) => typeof e === 'string' ? e : [e?.result, e?.output, e?.output_anchor, e?.observed, e?.summary, e?.ref].find((x) => typeof x === 'string' && x.trim()) || '').map((s) => s.trim()).find(Boolean) || String(v?.test?.summary ?? '').trim(); "
-            "if (_a) j.falsifier.output_anchor = _a; } return _rawJR(j, g); };"
+            "if (_a) j = { ...j, falsifier: { ...j.falsifier, output_anchor: _a } }; } "
+            "return { ..._rawJR(j, g, _pmVerbatimIds), authored_by: 'terminal-judge' }; };"
         )
 
     def _gate_params(record_js: str = "", sizing_js: str = "_sizingRel", extra_js: str = "", *, host: bool = False) -> str:
@@ -10896,8 +10938,9 @@ def compose_ask_script(
         from coordinator_core.ops.dispatch_emit.ask_roadmap import no_ready_reason_js as _no_ready_reason_js
 
         b.append(
-            f"    if (!_planRel) {{ _halted = {{ halted: {_lit(HALT_REFUSAL)}, "
-            f"reason: {_no_ready_reason_js('(_blitz?.regate ?? _blitz)?.pulled', '(_blitz?.regate ?? _blitz)?.errored')}, blitz: _blitz, {_PIVOT_HALT_SPREAD_JS}sizing: _sizingRel, run_id: _runId }};"
+            f"    if (!_planRel) {{ const _pulledPivot = {{ {_PIVOT_HALT_SPREAD_JS}}}; "
+            f"_halted = {{ halted: {_lit(HALT_REFUSAL)}, "
+            f"reason: {_no_ready_reason_js('(_blitz?.regate ?? _blitz)?.pulled', '(_blitz?.regate ?? _blitz)?.errored')}, blitz: _blitz, ..._pulledPivot, sizing: _sizingRel, run_id: _runId }};"
         )
         b.append(
             "    const _driftPull = [...(_blitz?.regate?.pulled ?? []), ...(_blitz?.pulled ?? [])].find((p) => p && p.planPath "
@@ -10934,13 +10977,13 @@ def compose_ask_script(
             f"    if (_replanCapped && !_pullSplit && !_halted.next_action) {{ _halted = {{ halted: {_lit(HALT_RESEARCH)}, "
             "reason: 'plan pulled again on the same blocking findings: research before another round', "
             "blocking: _pullFindings, plan: _pullPlan, rulings: _pullRulings, blocking_findings: _pullBlocking, "
-            "fire: [_researchFire()], blitz: _blitz, " + _PIVOT_HALT_SPREAD_JS + "sizing: _sizingRel, run_id: _runId }; }"
+            "fire: [_researchFire()], blitz: _blitz, ..._pulledPivot, sizing: _sizingRel, run_id: _runId }; }"
         )
         b.append(
             "    if (_pullSplit && !_halted.next_action) { _halted = { halted: "
             f"{_lit(HALT_SPLIT)}, reason: 'plan-blitz pulled the plan with ' + _pullBlocking + ' blocking findings: split into smaller batons', "
             "plan: _pullPlan, rulings: _pullRulings, blocking_findings: _pullBlocking, "
-            "blitz: _blitz, " + _PIVOT_HALT_SPREAD_JS + "sizing: _sizingRel, run_id: _runId }; }"
+            "blitz: _blitz, ..._pulledPivot, sizing: _sizingRel, run_id: _runId }; }"
         )
         b.append(
             "    else if (_pullPlan && !_halted.next_action) { _halted = { ..._halted, "
@@ -11849,7 +11892,10 @@ def compose_ask_script(
         # The verify leg and the remnant re-verify leg carry the same docs step; one arrow serves both.
         b.append(
             "  const _docsPrompt = () => ("
-            + _cat(*_docs_prompt_parts(run_id=run_id, manifest_rel=f"{record_abs}/manifest.json", root=repo_root_abs))
+            + _stage_expr(
+                _cat(*_docs_prompt_parts(run_id=run_id, manifest_rel=f"{record_abs}/manifest.json", root=repo_root_abs)),
+                "verify-docs",
+            )
             + ");"
         )
         docs_parts = ("js:_docsPrompt()",)
@@ -11922,19 +11968,17 @@ def compose_ask_script(
             else []
         ),
         f"    const _testOwed = () => ({test_guard});",
-        "    const _testWanted = !!_testOwed();",
+        "    _testWanted = !!_testOwed();",
         f"    const {_TEST_RAN_FN} = () => {_TEST_RAN_JS};",
-        *([f"    const _docsWanted = !!({_DOCS_PRE_TAIL_GUARD});"] if in_run_commit else []),
+        *([f"    _docsWanted = !!({_DOCS_PRE_TAIL_GUARD});"] if in_run_commit else []),
         "    let _verify = null;",
         *(["    let _trReasked = false;"] if in_run_commit else []),
         f"    let {_VERIFY_TEST_RESULT_VAR} = null;",
-        f"    let {_VERIFY_TEST_EVIDENCE_VAR} = null;",
         f"    let {_VERIFY_TEST_THREW_VAR} = null;",
         # The tests leg runs first and its result rides the verify prompt; a throw there that is not a usage
         # limit leaves the result null, and the resolver below turns any absent or pointer-shaped result into
         # resolved evidence or a typed remediable refusal -- never a literal null beside run-nothing.
-        f"    let _vOnly = null; {_narrowable_owed_ids_js()} {VERIFY_ITEMS_SCHEMA_JS}",
-        f"    let _vNudge = ''; let _vMissing = ''; let _vRe = false; const _vAsk = () => {verify_call};",
+        "    let _vRe = false;",
         _verify_test_evidence_resolver_js(
             _verify_sidecar_read_call(run_id=run_id, stager=prompt_stager, agent_type_host=agent_type_host)
         ),
@@ -12034,6 +12078,7 @@ def compose_ask_script(
             [
                 f"    {_emit._FALSIFIER_RESULT_VAR} = (_verify && _verify.judge) ? "
                 f"_judgeRules(_verify.judge, {_GATED_LIST_JS}, _verify) : {unjudged};",
+                "    _didJudge = !!_verify?.judge;",
             ]
             if judged
             else []
@@ -12106,6 +12151,14 @@ def compose_ask_script(
             )
         )
     b.append(_unauthored_test_halt_js(sizing_rel))
+    # A phase child can copy this pure agent call. Only its inputs cross the JSON boundary.
+    b.extend([
+        "  let _testWanted;",
+        *(["  let _docsWanted;"] if in_run_commit else []),
+        f"  let {_VERIFY_TEST_EVIDENCE_VAR} = null;",
+        f"  let _vOnly = null; {_narrowable_owed_ids_js()} {VERIFY_ITEMS_SCHEMA_JS}",
+        f"  let _vNudge = ''; let _vMissing = ''; const _vAsk = () => {verify_call};",
+    ])
     b.extend(verify_lines)
     # Invariant: a same-fire recheck may name a new owner, but omission cannot discharge an old one.
     b.append(
@@ -12131,6 +12184,7 @@ def compose_ask_script(
         "    const _reconciled = [];\n"
         f"    const _designPrefix = {json.dumps(_DESIGN_ANCHOR_PREFIX)};\n"
         "    const _normaliseLedger = () => {\n"
+        "    _reconciled.length = 0; _rememberPM(_ledger);\n"
         f"    {NOT_MET_NO_REMAINING_MET_JS}\n"
         f"    {STALL_ONLY_COERCE_JS}\n"
         f"    {TEST_INFRA_STRIP_JS}\n"
@@ -12203,15 +12257,17 @@ def compose_ask_script(
         v = _emit._FALSIFIER_RESULT_VAR
         b.append(
             "    const _reconcileJudged = () => {\n"
-            f"    if ({v}?.status === 'not_met' && (_ledger?.items ?? []).length "
+            f"    if ({v}?.status === 'not_met' && !{v}.withheld_clauses?.length && _reconciled.length && (_ledger?.items ?? []).length "
             "&& (_ledger.items).every((i) => i && i.status === 'met') "
             "&& !_reconciled.some((id) => _pmVerbatimIds.includes(id)) "
             f"&& !String({v}.reason ?? '').startsWith('not wired up: ') "
             f"&& [undefined, 'pass', 'not_present'].includes({v}.falsifier?.verdict) "
-            f"&& (!Array.isArray({v}.clauses) || {v}.clauses.every((c) => !c || c.status === 'met'))) "
-            f"{{ {v} = {{ ...{v}, status: 'met', differs_from_baseline: null, "
-            "reason: _reconciled.join(', ') ? 'met after reconcile: ' + _reconciled.join(', ') : 'met: every ledger item met', "
-            "reconciled_from: 'not_met' }; }\n"
+            f"&& Array.isArray({v}.clauses)) {{\n"
+            f"      if (!{v}.clauses.length) return _reconciled;\n"
+            f"      if ({v}.clauses.every(c => c?.status === 'met')) "
+            f"{v} = {{ ...{v}, status: 'met', differs_from_baseline: null, "
+            f"original_reason: {v}.reason, reason: 'met after reconcile: ' + _reconciled.join(', '), "
+            "reconciled_from: 'not_met' };\n    }\n"
             "    };\n"
             "    _reconcileJudged();"
         )
@@ -12261,6 +12317,24 @@ def compose_ask_script(
                 schema=_verify_schema(judge_brief[1] if judged else None, owed_items=True), repo_root=repo_root,
             )
         )
+    if judged:
+        fv = _emit._FALSIFIER_RESULT_VAR
+        tv = _emit._TEST_RESULT_VAR
+        b.append("    if (!_halted) {")
+        b.append(_criterion_latest_test_reconcile_js(rejudge=(
+            "let rv = null; "
+            "try { if (_didJudge) { _vNudge = 'Judge the criterion again. Include clauses. New evidence: ' "
+            f"+ JSON.stringify(delivered ? {{ delivered }} : {tv}); rv = await _vAsk(); }} }} "
+            "catch (e) { _haltOnUsageLimit(e); log('criterion rejudge threw: ' + String(e?.message ?? e)); } "
+            "const j = rv?.judge, answered = ['not_met', 'indeterminate'].includes(j?.status) "
+            "|| (j?.status === 'met' && Array.isArray(j.clauses) && j.clauses.length && j.clauses.every(c => c?.status === 'met')); "
+            f"{fv} = {{ ...(answered ? _judgeRules(j, gated, rv) : p), "
+            "...(delivered ? { original_reason: p.reason } : { test_reconciliation: evidence }) }; "
+            "if (answered && Array.isArray(rv.items)) { "
+            "_ledger = { all_of_pm_ask: rv.all_of_pm_ask === true, items: _carryOwed(_ledger?.items, rv.items), "
+            "conflicts: Array.isArray(rv.conflicts) ? rv.conflicts : [] }; _normaliseLedger(); }"
+        )))
+        b.append("    }")
     # `out_of_scope` accepts only register rows still open at stage; any other blocking id is named
     # apart, with the ledger re-check as its remedy.
     b.append(
@@ -12506,7 +12580,6 @@ def compose_ask_script(
     if in_run_commit:
         _append_live_measure_stage(b, head=head, anchor=anchor, repo_root=repo_root, run_id=run_id)
     if judged:
-        b.append(_criterion_latest_test_reconcile_js())
         b.append(f"  const _criterionOpen = !!({_fv} && {_fv}.status === 'not_met');")
     roadmap_fan = bool(rb_fn and in_run_commit)
     if roadmap_fan:
@@ -12594,7 +12667,8 @@ def compose_ask_script(
         f"{{ const _cur = _nextAction.params.inline_review || {{}}; "
         f"_nextAction.params.inline_review = {{ ..._gate.{RESUME_LEDGER_KEY}.inline_review, "
         f"...(_cur.integration_stem ? {{ integration_stem: _cur.integration_stem }} : {{}}), "
-        f"...(_cur.slices != null ? {{ slices: _cur.slices }} : {{}}) }}; }}"
+        f"...(_cur.slices != null ? {{ slices: _cur.slices }} : {{}}), "
+        f"...(_cur.criterion && _cur.criterion.status !== 'not_run' ? {{ criterion: _cur.criterion }} : {{}}) }}; }}"
     )
     # An end that is not closeable and carries no halt would return with neither a commit nor a
     # halted_by; it halts here so the halt-record commit lands the run record.
@@ -15180,7 +15254,7 @@ def _docs_prompt_parts(*, run_id: str, manifest_rel: str, root: str = "") -> tup
         "\n\nThe files you may write are exactly this run's declared doc writes: ",
         "js:JSON.stringify(_manifest.doc_writes ?? [])",
         ". Edit no other file: a README or wiki page the change makes stale that is not in that list "
-        "goes in stale_docs, unedited. (a) Update every path the sizing's `doc_consumers` lists (each "
+        "goes in stale_docs, unedited.\n(a) Update every path the sizing's `doc_consumers` lists (each "
         "restates the rule this ask changes; a `:<line>` or `#<anchor>` suffix names where), and amend "
         "or supersede the text at each `ask_conflicts` path so it no longer contradicts the ask -- the "
         "ask outranks it. A `DELIVERY*.md` among the declared doc writes is the delivery note the ask "

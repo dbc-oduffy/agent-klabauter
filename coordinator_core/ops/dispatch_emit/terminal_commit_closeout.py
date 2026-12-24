@@ -580,6 +580,7 @@ def _pay_inline_legs(
     """Run the ``completion-entry`` and ``baton-ship`` legs; returns the repo files they wrote,
     which the coded-stamp commit carries. ``ctx["rollback"]`` keeps what undoing them needs."""
     from coordinator_core.ops.dispatch_emit.completion_receipt import _handoff_claims
+    from coordinator_core.ops.dispatch_emit.run_close import ledger_discharges
     from coordinator_core.ops.dispatch_emit.run_close_baton_ship import ship_delivered, split_delivered
     from coordinator_core.ops.dispatch_emit.run_close_completion import completion_entry_leg
 
@@ -599,7 +600,7 @@ def _pay_inline_legs(
     status = criterion.get("status") if criterion else None
     saved: dict = {}
     written = list(entry_paths)
-    discharged = status == "met" or (bool(ctx.get("ledger_met")) and status != "not_met")
+    discharged = status == "met" or ledger_discharges(status, ctx.get("ledger_met"))
     if discharged:
         own = _run_own_baton(worktree_root, run_id)
         if own and own not in batons:

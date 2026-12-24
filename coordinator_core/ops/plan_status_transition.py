@@ -1902,7 +1902,7 @@ def _stamp_implemented(opts: _Opts) -> int:
 
         from coordinator_core.ops.review_stamp import criterion_refusal
 
-        unmet = criterion_refusal(plan_path, split.fm_text, ledger_met=opts.ledger_met)
+        unmet = criterion_refusal(plan_path, split.fm_text)
         if unmet is not None:
             raise MutateAbort(f"{_PROG}: refusing to stamp implemented: {opts.plan}: {unmet}")
 
@@ -3998,7 +3998,7 @@ def stamp_implemented(
 
     ``cascade=False`` skips the terminal-state cascade (the deliverable and goal fan-out) and
     leaves it to the caller; the default keeps the CLI's behaviour. ``ship_sha`` and
-    ``ledger_met`` need ``no_commit``, as on the command line.
+    ``ledger_met`` need ``no_commit``. A ledger observation cannot replace the judgment in the review stamp.
     """
     argv = ["stamp-implemented", "--plan", plan_path]
     for flag, value in (

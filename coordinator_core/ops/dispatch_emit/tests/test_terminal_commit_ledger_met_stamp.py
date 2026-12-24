@@ -121,14 +121,14 @@ def test_falsifier_verdict_other_than_pass_is_refused(repo):
     _refused(repo, plan, "falsifier verdict is not pass")
 
 
-def test_criterion_refusal_default_keeps_the_indeterminate_refusal():
+def test_criterion_refusal_names_rejudge_for_an_indeterminate_criterion():
     from coordinator_core.ops.review_stamp import criterion_refusal
 
     fm = "review_stamp:\n  criterion:\n    status: indeterminate\n"
-    assert criterion_refusal(Path("p.md"), fm) is not None
-    assert criterion_refusal(Path("p.md"), fm, ledger_met="  ") is not None
-    assert criterion_refusal(Path("p.md"), fm, ledger_met="ledger-met: R1") is None
-    assert criterion_refusal(Path("p.md"), fm.replace("indeterminate", "not_met"), ledger_met="ledger-met: R1") is not None
+    reason = criterion_refusal(Path("p.md"), fm)
+    assert "review_stamp criterion is indeterminate" in reason and "--rejudge" in reason
+    assert criterion_refusal(Path("p.md"), fm.replace("indeterminate", "not_run")) is None
+    assert criterion_refusal(Path("p.md"), fm.replace("indeterminate", "not_met")) is not None
 
 
 def test_absent_criterion_with_ledger_met_is_refused(repo):

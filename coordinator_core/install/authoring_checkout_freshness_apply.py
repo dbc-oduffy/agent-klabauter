@@ -140,7 +140,12 @@ def fetch(root: Path) -> str:
 
 
 def apply_checkout(key: str, root: str, *, do_fetch: bool = False) -> dict:
-    """Probe one checkout, decide, and fast-forward when safe. Never raises for an unsafe tree."""
+    """Probe one checkout, decide, and fast-forward when safe. Never raises for an unsafe tree.
+
+    A set engine-roll hold keeps the probe and the advisory but neither fetches nor merges."""
+    from coordinator_core.warm.engine_roll import standing_hold
+
+    held = standing_hold()
     path = Path(root)
     row: dict = {
         "key": key,
@@ -153,7 +158,7 @@ def apply_checkout(key: str, root: str, *, do_fetch: bool = False) -> dict:
         "reason": "not a readable git checkout",
         "moved": False,
     }
-    if do_fetch:
+    if do_fetch and held is None:
         error = fetch(path)
         if error:
             row["fetch_error"] = error
@@ -182,6 +187,8 @@ def apply_checkout(key: str, root: str, *, do_fetch: bool = False) -> dict:
             row["reason"] += f"; merge would conflict in: {', '.join(conflicts[: acf.MAX_NAMED_PATHS])}"
         elif clean is None:
             row["reason"] += f"; merge-tree unavailable: {error}"
+    elif verdict.action == acf.ACTION_FAST_FORWARD and held is not None:
+        row["reason"] += f"; not moved, hold set: {held}"
     elif verdict.action == acf.ACTION_FAST_FORWARD:
         try:
             merge = _git(path, "merge", "--ff-only", MAIN_REF)

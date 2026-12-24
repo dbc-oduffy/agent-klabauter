@@ -181,3 +181,26 @@ def test_run_freshness_itself_never_raises_on_a_failed_verify(world, monkeypatch
     )
     res = op.run_freshness(checkout=world["box"])
     assert res["verify"]["ok"] is False
+
+
+def test_a_set_roll_hold_leaves_a_box_that_is_behind_untouched(world, monkeypatch):
+    from coordinator_core.warm import engine_roll
+
+    hold = world["home"] / "hold.json"
+    hold.write_text('{"reason": "paid run"}', encoding="utf-8")
+    monkeypatch.setattr(engine_roll, "hold_path", lambda: hold)
+    _resolve_to(monkeypatch, "published", world["box"])
+    before = _g(world["box"], "rev-parse", "HEAD")
+    tip = _commit(world["seed"], "README.md", "two\n")
+    _g(world["seed"], "push", "-q", "origin", "candidate")
+
+    result = op.run_freshness()
+
+    assert result["reason"] == "hold set: paid run" and result["moved"] is False and result["installers_run"] == []
+    assert _g(world["box"], "rev-parse", "HEAD") == before
+    assert _g(world["box"], "rev-parse", "origin/candidate") == before
+    assert not (world["box"] / ".git" / "FETCH_HEAD").exists()
+
+    hold.unlink()
+    assert op.run_freshness()["moved"] is True
+    assert _g(world["box"], "rev-parse", "HEAD") == tip

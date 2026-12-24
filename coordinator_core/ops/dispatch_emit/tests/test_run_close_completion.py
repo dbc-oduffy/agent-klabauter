@@ -44,9 +44,13 @@ def test_unmet_detail_names_entry_path_and_runnable_cli(root, crit) -> None:
     entry = _completion_entry_rel_path("Shipped the thing").as_posix()
     assert result.status == "failed" and paths == []
     assert entry in result.detail
-    assert "dispatch.land_run" in result.detail and "--rejudge" in result.detail
+    assert "--rejudge" in result.detail
+    if crit:
+        assert "Judge the criterion again" in result.detail and "dispatch.land_run" not in result.detail
+    else:
+        assert "dispatch.land_run" in result.detail
     assert "by hand" not in result.detail and "coordinator-complete-entry" not in result.detail
-    assert "/" not in result.detail.split(";")[0] and "\n" not in result.detail
+    assert "/" not in result.detail.split(";")[0].split(". ")[0] and "\n" not in result.detail
     assert _entries(root) == []
 
 
@@ -72,10 +76,18 @@ def test_not_met_with_observation_still_fails(root) -> None:
     assert paths == [] and _entries(root) == []
 
 
-def test_indeterminate_criterion_with_met_ledger_writes_entry(root) -> None:
+def test_indeterminate_criterion_with_met_ledger_stays_open(root) -> None:
     result, paths = rcc.completion_entry_leg(
         root, "r1", PLAN, {"status": "indeterminate"}, ledger_met="ledger-met: R1"
     )
+    assert result.status == "failed" and "criterion indeterminate" in result.detail
+    assert "--rejudge" in result.detail
+    assert paths == [] and _entries(root) == []
+
+
+@pytest.mark.parametrize("criterion", [None, {}, {"status": "not_run"}])
+def test_unjudged_criterion_keeps_the_ledger_entry(root, criterion) -> None:
+    result, paths = rcc.completion_entry_leg(root, "r1", PLAN, criterion, ledger_met="ledger-met: R1")
     assert result.status == "ran" and len(paths) == 1
     assert "ledger-met: R1" in (root / paths[0]).read_text(encoding="utf-8")
 
@@ -90,7 +102,7 @@ def test_not_met_criterion_with_met_ledger_still_fails(root) -> None:
 
 def test_indeterminate_criterion_without_ledger_fails(root) -> None:
     result, paths = rcc.completion_entry_leg(root, "r1", PLAN, {"status": "indeterminate"})
-    assert result.status == "failed" and result.detail.startswith("criterion indeterminate; ")
+    assert result.status == "failed" and result.detail.startswith("criterion indeterminate. ")
     assert paths == [] and _entries(root) == []
 
 
@@ -159,3 +171,19 @@ def test_truncated_slug_with_trailing_dash_has_no_double_dash(root) -> None:
     crit = {"status": "met", "completion_summary": "Shipped X."}
     _, paths = rcc.completion_entry_leg(root, "ask-1-0eb709", long_plan, crit)
     assert "--" not in paths[0] and paths[0].endswith("-0eb709.md")
+
+
+def test_ledger_does_not_pay_inline_legs_over_an_indeterminate_judge(root, monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit import completion_receipt, run_close_baton_ship, terminal_commit_closeout
+
+    monkeypatch.setattr(completion_receipt, "_handoff_claims", lambda *args: ["owner.md"])
+    monkeypatch.setattr(run_close_baton_ship, "split_delivered", lambda *args: (["owner.md"], []))
+    ctx = {
+        "run_id": "r1", "plan_rel": PLAN, "legs": {}, "ledger_met": "ledger-met: R1",
+        "inline_review": {"criterion": {"status": "indeterminate"}},
+    }
+    written = terminal_commit_closeout._pay_inline_legs(root, ctx, "a" * 40, "sid", None)
+    assert not written and not _entries(root)
+    for leg in ("completion-entry", "baton-ship"):
+        assert ctx["legs"][leg].status == "failed"
+        assert "criterion indeterminate" in ctx["legs"][leg].detail

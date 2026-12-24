@@ -15,6 +15,7 @@ from coordinator_core.ops.dispatch_emit.ask_compose import (
     compose_ask_script,
 )
 from coordinator_core.ops.dispatch_emit.emit import _JUDGE_VERDICT_RULES_JS
+from coordinator_core.ops.dispatch_emit.tests._node_support import ledger_declarations
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_halt_commits_record import _compose
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -58,9 +59,7 @@ def _drive_post_verify(
         review_reverify = {"unapplied": [], "failing": []}
     if judge_reply is None:
         judge_reply = {"status": "met", "differs_from_baseline": True}
-    judge_decl_start = script.index("  const _rawJR = ")
-    judge_decl_end = script.index("\n", script.index("  const _judgeRules = ", judge_decl_start)) + 1
-    judge_decl = script[judge_decl_start:judge_decl_end]
+    judge_decl = ledger_declarations(script, judged=True)
     run_verify_start = script.index("    const _runVerify = async")
     ledger_end = script.index("\n", script.index("    _ledger = (_verify && Array.isArray(_verify.items))")) + 1
     verify_block = script[run_verify_start:ledger_end]
@@ -204,7 +203,8 @@ def test_judge_not_present_blank_anchor_backfilled_before_judge_rules(monkeypatc
     if isinstance(observed, list):
         assert out["falsifierResult"]["status"] == "met"
         assert out["falsifierResult"]["falsifier"]["output"] == expected_anchor
-    assert out["verify"]["judge"]["falsifier"]["output_anchor"] == expected_anchor
+    assert out["falsifierResult"]["falsifier"]["output_anchor"] == expected_anchor
+    assert out["verify"]["judge"] == judge_reply
 
 
 def test_scout_paragraph_one_reminds_writes_and_xs_intent_for_deliverables_without_changing_contract():

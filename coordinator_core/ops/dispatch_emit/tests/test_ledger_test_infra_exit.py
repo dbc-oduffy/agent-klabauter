@@ -29,16 +29,24 @@ _ROW = {
     "command": f"python -m pytest {_TEST_FILE} -q",
 }
 _NORMALISE_OPEN = "const _normaliseLedger = () => {"
-_NORMALISE_BODY_END = "    for (const i of (_ledger?.items ?? [])) {\n      if (!i || i.status !== 'met' || !String(i.anchor"
+_NORMALISE_BODY_END = "    for (const i of (_ledger?.items ?? [])) {\n      if (i && ['met', 'post_commit'].includes(i.status)"
 
 _node = shutil.which("node")
 needs_node = pytest.mark.skipif(_node is None, reason="node absent")
 
 
-def _script(monkeypatch) -> str:
+def _script(monkeypatch, *, literal=True) -> str:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
     monkeypatch.setattr(ask_compose, "_acceptance_rows", lambda *_: [_ROW])
-    return compose_ask_script(
+    before_minify = []
+    finish = ask_compose._finish_script
+
+    def capture(b, *args, **kwargs):
+        before_minify.append("\n".join(b))
+        return finish(b, *args, **kwargs)
+
+    monkeypatch.setattr(ask_compose, "_finish_script", capture)
+    emitted = compose_ask_script(
         repo_root="REPO",
         prompt=None,
         sizing_rel=PurePath(record_path("", "sizings", "x.yaml")).as_posix(),
@@ -47,7 +55,8 @@ def _script(monkeypatch) -> str:
         wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]),
         plan_blitz_text="stub",
         **REVIEW_KW,
-    ).replace("\r", "")
+    )
+    return (before_minify[-1] if literal else emitted).replace("\r", "")
 
 
 def _between(script: str, start: str, end: str) -> str:
@@ -60,7 +69,10 @@ def _emitted_parts(script: str) -> tuple[str, str]:
     decls = _between(script, "const _ACCEPT_ROWS = ", "const _runAcceptance")
     demote = _between(script, "const _demoteRed = ", "\n  };") + "\n  };\n"
     normalise = _between(script, _NORMALISE_OPEN, _NORMALISE_BODY_END)[len(_NORMALISE_OPEN) :]
-    return decls + demote, normalise
+    pm = "\n".join(line for line in script.splitlines() if line.strip().startswith(
+        ("const _pmVerbatimIds =", "const _rememberPM =", "const _reconciled =")
+    ))
+    return decls + demote + pm + "\n", normalise
 
 
 def _run(script: str, items: list, *, results: list, test_result: str, targets: list, passes: int = 1) -> dict:
@@ -171,7 +183,7 @@ def test_case_6_an_agent_set_infra_flag_on_the_acceptance_result_is_ignored(monk
 
 
 def test_case_7_the_emitted_judge_rules_carry_the_passing_inline_leg_rule(monkeypatch):
-    flat = re.sub(r"\s+", " ", _script(monkeypatch).replace("\\n", " "))
+    flat = re.sub(r"\s+", " ", _script(monkeypatch, literal=False).replace("\\n", " "))
     for rule in (
         "A re-run that exits 120 with no test results is test infra, not a test result",
         "status pass or pass-with-skips, tests_run above 0, no failing ids",

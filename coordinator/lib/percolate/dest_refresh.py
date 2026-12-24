@@ -967,9 +967,9 @@ def _roll_hold_refusal(repo_root: Path) -> Optional[str]:
 
         if not is_engine_root(repo_root):
             return None
-        from coordinator_core.warm.engine_converge import _roll_hold_reason
+        from coordinator_core.warm.engine_roll import standing_hold
 
-        held = _roll_hold_reason()
+        held = standing_hold()
     except Exception as exc:  # noqa: BLE001 -- fail closed: an unreadable hold reads as set
         held = "unreadable ({0})".format(exc)
     if held is None:

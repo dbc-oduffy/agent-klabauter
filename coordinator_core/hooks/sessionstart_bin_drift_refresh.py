@@ -15,7 +15,8 @@ Op contract: `params` is unused. Calls `check_and_refresh(settings_home() /
 "bin")` directly (no sibling-checkout resolution needed — both the caller and
 `bin_impl_drift` are same-repo modules). Returns `context_only("SessionStart",
 banner)` when a refresh banner is produced, `no_advisory()` otherwise or on
-any failure. Fails open, always.
+any failure. Fails open, always. While an engine-roll hold is set it does nothing,
+the interval stamp included, so the check runs at the first start after the release.
 
 Spec backlink: docs/plans/2026-09-18-doe-holds-no-scripts.md § W4-C10
 """
@@ -31,6 +32,10 @@ from coordinator_core.ipc import register_op
 @register_op("hooks.sessionstart_bin_drift_refresh")
 def _handler(params: dict, repo_root=None) -> dict:
     try:
+        from coordinator_core.warm.engine_roll import standing_hold
+
+        if standing_hold() is not None:
+            return no_advisory()
         banner = check_and_refresh(settings_home() / "bin")
     except Exception:
         return no_advisory()
