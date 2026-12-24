@@ -911,6 +911,18 @@ def _advise_nested(argv: list[str]) -> None:
         )
 
 
+def _hooks_module_flags(plugin_dir: str) -> list[str]:
+    """`--plugin-dir` flags for the hooks module beside the coordinator folder; [] unless both parts are there.
+
+    Order matters: watch, module, then the coordinator. The module takes rows only from a plugin loaded after it.
+    """
+    base = os.path.join(os.path.dirname(os.path.abspath(plugin_dir)), "hooks-module")
+    dirs = [os.path.join(base, name) for name in ("watch", "module")]
+    if not all(os.path.isfile(os.path.join(d, ".claude-plugin", "plugin.json")) for d in dirs):
+        return []
+    return [part for d in dirs for part in ("--plugin-dir", d)]
+
+
 def main(argv: list[str]) -> int:
     # -------------------------------------------------------------------
     # --help/-h answered here, first, before ANY clone/registry resolution
@@ -1024,7 +1036,7 @@ def main(argv: list[str]) -> int:
         # Security: single %s so passthrough args containing % are never treated as format specifiers.
         suffix = f" {' '.join(passthrough_args)}" if passthrough_args else ""
         verb = "supervise" if control_socket else "exec"
-        print(f"{verb} claude --plugin-dir {doe_coordinator}{suffix}")
+        print(" ".join([verb, "claude", *_hooks_module_flags(doe_coordinator), "--plugin-dir", doe_coordinator]) + suffix)
         if control_socket:
             print(f"control-socket: {control_base}")
         print(f"forwarded-flags: {' '.join(a for a in passthrough_args if a.startswith('--'))}")
@@ -1049,7 +1061,7 @@ def main(argv: list[str]) -> int:
         return 127
 
     exec_prefix = _claude_exec_argv(claude_bin)
-    full_argv = [*exec_prefix, "--plugin-dir", doe_coordinator, *passthrough_args]
+    full_argv = [*exec_prefix, *_hooks_module_flags(doe_coordinator), "--plugin-dir", doe_coordinator, *passthrough_args]
 
     # Cross-session peer messaging is gated behind the harness's `ig()` predicate,
     # whose FIRST branch is this env var — it short-circuits ahead of both the
