@@ -1560,6 +1560,7 @@ def evaluate_payload_json(
     *,
     collect_advisories: bool = False,
     verdict_only: Optional[bool] = None,
+    on_verdict: Optional[Callable[[Any], None]] = None,
 ) -> Union[Dict[str, Any], List[Dict[str, Any]], None]:
     """Arm this dispatch's git-probe budget, then run the chain (see
     ``_evaluate_payload_json_budgeted`` for the whole contract -- this
@@ -1590,7 +1591,8 @@ def evaluate_payload_json(
     returns the envelope a recording run returns but writes nothing -- no
     touch/read claims, fire counters, advisory-dedupe
     marker, nudge log or event claim, and no operator-unlock consumption (a
-    deny stays a deny). The door's cold re-verdict after a delivered call
+    deny stays a deny). ``on_verdict`` is told the result before the call is
+    recorded, so a record that runs late cannot cost the caller its answer. The door's cold re-verdict after a delivered call
     runs this way so it appends no second record of the same call.
     """
     recording = not _resolve_verdict_only(verdict_only)
@@ -1610,6 +1612,8 @@ def evaluate_payload_json(
             _dc._disarm_git_probe_deadline()
         finally:
             _VERDICT_ONLY.reset(_token)
+    if on_verdict is not None:
+        on_verdict(result)
     if recording:
         with _leg("claims"):
             _record_bash_write_claims(raw, result)

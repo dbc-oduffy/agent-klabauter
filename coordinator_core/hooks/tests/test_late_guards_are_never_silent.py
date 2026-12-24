@@ -278,6 +278,17 @@ def test_a_dispatcher_that_does_not_import_is_no_verdict(
     assert log() and "failed to import" in log()[0], log()
 
 
+@pytest.mark.parametrize("command,refused", [("rm -rf /", True), ("ls", False)])
+def test_a_verdict_does_not_wait_for_the_record_of_the_call(running_out, monkeypatch, log, tmp_path, command, refused):
+    """The guards had judged; hashing a file the command reads ran late and cost the call its answer."""
+    release = threading.Event()
+    monkeypatch.setattr(dispatch, "_record_bash_write_claims", lambda *_a: running_out() or release.wait(20.0))
+    out = ed.dispatch_event(_event("Bash", command, tmp_path))
+    release.set()
+    assert _denied(out) is refused, out
+    assert "not evaluated" not in str(out) and log(0.2) == []
+
+
 def test_a_judged_command_keeps_its_answer_when_a_later_op_is_late(running_out, monkeypatch, log, tmp_path):
     """What the guards said used to be lost with the frame; it is kept, and no missing verdict is claimed."""
     release = threading.Event()

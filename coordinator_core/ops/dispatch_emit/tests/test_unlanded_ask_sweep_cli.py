@@ -58,3 +58,15 @@ def test_module_entry_point_prints_a_json_list_for_a_repo_with_no_runs(git_root,
     )
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout.strip().splitlines()[-1]) == []
+
+
+def test_a_checkout_on_hold_is_left_alone_and_told(git_root, monkeypatch, capsys):
+    hold = git_root / ".coordinator-local" / "automatic-recovery.hold"
+    hold.parent.mkdir()
+    hold.write_text("held\n", encoding="utf-8")
+    monkeypatch.setattr(unlanded_ask, "tick", lambda root: pytest.fail("ticked on hold"))
+
+    assert unlanded_ask_sweep.main(["--repo", str(git_root)]) == 3
+
+    said = capsys.readouterr()
+    assert said.out == "" and "on hold" in said.err

@@ -126,6 +126,11 @@ def _reads_script(words: List[str]) -> bool:
     return False
 
 
+def _drive(canonical: str) -> str:
+    """Git Bash on a Windows box writes `E:/x` as `/e/x`."""
+    return re.sub(r"^/([a-zA-Z])(?:/|$)", r"\1:/", canonical)
+
+
 def _place(canonical: str) -> str:
     """The comparison key: any home folder is `~`, upper and lower case are one."""
     key = canonical.rstrip("/").casefold() or "/"
@@ -159,7 +164,7 @@ class _Lists:
         folder = _HOME_PREFIX_RE.sub(lambda _m: _home(), entry[:-2] if deep else entry)
         canonical = _canonical(folder) if folder and not re.search(r"[*?$]", folder) else None
         if canonical and self._by_host is not None:
-            self._by_host.append((host, _place(canonical), deep))
+            self._by_host.append((host, _place(_drive(canonical)), deep))
 
     def repos(self) -> Set[str]:
         if self._repos is None:
@@ -172,6 +177,7 @@ def _home() -> str:
 
 
 def _reason(canonical: str, host: str, lists: _Lists) -> Optional[str]:
+    canonical = _drive(canonical)
     if _ROOT_SPELLING_RE.match(canonical):
         return _ROOT
     key = _place(canonical)

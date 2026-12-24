@@ -5719,6 +5719,93 @@ static int door_go_between(int argc, wchar_t **wargv) {
 #endif
 
 
+#if !DOOR_PRIVATE_REQUIRED
+/* invariant: the file is shared for delete and rename, so a waiter never stands in the writer's way. */
+static FILE *wait_open_read(void *ctx, const char *path, unsigned long long identity[2]) {
+    (void)ctx;
+    wchar_t *path_w = utf8_to_wide(path);
+    HANDLE h = path_w ? CreateFileW(path_w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                    NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL)
+                      : INVALID_HANDLE_VALUE;
+    free(path_w);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    BY_HANDLE_FILE_INFORMATION info;
+    if (GetFileInformationByHandle(h, &info)) {
+        identity[0] = info.dwVolumeSerialNumber;
+        identity[1] = (unsigned long long)info.nFileIndexHigh << 32 | info.nFileIndexLow;
+    }
+    int fd = _open_osfhandle((intptr_t)h, _O_RDONLY | _O_BINARY);
+    if (fd < 0) {
+        CloseHandle(h);
+        return NULL;
+    }
+    FILE *f = _fdopen(fd, "rb");
+    if (!f) _close(fd);
+    return f;
+}
+
+static int wait_exists(void *ctx, const char *path, int follow) {
+    (void)ctx;
+    wchar_t *path_w = utf8_to_wide(path);
+    DWORD attributes = path_w ? GetFileAttributesW(path_w) : INVALID_FILE_ATTRIBUTES;
+    DWORD error = attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : 0;
+    if (!error && follow && (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        HANDLE target = CreateFileW(path_w, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                                    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        if (target == INVALID_HANDLE_VALUE) error = GetLastError();
+        else CloseHandle(target);
+    }
+    free(path_w);
+    if (!error) return attributes != INVALID_FILE_ATTRIBUTES ? 1 : -1;
+    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? 0 : -1;
+}
+
+/* The first handle to a process is kept: the id of an ended one can be given to another. */
+static int wait_running(void *ctx, unsigned long pid) {
+    static struct { unsigned long pid; HANDLE process; } held[64];
+    static size_t count;
+    (void)ctx;
+    size_t i = 0;
+    while (i < count && held[i].pid != pid) i++;
+    if (i == count) {
+        HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+        if (!process) return GetLastError() == ERROR_INVALID_PARAMETER ? 0 : -1;
+        /* trap: OpenProcess ignores the two lowest bits of the id. */
+        if (GetProcessId(process) != (DWORD)pid) {
+            CloseHandle(process);
+            return 0;
+        }
+        if (count == sizeof held / sizeof held[0]) {
+            CloseHandle(process);
+            return -1;
+        }
+        held[count].pid = pid;
+        held[count++].process = process;
+    }
+    return WaitForSingleObject(held[i].process, 0) == WAIT_TIMEOUT;
+}
+
+static long long wait_now_ms(void *ctx) { (void)ctx; return (long long)GetTickCount64(); }
+static void wait_pause(void *ctx, int ms) { (void)ctx; Sleep((DWORD)ms); }
+static void wait_say(void *ctx, int is_error, const char *line) {
+    (void)ctx;
+    fputs(line, is_error ? stderr : stdout);
+}
+
+static int door_wait_main(int argc, wchar_t **wargv) {
+    const door_wait_host_t host = {NULL, wait_open_read, wait_exists, wait_running, wait_now_ms, wait_pause, wait_say};
+    char **args = calloc((size_t)argc, sizeof *args);
+    if (!args) return 2;
+    for (int i = 2; i < argc; i++) {
+        int len = 0;
+        args[i - 2] = wide_to_utf8(wargv[i], &len);
+        if (!args[i - 2]) return 2;
+    }
+    return door_wait(argc - 2, (const char *const *)args, &host);
+}
+#endif
+
+
 int main(void) {
     resolve_own_basename();
     int is_hook_run = g_own_basename_ok && _wcsicmp(g_own_basename_w, L"hook-run") == 0;
@@ -5742,6 +5829,10 @@ int main(void) {
     int argc = 0;
     wchar_t **wargv = CommandLineToArgvW(GetCommandLineW(), &argc);
 #if !DOOR_PRIVATE_REQUIRED
+    if (wargv && argc >= 2 && wcscmp(wargv[1], L"" DOOR_WAIT_ARG) == 0 && g_own_basename_ok &&
+        _wcsicmp(g_own_basename_w, L"" DOOR_WAIT_NAME) == 0) {
+        return door_wait_main(argc, wargv);
+    }
     if (is_hook_run && wargv && argc >= 2 && wcscmp(wargv[1], DOOR_START_DETACHED_ARG_W) == 0) {
         return door_go_between(argc, wargv);
     }

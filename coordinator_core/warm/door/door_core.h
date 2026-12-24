@@ -30,6 +30,7 @@
 #define DOOR_CORE_H
 
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 
 
@@ -865,5 +866,24 @@ int door_hook_first_read_ms(const char *op);
  * no read error) AND the engine pid answers; a dead or hung-closed engine returns 0. The submit
  * op returns 0: its first read is already LIVE. Pure; the twins supply the two platform probes. */
 int door_hook_read_plan(const char *op, int peer_open, int engine_alive);
+
+/* `coordinator-invoke --wait CONDITION... [--for SECONDS]`: one process for a whole wait, in place of a shell
+ * loop that starts a `sleep` and a test program every round. It dials no engine. Ends with the first condition
+ * that holds. `args` begins after `--wait`. Returns 0 held, 1 time over, 2 bad arguments, 3 a `--pid` that was
+ * not running at the start. */
+#define DOOR_WAIT_ARG "--wait"
+#define DOOR_WAIT_NAME "coordinator-invoke"
+typedef struct {
+    void *ctx;
+    /* NULL: not there; never blocks a rename or delete. `identity` tells one file from another under its name. */
+    FILE *(*open_read)(void *ctx, const char *path, unsigned long long identity[2]);
+    /* 1 yes, 0 no, -1 cannot be told; `follow` asks for what a link leads to, else for the link itself. */
+    int (*exists)(void *ctx, const char *path, int follow);
+    int (*running)(void *ctx, unsigned long pid);     /* 1 yes, 0 no, -1 cannot be told */
+    long long (*now_ms)(void *ctx);
+    void (*pause)(void *ctx, int ms);
+    void (*say)(void *ctx, int is_error, const char *line);
+} door_wait_host_t;
+int door_wait(int argc, const char *const *args, const door_wait_host_t *host);
 
 #endif /* DOOR_CORE_H */

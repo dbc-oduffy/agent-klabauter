@@ -5190,6 +5190,14 @@ static size_t pr_home_len(const char *k) {
     return name ? n + name : 0;
 }
 
+/* `_drive`: Git Bash on a Windows box writes `E:/x` as `/e/x`. */
+static void pr_far_drive(char *canonical) {
+    if (canonical[0] != '/' || !pr_alpha(canonical[1]) || (canonical[2] && canonical[2] != '/')) return;
+    if (!canonical[2]) memcpy(canonical + 2, "/", 2);
+    canonical[0] = canonical[1];
+    canonical[1] = ':';
+}
+
 /* `_place`: the comparison key on another box; any home folder is `~`, upper and lower case are one. */
 static void pr_place(const pr_ctx_t *x, const char *canonical, char *out) {
     char key[PR_PATH];
@@ -5219,6 +5227,7 @@ static void pr_add_remote(pr_ctx_t *x, pr_span_t host, pr_span_t v) {
     if (!raw) return;
     const char *folder = pr_expand_home(x, raw);
     if (!*folder || strpbrk(folder, "*?$") || !pr_canonical(folder, NULL, canonical)) return;
+    pr_far_drive(canonical);
     pr_place(x, canonical, place);
     char *entry = pr_alloc(x, host.n + strlen(place) + 2);
     if (!entry) return;
@@ -5951,6 +5960,7 @@ static int pr_refuse_operand(pr_ctx_t *x, const char *operand, const char *here)
     char canonical[PR_PATH];
     if (!pr_canonical(target, here, canonical)) return 0;
     if (x->remote) {
+        pr_far_drive(canonical);
         const char *there = pr_remote_reason(x, canonical);
         /* `_lifted`. */
         if (there && x->finds && x->narrowed && !di_eq(there, PR_FAR_ROOT) && !di_eq(there, PR_FAR_HOME) && !di_eq(there, PR_FAR_HOLDER))
@@ -8097,4 +8107,193 @@ void door_irreversible_unchecked_reason(char *dst, size_t cap, const char *detai
              "coordinator-door: irreversible-shaped command allowed UNCHECKED, no engine verdict (%s): %s",
              (detail && *detail) ? detail : "no detail",
              (command && *command) ? command : "(command not captured)");
+}
+
+#define DW_MAX 16
+#define DW_ROUND_MS 500
+#define DW_WHOLE_FILE (1024 * 1024)
+#define DW_MAX_TEXT 4096
+#define DW_TAIL 256
+enum { DW_FILE, DW_GONE, DW_PID };
+
+typedef struct {
+    int kind;
+    const char *path;
+    const char *text;
+    long long lines;
+    unsigned long pid;
+    long long seen;       /* bytes read so far of a file too large to read again every round */
+    long long counted;
+    unsigned long long identity[2];
+    char tail[DW_TAIL];   /* the last bytes before `seen` */
+    size_t tail_len;
+    int absent_at_start;
+} dw_condition_t;
+
+static int dw_number(const char *s, long long max, long long *out) {
+    long long v = 0;
+    if (!s || !*s) return 0;
+    for (; *s; s++) {
+        if (*s < '0' || *s > '9') return 0;
+        v = v * 10 + (*s - '0');
+        if (v > max) return 0;
+    }
+    *out = v;
+    return 1;
+}
+
+static long long dw_size(FILE *f) {
+#ifdef _WIN32
+    return _fseeki64(f, 0, SEEK_END) == 0 ? _ftelli64(f) : -1;
+#else
+    return fseeko(f, 0, SEEK_END) == 0 ? (long long)ftello(f) : -1;
+#endif
+}
+
+static int dw_seek(FILE *f, long long at) {
+#ifdef _WIN32
+    return _fseeki64(f, at, SEEK_SET) == 0;
+#else
+    return fseeko(f, (off_t)at, SEEK_SET) == 0;
+#endif
+}
+
+/* The file still begins with what was read: the same one, and nothing before `seen` was cut off and written anew. */
+static int dw_continues(const dw_condition_t *c, FILE *f, long long size, const unsigned long long identity[2]) {
+    char now[DW_TAIL];
+    return c->seen && size >= c->seen && memcmp(c->identity, identity, sizeof c->identity) == 0 &&
+           dw_seek(f, c->seen - (long long)c->tail_len) && fread(now, 1, c->tail_len, f) == c->tail_len &&
+           memcmp(now, c->tail, c->tail_len) == 0;
+}
+
+/* A small file is read whole every round. Limit: one over DW_WHOLE_FILE that is rewritten in place with the same
+ * bytes before `seen` reads as grown. */
+static int dw_file_holds(dw_condition_t *c, const door_wait_host_t *host) {
+    if (!c->text && !c->lines) return host->exists(host->ctx, c->path, 1) == 1;
+    unsigned long long identity[2] = {0, 0};
+    FILE *f = host->open_read(host->ctx, c->path, identity);
+    if (!f) {
+        c->seen = c->counted = 0;
+        return 0;
+    }
+    long long size = dw_size(f);
+    size_t need = c->text ? strlen(c->text) : 0, kept = 0;
+    if (size <= DW_WHOLE_FILE || !dw_continues(c, f, size, identity)) c->seen = c->counted = 0;
+    memcpy(c->identity, identity, sizeof c->identity);
+    long long at = c->seen;
+    if (need && at >= (long long)need) at -= (long long)need - 1;
+    static char buf[DW_MAX_TEXT + 65536];
+    int held = 0;
+    if (size > 0 && dw_seek(f, at)) {
+        size_t got;
+        while (!held && (got = fread(buf + kept, 1, 65536, f)) > 0) {
+            size_t have = kept + got;
+            if (need) {
+                for (const char *p = buf, *end = buf + have; (size_t)(end - p) >= need; p++) {
+                    p = memchr(p, c->text[0], (size_t)(end - p) - need + 1);
+                    if (!p) break;
+                    if (memcmp(p, c->text, need) == 0) { held = 1; break; }
+                }
+                kept = have < need - 1 ? have : need - 1;
+                memmove(buf, buf + have - kept, kept);
+            } else {
+                for (size_t i = 0; i < got; i++) c->counted += buf[i] == '\n';
+                held = c->counted >= c->lines;
+            }
+            at += (long long)got;
+        }
+        c->seen = at;
+        c->tail_len = at < DW_TAIL ? (size_t)at : DW_TAIL;
+        if (!dw_seek(f, at - (long long)c->tail_len) || fread(c->tail, 1, c->tail_len, f) != c->tail_len) c->seen = 0;
+    }
+    fclose(f);
+    return held;
+}
+
+static void dw_say(const door_wait_host_t *host, int is_error, const char *what, const char *detail) {
+    char line[1200];
+    snprintf(line, sizeof line, "wait: %s%.1000s\n", what, detail ? detail : "");
+    host->say(host->ctx, is_error, line);
+}
+
+static int dw_usage(const door_wait_host_t *host, const char *what, const char *arg) {
+    dw_say(host, 1, what, arg);
+    host->say(host->ctx, 1,
+              "usage: coordinator-invoke --wait CONDITION... [--for SECONDS, default 600]\n"
+              "  --file PATH                   PATH is there\n"
+              "  --file PATH --contains TEXT   PATH holds TEXT, one left from an earlier run too\n"
+              "  --file PATH --lines N         PATH has at least N lines\n"
+              "  --gone PATH                   PATH is no longer there\n"
+              "  --pid N                       process N has ended (Git Bash: /proc/$!/winpid)\n"
+              "Several conditions: the first that holds ends the wait. 0 held, 1 time over, 2 usage, 3 no such process.\n");
+    return 2;
+}
+
+int door_wait(int argc, const char *const *args, const door_wait_host_t *host) {
+    dw_condition_t cond[DW_MAX];
+    int n = 0;
+    long long limit = 600, number = 0;
+    memset(cond, 0, sizeof cond);
+    for (int i = 0; i < argc; i += 2) {
+        const char *flag = args[i], *value = i + 1 < argc ? args[i + 1] : NULL;
+        if (!value || !*value) return dw_usage(host, "a value is missing after ", flag);
+        dw_condition_t *last = n && cond[n - 1].kind == DW_FILE ? &cond[n - 1] : NULL;
+        if (strcmp(flag, "--for") == 0) {
+            if (!dw_number(value, 86400, &limit)) return dw_usage(host, "--for takes 0 to 86400 seconds, not ", value);
+        } else if (strcmp(flag, "--contains") == 0 || strcmp(flag, "--lines") == 0) {
+            if (!last || last->text || last->lines) return dw_usage(host, "no --file of its own stands before ", flag);
+            if (flag[2] == 'c') {
+                if (strlen(value) > DW_MAX_TEXT) return dw_usage(host, "the text is too long", NULL);
+                last->text = value;
+            } else if (!dw_number(value, 1000000000LL, &last->lines) || !last->lines) {
+                return dw_usage(host, "--lines takes a number from 1, not ", value);
+            }
+        } else if (n == DW_MAX) {
+            return dw_usage(host, "too many conditions", NULL);
+        } else if (strcmp(flag, "--file") == 0 || strcmp(flag, "--gone") == 0) {
+            cond[n].kind = flag[2] == 'f' ? DW_FILE : DW_GONE;
+            cond[n++].path = value;
+        } else if (strcmp(flag, "--pid") == 0) {
+            if (!dw_number(value, 4294967295LL, &number) || !number) return dw_usage(host, "--pid takes a process id, not ", value);
+            cond[n].kind = DW_PID;
+            cond[n].path = value;
+            cond[n++].pid = (unsigned long)number;
+        } else {
+            return dw_usage(host, "unknown: ", flag);
+        }
+    }
+    if (!n) return dw_usage(host, "nothing to wait for", NULL);
+
+    /* trap: Git Bash's `$!` is no Windows process id, so a process that is not there must not read as ended. */
+    for (int i = 0; i < n; i++) {
+        if (cond[i].kind != DW_PID) continue;
+        int running = host->running(host->ctx, cond[i].pid);
+        if (running == 1) continue;
+        dw_say(host, 1, running ? "this process cannot be watched: "
+                                : "not running at the start (ended already, or in Git Bash not the Windows id, see /proc/PID/winpid): ",
+               cond[i].path);
+        return 3;
+    }
+
+    for (int i = 0; i < n; i++) cond[i].absent_at_start = cond[i].kind == DW_GONE && !host->exists(host->ctx, cond[i].path, 0);
+    long long start = host->now_ms(host->ctx);
+    for (;;) {
+        /* Read before the conditions: what happens in the last round still counts. */
+        long long left = start + limit * 1000 - host->now_ms(host->ctx);
+        for (int i = 0; i < n; i++) {
+            dw_condition_t *c = &cond[i];
+            int held = c->kind == DW_FILE   ? dw_file_holds(c, host)
+                       : c->kind == DW_GONE ? host->exists(host->ctx, c->path, 0) == 0
+                                            : host->running(host->ctx, c->pid) == 0;
+            if (!held) continue;
+            dw_say(host, 0, c->kind == DW_PID ? "ended: " : c->kind == DW_GONE ? (c->absent_at_start ? "gone (was not there at the start): " : "gone: ")
+                            : c->text ? "text found in " : c->lines ? "lines reached in " : "there: ", c->path);
+            return 0;
+        }
+        if (left <= 0) {
+            dw_say(host, 1, "time over, nothing held", NULL);
+            return 1;
+        }
+        host->pause(host->ctx, left < DW_ROUND_MS ? (int)left : DW_ROUND_MS);
+    }
 }

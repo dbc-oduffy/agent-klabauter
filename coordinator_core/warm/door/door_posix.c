@@ -163,6 +163,7 @@
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
 #include <libproc.h>
+#include <sys/proc.h>
 #endif
 
 extern char **environ;
@@ -4896,8 +4897,69 @@ static int door_go_between(int argc, char **argv) {
     return 0;
 }
 
+static FILE *wait_open_read(void *ctx, const char *path, unsigned long long identity[2]) {
+    (void)ctx;
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    struct stat st;
+    if (fd >= 0 && fstat(fd, &st) == 0) {
+        identity[0] = (unsigned long long)st.st_dev;
+        identity[1] = (unsigned long long)st.st_ino;
+    }
+    FILE *f = fd >= 0 ? fdopen(fd, "rb") : NULL;
+    if (fd >= 0 && !f) close(fd);
+    return f;
+}
+
+static int wait_exists(void *ctx, const char *path, int follow) {
+    struct stat st;
+    (void)ctx;
+    if ((follow ? stat(path, &st) : lstat(path, &st)) == 0) return 1;
+    return errno == ENOENT || errno == ENOTDIR ? 0 : -1;
+}
+
+static int wait_running(void *ctx, unsigned long pid) {
+    (void)ctx;
+    if (pid > INT_MAX) return 0;
+    if (kill((pid_t)pid, 0) != 0) return errno == EPERM;
+    /* One that ended and was not collected by its parent still answers the signal. */
+#ifdef __APPLE__
+    struct proc_bsdinfo info;
+    return proc_pidinfo((int)pid, PROC_PIDTBSDINFO, 1, &info, sizeof info) != (int)sizeof info || info.pbi_status != SZOMB;
+#else
+    char path[64], stat_line[512];
+    snprintf(path, sizeof path, "/proc/%lu/stat", pid);
+    FILE *f = fopen(path, "r");
+    size_t got = f ? fread(stat_line, 1, sizeof stat_line - 1, f) : 0;
+    if (f) fclose(f);
+    stat_line[got] = '\0';
+    const char *after_name = strrchr(stat_line, ')');
+    return !(after_name && after_name[1] == ' ' && after_name[2] == 'Z');
+#endif
+}
+
+static long long wait_now_ms(void *ctx) { (void)ctx; return (long long)monotonic_ms(); }
+
+static void wait_pause(void *ctx, int ms) {
+    struct timespec ts = {ms / 1000, (long)(ms % 1000) * 1000000L};
+    (void)ctx;
+    nanosleep(&ts, NULL);
+}
+
+static void wait_say(void *ctx, int is_error, const char *line) {
+    (void)ctx;
+    fputs(line, is_error ? stderr : stdout);
+}
+
 int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
+    if (argc >= 2 && strcmp(argv[1], DOOR_WAIT_ARG) == 0) {
+        resolve_own_basename();
+        if (g_own_basename_ok && strcmp(g_own_basename, DOOR_WAIT_NAME) == 0) {
+            const door_wait_host_t host = {NULL, wait_open_read, wait_exists, wait_running,
+                                           wait_now_ms, wait_pause, wait_say};
+            return door_wait(argc - 2, (const char *const *)argv + 2, &host);
+        }
+    }
     int serve = argc == 2 && strcmp(argv[1], "--serve") == 0;
     int go_between = argc >= 2 && strcmp(argv[1], DOOR_START_DETACHED_ARG) == 0;
     if (serve || go_between) {

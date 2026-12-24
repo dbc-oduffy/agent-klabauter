@@ -3,6 +3,7 @@
 Nothing runs the questions and nothing is looked up. The rules:
 - The remote command is what follows the options and the host, joined by blanks, and is read as a shell reads it. A
   heredoc, a here-string or an `echo` piped in is read too where the remote side runs its standard input.
+- `/d/x`, as Git Bash writes it, is `D:/x`.
 - A relative target starts in the other box's home folder; every home folder is `~`; upper and lower case are one.
 - Refused: a drive, a mount root, a home folder or what holds them, every folder directly in a home folder except
   scratch, builds, tmp and temp, a repository's `.git`, `~/dev`, `~/X`, `D:/dev`, `D:/X`, and there or in `D:/` a
@@ -38,6 +39,7 @@ ROWS: List[Tuple[str, str]] = [
         "'rm -rf ~/builds/kept/*'", "rm -rf ~/scratch/held", "rm -rf ~/scratch", "'rm -rf ~/builds/*'", "rm -rf /data/everywhere", "rm -rf /data",
         "'rm -rf ~/scratch/x ~/dev'", "'Remove-Item -Recurse -Force C:\\Users\\someone'",
         "'powershell -NoProfile -Command \"Remove-Item -Recurse D:\\our-app\"'", "'rd /s /q D:\\dev\\our-app'", "'rd /s /q D:\\X'",
+        "rm -rf /d/our-app", "'rm -rf /D/dev/our-app'", "rm -rf /e/", "rm -rf /c/Users/someone", "rm -rf /c/Users/someone/Documents",
         "'find ~/dev -delete'", "'find / -name x -delete'", "'find ~/dev/our-app -type f -exec rm -f {} +'",
         "\"ssh other 'rm -rf ~/dev'\"",
     )],
@@ -49,7 +51,7 @@ ROWS: List[Tuple[str, str]] = [
         "ssh gipsy <<'EOF'\ncd dev\nrm -rf our-app\nEOF", "ssh gipsy bash <<EOF\nrm -rf ~/dev\nEOF", "ssh gipsy bash -s << EOF\nrm -rf ~/dev\nEOF",
         "ssh gipsy 'bash -s' <<-EOF\n\trm -rf ~/dev\n\tEOF", "cat <<EOF | ssh gipsy bash\nrm -rf ~/dev\nEOF",
         "ssh gipsy 'cd dev && bash' <<EOF\nrm -rf our-app\nEOF", "ssh gipsy bash <<< 'rm -rf ~/dev'", "echo 'rm -rf ~/dev' | ssh gipsy bash",
-        "echo 'rm -rf ~/dev' | ssh gipsy", "echo 'rm -rf ~/dev' |& ssh gipsy", "echo 'rm -rf ~/dev' |\n  ssh gipsy bash", "ssh gipsy \\\n  rm -rf dev", "ssh box.local 'rm -rf D:/media'",
+        "echo 'rm -rf ~/dev' | ssh gipsy", "echo 'rm -rf ~/dev' |& ssh gipsy", "echo 'rm -rf ~/dev' |\n  ssh gipsy bash", "ssh gipsy \\\n  rm -rf dev", "ssh box.local 'rm -rf D:/media'", "ssh box.local rm -rf /d/media/films",
         "ssh gipsy-lan rm -rf ~/builds/kept", "ssh me@GIPSY.local rm -rf ~/builds/kept", "ssh unimatrix-control-gipsy rm -rf ~/builds/kept",
         "ssh -o HostName=10.77.0.2 -o BatchMode=yes gipsy rm -rf ~/builds/kept", "ssh -oHostName=gipsy box rm -rf ~/builds/kept",
         "ssh gipsy powershell -Command - <<EOF\nRemove-Item -Recurse -Force ~/dev\nEOF",

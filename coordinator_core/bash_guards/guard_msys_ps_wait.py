@@ -241,10 +241,10 @@ def _deny_reason(command: str) -> str:
         f"[guard] {TRIPWIRE}: an until/while wait gated on ps/pgrep/pidof is denied under Git Bash "
         "on Windows. MSYS ps/pgrep see only MSYS processes; a windowless native Windows runner is "
         f"invisible to them, so the wait passes at once and the next stage runs early. Command: {snippet}\n"
-        "Use instead: one runner with ordered stages (no wait needed); a `mkdir` lock "
-        "(`mkdir \"$LOCK\"` is atomic: retry until it succeeds, `rmdir` when done); or a pid file "
-        "checked through the Windows process table: `tasklist //FI \"PID eq <pid>\" //NH` or "
-        "`powershell -NoProfile -Command \"Get-CimInstance Win32_Process -Filter 'ProcessId=<pid>'\"`. "
+        "Use instead: one runner with ordered stages (no wait needed); or one waiting process: "
+        "`\"$HOME/.agent-coordinator-settings/bin/coordinator-invoke\" --wait --pid <Windows pid> --for <seconds>` "
+        "(of a Git Bash job: `/proc/$!/winpid`), also `--file <path> [--contains <text> | --lines <n>]` and "
+        "`--gone <path>`; several conditions end it with the first that holds. "
         "A one-shot ps/pgrep outside a loop still runs. "
         f"Doctrine: {DOCTRINE}. Tripwire: {TRIPWIRE}."
     )
@@ -265,8 +265,8 @@ def _deny_record(command: str) -> Any:
         em_text=text,
         members=(
             AdaptableOffer(
-                template='tasklist //FI "PID eq <pid>" //NH',
-                what_to_adapt="the pid of the runner",
+                template='"$HOME/.agent-coordinator-settings/bin/coordinator-invoke" --wait --pid <Windows pid> --for <seconds>',
+                what_to_adapt="the Windows pid of the runner and the time limit",
             ),
             EscalationRoute(
                 report_what="the wait you need that the Windows process table cannot answer",

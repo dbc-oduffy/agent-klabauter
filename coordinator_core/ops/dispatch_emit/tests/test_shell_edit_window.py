@@ -407,3 +407,23 @@ def test_a_lost_sweep_reports_no_file_as_new(repo: Path) -> None:
         kept.unlink()
 
     assert sew.close_window(repo, A, "a1", "t1") == []
+
+
+def test_words_that_name_no_file_are_dropped_without_resolving_them(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every word of a script the command starts is looked at before the guard answers, so each must cost next to nothing."""
+    (repo / "sub").mkdir()
+    (repo / "sub" / "there.py").write_text("x\n", encoding="utf-8")
+    outside = repo.parent / "outside.py"
+    outside.write_text("x\n", encoding="utf-8")
+    kept = ["sub/there.py", "sub/new.py", "nowhere/../sub/there.py", str(repo / "sub" / "there.py").replace("\\", "/")]
+    words = kept + [str(outside).replace("\\", "/"), "new.py", "gone/new.py"] + [f"os.path{i}.join" for i in range(400)]
+    asked: list = []
+    real = sew._rel
+    monkeypatch.setattr(sew, "_rel", lambda root, token, cwd: asked.append(token) or real(root, token, cwd))
+
+    found = sew._literals(repo, " ".join(words), str(repo))
+    few = len(asked)
+    monkeypatch.setattr(sew, "_may_name", lambda *_a: True)
+
+    assert found == sew._literals(repo, " ".join(words), str(repo)) == {"sub/there.py", "sub/new.py"}
+    assert few == 5

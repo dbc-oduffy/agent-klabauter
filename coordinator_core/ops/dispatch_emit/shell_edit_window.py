@@ -359,10 +359,26 @@ def _rel(root: Path, token: str, cwd: str) -> Optional[str]:
     return None if rel == "." or ".git" in rel.lower().split("/") else rel
 
 
+def _may_name(base: str, token: str, dirs: dict) -> bool:
+    """False when ``_literals`` is sure to drop `token`: one or two stats in place of resolving it."""
+    if ".." in token:
+        return True
+    path = os.path.join(base, token)
+    if os.path.isfile(path):
+        return True
+    if "/" not in token or os.path.exists(path):
+        return False
+    parent = os.path.dirname(path)
+    if parent not in dirs:
+        dirs[parent] = os.path.isdir(parent)
+    return dirs[parent]
+
+
 def _literals(root: Path, text: str, cwd: str) -> set:
     found = set()
+    base, dirs = str(cwd or root), {}
     for token in set(_LITERAL_RE.findall(text)):
-        rel = _rel(root, token, cwd)
+        rel = _rel(root, token, cwd) if _may_name(base, token, dirs) else None
         if rel is None:
             continue
         target = root / rel

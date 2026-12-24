@@ -51,12 +51,15 @@ def _build(original):
     query_device = kernel32.QueryDosDeviceW
     query_device.restype = wintypes.DWORD
     query_device.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+    logical_drives = kernel32.GetLogicalDrives
+    logical_drives.restype = wintypes.DWORD
     invalid = wintypes.HANDLE(-1).value
 
     def letter_of(device: str) -> str | None:
         # Never remembered: a stick can come back under another device, or gain a second letter.
         buffer = ctypes.create_unicode_buffer(1024)
-        found = [c for c in _LETTERS if query_device(f"{c}:", buffer, 1024) and buffer.value == device]
+        present = logical_drives()
+        found = [c for i, c in enumerate(_LETTERS) if present >> i & 1 and query_device(f"{c}:", buffer, 1024) and buffer.value == device]
         return f"{found[0]}:" if len(found) == 1 else None
 
     def device_form(path: str) -> str | None:

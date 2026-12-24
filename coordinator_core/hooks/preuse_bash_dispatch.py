@@ -260,7 +260,14 @@ def _run_chain(params: dict) -> dict:
             policy_file = _policy_file_for(params)
         with leg("engine_resolution"):
             resolution_class = _engine_resolution_class()
-        out = evaluate_payload_json(raw, policy_file=policy_file, resolution_class=resolution_class)
+
+        def judged(result: object) -> None:
+            if _is_deny(result) or not (lookup_unanswered() or records_unread()):
+                hold_verdict(result if isinstance(result, dict) else no_advisory())
+
+        out = evaluate_payload_json(
+            raw, policy_file=policy_file, resolution_class=resolution_class, on_verdict=judged,
+        )
         unanswered = lookup_unanswered() and not _is_deny(out)
         records = records_unread() and not unanswered and not _is_deny(out)
     except DeadlineStop:
