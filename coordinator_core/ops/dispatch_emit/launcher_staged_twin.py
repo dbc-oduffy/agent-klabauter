@@ -562,12 +562,14 @@ def ensure_twin(
     try:
         lines = script.read_bytes().decode("utf-8").splitlines(keepends=True)
     except FileNotFoundError as exc:
-        from coordinator_core.ops.dispatch_emit.halt_resume_build import building, recompose_script
+        from coordinator_core.ops.dispatch_emit.halt_resume_build import building, recompose_script, retry_notice
 
         if building(root, run_id):
             return None
         text, why = recompose_script(Path(root), run_id)
         if text is None:
+            if notice := retry_notice(why):
+                raise refuse(f"staged twin for {run_id}: {notice}") from exc
             raise refuse(
                 f"staged twin write failed: run script {script.name!r} is absent and cannot be recomposed ({why}); "
                 f"a re-arm of this run cannot stage: start a fresh engine-ask on the run's sizing, "

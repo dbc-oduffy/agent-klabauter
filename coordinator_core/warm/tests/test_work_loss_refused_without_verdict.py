@@ -1,6 +1,6 @@
-"""`git reset --hard` and a forced `git clean` are refused when a reached engine gives no verdict in time, and
-only then (state/apm-rulings/2026-12-23-git-reset-clean-without-verdict.md). Commands are question text; nothing
-runs them."""
+"""The git forms that destroy uncommitted work are refused when a reached engine gives no verdict in time, and only
+then (state/apm-rulings/2026-12-23-git-reset-clean-without-verdict.md, 2026-12-24-forced-checkout-without-verdict.md).
+Commands are question text; nothing runs them."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from coordinator_core.hooks import _preuse_phases as pp
 from coordinator_core.hooks import _unjudged_work_loss as loss
 from coordinator_core.hooks import event_dispatch, preuse_bash_dispatch
 from coordinator_core.warm import dispatch_ack, hook_http, server
+from coordinator_core.warm.tests.work_loss_forms import FORMS, OVERRIDES
 
 _REFUSED = [
     "git reset --hard", "git reset --hard HEAD~1", "git clean -fd", "git clean -xdf", "git clean --force -d",
@@ -29,18 +30,14 @@ _PASS = [
 ]
 #: Every guard refusal starts with it.
 _SAID = "[coordinator] "
-_COUNTED = {
-    "git checkout -- .": "git checkout -- .", "git checkout .": "git checkout -- .", "git restore .": "git restore .",
-    "git checkout -f main": "git checkout -f",
-}
 
 
 @pytest.mark.parametrize("command", _REFUSED)
 def test_a_destroying_form_is_found(command):
-    assert loss.form_of(command)[1] is True
+    assert loss.form_of(command)
 
 
-@pytest.mark.parametrize("command", _PASS + ["git restore --staged .", "git checkout main", "git checkout -b topic"])
+@pytest.mark.parametrize("command", _PASS)
 def test_another_command_is_not(command):
     assert loss.form_of(command) is None
 
@@ -53,7 +50,7 @@ def test_another_command_is_not(command):
     ("git clean -fd>out.txt", False), ("pwsh -Command 'git reset `\n --hard'", False),
 ])
 def test_other_spellings_of_a_destroying_form_are_found(command, powershell):
-    assert loss.form_of(command, powershell)[1] is True
+    assert loss.form_of(command, powershell)
 
 
 @pytest.mark.parametrize("command, powershell", [
@@ -71,9 +68,14 @@ def test_a_command_too_long_to_read_passes():
     assert loss.form_of("git reset --hard; echo " + "x" * loss._MAX_COMMAND) is None
 
 
-@pytest.mark.parametrize("command, form", _COUNTED.items())
-def test_the_undecided_forms_are_only_counted(command, form):
-    assert loss.form_of(command) == (form, False)
+@pytest.mark.parametrize("command, form", FORMS.items())
+def test_the_shared_table(command, form):
+    assert loss.form_of(command) == form
+    payload = {"tool_name": "Bash", "tool_input": {"command": command}}
+    assert loss.refusal({**payload, "env": {}}) == (loss.REFUSAL if form else None)
+    assert loss._OVERRIDES == OVERRIDES
+    for name in OVERRIDES.get(form, ()):
+        assert loss.refusal({**payload, "env": {name: "1"}}) is None
 
 
 def _frame(shape, command, tool="Bash", env=None, session="s"):
@@ -133,15 +135,17 @@ def ask(monkeypatch):
 
 @pytest.mark.parametrize("lost", _LOST)
 @pytest.mark.parametrize("shape", ["door", "direct", "wrapped"])
-@pytest.mark.parametrize("command, tool", [("git reset --hard", "Bash"), ("git clean -fd", "PowerShell")])
-def test_both_are_refused_whichever_way_the_verdict_was_lost(ask, lost, shape, command, tool):
+@pytest.mark.parametrize("command, tool", [
+    ("git reset --hard", "Bash"), ("git clean -fd", "PowerShell"), ("git switch -f main", "Bash"), ("git restore .", "Bash"),
+])
+def test_they_are_refused_whichever_way_the_verdict_was_lost(ask, lost, shape, command, tool):
     if shape == "wrapped" and lost == "sent-cold":
         pytest.skip("a wrapped frame has no cold run")
     assert loss.REFUSAL in (ask(_frame(shape, command, tool), _LOST[lost]) or "")
 
 
 @pytest.mark.parametrize("lost", _LOST)
-@pytest.mark.parametrize("command", ["git reset --soft HEAD~1", "git clean -n", "git restore .", "ls -la"])
+@pytest.mark.parametrize("command", ["git reset --soft HEAD~1", "git clean -n", "git restore --staged .", "ls -la"])
 def test_the_rest_is_not_refused(ask, lost, command):
     assert not ask(_frame("door", command), _LOST[lost])
 
@@ -247,10 +251,11 @@ def test_the_journal_is_corrected_once_a_reader_lets_go(monkeypatch, tmp_path):
     assert dispatch_ack.read_outcome(str(tmp_path), key)["result"] == {"refused": 1}
 
 
-def test_a_broken_import_does_not_refuse(ask):
-    broken = preuse_bash_dispatch._cannot_evaluate({"tool_input": {"command": "git reset --hard"}}, ImportError("x"), "import")
+@pytest.mark.parametrize("command", ["git reset --hard", "git checkout -f", "git restore ."])
+def test_a_broken_import_does_not_refuse(ask, command):
+    broken = preuse_bash_dispatch._cannot_evaluate({"tool_input": {"command": command}}, ImportError("x"), "import")
     assert "permissionDecision" in str(broken)
-    assert not ask(_frame("direct", "git reset --hard"), lambda _m: {"jsonrpc": "2.0", "id": 7, "result": broken})
+    assert not ask(_frame("direct", command), lambda _m: {"jsonrpc": "2.0", "id": 7, "result": broken})
     (cause, detail), = ask.log
     assert cause == "unjudged-broken-allowed" and "ImportError: x" in detail
 
@@ -366,7 +371,7 @@ def test_refusals_and_their_retries_are_counted(ask):
     ask(msg, judged)
     for reply in (late, late, judged, judged):
         ask(msg, reply)
-    ask(_frame("door", "git restore ."), late)
+    ask(_frame("door", "git restore ."), late, env={"COORDINATOR_OVERRIDE_GIT_REVERT": "1"})
     form = "git reset --hard"
     assert ask.log == [("unjudged-refused", form), ("unjudged-retry-refused", form), ("unjudged-retry-judged", form),
                        ("unjudged-allowed", "git restore .")]

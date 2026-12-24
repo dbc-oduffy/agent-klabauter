@@ -308,6 +308,13 @@ def test_recompose_script_runs_the_real_build_and_ensure_twin_stages_from_it(rep
     assert (record_dir(repo, RUN) / hrb.COMPOSED_SCRIPT_FILE).is_file()
 
 
+def _stamp_script(kept: Path, text: str) -> None:
+    from coordinator_core.ops.dispatch_emit import emission_receipt
+
+    kept.write_text(text, encoding="utf-8")
+    assert emission_receipt._write_emission_receipt(kept, None, {})
+
+
 def _kept_script_run(repo, monkeypatch, engine) -> Path:
     monkeypatch.setattr(hrr, "engine_sha", lambda: engine)
     _halt(repo, monkeypatch)
@@ -317,9 +324,75 @@ def _kept_script_run(repo, monkeypatch, engine) -> Path:
 
 def test_recompose_script_serves_a_kept_script_composed_by_the_running_engine(repo, monkeypatch: pytest.MonkeyPatch) -> None:
     kept = _kept_script_run(repo, monkeypatch, "e" * 40)
-    kept.write_text("// kept", encoding="utf-8")
+    original = kept.read_text(encoding="utf-8")
     monkeypatch.setattr(hrb, "build", lambda *a: pytest.fail("rebuilt a current script"))
-    assert hrb.recompose_script(repo, RUN) == ("// kept", "")
+    assert hrb.recompose_script(repo, RUN) == (original, "")
+
+
+@pytest.mark.parametrize("holder", ["builder", "reader"])
+def test_reader_waits_for_publication_and_reuses_the_complete_script(repo, monkeypatch, holder):
+    from concurrent.futures import ThreadPoolExecutor
+    from coordinator_core import locked_write
+
+    kept = _kept_script_run(repo, monkeypatch, "e" * 40)
+    acquired, contended = threading.Event(), threading.Event()
+    real_read, real_write = hrr.read, hrr.write
+    try_lock = locked_write._plat_try_lock
+    build = hrb.build
+    deliver = hrb.deliver_script
+
+    def hold():
+        acquired.set()
+        assert contended.wait(2)
+
+    def read(*args, **kwargs):
+        if holder == "reader" and not acquired.is_set():
+            hold()
+        return real_read(*args, **kwargs)
+
+    def write(rd, record):
+        if record.get("composed_script_rel"):
+            hold()
+        return real_write(rd, record)
+
+    def observe(fd):
+        ok = try_lock(fd)
+        if not ok and acquired.is_set():
+            contended.set()
+        return ok
+
+    monkeypatch.setattr(hrr, "read", read)
+    monkeypatch.setattr(hrr, "write", write)
+    monkeypatch.setattr(locked_write, "_plat_try_lock", observe)
+    monkeypatch.setattr(hrb, "build", lambda *a: pytest.fail("reader started a second build"))
+    monkeypatch.setattr(hrb, "deliver_script", lambda s: "// new generation\n" + deliver(s))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(build if holder == "builder" else hrb.recompose_script, repo, RUN)
+        try:
+            assert acquired.wait(3)
+            result = hrb.recompose_script(repo, RUN)
+            assert contended.is_set()
+        finally:
+            contended.set()
+        published = first.result(timeout=3)
+    expected = kept.read_bytes().decode("utf-8")
+    assert result == (expected, "")
+    if holder == "builder":
+        assert published["composed_script_rel"] and expected.startswith("// new generation")
+    else:
+        assert published == result
+
+
+def test_generation_lock_timeout_during_build_is_retryable(repo, monkeypatch):
+    _halt(repo, monkeypatch)
+
+    def busy(*args):
+        raise hrb.LockTimeout("held")
+
+    monkeypatch.setattr(hrb, "build", busy)
+    text, why = hrb.recompose_script(repo, RUN)
+    assert text is None and why.startswith(hrb.PUBLICATION_STALL_PREFIX)
+    assert hrr.read(record_dir(repo, RUN), 1000) is hrr.MISSING
 
 
 def test_recompose_script_rebuilds_after_the_session_is_recorded(repo, monkeypatch):
@@ -336,7 +409,7 @@ def test_recompose_script_rebuilds_after_the_session_is_recorded(repo, monkeypat
 
 def test_recompose_script_rebuilds_a_kept_script_after_a_revise_and_then_serves_it(repo, monkeypatch):
     kept = _kept_script_run(repo, monkeypatch, "e" * 40)
-    kept.write_text("// kept", encoding="utf-8")
+    _stamp_script(kept, "// kept")
     assert halted_run.mark_revised(kept.parent, "2026-12-17T10:00:00Z")
     text, reason = hrb.recompose_script(repo, RUN)
     assert reason == "" and text != "// kept"
@@ -358,7 +431,7 @@ def _turnover_case(repo, monkeypatch, first: dict, second: dict) -> None:
     record = hrb.build(repo, RUN)
     assert record["fingerprint"]["fire_id"] == first["fire_id"] and record["fingerprint"]["worker"] == first["session_id"]
     kept = record_dir(repo, RUN) / hrb.COMPOSED_SCRIPT_FILE
-    kept.write_text("// fire A script", encoding="utf-8")
+    _stamp_script(kept, "// fire A script")
     assert hrb.recompose_script(repo, RUN) == ("// fire A script", "")
     _stage_full(repo, **second)
     text, why = hrb.recompose_script(repo, RUN)
@@ -377,7 +450,7 @@ def test_recompose_script_never_reuses_a_kept_script_composed_for_another_worker
 
 def test_recompose_script_rebuilds_a_kept_script_whose_record_predates_fire_and_worker(repo, monkeypatch: pytest.MonkeyPatch) -> None:
     kept = _kept_script_run(repo, monkeypatch, "e" * 40)
-    kept.write_text("// old record", encoding="utf-8")
+    _stamp_script(kept, "// old record")
     record = hrr.read(kept.parent, 1000)
     for key in ("fire_id", "worker"):
         record["fingerprint"].pop(key)
@@ -409,21 +482,21 @@ def test_recompose_script_rebuilds_a_kept_script_when_the_plan_gained_register_c
     kept = _kept_script_run(repo, monkeypatch, "e" * 40)
     stored = hrr.read(record_dir(repo, RUN), 1000)["fingerprint"]["plan_sha256"]
     assert stored == hrr._sha256_file(plan) and stored is not None
-    kept.write_text("// kept", encoding="utf-8")
+    original = kept.read_text(encoding="utf-8")
     real_build = hrb.build
     monkeypatch.setattr(hrb, "build", lambda *a: pytest.fail("rebuilt an unchanged plan"))
-    assert hrb.recompose_script(repo, RUN) == ("// kept", "")
+    assert hrb.recompose_script(repo, RUN) == (original, "")
     plan.write_text(_plan_text("R1", "R3", "R4"), encoding="utf-8")
     calls = []
     monkeypatch.setattr(hrb, "build", lambda *a: (calls.append(a), real_build(*a))[1])
     text, why = hrb.recompose_script(repo, RUN)
-    assert calls and why == "" and text != "// kept"
+    assert calls and why == "" and text == kept.read_text(encoding="utf-8")
     assert hrr.read(record_dir(repo, RUN), 1000)["fingerprint"]["plan_sha256"] == hrr._sha256_file(plan) != stored
 
 
 def test_recompose_script_rebuilds_a_kept_script_whose_record_lacks_the_plan_hash(repo, monkeypatch: pytest.MonkeyPatch) -> None:
     kept = _kept_script_run(repo, monkeypatch, "e" * 40)
-    kept.write_text("// legacy", encoding="utf-8")
+    _stamp_script(kept, "// legacy")
     path = record_dir(repo, RUN) / hrr.RESUME_FILE
     record = json.loads(path.read_text(encoding="utf-8"))
     del record["fingerprint"]["plan_sha256"]
@@ -434,7 +507,7 @@ def test_recompose_script_rebuilds_a_kept_script_whose_record_lacks_the_plan_has
 
 def test_recompose_script_rebuilds_a_kept_script_composed_by_another_engine(repo, monkeypatch: pytest.MonkeyPatch) -> None:
     kept = _kept_script_run(repo, monkeypatch, "e" * 40)
-    kept.write_text("// old engine", encoding="utf-8")
+    _stamp_script(kept, "// old engine")
     monkeypatch.setattr(hrr, "engine_sha", lambda: "f" * 40)
     text, why = hrb.recompose_script(repo, RUN)
     assert why == "" and text != "// old engine" and kept.read_text(encoding="utf-8") == text
@@ -466,15 +539,15 @@ def test_recompose_script_rebuilds_when_an_installed_provider_agent_file_was_edi
     kept = _kept_script_run(repo, monkeypatch, "e" * 40)
     stored = hrr.read(record_dir(repo, RUN), 1000)["fingerprint"]["provider_prompt_sha256"]
     assert stored == hrr.provider_prompt_sha256(roots=[plugin])
-    kept.write_text("// kept", encoding="utf-8")
+    original = kept.read_text(encoding="utf-8")
     real_build = hrb.build
     monkeypatch.setattr(hrb, "build", lambda *a: pytest.fail("rebuilt an unchanged provider prompt"))
-    assert hrb.recompose_script(repo, RUN) == ("// kept", "")
+    assert hrb.recompose_script(repo, RUN) == (original, "")
     (plugin / "agents" / "belt.md").write_text("new role with format clause", encoding="utf-8")
     calls = []
     monkeypatch.setattr(hrb, "build", lambda *a: (calls.append(a), real_build(*a))[1])
     text, why = hrb.recompose_script(repo, RUN)
-    assert calls and why == "" and text != "// kept"
+    assert calls and why == "" and text == kept.read_text(encoding="utf-8")
     now = hrr.read(record_dir(repo, RUN), 1000)["fingerprint"]["provider_prompt_sha256"]
     assert now == hrr.provider_prompt_sha256(roots=[plugin]) and now != stored
 
@@ -496,7 +569,7 @@ def test_build_stores_the_provider_hash_taken_before_compose(repo, monkeypatch: 
 
 def test_recompose_script_rebuilds_a_kept_script_whose_record_lacks_the_provider_hash(repo, monkeypatch: pytest.MonkeyPatch) -> None:
     kept = _kept_script_run(repo, monkeypatch, "e" * 40)
-    kept.write_text("// legacy", encoding="utf-8")
+    _stamp_script(kept, "// legacy")
     path = record_dir(repo, RUN) / hrr.RESUME_FILE
     record = json.loads(path.read_text(encoding="utf-8"))
     del record["fingerprint"]["provider_prompt_sha256"]
@@ -507,7 +580,7 @@ def test_recompose_script_rebuilds_a_kept_script_whose_record_lacks_the_provider
 
 def test_recompose_script_rebuilds_a_kept_script_with_no_record(repo, monkeypatch: pytest.MonkeyPatch) -> None:
     kept = _kept_script_run(repo, monkeypatch, "e" * 40)
-    kept.write_text("// orphan", encoding="utf-8")
+    _stamp_script(kept, "// orphan")
     (record_dir(repo, RUN) / hrr.RESUME_FILE).unlink()
     text, why = hrb.recompose_script(repo, RUN)
     assert why == "" and text != "// orphan"

@@ -63,6 +63,7 @@ from coordinator_core.bash_guards._dc_shell_text import (
     _join_backslash_newlines,
     _restore_protected_quotes,
     _shell_c_unwrap_payloads,
+    substituted_commands,
     _split_segments,
     _strip_heredoc_bodies,
     _strip_heredoc_bodies_for_prose_scan,
@@ -825,7 +826,8 @@ def _git_reset_invocation(seg: str) -> bool:
         return resolved == "reset"
     if _seg_confirmed_not_git_invocation(seg):
         return False
-    return bool(re.search(r"\breset\b", seg))
+    # A longer file name is no command: `$(git log -- git-reset-notes.md)`. `.../git-core/git-reset --hard` is one.
+    return bool(re.search(r"\breset\b(?![-.]\w)", seg))
 
 
 def _after_reset_slice(seg: str) -> str:
@@ -909,6 +911,18 @@ def _reset_ref_parts(seg: str, after: str) -> list:
     ] or [after]
 
 
+def _substitution_questions(
+    cmd: str, payload: Optional[Dict[str, Any]]
+) -> List[Tuple[str, Optional[Dict[str, Any]]]]:
+    """Each command `cmd` runs in a substitution, with the payload to judge it by: a `cd` that opens `cmd` holds in it,
+    a `cd` inside it ends with it."""
+    if (payload or {}).get("tool_name") == "PowerShell":
+        return []
+    inner = substituted_commands(cmd)
+    cwd = _bt_leading_cd_prefix_cwd(cmd, (payload or {}).get("cwd") or None) if inner else None
+    return [(text, {**(payload or {}), "cwd": cwd} if cwd else payload) for text in inner]
+
+
 def _reset_ref_moving_mode(seg: str):
     """Return the reset MODE string for a segment that is a ref-moving
     `git reset`, or None if the segment is not one.
@@ -989,6 +1003,10 @@ def check_destructive_git_orphan(
     # bottom of this function, same shape `check_no_verify`/
     # `check_destructive_rm` already use for the identical bug class.
     raw_cmd = cmd
+    for _inner, _inner_payload in _substitution_questions(cmd, payload):
+        _result = check_destructive_git_orphan(_inner, session_id, _inner_payload, git_root)
+        if _result is not None:
+            return _result
     # Prose-heredoc-body stripping runs BEFORE `_strip_ws_quoted_spans` --
     # that scanner's whitespace-containing-span rule can otherwise mangle a
     # multi-line heredoc body containing an unpaired quote char, corrupting
@@ -1935,6 +1953,14 @@ def _check_destructive_git_revert_full(
         return None, None
     cmd = _crlf_strip(cmd)
     cmd = _join_backslash_newlines(cmd)
+    # Judged before the gates below: the command around it may not name git, or be dropped with a heredoc body.
+    nested_advisory = None
+    for _inner, _inner_payload in _substitution_questions(cmd, hook_payload):
+        deny_result, advisory_result = _check_destructive_git_revert_full(_inner, session_id, _inner_payload, git_root)
+        if deny_result is not None:
+            return deny_result, None
+        nested_advisory = nested_advisory or advisory_result
+        cmd = cmd.replace("$(" + _inner + ")", "$(:)")
     cmd = _strip_heredoc_bodies(cmd)
     # Dialect-aware Start-Process expansion (C8,
     # pln-the-destructive-core-learns-the-she): this entry's `matchers`
@@ -1968,9 +1994,9 @@ def _check_destructive_git_revert_full(
     cmd = _normalize_git_exe_head_to_bare(cmd)
 
     if not _word_present(r"\bgit\b", cmd):
-        return None, None
+        return None, nested_advisory
     if not _word_present(r"\bcheckout\b|\brestore\b|\breset\b|\bstash\b|\bswitch\b", cmd):
-        return None, None
+        return None, nested_advisory
     if _override("COORDINATOR_OVERRIDE_GIT_REVERT", payload=hook_payload):
         return None, None
 
@@ -2155,6 +2181,7 @@ def _check_destructive_git_revert_full(
                 and not seen_dashdash
                 and bool(
                     re.search(r"(^|\s)(--force|-[a-zA-Z]*f[a-zA-Z]*)(\s|$)", after)
+                    or (verb == "switch" and re.search(r"(^|\s)--di[a-z-]*(\s|$)", after))  # --discard-changes
                 )
             )
             if dotspec or force_whole_tree:
@@ -2621,7 +2648,7 @@ def _check_destructive_git_revert_full(
             return deny_result, None
         if pending_advisory is None:
             pending_advisory = advisory_result
-    return None, pending_advisory
+    return None, pending_advisory or nested_advisory
 
 
 def check_destructive_git_revert(

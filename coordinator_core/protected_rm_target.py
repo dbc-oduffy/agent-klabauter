@@ -20,7 +20,7 @@ import posixpath
 import re
 import stat
 import sys
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
 #: A final component that matches everything in its directory.
 _CONTENTS_GLOB_RE = re.compile(r"^(\*+|\.\*|\*\.\*|\.\[[!^]\.\]\*|\.\?\?\*|\.\.\?\*|\{\*,\.\*\}|\{\.\*,\*\})$")
@@ -733,21 +733,49 @@ def _is_repo_root(canonical: str) -> bool:
 
 _POINTER_BYTES = 1500
 _REGISTRY_BYTES = 1 << 20
-_SCRATCH_ROOT_RE = re.compile(rb"^[ \t]*[\"']?(?:paths\.)?scratch_root[\"']?[ \t]*=[ \t]*([\"'])(.*?)\1", re.MULTILINE)
+_ROOT_LINE_RE = re.compile(
+    rb"^[ \t]*[\"']?(?:(?P<kind>(?:paths\.)?(?:scratch|build|durable)_root|repos\.[\w.-]+)"
+    rb"|(?P<list>paths\.protected_roots)|stores\.(?P<store>[\w.-]+?)\.(?P<field>path|rebuildable))[\"']?"
+    rb"[ \t]*=[ \t]*(?:(?P<open>\[)|(?P<quote>[\"'])(?P<value>.*?)(?P=quote)|(?P<bare>true|false)\b)", re.MULTILINE)
+_LIST_PART_RE = re.compile(rb"[\s,]+|#[^\n]*|\"(?P<double>[^\"\n]*)\"|'(?P<single>[^'\n]*)'")
+_ABSOLUTE_RE = re.compile(r"[/\\]|[A-Za-z]:[/\\]")
+
+
+#: In every reason `StorageRoots.reason` gives; `_find_reason` knows them by it.
+_STORAGE = "registered storage root"
 
 
 def _scratch_roots() -> Optional[set]:
-    """Every `paths.scratch_root` the machine registry names; the engine exempts what lies below. Read line by
-    line, not as TOML; None for a file that is there and cannot be read (in doubt, allow)."""
-    roots: set = set()
+    """Every `paths.scratch_root` of the registry; the engine exempts what lies below. None: in doubt, allow."""
+    return StorageRoots().scratch
+
+
+def _list_values(text: bytes, at: int) -> List[bytes]:
+    """The strings of the TOML list whose `[` ends at `at`; of one that does not end, those before the break."""
+    found: List[bytes] = []
+    part = _LIST_PART_RE.match(text, at)
+    while part:
+        value = part["double"] if part["double"] is not None else part["single"]
+        found += [] if value is None else [value]
+        part = _LIST_PART_RE.match(text, part.end())
+    return found
+
+
+def _named(value: str) -> set:
+    return _key_set([value]) if _ABSOLUTE_RE.match(value) and "$" not in value else set()
+
+
+def _registry_texts() -> Tuple[List[bytes], bool]:
+    """The machine registry's files in the order they count, and whether one is there that cannot be read."""
     folder = os.environ.get("MACHINE_LOCAL_REGISTRY_DIR")
     if not folder:
         home = _settings_paths()[0]
         if not home:
-            return roots
+            return [], False
         folder = home.rstrip("/\\") + "/machine-local"
     if not _askable(_canonical(folder) or "//"):
-        return None
+        return [], True
+    texts, unread = [], False
     for name in ("registry.toml", "registry.local.toml", "paths.toml", "paths.local.toml"):
         try:
             with open(folder + "/" + name, "rb") as f:
@@ -755,12 +783,235 @@ def _scratch_roots() -> Optional[set]:
         except FileNotFoundError:
             continue
         except OSError:
-            return None
+            unread = True
+            continue
         if len(text) > _REGISTRY_BYTES:
-            return None
-        for _quote, value in _SCRATCH_ROOT_RE.findall(text):
-            roots |= _key_set([value.decode("utf-8", "replace")])
-    return roots
+            unread = True
+        else:
+            texts.append(text)
+    return texts, unread
+
+
+_MOUNTINFO = "/proc/self/mountinfo"
+
+
+class _Mount(NamedTuple):
+    point: str
+    device: str
+    root: str  # the folder of the filesystem that is mounted there
+    kind: str
+
+
+def _mounts() -> List[_Mount]:
+    """Every mount, on Linux."""
+    from coordinator_core.temp_layout import _unescape_mount
+
+    try:
+        with open(_MOUNTINFO, encoding="utf-8", errors="surrogateescape") as f:
+            rows = [line.rstrip("\n").partition(" - ") for line in f]
+    except (OSError, ValueError):
+        return []
+    found = []
+    for left, _dash, right in rows:
+        _id, _parent, device, root, point = left.split(" ")[:5]
+        found.append(_Mount(_unescape_mount(point), device, _unescape_mount(root), right.split(" ")[0]))
+    return found
+
+
+def _mount_of(path: str, mounts: List[_Mount]) -> Optional[_Mount]:
+    best = None
+    for mount in mounts:
+        # trap: of two mounts on one mountpoint the later row is the visible one.
+        if _under(path, mount.point) and (best is None or len(mount.point) >= len(best.point)):
+            best = mount
+    return best
+
+
+def _mount_aliases(canonical: str, mounts: Optional[List[_Mount]] = None) -> List[str]:
+    """The other names of the directory `canonical`, where its filesystem is mounted more than once (Linux).
+    A name counts only when both lead to the same directory: another mount may lie on top of it."""
+    mounts = _mounts() if mounts is None else mounts
+    try:
+        here = os.path.realpath(canonical)
+        mount = _mount_of(here, mounts)
+        if mount is None or sum(m.device == mount.device for m in mounts) < 2:
+            return []
+        at = os.stat(here)
+    except (OSError, ValueError):
+        return []
+    inside = mount.root.rstrip("/") + here.rstrip("/")[len(mount.point.rstrip("/")):]
+    found: List[str] = []
+    for other in mounts:
+        root = other.root.rstrip("/")
+        if other.device != mount.device or not (inside + "/").startswith(root + "/"):
+            continue
+        name = other.point.rstrip("/") + inside[len(root):] or "/"
+        try:
+            if name != here and name not in found and os.path.samestat(at, os.stat(name)):
+                found.append(name)
+        except OSError:
+            continue
+    return found
+
+
+def _drive(path: str, mounts: List[_Mount]) -> Optional[str]:
+    """What tells the drive of `path` from others, without a lookup on it; None for a network or unknown one."""
+    if not _askable(path):
+        return None
+    if os.name == "nt":
+        return path[:2].lower()
+    if not sys.platform.startswith("linux"):
+        return "/".join(path.split("/")[:3]) if path.startswith("/Volumes/") else "/"
+    mount = _mount_of(path, mounts)
+    if mount is None or mount.kind.startswith(("nfs", "cifs", "smb", "fuse.", "9p", "autofs", "ceph")):
+        return None
+    return mount.device
+
+
+def _holds_something(canonical: str) -> bool:
+    """`canonical` is a folder that is not empty; one that cannot be listed counts as not empty."""
+    try:
+        with os.scandir(canonical) as entries:
+            return next(entries, None) is not None
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+
+
+class _Sets(NamedTuple):
+    """The registered roots as comparison keys."""
+
+    listed: set  # paths.protected_roots
+    listed_deep: set  # those written with a trailing /*
+    scratch: set
+    kept: set  # paths.durable_root, build_root, scratch_root, repos.*
+    stores: set  # stores.*.path that are not rebuildable
+    durable: set
+    rebuildable: set
+
+
+class StorageRoots:
+    """The storage roots the machine registry names, read line by line, not as TOML, all files before anything is
+    judged. The rules are pinned by `warm/tests/storage_root_forms.py`, which the launcher shares."""
+
+    def __init__(self) -> None:
+        self.by_name = _Sets(*(set() for _field in _Sets._fields))
+        self._by_drive: Dict[str, _Sets] = {}
+        self._no_link: set = set()
+        self.mounts = _mounts() if sys.platform.startswith("linux") else []
+        stores: Dict[bytes, set] = {}
+        rebuildable: Dict[bytes, bool] = {}
+        texts, unread = _registry_texts()
+        for text in texts:
+            for line in _ROOT_LINE_RE.finditer(text):
+                raw = line["value"] or b""
+                value = raw.decode("utf-8", "replace")
+                if line["list"]:
+                    for entry in _list_values(text, line.end()) if line["open"] else [raw]:
+                        self._list(entry.decode("utf-8", "replace"))
+                elif line["store"] and line["field"] == b"path":
+                    stores.setdefault(line["store"], set()).update(_named(value))
+                elif line["store"]:
+                    rebuildable[line["store"]] = (line["bare"] or raw) == b"true"
+                elif line["kind"].startswith(b"repos."):
+                    self.by_name.kept.update(_named(value))
+                elif line["kind"].endswith(b"durable_root"):
+                    self.by_name.durable.update(_named(value))
+                else:
+                    self.by_name.kept.update(_named(value))
+                    if line["kind"].endswith(b"scratch_root"):
+                        self.by_name.scratch.update(_key_set([value]))
+        if not self.by_name.durable:
+            self.by_name.durable.update(_key_set([home.rstrip("/\\") + "/durable" for home in _home_paths()[:1]]))
+        self.by_name.kept.update(self.by_name.durable)
+        for name, keys in stores.items():
+            (self.by_name.rebuildable if rebuildable.get(name) else self.by_name.stores).update(keys)
+        #: None when a registry file is there and cannot be read.
+        self.scratch: Optional[set] = None if unread else self.by_name.scratch
+
+    def _list(self, entry: str) -> None:
+        deep = entry.endswith(("/*", "\\*"))
+        folder = entry[:-2] if deep else entry
+        if folder and "*" not in folder and "?" not in folder:
+            self.by_name.listed.update(_named(folder))
+            if deep:
+                self.by_name.listed_deep.update(_named(folder))
+
+    def _real_key(self, key: str) -> set:
+        """The comparison key of what `key` leads to. A folder many roots lie in is looked up once."""
+        if os.name != "nt":
+            at = 0
+            while at < len(key):
+                at = key.find("/", at + 1) % (len(key) + 1)
+                part = key[:at]
+                if part not in self._no_link:
+                    if os.path.islink(part):
+                        break
+                    self._no_link.add(part)
+            else:
+                return {key}
+        return _key_set([os.path.realpath(key)])
+
+    def _with_real_paths(self, drive: str) -> _Sets:
+        """The roots, those on `drive` under their real path too: one that is a link names what it leads to."""
+        if drive not in self._by_drive:
+            real: Dict[str, set] = {}
+            for key in set().union(*self.by_name):
+                if _drive(key, self.mounts) == drive:
+                    try:
+                        real[key] = self._real_key(key)
+                    except (OSError, ValueError):
+                        continue
+            self._by_drive[drive] = _Sets(*(keys.union(*(real.get(key, ()) for key in keys)) for keys in self.by_name))
+        return self._by_drive[drive]
+
+    def reason(self, canonical: str, contents: bool) -> Optional[str]:
+        """Why a recursive delete of `canonical` would lose a registered storage root, under its name or behind the
+        links in it. The caller lets a link that goes alone go."""
+        names = [canonical]
+        if _askable(canonical):
+            try:
+                names.append(_canonical(os.path.realpath(canonical)) or canonical)
+            except (OSError, ValueError):
+                pass
+        drive = _drive(names[-1], self.mounts)
+        for sets in (lambda: self.by_name, lambda: self._with_real_paths(drive) if drive else self.by_name):
+            for name in dict.fromkeys(names):
+                found = self._judge(name, contents, sets())
+                if found:
+                    return found
+        return None
+
+    def _judge(self, canonical: str, contents: bool, sets: _Sets) -> Optional[str]:
+        key = _path_key(canonical)
+        found = self._loses(canonical, key, contents, sets.listed, sets.listed_deep, sets.rebuildable)
+        if found or any(key != root and _under(key, root) for root in sets.scratch):
+            return found
+        return self._loses(canonical, key, contents, sets.kept | sets.stores, sets.durable, sets.rebuildable)
+
+    def _loses(self, canonical: str, key: str, contents: bool, roots: set, deep: set, free: set) -> Optional[str]:
+        does = "empties " if contents else "is "
+        # A root is looked up only when it lies in what is to be deleted.
+        inside = {root for root in roots if _under(root, key)}
+        if key in inside and self._stands(key):
+            return does + "a registered storage root"
+        if any(self._stands(root) for root in inside - {key}):
+            return ("empties a directory that contains " if contents else "contains ") + "a registered storage root"
+        if key.rpartition("/")[0] in deep and key not in free and _askable(canonical) and _holds_something(canonical):
+            return does + "a folder directly in a registered storage root"
+        return None
+
+    def _stands(self, root: str) -> bool:
+        """A folder stands at `root`. One that cannot be looked up, or only over a network, counts as standing."""
+        if _drive(root, self.mounts) is None:
+            return True
+        try:
+            return stat.S_ISDIR(os.stat(root).st_mode)
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        except (OSError, ValueError):
+            return True
 
 
 def _in_git_store(canonical: str) -> bool:
@@ -820,7 +1071,7 @@ def _native_judge(session_cwd: str, finds: bool = False) -> Callable[[str, bool,
     temps = _key_set([os.environ.get("TMPDIR"), os.environ.get("TEMP"), os.environ.get("TMP")])
     held = _key_set([_enclosing_repo(session_cwd) if _askable(_canonical(session_cwd) or "//") else None])
     read: Dict[str, set] = {}
-    roots: List[Optional[set]] = []
+    registered: List[StorageRoots] = []
     places: List[Dict[Tuple[int, int], str]] = []
     walks: list = []
 
@@ -840,6 +1091,11 @@ def _native_judge(session_cwd: str, finds: bool = False) -> Callable[[str, bool,
                 read[text] = _guard_reads(_as_judged(text), session_cwd)
         return any(key in read[text] for text in texts)
 
+    def roots() -> StorageRoots:
+        if not registered:
+            registered.append(StorageRoots())
+        return registered[0]
+
     def judge(canonical: str, contents: bool, texts: Tuple[str, ...]) -> Optional[str]:
         reason = by_name(canonical, contents, texts)
         if reason or not sys.platform.startswith("linux"):
@@ -847,6 +1103,10 @@ def _native_judge(session_cwd: str, finds: bool = False) -> Callable[[str, bool,
         if not places:
             places.append(_places(homes | held, settings))
         name = _other_name(canonical, places[0], settings)
+        for other in [] if not contents and os.path.islink(canonical) else _mount_aliases(canonical, roots().mounts):
+            in_storage = roots().reason(other, contents)
+            if in_storage:
+                return in_storage
         return by_name(name, contents, texts) if name else None
 
     def by_name(canonical: str, contents: bool, texts: Tuple[str, ...]) -> Optional[str]:
@@ -862,6 +1122,9 @@ def _native_judge(session_cwd: str, finds: bool = False) -> Callable[[str, bool,
             holds = "empties a directory that contains "
         if _is_strict_ancestor(key, homes):
             return holds + "the home directory"
+        in_storage = roots().reason(canonical, contents)
+        if in_storage:
+            return in_storage
         if _maybe_scratch(canonical, key, temps):
             return None
         holds_repo = _is_strict_ancestor(key, held)
@@ -870,9 +1133,8 @@ def _native_judge(session_cwd: str, finds: bool = False) -> Callable[[str, bool,
         found = None if finds or holds_repo or store or whole or not _askable(canonical) else untracked(canonical)
         if not (holds_repo or store or whole or found):
             return None
-        if not roots:
-            roots.append(_scratch_roots())
-        if roots[0] is None or any(_under(key, root) for root in roots[0]):
+        scratch = roots().scratch
+        if scratch is None or any(_under(key, root) for root in scratch):
             return None
         if holds_repo:
             return holds + "a repository"
@@ -1012,8 +1274,8 @@ def _find_reason(reason: Optional[str], canonical: str, narrowed: bool, judge: C
     if not reason and (canonical[-5:].lower() if _folds(canonical) else canonical[-5:]) == "/.git":
         parent = canonical[:-5]
         above = judge(parent + "/" if parent in ("",) or parent.endswith(":") else parent)
-        reason = "is the .git of a repository" if above and "repository" in above else None
-    if narrowed and reason and ("repository" in reason or "a folder directly inside" in reason):
+        reason = "is the .git of a repository" if above and ("repository" in above or _STORAGE in above) else None
+    if narrowed and reason and any(words in reason for words in ("repository", "a folder directly inside", _STORAGE)):
         return None
     return reason
 
@@ -1027,7 +1289,7 @@ def find_target(cmd: str, session_cwd: str, judge: Callable[..., Optional[str]],
     if not found:
         return None
     return ("BLOCKED by runaway-find: this `find` deletes, and its start '%s' %s. Start it at a named folder inside instead%s."
-            % (found[0][:300], found[1], ", or narrow it with -name" if "repository" in found[1] else ""))
+            % (found[0][:300], found[1], ", or narrow it with -name" if "repository" in found[1] or _STORAGE in found[1] else ""))
 
 
 def find_refusal(cmd: str, session_cwd: str = "") -> Optional[str]:

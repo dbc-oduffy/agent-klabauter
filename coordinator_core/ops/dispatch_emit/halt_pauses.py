@@ -980,6 +980,8 @@ def resume_paused(params: dict, root) -> dict:
     while True:
         text, reason = halt_resume_build.recompose_script(base, run_id)
         if text is None:
+            if notice := halt_resume_build.retry_notice(reason):
+                return {**_err(f"{RESUME_PAUSED_OP}: run {run_id}: {notice}"), "retryable": True}
             return _err(
                 f"{RESUME_PAUSED_OP}: cannot compose the resume script for {run_id}: {reason}. Clear that cause, "
                 f"then rerun `{resume_command_for(run_id)}` to recompose it."

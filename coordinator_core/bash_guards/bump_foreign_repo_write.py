@@ -1442,7 +1442,7 @@ def _iter_write_sink_candidates(
             )
             if subcommand and _git_invocation_is_write(subcommand, sub_args):
                 if _is_ff_only_pull_from_named_remote(subcommand, sub_args):
-                    scope = _FF_SYNC_SCOPE
+                    scope = _ff_pull_scope(cmd, rc.tokens, sub_args)
                 elif _is_owner_sync_verb(subcommand, sub_args):
                     scope = _OWNER_SYNC_SCOPE
                 else:
@@ -1476,8 +1476,94 @@ def _iter_write_sink_candidates(
 #: Candidate scope marking a git verb that only syncs a repo with its own remote.
 _OWNER_SYNC_SCOPE = "owner-sync"
 #: Candidate scope marking `git pull --ff-only <named-remote>`: a mirror catching up to its own
-#: remote, never a divergent write. Admitted for any session when the target is a publish mirror.
+#: remote, never a divergent write. Admitted for any session when the target is a publish mirror,
+#: and for any other checkout on the terms of `_ff_pull_checkout_refusal`.
 _FF_SYNC_SCOPE = "ff-sync"
+
+_FF_PULL_OPTIONS = frozenset(
+    ("--ff-only", "-q", "--quiet", "-v", "--verbose", "--progress", "--no-progress")
+)
+_DISCARDING_REDIRECT_RE = re.compile(r"^(?:2>&1|2?>/dev/null)$")
+#: The whole command the exemption takes, as typed: one pull, at most a `cd` before it and a `tail`/`head` after it.
+#: invariant: matched against the raw text. The tokenizer blanks substitutions and drops what follows a `#`, so a
+#: second write or a computed argument is invisible in its tokens.
+_FF_PULL_ARG = r"""(?:[\w./:\\~+=-]+|"[^"$`!%\r\n]*"|'[^'\r\n]*')"""
+_FF_PULL_COMMAND_RE = re.compile(
+    r"[ \t]*(?:cd[ \t]+" + _FF_PULL_ARG + r"[ \t]*&&[ \t]*)?git(?:\.exe)?(?:[ \t]+" + _FF_PULL_ARG + r")+"
+    r"(?:[ \t]+(?:2>&1|2?>[ \t]?/dev/null))*(?:[ \t]*\|[ \t]*(?:tail|head)(?:[ \t]+-n)?[ \t]+-?\d+)?[ \t]*\n?"
+)
+#: A setting on its section's own line, which `_parse_config` does not see.
+_INLINE_SETTING_RE = re.compile(r"^[ \t]*\[[^\]\n]*\][ \t]*[^\s#;]", re.MULTILINE)
+
+
+class _FfPullScope(str):
+    """`_FF_SYNC_SCOPE` carrying what the command itself says about the pull."""
+
+    refusal: Optional[str] = None
+    positionals: Tuple[str, ...] = ()
+
+
+def _ff_pull_scope(cmd: str, tokens: List[str], args: List[str]) -> _FfPullScope:
+    scope = _FfPullScope(_FF_SYNC_SCOPE)
+    i = 1
+    while i < len(tokens) and tokens[i].startswith("-C"):
+        i += 2 if tokens[i] == "-C" else 1
+    rest = [a for a in args if not _DISCARDING_REDIRECT_RE.match(a)]
+    scope.positionals = tuple(a for a in rest if not a.startswith("-"))
+    if not _FF_PULL_COMMAND_RE.fullmatch(cmd):
+        scope.refusal = "the command is more than one plain pull, with at most `cd <folder> &&` before it"
+    elif i >= len(tokens) or tokens[i] != "pull":
+        scope.refusal = "a git option other than -C is set"
+    elif any(a.startswith("-") and a not in _FF_PULL_OPTIONS for a in rest):
+        scope.refusal = "it has an option other than quiet, verbose or progress"
+    return scope
+
+
+def _ff_pull_checkout_refusal(root: Optional[str], positionals: Tuple[str, ...]) -> Optional[str]:
+    """None when the checkout at `root` is on a branch whose configured remote and merge branch
+    are what the pull takes (APM ruling 2026-12-24, DR-608). Reads HEAD and config files only."""
+    from coordinator_core.bash_guards.block_push_pr_non_owned_remote import _read_config
+    from coordinator_core.git.git_dir import resolve_git_dir
+    from coordinator_core.git.git_state import head_branch
+    from coordinator_core.git.scoped_worktree_status import _parse_config
+
+    unreadable = "the checkout's HEAD or config could not be read"
+    try:
+        branch = head_branch(root)
+        if branch is None:
+            return unreadable
+        if branch == "HEAD" or branch.startswith("refs/"):
+            return "the checkout is not on a branch"
+        paths = (resolve_git_common_dir(root) / "config", resolve_git_dir(root) / "config.worktree")
+        for path in paths:
+            # trap: `_read_config` drops bare keys (true to git) and reads an unreadable file as
+            # empty, so the two flags and readability are settled by this second parser.
+            if path.name == "config.worktree" and not path.exists():
+                continue
+            text = path.read_text(encoding="utf-8")
+            flags = _parse_config(text)
+            if isinstance(flags, str) or _INLINE_SETTING_RE.search(text):
+                return unreadable
+            for section, key, name in (
+                ("submodule", "recurse", "submodule.recurse"),
+                ("merge", "autostash", "merge.autoStash"),
+            ):
+                value = flags.get((section, key), "false").strip('"').lower()
+                if value not in ("false", "no", "off", "0"):
+                    return "%s is set" % name
+        config = _read_config(root)
+        upstream = config.get(("branch", branch), {})
+        remote = (upstream.get("remote") or [""])[-1]
+        merges = upstream.get("merge") or []
+        if remote in ("", ".") or len(merges) != 1 or not config.get(("remote", remote), {}).get("url"):
+            return "the branch has no configured remote and merge branch"
+        if positionals[:1] not in ((), (remote,)):
+            return "it names a remote other than the configured one"
+        if positionals[1:] and ["refs/heads/" + p for p in positionals[1:]] != merges:
+            return "it names a branch other than the configured one"
+        return None
+    except Exception:  # noqa: BLE001 -- unreadable keeps the ordinary verdict
+        return unreadable
 
 
 def _is_live_checkout_update_candidate(write_verb_label: str, git_scope: Optional[str]) -> bool:
@@ -1884,6 +1970,12 @@ def _evaluate_foreign_repo_candidate(
     ):
         return None
 
+    ff_refusal = None
+    if isinstance(git_scope, _FfPullScope):
+        ff_refusal = git_scope.refusal or _ff_pull_checkout_refusal(probe_root, git_scope.positionals)
+        if ff_refusal is None:
+            return None
+
     gem_refusal = False
     if git_scope is not None:
         try:
@@ -2003,6 +2095,8 @@ def _evaluate_foreign_repo_candidate(
                 message = message + "\n" + ROUTE_REMEDY
         except Exception:
             pass
+    if ff_refusal:
+        message = message + "\nNot an exempt fast-forward pull: %s." % ff_refusal
     stood_down = _environment_stands_the_bump_down(env)
     if stood_down is not None:
         _log_environment_stand_down(

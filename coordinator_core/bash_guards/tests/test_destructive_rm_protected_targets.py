@@ -13,6 +13,7 @@ import tempfile
 
 import pytest
 
+from coordinator_core import protected_rm_target
 from coordinator_core.bash_guards import destructive_rm_support
 from coordinator_core.hooks.event_dispatch import dispatch_event
 from coordinator_core.win_portability import no_console_creationflags
@@ -391,7 +392,7 @@ def _mount_table(world, monkeypatch, tmp_path, second_root="/", hidden=False):
         text = os.fspath(path) if not isinstance(path, int) else ""
         return below + text[len(str(second)):] if isinstance(text, str) and (text + "/").startswith(str(second) + "/") else path
 
-    monkeypatch.setattr(destructive_rm_support, "_MOUNTINFO", str(table))
+    monkeypatch.setattr(protected_rm_target, "_MOUNTINFO", str(table))
     monkeypatch.setattr(os, "stat", lambda p, *a, **k: real_stat(p if hidden else behind(p), *a, **k))
     return str(second)
 
@@ -429,6 +430,6 @@ class TestSecondMount:
         assert self._reason(world, str(link)) is None
 
     def test_an_unreadable_mount_table_changes_nothing(self, world, monkeypatch):
-        monkeypatch.setattr(destructive_rm_support, "_MOUNTINFO", "/nonexistent")
+        monkeypatch.setattr(protected_rm_target, "_MOUNTINFO", "/nonexistent")
         assert self._reason(world, world["home"]) == "is the home directory"
         assert self._reason(world, world["home"] + "/dev/plain") is None

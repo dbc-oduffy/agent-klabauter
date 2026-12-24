@@ -381,7 +381,7 @@ def test_the_cause_of_a_lost_worker_is_waited_for_within_the_deadline(ctx, tmp_p
 @pytest.mark.parametrize("command, left, secs", [
     ("git reset --hard", 3.0, 1.0), ("git clean -fd", 3.0, 1.0),
     ("git reset --hard", 0.75, 0.5), ("git reset --hard", 0.2, 0.0), ("git reset --hard", -1.0, 0.0),
-    ("ls", 3.0, 0.25), ("ls", 0.1, 0.25), ("git checkout -- .", 3.0, 0.25), ("rm -rf state", 3.0, 0.25),
+    ("ls", 3.0, 0.25), ("ls", 0.1, 0.25), ("git checkout -- .", 3.0, 1.0), ("git checkout -- notes.md", 3.0, 0.25), ("rm -rf state", 3.0, 0.25),
 ])
 def test_only_work_loss_waits_longer_and_never_past_its_deadline(monkeypatch, command, left, secs):
     monkeypatch.setattr(server, "time", types.SimpleNamespace(monotonic=lambda: 100.0))

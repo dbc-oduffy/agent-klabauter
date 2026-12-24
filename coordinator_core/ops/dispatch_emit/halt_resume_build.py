@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import dataclasses
+import hashlib
 import os
 import sys
 import time
@@ -21,6 +22,7 @@ from typing import Optional
 from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.git.git_objects import PackReadDeadline, retry_past_stall
+from coordinator_core.locked_write import LockTimeout, held_lock
 from coordinator_core.ops.dispatch_emit import ask_staged_prompts as asp
 from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
 from coordinator_core.ops.dispatch_emit.ask_contract import ASK_SOURCE_PM, HALT_PLAN_FIELD, record_dir
@@ -32,6 +34,14 @@ REFUSAL_BACKOFF_S = 300
 
 # recompose_script's reason prefix for a persisting storage stall: retryable, never a refusal.
 STALL_REASON_PREFIX = "pack-read-stall:"
+PUBLICATION_STALL_PREFIX = "resume-publication-stall:"
+
+
+def retry_notice(reason: str) -> str:
+    if reason.startswith((STALL_REASON_PREFIX, PUBLICATION_STALL_PREFIX)):
+        return f"{reason}. Retry the same call."
+    return ""
+
 
 _BUILDING: contextvars.ContextVar[frozenset] = contextvars.ContextVar("halt_resume_building", default=frozenset())
 
@@ -52,6 +62,11 @@ def _building(root, run_id: str):
         yield
     finally:
         _BUILDING.reset(token)
+
+
+def _generation_lock(rd: Path, *, timeout: float):
+    # The manifest lock is nested within this lock, and covers only the staged inputs.
+    return held_lock(rd / hrr.RESUME_FILE, timeout=timeout, holder_label="halt_resume_build")
 
 
 def _jsonable(value):
@@ -226,6 +241,13 @@ def _rebind_escrowed_token(root: Path, run_id: str, script_rel: str, sizing_rel:
 def build(root, run_id: str) -> Optional[dict]:
     """Compute the halted run's resume work and write its record; the record, or None when the run
     has no `halted` marker naming a sizing. A gate refusal is recorded as the verdict (no script)."""
+    root = Path(root)
+    rd = record_dir(root, run_id)
+    with _generation_lock(rd, timeout=asp.PUBLISH_LOCK_TIMEOUT_S):
+        return _build_locked(root, rd, run_id)
+
+
+def _build_locked(root: Path, rd: Path, run_id: str) -> Optional[dict]:
     from coordinator_core.ops.dispatch_emit import halted_run
     from coordinator_core.ops.dispatch_emit.ask_gate import orphan_lookup_notes
     from coordinator_core.ops.dispatch_emit.op import _write_staged_prompt
@@ -233,11 +255,18 @@ def build(root, run_id: str) -> Optional[dict]:
     from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_HALTED
     from coordinator_core.ops.dispatch_emit.sizing_fire import SizingFireRefused, SizingHandBack
 
-    root = Path(root)
-    rd = record_dir(root, run_id)
     marker = halted_run._read(rd)
     if not marker or marker.get("status") != STATUS_HALTED or not marker.get("sizing_rel"):
         return None
+    prior = hrr.read(rd, hrr.JSON_READ_DEADLINE_MS)
+    if prior is hrr.STALLED:
+        raise PackReadDeadline("resume inventory read stalled")
+    expected = prior.get("hoisted_fragments", {}) if isinstance(prior, dict) else {}
+    if isinstance(prior, dict) and not prior.get("composed_script_rel") and hrr.in_backoff(prior, time.time()):
+        verdict = prior.get("gate_verdict")
+        halt = verdict.get("halt") if isinstance(verdict, dict) else None
+        if isinstance(halt, dict) and halt.get("staged_body_kind") and _composed_by_running_engine(rd, root, prior):
+            return prior
     sizing_rel = marker["sizing_rel"]
     plan_rel = marker.get(HALT_PLAN_FIELD)
     try:
@@ -254,86 +283,130 @@ def build(root, run_id: str) -> Optional[dict]:
     provider_text = hrr.provider_prompt_sha256()
     revised_before = halted_run.revised_halt(rd)  # invariant: read before compose; a revise landing mid-compose reads stale
     verdict: dict = {}
-    script_rel: Optional[str] = None
+    phase = "compose resume script"
     fragments: dict = {}
     resume_plan_rel = None
-    retry_not_before: Optional[float] = None
+    target = rd / COMPOSED_SCRIPT_FILE
+    prompts = rd / PROMPTS_DIR
+    old_sha = None
+
+    def discard_script() -> None:
+        nonlocal old_sha
+        if old_sha is None and not target.is_symlink():
+            with contextlib.suppress(OSError):
+                old_sha = hashlib.sha256(target.read_bytes()).hexdigest()
+        target.unlink(missing_ok=True)
+
+    def make_record(rel: Optional[str], inventory, new_sha: Optional[str] = None) -> dict:
+        landed = _landed_state_sha(root, resume_plan_rel or plan_rel)
+        effective_plan = hrr.resolve_fingerprint_plan(root, rd, sizing_rel)
+        fp = hrr.fingerprint_for_run(root, rd, sizing_rel, effective_plan, landed, workflow_text, provider_text)
+        # invariant: keep the identity from before compose, even if the stage changed meanwhile.
+        fp.update(session_id=session_id, revised_at=revised_before, fire_id=stage_fire_id, worker=stage_worker)
+        record = hrr.build_record(
+            resume_plan_rel=effective_plan, composed_script_rel=rel, hoisted_fragments=inventory,
+            gate_verdict=verdict, landed_state_sha=landed, fingerprint=fp,
+            retry_not_before=None if rel else time.time() + REFUSAL_BACKOFF_S, stop_after=stop_after,
+        )
+        history = prior.get("script_replacements") if isinstance(prior, dict) else None
+        changes = list(history) if isinstance(history, list) else []
+        if old_sha and new_sha and old_sha != new_sha:
+            changes.append(f"sha256 {old_sha} -> {new_sha}")
+        elif old_sha and not rel and not target.exists():
+            changes.append(f"sha256 {old_sha} -> unpublished")
+        if changes:
+            record["script_replacements"] = changes
+        return record
+
     try:
         with orphan_lookup_notes() as lookup_note:
             ask_sizing, resume = _read_resume_inputs(root, run_id, sizing_rel)
         resume_plan_rel = resume.plan_rel if resume else None
         verdict = {"ask_sizing": _jsonable(ask_sizing), "resume": _jsonable(resume), **lookup_note}
-        target = rd / COMPOSED_SCRIPT_FILE
-        prompts = rd / PROMPTS_DIR
-        try:
-            asp.verify(rd)
-        except asp.StagedBodyRefused as exc:
-            staged_refusal = exc
-        else:
-            staged_refusal = None
         kwargs = _compose_kwargs(
             root, rd, run_id, sizing_rel, fragments, ask_sizing, resume,
             session_id=session_id, run_base=run_base, stop_after=stop_after,
         )
-        with _building(root, run_id):
-            script = compose_ask_script(**kwargs)
-            if staged_refusal is not None:
-                # invariant: the prior script must be unavailable while its gate inputs are replaced.
-                target.unlink(missing_ok=True)
-                if not fragments:
-                    raise staged_refusal
-                asp.publish_bodies(prompts, fragments, _write_staged_prompt)
-                restored = fragments
-                fragments = {}
-                script = compose_ask_script(**{**kwargs, "staged_out": fragments})
-                if fragments and fragments != restored:
-                    asp.publish_bodies(prompts, fragments, _write_staged_prompt)
-                asp.verify(rd)
-            elif fragments:
-                asp.publish_bodies(prompts, fragments, _write_staged_prompt)
-        atomic_write_bytes(target, deliver_script(script).encode("utf-8"))
         from coordinator_core.ops.dispatch_emit.ask_compose import script_carries_late_leg
+        from coordinator_core.ops.dispatch_emit.emission_receipt import _write_emission_receipt
         from coordinator_core.ops.dispatch_emit.requirements_ledger import write_late_leg_witness
 
-        write_late_leg_witness(rd, script_carries_late_leg(stop_after))
-        from coordinator_core.ops.dispatch_emit.emission_receipt import _write_emission_receipt
-
-        _write_emission_receipt(target, resume_plan_rel or plan_rel, {}, {"session_id": session_id})
-        script_rel = target.relative_to(root).as_posix()
-        _rebind_escrowed_token(root, run_id, script_rel, sizing_rel, session_id)
+        delivered = record = None
+        for attempt in range(2):
+            try:
+                if delivered is None:
+                    fragments.clear()
+                    with _building(root, run_id):
+                        script = compose_ask_script(**kwargs)
+                    if not fragments:
+                        # No new staging can repair a broken inventory. Unstaged legacy runs need none.
+                        try:
+                            asp.validate_inventory(expected)
+                            asp.verify(rd, expected)
+                        except asp.StagedBodyRefused as exc:
+                            raise exc from ValueError("fresh composition returned no staged bodies")
+                    inventory = asp.manifest_of(fragments)
+                    delivered = deliver_script(script).encode("utf-8")
+                    if not delivered.strip():
+                        delivered = None
+                        raise ValueError("fresh composition returned an empty resume script")
+                if record is None:
+                    phase = "invalidate previous resume script"
+                    discard_script()
+                    if isinstance(prior, dict) and prior.get("composed_script_rel"):
+                        # A vanished builder cannot leave its new script paired with an older record.
+                        hrr.write(rd, {**prior, "composed_script_rel": None})
+                    phase = "publish staged prompts"
+                    if fragments:
+                        asp.publish_bodies(prompts, fragments, _write_staged_prompt)
+                    asp.verify(rd, inventory)
+                    phase = "publish resume script"
+                    atomic_write_bytes(target, delivered)
+                    if target.read_bytes() != delivered:
+                        raise asp.StagedBodyRefused(target.name, "changed")
+                    write_late_leg_witness(rd, script_carries_late_leg(stop_after))
+                    _write_emission_receipt(
+                        target, resume_plan_rel or plan_rel, {}, {"session_id": session_id}, script_bytes=delivered,
+                    )
+                    rel = target.relative_to(root).as_posix()
+                    record = make_record(rel, inventory, hashlib.sha256(delivered).hexdigest())
+                phase = "write resume record"
+                hrr.write(rd, record)
+                _rebind_escrowed_token(root, run_id, rel, sizing_rel, session_id)
+                return record
+            except (SizingFireRefused, SizingHandBack, PackReadDeadline, LockTimeout):
+                raise
+            except (asp.StagedBodyRefused, OSError, ValueError, RuntimeError) as exc:
+                if not attempt:
+                    continue
+                if isinstance(exc, asp.StagedBodyRefused):
+                    raise
+                name = hrr.RESUME_FILE if record is not None else target.name
+                if phase == "publish staged prompts":
+                    name = asp.MANIFEST_FILE
+                raise asp.StagedBodyRefused(name, "changed") from exc
     except asp.StagedBodyRefused as exc:
-        fragments.clear()
-        retry_not_before = time.time() + REFUSAL_BACKOFF_S
+        with contextlib.suppress(OSError):
+            discard_script()
+        reason = str(exc)
+        if exc.__cause__ is not None:
+            reason = f"cannot {phase}: {exc.__cause__} ({exc.name})"
         verdict["halt"] = {
-            "kind": "refusal", "reason": str(exc), "staged_body": exc.name, "staged_body_kind": exc.kind,
+            "kind": "refusal", "reason": reason, "staged_body": exc.name, "staged_body_kind": exc.kind,
         }
     except (SizingFireRefused, SizingHandBack) as exc:
         verdict = {
             "refused": _jsonable(getattr(exc, "fields", None) or [str(exc)]),
             "halt": {"kind": type(exc).__name__, "reason": str(exc)},
         }
-        retry_not_before = time.time() + REFUSAL_BACKOFF_S
-
-    landed = _landed_state_sha(root, resume_plan_rel or plan_rel)
-    effective_plan = hrr.resolve_fingerprint_plan(root, rd, sizing_rel)
-    fingerprint = hrr.fingerprint_for_run(root, rd, sizing_rel, effective_plan, landed, workflow_text, provider_text)
-    # invariant: fingerprint the ID captured before composition, even if the stage changed meanwhile.
-    fingerprint["session_id"] = session_id
-    fingerprint["revised_at"] = revised_before
-    fingerprint["fire_id"] = stage_fire_id
-    fingerprint["worker"] = stage_worker
-    record = hrr.build_record(
-        resume_plan_rel=effective_plan,
-        composed_script_rel=script_rel,
-        hoisted_fragments=asp.manifest_of(fragments),
-        gate_verdict=verdict,
-        landed_state_sha=landed,
-        fingerprint=fingerprint,
-        retry_not_before=retry_not_before,
-        stop_after=stop_after,
-    )
-    hrr.write(rd, record)
-    return record
+    refusal = make_record(None, expected)
+    try:
+        hrr.write(rd, refusal)
+    except OSError as exc:
+        if not verdict["halt"].get("staged_body_kind"):
+            raise
+        verdict["halt"]["reason"] += f" (could not save the retry time: {exc})"
+    return refusal
 
 
 def _plan_unchanged_since_compose(rd: Path, root: Path, stored: dict) -> bool:
@@ -350,7 +423,7 @@ def _plan_unchanged_since_compose(rd: Path, root: Path, stored: dict) -> bool:
     return stored["plan_sha256"] == hrr.fingerprint_of(root, plan, None, None)["plan_sha256"]
 
 
-def _composed_by_running_engine(rd: Path, root: Path) -> bool:
+def _composed_by_running_engine(rd: Path, root: Path, record: Optional[dict] = None) -> bool:
     """True when `rd`'s resume record stamps the running engine's sha, the recorded session ID and the current embedded
     workflow text and installed provider prompt hashes, the run stage's current `fire_id` and `worker`, and the resume
     plan's current `plan_sha256` and the marker's current `revised_at` (a revise leaves the kept script stale; the
@@ -359,9 +432,10 @@ def _composed_by_running_engine(rd: Path, root: Path) -> bool:
     (the kept script is then stale)."""
     from coordinator_core.ops.dispatch_emit import halted_run
 
-    record = hrr.read(rd, hrr.JSON_READ_DEADLINE_MS)
-    if not isinstance(record, dict):
-        return False
+    if record is None:
+        record = hrr.read(rd, hrr.JSON_READ_DEADLINE_MS)
+        if not isinstance(record, dict):
+            return False
     stored = record.get("fingerprint")
     if not isinstance(stored, dict) or not stored.get("engine_sha") or not stored.get("workflow_text_sha256") or not stored.get("provider_prompt_sha256"):
         return False
@@ -380,41 +454,77 @@ def _composed_by_running_engine(rd: Path, root: Path) -> bool:
     )
 
 
+def _kept_snapshot(root: Path, rd: Path, built: Optional[dict] = None) -> Optional[str]:
+    """Read the script and validate the record inventory under the publication locks."""
+    kept = rd / COMPOSED_SCRIPT_FILE
+    with _generation_lock(rd, timeout=asp.PUBLISH_LOCK_TIMEOUT_S):
+        record = hrr.read(rd, hrr.JSON_READ_DEADLINE_MS)
+        if (record is hrr.MISSING and built is not None and "hoisted_fragments" not in built
+                and not os.path.lexists(rd / hrr.RESUME_FILE)):
+            # A legacy, unstaged build returns just the script path. Never use this for cache hits.
+            record = built
+        if not isinstance(record, dict) or record.get("composed_script_rel") != kept.relative_to(root).as_posix():
+            return None
+        if built is not None and any(record.get(key) != value for key, value in built.items()):
+            # Another builder published first. Its script must pass the full cache checks.
+            built = None
+        if built is None and not _composed_by_running_engine(rd, root, record):
+            return None
+        expected = record.get("hoisted_fragments", {})
+        asp.validate_inventory(expected)
+        prompts = rd / PROMPTS_DIR
+        with asp._publish_lock(prompts):
+            asp._verify_inventory(prompts, expected)
+            if kept.is_symlink():
+                return None
+            raw = kept.read_bytes()
+            if not raw.strip():
+                return None
+            if built is None:
+                from coordinator_core.ops.dispatch_emit.emission_receipt import _read_receipt, emission_receipt_path
+
+                if os.path.lexists(emission_receipt_path(kept)):
+                    receipt = _read_receipt(kept)
+                    if not receipt or receipt.get("sha256") != hashlib.sha256(raw).hexdigest():
+                        return None
+            return raw.decode("utf-8")
+
+
 def recompose_script(root, run_id: str) -> tuple[Optional[str], str]:
     """The run script for a run that lost its scratch script, as ``(text, "")``; ``(None, reason)`` when
     it cannot be had (no halted marker, a gate refusal, an unreadable result). A readable
-    ``COMPOSED_SCRIPT_FILE`` already under the run dir is reused when its staged bodies verify and
-    the resume record matches the current inputs; a stale or missing
+    ``COMPOSED_SCRIPT_FILE`` already under the run dir is reused when its staged bodies, any existing receipt digest
+    and the resume record match the current inputs. A stale or missing
     record runs `build` inline, which persists the resume record, the receipt and that file
-    (overwriting them). A pack-read stall retries once; a persisting one returns a reason starting
-    ``STALL_REASON_PREFIX``, which a caller must read as retryable, not as a refusal. Call it only on a
-    path that already lost its script."""
+    (overwriting them). A pack-read stall retries once. A persistent stall or a publisher
+    still holding the lock returns a retryable reason (see retry_notice)."""
     root = Path(root)
+    rd = record_dir(root, run_id)
     try:
-        rd = record_dir(root, run_id)
-        kept = rd / COMPOSED_SCRIPT_FILE
-        if kept.is_file() and _composed_by_running_engine(rd, root):
-            script = kept.read_text(encoding="utf-8")
-            asp.verify(rd)
-            return script, ""
-    except (OSError, UnicodeDecodeError, asp.StagedBodyRefused):
-        pass
-    try:
+        try:
+            script = _kept_snapshot(root, rd)
+            if script is not None:
+                return script, ""
+        except (OSError, UnicodeDecodeError, asp.StagedBodyRefused):
+            pass
         try:
             record = build(root, run_id)
         except PackReadDeadline:
-            # `build`'s own retry re-raises a stall at once; one more pass runs its read-only leg under a fresh retry.
-            try:
-                record = build(root, run_id)
-            except PackReadDeadline as exc:
-                return None, f"{STALL_REASON_PREFIX} {exc}"
+            record = build(root, run_id)
         if record is None:
             return None, "the run has no halted marker naming a sizing"
         rel = record.get("composed_script_rel")
         if not rel:
             halt = (record.get("gate_verdict") or {}).get("halt") or {}
             return None, str(halt.get("reason") or "the sizing gate refused the recompose")
-        return (root / rel).read_text(encoding="utf-8"), ""
+        script = _kept_snapshot(root, rd, record)
+        if script is None:
+            return None, f"{PUBLICATION_STALL_PREFIX} the resume script changed during publication"
+        return script, ""
+    except LockTimeout:
+        return None, f"{PUBLICATION_STALL_PREFIX} the resume script is being published"
+    except PackReadDeadline as exc:
+        return None, f"{STALL_REASON_PREFIX} {exc}"
     except Exception as exc:  # noqa: BLE001 -- any recompose failure becomes the caller's named refusal; no test runs the real `build`
         return None, f"{type(exc).__name__}: {exc}"
 

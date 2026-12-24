@@ -3664,7 +3664,8 @@ static int dg_pytest_deny(char **tok, size_t n, int mode, int depth) {
  * a target that cannot be read, keeps the not-checked note.
  * Invariant: refuses nothing the engine's guard allows; test_protected_delete_native_verdict.py runs
  * one table through both. Not di_walk: comments, `(cd x)` scope and Windows backslashes must read as
- * the engine reads them. No spawn; only a record folder is listed, for at most PR_WALK_MS. */
+ * the engine reads them. No spawn; only a record folder is listed, for at most PR_WALK_MS, and of a folder directly
+ * in a storage root the first entry. */
 #define PR_MAX_COMMAND 65536
 #define PR_MAX_DEPTH 4
 #define PR_PATH 2048
@@ -3690,11 +3691,21 @@ __declspec(dllimport) int __stdcall FindNextFileW(void *find, void *entry);
 __declspec(dllimport) int __stdcall FindClose(void *find);
 __declspec(dllimport) unsigned long long __stdcall GetTickCount64(void);
 __declspec(dllimport) unsigned long __stdcall GetLastError(void);
+__declspec(dllimport) void *__stdcall CreateFileW(const wchar_t *path, unsigned long access, unsigned long share, void *security,
+                                                  unsigned long how, unsigned long flags, void *model);
+__declspec(dllimport) unsigned long __stdcall GetFinalPathNameByHandleW(void *file, wchar_t *path, unsigned long cap,
+                                                                        unsigned long flags);
+__declspec(dllimport) int __stdcall CloseHandle(void *handle);
 #define PR_UTF8 65001u
 #endif
 
 typedef struct pr_block { struct pr_block *next; } pr_block_t;
 typedef struct { const char **w; size_t n; } pr_words_t;
+/* `_Sets`, the stores among the kept, and the same with real paths for the roots on `drive`. */
+typedef struct { pr_words_t listed, listed_deep, scratch, kept, durable, rebuildable; } pr_roots_t;
+typedef struct { char drive[128]; pr_roots_t roots; } pr_real_t;
+typedef struct { const char *point, *device, *root, *kind; } pr_mount_t;
+#define PR_DRIVES 8
 typedef struct {
     pr_block_t *blocks;
     size_t used;
@@ -3707,7 +3718,11 @@ typedef struct {
     char settings[PR_PATH], home_key[2][PR_PATH], settings_name[7][PR_PATH], temp_key[3][PR_PATH], held_key[PR_PATH];
     pr_words_t reads[PR_MAX_DEPTH + 2]; /* sorted `_guard_reads` of each text around the removal */
     size_t nreads;
-    pr_words_t roots;   /* `_scratch_roots` */
+    pr_roots_t named;             /* `StorageRoots.by_name` */
+    pr_real_t real[PR_DRIVES];    /* `_by_drive` */
+    size_t nreal, nmounts;
+    pr_mount_t *mounts;           /* Linux */
+    pr_words_t no_link;           /* folders known to be no link */
     char untracked[PR_PATH]; /* what `PR_RECORDS` is about */
     long long walk_left;     /* ms, for all record folders of the command */
     struct pr_place *places;
@@ -4330,70 +4345,6 @@ static int pr_settings(pr_ctx_t *x, char *out, size_t cap) {
     else if (!has_new && has_old) k = snprintf(out, cap, "%s", legacy);
     else k = snprintf(out, cap, "%.*s/" PC_SETTINGS_DIR, (int)n, base);
     return k > 0 && (size_t)k < cap;
-}
-
-/* The value of one `[paths.]scratch_root = "..."` line of `[s, e)`, NUL-terminated in place; else NULL. */
-static char *pr_scratch_line(char *s, char *e) {
-    size_t n = 0;
-    while (s < e && (*s == ' ' || *s == '\t')) s++;
-    if (s < e && (*s == '"' || *s == '\'')) s++;
-    if (e - s > 6 && pr_starts(s, "paths.")) s += 6;
-    if (e - s < 12 || !pr_starts(s, "scratch_root")) return NULL;
-    s += 12;
-    if (s < e && (*s == '"' || *s == '\'')) s++;
-    while (s < e && (*s == ' ' || *s == '\t')) s++;
-    if (s >= e || *s++ != '=') return NULL;
-    while (s < e && (*s == ' ' || *s == '\t')) s++;
-    if (s >= e || (*s != '"' && *s != '\'')) return NULL;
-    char q = *s++;
-    while (s + n < e && s[n] != q) n++;
-    if (s + n >= e) return NULL;
-    s[n] = '\0';
-    return s;
-}
-
-/* `_scratch_roots`: every `paths.scratch_root` the machine registry names. Read by line, not as TOML; 0 for a
- * file that is there and cannot be read (in doubt, allow). */
-static int pr_scratch_roots(pr_ctx_t *x) {
-    static const char *const names[] = { "registry.toml", "registry.local.toml", "paths.toml", "paths.local.toml", NULL };
-    char dir[PR_PATH], file[PR_PATH + 64], k2[PR_PATH];
-    const char *named = pr_env(x, "MACHINE_LOCAL_REGISTRY_DIR");
-    if (!named) return 0;
-    if (*named) {
-        if (snprintf(dir, sizeof dir, "%s", named) >= (int)sizeof dir) return 0;
-    } else {
-        size_t n = strlen(x->settings);
-        if (!n) return 1;
-        while (n && pr_sep(x->settings[n - 1])) n--;
-        if (snprintf(dir, sizeof dir, "%.*s/machine-local", (int)n, x->settings) >= (int)sizeof dir) return 0;
-    }
-    if (!pr_canonical(dir, NULL, k2) || !pr_askable(k2)) return 0;
-    char *text = (char *)malloc(PR_REGISTRY_BYTES + 2);
-    int ok = text != NULL;
-    for (const char *const *f = names; *f && ok; f++) {
-        snprintf(file, sizeof file, "%s/%s", dir, *f);
-        errno = 0;
-        FILE *h = pr_open(file);
-        if (!h) { ok = errno == ENOENT; continue; }
-        size_t got = fread(text, 1, PR_REGISTRY_BYTES + 1, h);
-        ok = !ferror(h) && got <= PR_REGISTRY_BYTES;
-        fclose(h);
-        for (char *s = text, *e; ok && s < text + got; s = e + 1) {
-            text[got] = '\0';
-            e = (char *)memchr(s, '\n', (size_t)(text + got - s));
-            if (!e) e = text + got;
-            char *root = pr_scratch_line(s, e);
-            if (root && pr_key_of(root, k2)) pr_push(x, &x->roots, pr_dup(x, k2, strlen(k2)));
-        }
-    }
-    free(text);
-    return ok && !x->failed;
-}
-
-static int pr_under_scratch_root(const pr_ctx_t *x, const char *key) {
-    for (size_t i = 0; i < x->roots.n; i++)
-        if (di_eq(x->roots.w[i], key) || pr_inside(key, x->roots.w[i])) return 1;
-    return x->roots_known < 0;
 }
 
 static int pr_ws(char c) { return c && strchr(" \t\r\n\f\v", c) != NULL; }
@@ -5089,6 +5040,432 @@ static int pr_untracked(pr_ctx_t *x, const char *root, const char *rel) {
     return x->untracked[0] != '\0';
 }
 
+/* STORAGE ROOTS -- C twin of `StorageRoots`, `_mounts`, `_drive` and `_mount_aliases`; the rules are
+ * pinned by warm/tests/storage_root_forms.py, which runs through both. */
+enum { PR_K_KEPT = 1, PR_K_SCRATCH, PR_K_DURABLE, PR_K_LIST, PR_K_STORE, PR_K_REBUILDABLE, PR_K_KIND = 7, PR_V_BARE = 8, PR_V_LIST = 16 };
+#define PR_STORAGE "a registered storage root"
+typedef struct { const char *s; size_t n; } pr_span_t;
+
+static int pr_ends(pr_span_t t, const char *tail) {
+    size_t n = strlen(tail);
+    return t.n > n && memcmp(t.s + t.n - n, tail, n) == 0;
+}
+
+static int pr_root_key(pr_span_t k, pr_span_t *store) {
+    if (k.n > 6 && memcmp(k.s, "repos.", 6) == 0) return PR_K_KEPT;
+    if (k.n > 7 && memcmp(k.s, "stores.", 7) == 0) {
+        store->s = k.s + 7;
+        store->n = k.n - 7;
+        int kind = pr_ends(*store, ".path") ? PR_K_STORE : pr_ends(*store, ".rebuildable") ? PR_K_REBUILDABLE : 0;
+        store->n -= kind == PR_K_STORE ? 5 : kind ? 12 : 0;
+        return kind;
+    }
+    int paths = k.n > 6 && memcmp(k.s, "paths.", 6) == 0;
+    if (paths) { k.s += 6; k.n -= 6; }
+    return pr_is(k.s, k.n, "scratch_root") ? PR_K_SCRATCH : pr_is(k.s, k.n, "build_root") ? PR_K_KEPT
+         : pr_is(k.s, k.n, "durable_root") ? PR_K_DURABLE : paths && pr_is(k.s, k.n, "protected_roots") ? PR_K_LIST : 0;
+}
+
+/* `_ROOT_LINE_RE` on the line `[s, e)`: the PR_K_ kind with how its value is written, 0 for any other line. */
+static int pr_root_line(const char *s, const char *e, pr_span_t *store, pr_span_t *value) {
+    while (s < e && (*s == ' ' || *s == '\t')) s++;
+    if (s < e && (*s == '"' || *s == '\'')) s++;
+    pr_span_t k = { s, 0 };
+    while (s < e && (pr_word(*s) || *s == '.' || *s == '-')) s++;
+    k.n = (size_t)(s - k.s);
+    int kind = pr_root_key(k, store);
+    if (!kind) return 0;
+    if (s < e && (*s == '"' || *s == '\'')) s++;
+    while (s < e && (*s == ' ' || *s == '\t')) s++;
+    if (s >= e || *s++ != '=') return 0;
+    while (s < e && (*s == ' ' || *s == '\t')) s++;
+    if (s >= e) return 0;
+    value->s = s + 1;
+    value->n = 0;
+    if (*s == '[') return kind | PR_V_LIST;
+    if (*s == '"' || *s == '\'') {
+        const char *end = (const char *)memchr(s + 1, *s, (size_t)(e - s - 1));
+        if (!end) return 0;
+        value->n = (size_t)(end - s - 1);
+        return kind;
+    }
+    size_t n = pr_starts(s, "true") ? 4 : pr_starts(s, "false") ? 5 : 0;
+    if (!n || (size_t)(e - s) < n || (s + n < e && pr_word(s[n]))) return 0;
+    value->s = s;
+    value->n = n;
+    return kind | PR_V_BARE;
+}
+
+/* `_named`: adds the key of the path `v`; with `any` also of one that names nothing for the other roots. */
+static void pr_add_root(pr_ctx_t *x, pr_words_t *to, pr_span_t v, int any) {
+    char raw[PR_PATH], key[PR_PATH];
+    if (!v.n || v.n >= sizeof raw) return;
+    memcpy(raw, v.s, v.n);
+    raw[v.n] = '\0';
+    int absolute = pr_sep(raw[0]) || (pr_alpha(raw[0]) && raw[1] == ':' && pr_sep(raw[2]));
+    if (!any && (!absolute || strchr(raw, '$'))) return;
+    if (pr_key_of(raw, key)) pr_push(x, to, pr_dup(x, key, strlen(key)));
+}
+
+/* An entry of `paths.protected_roots`: the folder; its first-level folders too only when it is written with a
+ * trailing slash and star. Any other pattern names nothing. */
+static void pr_add_protected(pr_ctx_t *x, pr_span_t v) {
+    int deep = v.n > 2 && v.s[v.n - 1] == '*' && pr_sep(v.s[v.n - 2]);
+    if (deep) v.n -= 2;
+    if (memchr(v.s, '*', v.n) || memchr(v.s, '?', v.n)) return;
+    pr_add_root(x, &x->named.listed, v, 0);
+    if (deep) pr_add_root(x, &x->named.listed_deep, v, 0);
+}
+
+/* `_list_values`: the strings of the list that starts at `p`; of one that does not end, those before the break. */
+static void pr_add_list(pr_ctx_t *x, const char *p, const char *end) {
+    while (p < end) {
+        if (pr_ws(*p) || *p == ',') p++;
+        else if (*p == '#') while (p < end && *p != '\n') p++;
+        else if (*p == '"' || *p == '\'') {
+            pr_span_t v = { p + 1, 0 };
+            while (v.s + v.n < end && v.s[v.n] != *p && v.s[v.n] != '\n') v.n++;
+            if (v.s + v.n >= end || v.s[v.n] != *p) return;
+            pr_add_protected(x, v);
+            p = v.s + v.n + 1;
+        } else return;
+    }
+}
+
+static int pr_listed(const pr_words_t *list, const char *key) {
+    for (size_t i = 0; i < list->n; i++) if (di_eq(list->w[i], key)) return 1;
+    return 0;
+}
+
+static void pr_add_all(pr_ctx_t *x, pr_words_t *to, const pr_words_t *from) {
+    for (size_t i = 0; i < from->n; i++) pr_push(x, to, from->w[i]);
+}
+
+/* The folder of the machine registry in `dir`: 1, 0 when there is none, -1 when it may not be asked. */
+static int pr_registry_dir(pr_ctx_t *x, char *dir, size_t cap) {
+    char c[PR_PATH];
+    const char *named = pr_env(x, "MACHINE_LOCAL_REGISTRY_DIR");
+    if (!named) return -1;
+    if (*named) {
+        if (snprintf(dir, cap, "%s", named) >= (int)cap) return -1;
+    } else {
+        size_t n = strlen(x->settings);
+        if (!n) return 0;
+        while (n && pr_sep(x->settings[n - 1])) n--;
+        if (snprintf(dir, cap, "%.*s/machine-local", (int)n, x->settings) >= (int)cap) return -1;
+    }
+    return pr_canonical(dir, NULL, c) && pr_askable(c) ? 1 : -1;
+}
+
+#ifdef __linux__
+/* The next word of a mountinfo row, `\\040` and the like read back. */
+static char *pr_mount_word(char **at) {
+    char *word = *at, *w = word, *p = word;
+    while (*p && *p != ' ') {
+        if (p[0] == '\\' && p[1] >= '0' && p[1] <= '3' && p[2] >= '0' && p[2] <= '7' && p[3] >= '0' && p[3] <= '7') {
+            *w++ = (char)((p[1] - '0') * 64 + (p[2] - '0') * 8 + (p[3] - '0'));
+            p += 4;
+        } else *w++ = *p++;
+    }
+    *at = p + (*p == ' ');
+    *w = '\0';
+    return word;
+}
+
+/* `_mounts`. */
+static void pr_read_mounts(pr_ctx_t *x) {
+    FILE *h = fopen("/proc/self/mountinfo", "rb");
+    char *text = h ? pr_alloc(x, PR_REGISTRY_BYTES) : NULL;
+    size_t got = text ? fread(text, 1, PR_REGISTRY_BYTES, h) : 0, rows = 0;
+    if (h) fclose(h);
+    if (!text || got == PR_REGISTRY_BYTES) return;
+    text[got] = '\0';
+    for (const char *p = text; *p; p++) rows += *p == '\n';
+    x->mounts = (pr_mount_t *)(void *)pr_alloc(x, (rows + 1) * sizeof *x->mounts);
+    for (char *s = text, *next; x->mounts && *s && x->nmounts <= rows; s = next) {
+        next = s + strcspn(s, "\n");
+        if (*next) *next++ = '\0';
+        char *dash = strstr(s, " - ");
+        if (!dash) continue;
+        *dash = '\0';
+        dash += 3;
+        pr_mount_t m;
+        pr_mount_word(&s);
+        pr_mount_word(&s);
+        m.device = pr_mount_word(&s);
+        m.root = pr_mount_word(&s);
+        m.point = pr_mount_word(&s);
+        m.kind = pr_mount_word(&dash);
+        if (*m.point) x->mounts[x->nmounts++] = m;
+    }
+}
+
+/* `_mount_of`. trap: of two mounts on one mountpoint the later row is the visible one. */
+static const pr_mount_t *pr_mount_of(const pr_ctx_t *x, const char *path) {
+    const pr_mount_t *best = NULL;
+    for (size_t i = 0; i < x->nmounts; i++) {
+        const pr_mount_t *m = &x->mounts[i];
+        if ((di_eq(path, m->point) || pr_inside(path, m->point)) && (!best || strlen(m->point) >= strlen(best->point))) best = m;
+    }
+    return best;
+}
+#endif
+
+/* `_drive`: what tells the drive of `path` from others, without a lookup on it. 0 for a network or unknown one. */
+static int pr_drive(const pr_ctx_t *x, const char *path, char *out, size_t cap) {
+    if (!pr_askable(path)) return 0;
+#ifdef __linux__
+    static const char *const remote[] = { "nfs", "cifs", "smb", "fuse.", "9p", "autofs", "ceph", NULL };
+    const pr_mount_t *m = pr_mount_of(x, path);
+    for (const char *const *r = remote; m && *r; r++) if (pr_starts(m->kind, *r)) return 0;
+    return m && snprintf(out, cap, "%s", m->device) < (int)cap;
+#else
+    (void)x;
+    size_t n = 1;
+#ifdef _WIN32
+    n = 2;
+#else
+    if (pr_starts_ci(path, "/volumes/")) n = 9 + strcspn(path + 9, "/");
+#endif
+    if (snprintf(out, cap, "%.*s", (int)n, path) >= (int)cap) return 0;
+    pr_lower(out);
+    return 1;
+#endif
+}
+
+/* `os.path.realpath` of what is there, as a canonical path; 0 when it leads nowhere. */
+static int pr_real_path(const char *path, char *out) {
+    if (!pr_askable(path)) return 0;
+#ifdef _WIN32
+    wchar_t w[PR_PATH + 32], real[PR_PATH];
+    char text[PR_PATH * 3];
+    if (!MultiByteToWideChar(PR_UTF8, 0, dc_path(path, 1), -1, w, PR_PATH + 32)) return 0;
+    void *h = CreateFileW(w, 0, 7, NULL, 3, 0x02000000ul, NULL); /* any sharing, existing, folders too; links followed */
+    if (h == (void *)(intptr_t)-1) return 0;
+    unsigned long n = GetFinalPathNameByHandleW(h, real, PR_PATH, 0);
+    CloseHandle(h);
+    if (!n || n >= PR_PATH || !WideCharToMultiByte(PR_UTF8, 0, real, -1, text, sizeof text, NULL, NULL)) return 0;
+    if (pr_starts_ci(text, "\\\\?\\UNC\\")) return 0;
+    return pr_canonical(text, NULL, out);
+#else
+    char *real = realpath(path, NULL);
+    int ok = real && pr_canonical(real, NULL, out);
+    free(real);
+    return ok;
+#endif
+}
+
+/* `_real_key`: the key of what `key` leads to, or 0 when that is `key`. A folder many roots lie in is looked up once. */
+static int pr_real_key(pr_ctx_t *x, const char *key, char *out) {
+#ifndef _WIN32
+    int link = 0;
+    for (size_t at = 0, n = strlen(key); at < n && !link;) {
+        at += 1 + strcspn(key + at + 1, "/");
+        char *part = pr_dup(x, key, at);
+        if (!part) return 0;
+        if (pr_listed(&x->no_link, part)) continue;
+        link = pr_stat(part) == PR_LINK;
+        if (!link) pr_push(x, &x->no_link, part);
+    }
+    if (!link) return 0;
+#else
+    (void)x;
+#endif
+    if (!pr_real_path(key, out)) return 0;
+    pr_key(out);
+    return !di_eq(out, key);
+}
+
+static void pr_add_real(pr_ctx_t *x, pr_words_t *to, const pr_words_t *from, const char *drive) {
+    char at[128], real[PR_PATH];
+    pr_add_all(x, to, from);
+    for (size_t i = 0; i < from->n; i++)
+        if (pr_drive(x, from->w[i], at, sizeof at) && di_eq(at, drive) && pr_real_key(x, from->w[i], real))
+            pr_push(x, to, pr_dup(x, real, strlen(real)));
+}
+
+/* `_with_real_paths`; NULL for more drives in one command than there is room for. */
+static const pr_roots_t *pr_real_roots(pr_ctx_t *x, const char *drive) {
+    for (size_t i = 0; i < x->nreal; i++) if (di_eq(x->real[i].drive, drive)) return &x->real[i].roots;
+    if (x->nreal == PR_DRIVES) return NULL;
+    pr_real_t *r = &x->real[x->nreal++];
+    snprintf(r->drive, sizeof r->drive, "%s", drive);
+    pr_add_real(x, &r->roots.listed, &x->named.listed, drive);
+    pr_add_real(x, &r->roots.listed_deep, &x->named.listed_deep, drive);
+    pr_add_real(x, &r->roots.scratch, &x->named.scratch, drive);
+    pr_add_real(x, &r->roots.kept, &x->named.kept, drive);
+    pr_add_real(x, &r->roots.durable, &x->named.durable, drive);
+    pr_add_real(x, &r->roots.rebuildable, &x->named.rebuildable, drive);
+    return &r->roots;
+}
+
+/* `StorageRoots.__init__`. Read by line, not as TOML, all files before anything is judged. -1 when a file is there and
+ * cannot be read: it adds no root, and for the rules of repositories a scratch root is then in doubt (allow). */
+static int pr_registered_roots(pr_ctx_t *x) {
+    static const char *const names[] = { "registry.toml", "registry.local.toml", "paths.toml", "paths.local.toml", NULL };
+    char dir[PR_PATH], file[PR_PATH + 64];
+    pr_words_t stores = { NULL, 0 }, of = { NULL, 0 }, marks = { NULL, 0 };
+    int there = pr_registry_dir(x, dir, sizeof dir), known = there < 0 ? -1 : 1;
+    char *text = there > 0 ? (char *)malloc(PR_REGISTRY_BYTES + 2) : NULL;
+    if (there > 0 && !text) known = -1;
+    for (const char *const *f = names; *f && text; f++) {
+        snprintf(file, sizeof file, "%s/%s", dir, *f);
+        errno = 0;
+        FILE *h = pr_open(file);
+        if (!h) { if (errno != ENOENT) known = -1; continue; }
+        size_t got = fread(text, 1, PR_REGISTRY_BYTES + 1, h);
+        int whole = !ferror(h) && got <= PR_REGISTRY_BYTES;
+        fclose(h);
+        if (!whole) { known = -1; continue; }
+        text[got] = '\0';
+        const char *end = text + got;
+        for (const char *s = text, *e; s < end; s = e + 1) {
+            pr_span_t store = { NULL, 0 }, v = { NULL, 0 };
+            e = (const char *)memchr(s, '\n', (size_t)(end - s));
+            if (!e) e = end;
+            int got_line = pr_root_line(s, e, &store, &v), kind = got_line & PR_K_KIND;
+            if (kind == PR_K_REBUILDABLE) {
+                char *mark = pr_dup(x, store.s - 1, store.n + 1);
+                if (mark) mark[0] = pr_is(v.s, v.n, "true") ? '1' : '0';
+                pr_push(x, &marks, mark);
+                continue;
+            }
+            if (kind == PR_K_LIST && (got_line & PR_V_LIST)) pr_add_list(x, v.s, end);
+            if (!kind || (got_line & (PR_V_LIST | PR_V_BARE))) continue;
+            if (kind == PR_K_LIST) { pr_add_protected(x, v); continue; }
+            if (kind == PR_K_SCRATCH) pr_add_root(x, &x->named.scratch, v, 1);
+            if (kind == PR_K_STORE) {
+                size_t had = stores.n;
+                pr_add_root(x, &stores, v, 0);
+                if (stores.n > had) pr_push(x, &of, pr_dup(x, store.s, store.n));
+            } else pr_add_root(x, kind == PR_K_DURABLE ? &x->named.durable : &x->named.kept, v, 0);
+        }
+    }
+    free(text);
+    if (!x->named.durable.n && x->home[0] && *x->home[0]) {
+        size_t n = strlen(x->home[0]);
+        while (n && pr_sep(x->home[0][n - 1])) n--;
+        int k = snprintf(file, sizeof file, "%.*s/durable", (int)n, x->home[0]);
+        if (k > 0 && (size_t)k < sizeof file) pr_add_root(x, &x->named.durable, (pr_span_t){ file, (size_t)k }, 1);
+    }
+    pr_add_all(x, &x->named.kept, &x->named.durable);
+    for (size_t i = 0; i < stores.n && i < of.n; i++) {
+        int rebuildable = 0;
+        for (size_t m = 0; m < marks.n; m++) if (di_eq(marks.w[m] + 1, of.w[i])) rebuildable = marks.w[m][0] == '1';
+        pr_push(x, rebuildable ? &x->named.rebuildable : &x->named.kept, stores.w[i]);
+    }
+#ifdef __linux__
+    pr_read_mounts(x);
+#endif
+    return x->failed ? -1 : known;
+}
+
+static int pr_under_scratch_root(const pr_ctx_t *x, const char *key) {
+    for (size_t i = 0; i < x->named.scratch.n; i++)
+        if (di_eq(x->named.scratch.w[i], key) || pr_inside(key, x->named.scratch.w[i])) return 1;
+    return x->roots_known < 0;
+}
+
+/* `_stands`: a folder stands at `root`. One that cannot be looked up, or only over a network, counts as standing. */
+static int pr_stands(const pr_ctx_t *x, const char *root) {
+    char drive[128];
+    if (!pr_drive(x, root, drive, sizeof drive)) return 1;
+#ifdef _WIN32
+    wchar_t w[PR_PATH + 32];
+    if (!MultiByteToWideChar(PR_UTF8, 0, dc_path(root, 1), -1, w, PR_PATH + 32)) return 1;
+    unsigned long at = GetFileAttributesW(w);
+    if (at != 0xFFFFFFFFul) return (at & 0x10ul) != 0;
+    unsigned long why = GetLastError();
+    return why != 2 && why != 3 && why != 15 && why != 161 && why != 267; /* what Python calls not found */
+#else
+    struct stat st;
+    if (stat(dc_path(root, 1), &st) != 0) return errno != ENOENT && errno != ENOTDIR;
+    return S_ISDIR(st.st_mode);
+#endif
+}
+
+static int pr_any_entry(void *at, const char *path, const char *name, int kind) {
+    (void)path; (void)name; (void)kind;
+    return *(int *)at = 1;
+}
+
+/* `_holds_something`: a folder that is not empty; one that cannot be listed counts as not empty. */
+static int pr_holds_something(const char *canonical) {
+    int some = 0;
+    return pr_is_dir(canonical) && (!pr_entries(canonical, pr_any_entry, &some) || some);
+}
+
+/* Why a delete would lose one of `kept` or a non-empty first-level folder of one of `deep`, else NULL. */
+static const char *pr_loses(const pr_ctx_t *x, const pr_words_t *kept, const pr_words_t *deep, const pr_words_t *rebuildable,
+                            const char *canonical, const char *key, int contents) {
+    if (pr_listed(kept, key) && pr_stands(x, key)) return contents ? "empties " PR_STORAGE : "is " PR_STORAGE;
+    for (size_t i = 0; i < kept->n; i++)
+        if (pr_inside(kept->w[i], key) && pr_stands(x, kept->w[i]))
+            return contents ? "empties a directory that contains " PR_STORAGE : "contains " PR_STORAGE;
+    const char *last = strrchr(key, '/');
+    size_t up = last ? (size_t)(last - key) : 0;
+    int child = 0;
+    for (size_t i = 0; i < deep->n && up; i++)
+        child |= strlen(deep->w[i]) == up && memcmp(deep->w[i], key, up) == 0;
+    if (!child || pr_listed(rebuildable, key) || !pr_askable(canonical) || !pr_holds_something(canonical)) return NULL;
+    return contents ? "empties a folder directly in " PR_STORAGE : "is a folder directly in " PR_STORAGE;
+}
+
+/* `StorageRoots._judge`. A listed root holds everywhere, any other not below a scratch root. */
+static const char *pr_storage_judge(const pr_ctx_t *x, const char *canonical, int contents, const pr_roots_t *r) {
+    char key[PR_PATH];
+    snprintf(key, sizeof key, "%s", canonical);
+    pr_key(key);
+    const char *why = pr_loses(x, &r->listed, &r->listed_deep, &r->rebuildable, canonical, key, contents);
+    for (size_t i = 0; i < r->scratch.n && !why; i++) if (pr_inside(key, r->scratch.w[i])) return NULL;
+    return why ? why : pr_loses(x, &r->kept, &r->durable, &r->rebuildable, canonical, key, contents);
+}
+
+/* `StorageRoots.reason`: why a delete would lose a registered storage root, under the target's name or behind the links
+ * in it, else NULL. */
+static const char *pr_storage_reason(pr_ctx_t *x, const char *canonical, int contents) {
+    char real[PR_PATH], drive[128];
+    if (!x->roots_known) x->roots_known = pr_registered_roots(x);
+    int linked = pr_real_path(canonical, real) && !di_eq(real, canonical);
+    const char *why = pr_storage_judge(x, canonical, contents, &x->named);
+    if (!why && linked) why = pr_storage_judge(x, real, contents, &x->named);
+    const pr_roots_t *r = !why && pr_drive(x, linked ? real : canonical, drive, sizeof drive) ? pr_real_roots(x, drive) : NULL;
+    if (r) why = pr_storage_judge(x, canonical, contents, r);
+    if (r && !why && linked) why = pr_storage_judge(x, real, contents, r);
+    return why;
+}
+
+#ifdef __linux__
+/* `_mount_aliases`, asking the storage rule for each other name of the folder `canonical`. */
+static const char *pr_mounted_reason(pr_ctx_t *x, const char *canonical, int contents) {
+    char here[PR_PATH], inside[2 * PR_PATH], name[3 * PR_PATH];
+    struct stat at, other;
+    if (!pr_askable(canonical) || (!contents && pr_stat(canonical) == PR_LINK) || !pr_real_path(canonical, here)) return NULL;
+    const pr_mount_t *m = pr_mount_of(x, here);
+    size_t same = 0;
+    for (size_t i = 0; m && i < x->nmounts; i++) same += di_eq(x->mounts[i].device, m->device);
+    if (same < 2 || stat(here, &at) != 0) return NULL;
+    size_t point = strlen(m->point), root = strlen(m->root);
+    while (point && m->point[point - 1] == '/') point--;
+    while (root && m->root[root - 1] == '/') root--;
+    if (snprintf(inside, sizeof inside, "%.*s%s", (int)root, m->root, di_eq(here, "/") ? "" : here + point) >= (int)sizeof inside) return NULL;
+    for (size_t i = 0; i < x->nmounts; i++) {
+        const pr_mount_t *o = &x->mounts[i];
+        size_t up = strlen(o->root), to = strlen(o->point);
+        while (up && o->root[up - 1] == '/') up--;
+        while (to && o->point[to - 1] == '/') to--;
+        if (!di_eq(o->device, m->device) || strncmp(inside, o->root, up) != 0 || (inside[up] && inside[up] != '/')) continue;
+        int k = snprintf(name, sizeof name, "%.*s%s", (int)to, o->point, inside + up);
+        if (k >= PR_PATH) continue;
+        if (!k) strcpy(name, "/");
+        if (di_eq(name, here) || stat(name, &other) != 0 || other.st_dev != at.st_dev || other.st_ino != at.st_ino) continue;
+        const char *why = pr_storage_reason(x, name, contents);
+        if (why) return why;
+    }
+    return NULL;
+}
+#endif
+
 static const char *pr_judge_name(pr_ctx_t *x, const char *canonical, int contents, int *repo_root) {
     char key[PR_PATH];
     if (pr_root_spelling(canonical)) return contents ? "empties a filesystem or drive root" : "is a filesystem or drive root";
@@ -5101,6 +5478,8 @@ static const char *pr_judge_name(pr_ctx_t *x, const char *canonical, int content
     for (int i = 0; i < 2; i++)
         if (x->home_key[i][0] && pr_inside(x->home_key[i], key))
             return contents ? "empties a directory that contains the home directory" : "contains the home directory";
+    const char *in_storage = pr_storage_reason(x, canonical, contents);
+    if (in_storage) return in_storage;
     if (pr_maybe_scratch(x, canonical, key)) return NULL;
     int holds_repo = x->held_key[0] && pr_inside(x->held_key, key);
     int store = !x->finds && pr_in_git_store(canonical);
@@ -5108,7 +5487,6 @@ static const char *pr_judge_name(pr_ctx_t *x, const char *canonical, int content
     char root[PR_PATH];
     const char *rel = NULL;
     if (!holds_repo && !store && !whole && (x->finds || !pr_record_folder(canonical, root, &rel))) return NULL;
-    if (!x->roots_known) x->roots_known = pr_scratch_roots(x) ? 1 : -1;
     if (pr_under_scratch_root(x, key)) return NULL;
     if (holds_repo) return contents ? "empties a directory that contains a repository" : "contains a repository";
     if (store) return PR_GIT_STORE;
@@ -5191,6 +5569,7 @@ static const char *pr_judge(pr_ctx_t *x, const char *canonical, int contents, in
     const char *why = pr_judge_name(x, canonical, contents, repo_root);
 #ifdef __linux__
     char name[PR_PATH];
+    if (!why) why = pr_mounted_reason(x, canonical, contents);
     if (!why && pr_other_name(x, canonical, name)) why = pr_judge_name(x, name, contents, repo_root);
 #endif
     return why;
@@ -5218,9 +5597,10 @@ static const char *pr_find_reason(pr_ctx_t *x, const char *why, const char *cano
         snprintf(parent, sizeof parent, "%.*s", (int)(n - 5), canonical);
         if (n == 5 || parent[n - 6] == ':') { parent[n - 5] = '/'; parent[n - 4] = '\0'; }
         const char *above = pr_judge(x, parent, 1, &root);
-        if (above && strstr(above, "repository")) why = "is the .git of a repository";
+        if (above && (strstr(above, "repository") || strstr(above, PR_STORAGE))) why = "is the .git of a repository";
     }
-    if (x->narrowed && why && (strstr(why, "repository") || strstr(why, "a folder directly inside"))) return NULL;
+    if (x->narrowed && why &&
+        (strstr(why, "repository") || strstr(why, "a folder directly inside") || strstr(why, PR_STORAGE))) return NULL;
     return why;
 }
 
@@ -5228,7 +5608,7 @@ static int pr_find_refused(pr_ctx_t *x, const char *start, const char *why) {
     if (x->reason && x->rcap)
         snprintf(x->reason, x->rcap,
                  "BLOCKED by runaway-find: this `find` deletes, and its start '%.300s' %s. Start it at a named folder "
-                 "inside instead%s.", start, why, strstr(why, "repository") ? ", or narrow it with -name" : "");
+                 "inside instead%s.", start, why, strstr(why, "repository") || strstr(why, PR_STORAGE) ? ", or narrow it with -name" : "");
     return 1;
 }
 
@@ -5550,8 +5930,9 @@ static int pr_walk(pr_ctx_t *x, const char *cmd, const char *base, int depth) {
             pr_block_t *mark = x->blocks;
             size_t used = x->used;
             int known = x->roots_known, listed = x->places_known;
+            size_t reals = x->nreal;
             if (pr_refuse_operand(x, ops.w[i], here)) return !x->failed;
-            if (known == x->roots_known && listed == x->places_known) pr_release(x, mark, used);
+            if (known == x->roots_known && listed == x->places_known && reals == x->nreal) pr_release(x, mark, used);
         }
     }
     return 0;
@@ -5612,12 +5993,12 @@ static int pr_find_deny(const char *cmd, size_t len, const char *cwd, char *reas
  * coordinator_core/hooks/_unjudged_work_loss.py `form_of`. Only a guard can see what is uncommitted, and asking
  * again gets a real answer.
  * external-constraint: DR-402 lets a call proceed without a verdict except where a guard against unrecoverable
- * loss says so at its own site; this is that site, for `git reset --hard` and a forced `git clean`
- * (state/apm-rulings/2026-12-23-git-reset-clean-without-verdict.md). Kept apart from
+ * loss says so at its own site; this is that site, for the forms `wl_git` names
+ * (state/apm-rulings/2026-12-23-git-reset-clean-without-verdict.md and
+ * 2026-12-24-forced-checkout-without-verdict.md). Kept apart from
  * `door_irreversible_command_shapes`, which also denies with the engine down. */
-enum { WL_HARD = 1, WL_FORCE = 2, WL_DRY = 4, WL_STAGED = 8, WL_WORKTREE = 16, WL_WHOLE = 32 };
-
-typedef struct { const char *refused, *counted; } wl_form_t;
+enum { WL_HARD = 1, WL_FORCE = 2, WL_DRY = 4, WL_STAGED = 8, WL_WORKTREE = 16, WL_WHOLE = 32, WL_DISCARD = 64,
+       WL_DASHES = 128 };
 
 /* `_substituted`: the commands run inside `$(...)` or, in a POSIX shell, backticks. */
 static void wl_substituted(pr_ctx_t *x, const char *t, int ps, pr_words_t *out) {
@@ -5685,16 +6066,17 @@ static void wl_powershell_text(char *t) {
 
 /* git also takes an unambiguous start of a long option. */
 static int wl_long(const char *t, size_t n, const char *name) {
-    return n > 4 && n <= strlen(name) && memcmp(t, name, n) == 0;
+    return n > 2 && n <= strlen(name) && memcmp(t, name, n) == 0;
 }
 
-/* `_flags` and `_has`: the options and the whole-tree operand given to a git subcommand. */
-static int wl_flags(pr_words_t a, int clean) {
+/* `_flags` and `_has`: the options and the whole-tree operand given to a git subcommand; the letters of `valued`
+ * take a value. */
+static int wl_flags(pr_words_t a, const char *valued) {
     int got = 0, value = 0, words_only = 0;
     for (size_t i = 0; i < a.n; i++) {
         const char *t = a.w[i];
         if (value) { value = 0; continue; }
-        if (!words_only && di_eq(t, "--")) { words_only = 1; continue; }
+        if (!words_only && di_eq(t, "--")) { words_only = 1; got |= WL_DASHES; continue; }
         if (words_only || t[0] != '-') {
             if (t[0] == '.' && t[1 + strspn(t + 1, "/\\")] == '\0') got |= WL_WHOLE;
             continue;
@@ -5707,7 +6089,8 @@ static int wl_flags(pr_words_t a, int clean) {
             if (wl_long(t, l, "--dry-run")) got |= WL_DRY;
             if (wl_long(t, l, "--staged")) got |= WL_STAGED;
             if (wl_long(t, l, "--worktree")) got |= WL_WORKTREE;
-            value = clean && n > 3 && n <= 9 && memcmp("--exclude", t, n) == 0;
+            if (wl_long(t, l, "--discard-changes")) got |= WL_DISCARD;
+            value = strchr(valued, 'e') && n > 3 && n <= 9 && memcmp("--exclude", t, n) == 0;
             continue;
         }
         for (size_t k = 1; k < n; k++) {
@@ -5715,31 +6098,38 @@ static int wl_flags(pr_words_t a, int clean) {
             else if (t[k] == 'n') got |= WL_DRY;
             else if (t[k] == 'S') got |= WL_STAGED;
             else if (t[k] == 'W') got |= WL_WORKTREE;
-            else if (t[k] == 'e' && clean) { value = k + 1 == n; break; }
+            else if (strchr(valued, t[k])) { value = k + 1 == n; break; }
         }
     }
     return got;
 }
 
-static void wl_git(pr_words_t a, wl_form_t *form) {
+/* The name of the form `git <a>` is, or NULL. */
+static const char *wl_git(pr_words_t a) {
     static const char *const valued[] = {
         "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix", "--config-env", NULL };
     size_t i = 0;
     while (i < a.n && a.w[i][0] == '-') i += dg_in(a.w[i], valued) ? 2 : 1;
-    if (i >= a.n) return;
+    if (i >= a.n) return NULL;
     const char *sub = a.w[i];
     pr_words_t rest = { a.w + i + 1, a.n - i - 1 };
-    int got = wl_flags(rest, di_eq(sub, "clean"));
-    if (di_eq(sub, "reset") && (got & WL_HARD)) form->refused = "git reset --hard";
-    else if (di_eq(sub, "clean") && (got & WL_FORCE) && !(got & WL_DRY)) form->refused = "git clean -f";
-    else if (di_eq(sub, "checkout") && (got & (WL_WHOLE | WL_FORCE)))
-        form->counted = got & WL_FORCE ? "git checkout -f" : "git checkout -- .";
-    else if (di_eq(sub, "restore") && (got & WL_WHOLE) && (!(got & WL_STAGED) || (got & WL_WORKTREE)))
-        form->counted = "git restore .";
+    if (di_eq(sub, "reset")) return wl_flags(rest, "") & WL_HARD ? "git reset --hard" : NULL;
+    if (di_eq(sub, "clean")) return (wl_flags(rest, "e") & (WL_FORCE | WL_DRY)) == WL_FORCE ? "git clean -f" : NULL;
+    if (di_eq(sub, "switch")) return wl_flags(rest, "cC") & (WL_FORCE | WL_DISCARD) ? "git switch -f" : NULL;
+    if (di_eq(sub, "checkout")) {
+        int got = wl_flags(rest, "bB");
+        if (got & WL_WHOLE) return "git checkout -- .";
+        return (got & (WL_FORCE | WL_DASHES)) == WL_FORCE ? "git checkout -f" : NULL; /* `-- <paths>` is scoped */
+    }
+    if (di_eq(sub, "restore")) {
+        int got = wl_flags(rest, "s");
+        return (got & WL_WHOLE) && (!(got & WL_STAGED) || (got & WL_WORKTREE)) ? "git restore ." : NULL;
+    }
+    return NULL;
 }
 
-/* `commands` and `form_of`: the first refused form ends the walk. */
-static void wl_walk(pr_ctx_t *x, const char *cmd, int ps, int depth, wl_form_t *form) {
+/* `commands` and `form_of`: the first form found ends the walk. */
+static void wl_walk(pr_ctx_t *x, const char *cmd, int ps, int depth, const char **form) {
     if (strlen(cmd) > PR_MAX_COMMAND) return;
     char *text = pr_dup(x, cmd, strlen(cmd));
     if (!text) return;
@@ -5748,18 +6138,18 @@ static void wl_walk(pr_ctx_t *x, const char *cmd, int ps, int depth, wl_form_t *
     if (depth < 4) {
         pr_words_t inner = { NULL, 0 };
         wl_substituted(x, text, ps, &inner);
-        for (size_t i = 0; i < inner.n && !form->refused && !x->failed; i++) wl_walk(x, inner.w[i], ps, depth + 1, form);
+        for (size_t i = 0; i < inner.n && !*form && !x->failed; i++) wl_walk(x, inner.w[i], ps, depth + 1, form);
     }
     pr_words_t *segs = NULL;
     size_t ns = 0;
     if (!pr_segments(x, text, 1, &segs, &ns)) pr_segments(x, text, 0, &segs, &ns);
-    for (size_t s = 0; s < ns && !form->refused && !x->failed; s++) {
+    for (size_t s = 0; s < ns && !*form && !x->failed; s++) {
         pr_words_t args = { NULL, 0 };
         const char *verb = pr_verb(x, segs[s], &args);
         int host = dg_in(verb, pr_ps_hosts);
         const char *nested = depth < 4 && (host || dg_in(verb, pr_shells)) ? pr_nested(x, verb, args) : NULL;
         if (nested) wl_walk(x, nested, host, depth + 1, form);
-        if (!form->refused && di_eq(verb, "git")) wl_git(args, form);
+        if (!*form && di_eq(verb, "git")) *form = wl_git(args);
     }
 }
 
@@ -5807,24 +6197,22 @@ static int dg_override_set(const char *env_s, const char *env_e, const char *nam
     return set;
 }
 
-/* 1 refused, 2 allowed but counted, 0 no such command; `form` receives its name. */
+/* 1 refused, 2 allowed by an override and counted, 0 no such command; `form` receives its name. */
 static int wl_judge(const char *cmd, size_t len, int ps, const char *env_s, const char *env_e, char *form, size_t cap) {
     if (len > PR_MAX_COMMAND || memchr(cmd, '\0', len) || !dg_has(cmd, len, "git")) return 0;
     pr_ctx_t x;
     memset(&x, 0, sizeof x);
-    wl_form_t found = { NULL, NULL };
+    const char *name = NULL;
     char *text = pr_dup(&x, cmd, len);
-    if (text) wl_walk(&x, text, ps, 0, &found);
+    if (text) wl_walk(&x, text, ps, 0, &name);
     int failed = x.failed;
     pr_release(&x, NULL, 0);
-    const char *name = found.refused ? found.refused : found.counted;
     if (failed || !name) return 0;
     if (form && cap) snprintf(form, cap, "%s", name);
-    if (!found.refused) return 2;
     int off = di_eq(name, "git clean -f")
                   ? dg_override_set(env_s, env_e, "COORDINATOR_OVERRIDE_GIT_CLEAN")
-                  : dg_override_set(env_s, env_e, "COORDINATOR_ALLOW_ORPHAN") ||
-                        dg_override_set(env_s, env_e, "COORDINATOR_OVERRIDE_GIT_REVERT");
+                  : dg_override_set(env_s, env_e, "COORDINATOR_OVERRIDE_GIT_REVERT") ||
+                        (di_eq(name, "git reset --hard") && dg_override_set(env_s, env_e, "COORDINATOR_ALLOW_ORPHAN"));
     return off ? 2 : 1;
 }
 
@@ -6280,18 +6668,6 @@ typedef struct {
     size_t path_len;
     int bad; /* set when the answer cannot be trusted, or a folder matched */
 } wa_toml_t;
-
-#ifdef _WIN32
-__declspec(dllimport) int __stdcall MultiByteToWideChar(unsigned, unsigned long, const char *, int, wchar_t *, int);
-__declspec(dllimport) int __stdcall WideCharToMultiByte(unsigned, unsigned long, const wchar_t *, int, char *, int,
-                                                        const char *, int *);
-__declspec(dllimport) void *__stdcall CreateFileW(const wchar_t *, unsigned long, unsigned long, void *,
-                                                  unsigned long, unsigned long, void *);
-__declspec(dllimport) unsigned long __stdcall GetFinalPathNameByHandleW(void *, wchar_t *, unsigned long,
-                                                                        unsigned long);
-__declspec(dllimport) unsigned long __stdcall GetLastError(void);
-__declspec(dllimport) int __stdcall CloseHandle(void *);
-#endif
 
 /* 1 with the resolved path in `dst`, 0 when `path` plainly does not exist, -1 on any other failure. */
 static int wa_real_path(const char *path, char *dst, size_t cap) {

@@ -67,6 +67,19 @@ def test_no_script_refuses_naming_a_fresh_ask_and_writes_nothing(tmp_path):
 
 
 @pytest.mark.twin_needs_script
+@pytest.mark.parametrize("kind", ["pack", "publication"])
+def test_staged_twin_stall_offers_only_the_same_call(tmp_path, monkeypatch, kind):
+    from coordinator_core.ops.dispatch_emit import halt_resume_build as hrb
+
+    prefix = hrb.STALL_REASON_PREFIX if kind == "pack" else hrb.PUBLICATION_STALL_PREFIX
+    monkeypatch.setattr(hrb, "recompose_script", lambda *a: (None, prefix + " busy"))
+    with pytest.raises(ValueError, match="Retry the same call") as caught:
+        _call(tmp_path)
+    assert prefix in str(caught.value) and "fresh engine-ask" not in str(caught.value)
+    assert not _twin_path(tmp_path).exists()
+
+
+@pytest.mark.twin_needs_script
 def test_missing_script_of_an_emitted_run_without_halt_marker_refuses_with_remedy(tmp_path):
     (tmp_path / "state" / "warp" / "run1").mkdir(parents=True)
     (tmp_path / "state" / "warp" / "run1" / "run.json").write_text("{}", encoding="utf-8")
@@ -102,10 +115,14 @@ def test_absent_scratch_script_stages_from_the_run_dirs_kept_composed_script(tmp
     kept = tmp_path / "state" / "warp" / "run1" / hrb.COMPOSED_SCRIPT_FILE
     kept.parent.mkdir(parents=True)
     kept.write_text(SCRIPT, encoding="utf-8")
-    hrr.write(
-        kept.parent,
-        {"schema": hrr.SCHEMA, "fingerprint": {"engine_sha": hrr.engine_sha(), "workflow_text_sha256": hrr.workflow_text_sha256()}},
-    )
+    sizing = "state/sizings/kept.yaml"
+    (kept.parent / "halted.json").write_text(json.dumps({"status": "halted", "sizing_rel": sizing}), encoding="utf-8")
+    fingerprint = hrr.fingerprint_for_run(tmp_path, kept.parent, sizing, None)
+    fingerprint.update(fire_id="", worker="")
+    hrr.write(kept.parent, {
+        "schema": hrr.SCHEMA, "fingerprint": fingerprint,
+        "composed_script_rel": kept.relative_to(tmp_path).as_posix(),
+    })
     rel = twin.ensure_twin(tmp_path, "state/warp/run1/manifest.json", RAW, HANDLE, max_bytes=CAP, refuse=ValueError)
     assert rel == nrc.staged_twin_rel("run1", SHA)
     assert "const _STAGED_INLINE = " in _twin_path(tmp_path).read_text(encoding="utf-8")

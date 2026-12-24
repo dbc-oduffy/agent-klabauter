@@ -227,6 +227,9 @@ def isolated_settings_home(tmp_path_factory) -> Iterator[Path]:
     mp.setenv("COORDINATOR_SETTINGS_HOME", str(iso))
     mp.setenv(MARKER_ENV, "1")
     mp.setenv("CLAUDE_CONFIG_DIR", str(iso / "claude"))
+    mp.delenv("COORDINATOR_SESSION_ID", raising=False)
+    mp.setenv("CODEX_HOME", str(iso / "codex"))
+    mp.setenv("GROK_HOME", str(iso / "grok"))
     # default_presence_dir() is Path(AGY_BRAIN_DIR).parent / "presence"; unset it falls back to ~/.gemini.
     mp.setenv("AGY_BRAIN_DIR", str(iso / "agy" / "brain"))
     mp.setenv("ANTIGRAVITY_APP_DATA_DIR", str(iso / "agy" / "antigravity-cli"))

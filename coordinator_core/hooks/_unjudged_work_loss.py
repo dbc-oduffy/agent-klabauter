@@ -2,8 +2,9 @@
 see what is uncommitted, and asking again gets a real answer.
 
 external-constraint: DR-402 lets a call proceed when its guard gave no verdict, except where a guard against
-unrecoverable loss says so at its own site; this is that site, for `git reset --hard` and a forced `git clean`,
-and only when the engine was reached (`residency.answers_for_engine`; state/apm-rulings/2026-12-23-git-reset-clean-without-verdict.md). With the
+unrecoverable loss says so at its own site; this is that site, for the forms of `_OVERRIDES`, and only when the
+engine was reached (`residency.answers_for_engine`; state/apm-rulings/2026-12-23-git-reset-clean-without-verdict.md,
+state/apm-rulings/2026-12-24-forced-checkout-without-verdict.md). With the
 engine down or its imports broken they proceed, since a refusal would block the repair and a retry could not help.
 Keep it apart from `_irreversible_shapes._IRREVERSIBLE`, which serves that case. Stdlib only.
 """
@@ -23,7 +24,13 @@ WORKER_LOST = "The guard's worker stopped before it gave a verdict; this can des
 _OVERRIDES = {
     "git reset --hard": ("COORDINATOR_ALLOW_ORPHAN", "COORDINATOR_OVERRIDE_GIT_REVERT"),
     "git clean -f": ("COORDINATOR_OVERRIDE_GIT_CLEAN",),
+    "git checkout -f": ("COORDINATOR_OVERRIDE_GIT_REVERT",),
+    "git checkout -- .": ("COORDINATOR_OVERRIDE_GIT_REVERT",),
+    "git switch -f": ("COORDINATOR_OVERRIDE_GIT_REVERT",),
+    "git restore .": ("COORDINATOR_OVERRIDE_GIT_REVERT",),
 }
+#: The option letters of a subcommand that take a value.
+_VALUE_LETTERS = {"clean": "e", "checkout": "bB", "switch": "cC", "restore": "s"}
 _GIT_VALUE_OPTIONS = frozenset(
     {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix", "--config-env"}
 )
@@ -115,8 +122,8 @@ def _git_calls(command: str, powershell: bool) -> Iterator[Tuple[str, List[str]]
 
 
 def _flags(args: List[str], value_letters: str = "") -> Tuple[set, List[str]]:
-    """(single letters and long names given as options, the other words). A value letter ends its cluster; where
-    nothing follows it, the next word is its value."""
+    """(single letters and long names given as options, `--` included, the other words). A value letter ends its
+    cluster; where nothing follows it, the next word is its value."""
     given: set = set()
     words: List[str] = []
     value = False
@@ -125,6 +132,7 @@ def _flags(args: List[str], value_letters: str = "") -> Tuple[set, List[str]]:
             value = False
             continue
         if arg == "--":
+            given.add(arg)
             words += args[i + 1:]
             break
         if arg.startswith("-"):
@@ -148,33 +156,37 @@ def _has(given: set, letter: str, name: str) -> bool:
     return letter in given or any(len(g) > 2 and name.startswith(g) for g in given)
 
 
-def form_of(command: Any, powershell: bool = False) -> Optional[Tuple[str, bool]]:
-    """(the form's name, whether it is refused without a verdict) of the first command here that destroys
-    uncommitted work, a refused one first; else None. The others are only counted."""
+def form_of(command: Any, powershell: bool = False) -> Optional[str]:
+    """The name, a key of `_OVERRIDES`, of the first command here that destroys uncommitted work, else None.
+    invariant: nothing the engine passes by its text; a forced checkout after `--` touches the named paths only."""
     if not isinstance(command, str) or "git" not in command.lower():
         return None
-    counted = None
     for sub, args in _git_calls(command, powershell):
-        given, words = _flags(args, "e" if sub == "clean" else "")
-        if sub == "reset" and _has(given, "", "--hard"):
-            return "git reset --hard", True
-        if sub == "clean" and _has(given, "f", "--force") and not _has(given, "n", "--dry-run"):
-            return "git clean -f", True
+        given, words = _flags(args, _VALUE_LETTERS.get(sub, ""))
+        forced = _has(given, "f", "--force")
         whole = any(w.rstrip("/\\") == "." for w in words)
-        if sub == "checkout" and (whole or _has(given, "f", "--force")):
-            counted = "git checkout -f" if _has(given, "f", "--force") else "git checkout -- ."
-        elif sub == "restore" and whole and (not _has(given, "S", "--staged") or _has(given, "W", "--worktree")):
-            counted = "git restore ."
-    return (counted, False) if counted else None
+        if sub == "reset" and _has(given, "", "--hard"):
+            return "git reset --hard"
+        if sub == "clean" and forced and not _has(given, "n", "--dry-run"):
+            return "git clean -f"
+        if sub == "checkout" and whole:
+            return "git checkout -- ."
+        if sub == "checkout" and forced and "--" not in given:
+            return "git checkout -f"
+        if sub == "switch" and (forced or _has(given, "", "--discard-changes")):
+            return "git switch -f"
+        if sub == "restore" and whole and (not _has(given, "S", "--staged") or _has(given, "W", "--worktree")):
+            return "git restore ."
+    return None
 
 
 def refusal(payload: dict) -> Optional[str]:
     """`REFUSAL` for a shell payload of a refused form that carries no override, else None. Counts nothing."""
     tool_input, env = payload.get("tool_input"), payload.get("env")
     command = tool_input.get("command") if isinstance(tool_input, dict) else None
-    form, refused = form_of(command, payload.get("tool_name") == "PowerShell") or ("", False)
+    form = form_of(command, payload.get("tool_name") == "PowerShell")
     env = env if isinstance(env, dict) else os.environ
-    return REFUSAL if refused and not any(env.get(name) == "1" for name in _OVERRIDES[form]) else None
+    return REFUSAL if form and not any(env.get(name) == "1" for name in _OVERRIDES[form]) else None
 
 
 #: (session, folder, command) of each refusal still waiting for its retry, oldest first.
@@ -191,7 +203,7 @@ JUDGED, LATE, LOST, BROKEN = "judged", "late", "worker-lost", "broken"
 def settle(payload: Any, env: Any, state: str) -> Tuple[Optional[str], Optional[str], str]:
     """(the refusal, the event to count, the form) for the reply to a PreToolUse shell question.
     Events: `refused`, `retry-refused`, both with `worker-lost-` in front where that was the cause;
-    `retry-judged`; `broken-allowed`; and `allowed` for an override or a form that is only counted."""
+    `retry-judged`; `broken-allowed`; and `allowed` for an override."""
     judged = state == JUDGED
     if not isinstance(payload, dict) or payload.get("hook_event_name") != "PreToolUse":
         return None, None, ""
@@ -200,7 +212,7 @@ def settle(payload: Any, env: Any, state: str) -> Tuple[Optional[str], Optional[
     command = payload["tool_input"].get("command")
     if judged and not _waiting:
         return None, None, ""
-    form, refused = form_of(command, payload["tool_name"] == "PowerShell") or ("", False)
+    form = form_of(command, payload["tool_name"] == "PowerShell")
     if not form:
         return None, None, ""
     if state == BROKEN:
@@ -211,7 +223,7 @@ def settle(payload: Any, env: Any, state: str) -> Tuple[Optional[str], Optional[
         if judged:
             return None, "retry-judged" if again else None, form
         env = payload["env"] if isinstance(payload.get("env"), dict) else env if isinstance(env, dict) else {}
-        if not refused or any(env.get(name) == "1" for name in _OVERRIDES[form]):
+        if any(env.get(name) == "1" for name in _OVERRIDES[form]):
             return None, "allowed", form
         while len(_waiting) >= _WAITING_MAX:
             _waiting.pop(next(iter(_waiting)))

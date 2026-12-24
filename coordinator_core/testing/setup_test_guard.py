@@ -1,6 +1,6 @@
 """Fixture bodies that keep a scripts/ suite from writing outside the checkout and tmp.
 
-Shared by the root conftest and scripts/test_setup.py, so the guard applies however the suite is
+Shared by the core conftest and scripts/test_setup.py, so the guard applies however the suite is
 collected (default, --confcutdir, --rootdir, --noconftest). Each function is a generator body for an
 autouse fixture; the caller owns the fixture declaration.
 """
@@ -69,14 +69,7 @@ def isolate_settings_home(request, tmp_path_factory, *, repoint_home: bool = Fal
         yield
         return
     if "coordinator_core" in Path(str(request.node.path)).parts:
-        mp = pytest.MonkeyPatch()
-        mp.delenv("CLAUDE_CONFIG_DIR", raising=False)  # trap: its quarantine repoints HOME but not CLAUDE_CONFIG_DIR, which claude_dir() reads first
-        mp.delenv("ANTIGRAVITY_APP_DATA_DIR", raising=False)
-        mp.delenv("AGY_BRAIN_DIR", raising=False)
-        try:
-            yield
-        finally:
-            mp.undo()
+        yield
         return
     mp = pytest.MonkeyPatch()
     try:

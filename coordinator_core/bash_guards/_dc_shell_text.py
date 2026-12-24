@@ -8,7 +8,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from coordinator_core.bash_guards._command_tokenizer import (
     _BUNDLED_C_FLAG_RE,
@@ -581,6 +581,84 @@ def _strip_shell_comments_for_prose_scan(cmd: str) -> str:
             continue
         out.append(line if cut is None else line[:cut].rstrip())
     return "\n".join(out)
+
+
+_HEREDOC_OPEN_RE = re.compile(r"(?<!<)<<(-?)[ \t]*('[^'\n]*'|\"[^\"\n]*\"|\\?[A-Za-z0-9_.+-]+)")
+_BACKTICK_BODY_RE = re.compile(r"(?:[^`\\]|\\.)*`", re.DOTALL)
+
+#: A command with more substitutions is not opened: each one is judged again as a command of its own.
+_MAX_SUBSTITUTIONS = 64
+
+
+def _closed_substitutions(text: str, body: bool = False) -> List[str]:
+    """Each closed `$(...)` and backtick pair the shell runs in `text`, one level deep. `body` is an unquoted heredoc
+    body: quotes and `#` are plain characters there."""
+    from coordinator_core.hooks._unjudged_work_loss import _closing
+
+    found: List[str] = []
+    quote, i, n = "", 0, len(text)
+    while i < n:
+        c = text[i]
+        if quote == "'":
+            quote = "" if c == "'" else quote
+        elif c == "\\":
+            i += 1
+        elif text.startswith("$(", i):
+            end = _closing(text, i + 2)
+            if end >= n:
+                break
+            found.append(text[i + 2:end])
+            i = end
+        elif c == "`":
+            m = _BACKTICK_BODY_RE.match(text, i + 1)
+            if not m:
+                break
+            found.append(re.sub(r"\\([`$\\])", r"\1", m.group(0)[:-1]))
+            i = m.end() - 1
+        elif body:
+            pass
+        elif c == '"':
+            quote = "" if quote else c
+        elif c == "'" and not quote:
+            quote = c
+        elif c == "#" and not quote and (i == 0 or text[i - 1] in " \t\n;&|("):
+            i = text.find("\n", i)
+            if i < 0:
+                break
+        i += 1
+    return found
+
+
+def substituted_commands(cmd: str) -> List[str]:
+    """The commands a POSIX shell runs inside `$(...)` or backticks in `cmd`, for a caller that judges each like a
+    command of its own. A heredoc body counts unless its delimiter is quoted; an unclosed one gives none."""
+    if not 0 < cmd.count("$(") + cmd.count("`") <= _MAX_SUBSTITUTIONS:
+        return []
+    shell_lines: List[str] = []
+    bodies: List[str] = []
+    lines = iter(cmd.split("\n"))
+    for line in lines:
+        shell_lines.append(line)
+        m = _HEREDOC_OPEN_RE.search(line)
+        if not m:
+            continue
+        word = m.group(2)
+        end_word = word.strip("'\"\\")
+        body: List[str] = []
+        for inner in lines:
+            if (inner.lstrip("\t") if m.group(1) else inner) == end_word:
+                break
+            body.append(inner)
+        else:
+            return []
+        if _classify_heredoc_intro(line[:m.start()], line) == "shell":
+            shell_lines.extend(body)
+        elif word[0] not in "'\"\\":
+            bodies.append("\n".join(body))
+    found = _closed_substitutions("\n".join(shell_lines))
+    for text in bodies:
+        found += _closed_substitutions(text, body=True)
+    return found
 
 
 def _strip_heredoc_bodies_for_prose_scan(cmd: str) -> str:

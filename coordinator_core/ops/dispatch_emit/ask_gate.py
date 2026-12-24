@@ -2452,6 +2452,11 @@ def _staged_body_refusal(params: dict, root: Path) -> Optional[dict]:
     run_id = params.get("run_id")
     if not isinstance(run_id, str) or not run_id:
         return None
+    from coordinator_core.ops.dispatch_emit.halt_resume_build import building
+
+    # A resume build checks the new bodies before publishing the script. This gate is inside its compose.
+    if building(root, run_id):
+        return None
     record = record_dir(root, run_id)
     verify = getattr(ask_staged_prompts, "verify", None)
     if verify is None:

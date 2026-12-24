@@ -1,6 +1,7 @@
-"""The door refuses `git reset --hard` and a forced `git clean` when the engine took the question and gave no verdict
-in time, and only then (state/apm-rulings/2026-12-23-git-reset-clean-without-verdict.md). An engine that is down or
-whose answer broke leaves them allowed. Commands are question text; nothing runs them.
+"""The door refuses the git forms that destroy uncommitted work when the engine took the question and gave no verdict
+in time, and only then (state/apm-rulings/2026-12-23-git-reset-clean-without-verdict.md,
+2026-12-24-forced-checkout-without-verdict.md). An engine that is down or whose answer broke leaves them allowed.
+Commands are question text; nothing runs them.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from coordinator_core.warm.door.tests.test_protected_delete_native_verdict impor
     _reason,
     override_door,  # noqa: F401 -- fixture
 )
+from coordinator_core.warm.tests.work_loss_forms import FORMS, OVERRIDES
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.warm_tier]
@@ -41,12 +43,13 @@ _DENIES = (
 _REFUSED = [
     ("Bash", "git reset --hard"), ("Bash", "git clean -fdx"), ("PowerShell", "git clean -fd"),
     ("Bash", "cd sub && git reset --hard HEAD~1; ls"), ("Bash", "bash -c 'git clean --force'"),
+    ("Bash", "git checkout -f main"), ("Bash", "git switch -f main"), ("PowerShell", "git restore ."),
 ]
 _PASS = [
     ("Bash", "git reset --soft HEAD~1"), ("Bash", "git clean -nfd"), ("Bash", "echo git reset --hard"),
     ("Bash", "git commit -m 'then git reset --hard'"), ("Bash", "ls -la"), ("Read", "git reset --hard"),
+    ("Bash", "git checkout -f -- a.py"), ("Bash", "git restore --staged ."),
 ]
-_COUNTED = [("git checkout -- .", "git checkout -- ."), ("git checkout -f", "git checkout -f"), ("git restore .", "git restore .")]
 
 
 class _Asked:
@@ -113,7 +116,7 @@ def test_each_way_a_reached_engine_gives_no_verdict_is_refused(ask, op, reply, t
     "absent", b"", b"not json\n", _error(-32603, "ImportError: broken"), _error(-32011, "engine token skew"),
 ], ids=["engine-down", "connection-lost", "unreadable", "import-failure", "other-engine"])
 def test_a_broken_or_absent_engine_leaves_it_allowed_with_a_warning(ask, reply):
-    for command in ("git reset --hard", "git clean -fd"):
+    for command in ("git reset --hard", "git clean -fd", "git checkout -f", "git checkout .", "git restore ."):
         out = ask(reply, _CRASH, command)
         assert _reason(out) is None and out.strip() not in ("", "{}"), out
         assert "cause=work-loss" not in ask.log
@@ -125,15 +128,9 @@ def test_other_commands_are_not_refused(ask, tool, command):
     assert "cause=work-loss" not in ask.log
 
 
-@pytest.mark.parametrize("command, form", _COUNTED)
-def test_the_other_forms_are_only_counted(ask, command, form):
-    assert _reason(ask(_OUT_OF_TIME, _CRASH, command)) is None
-    assert f"work-loss allowed, no guard verdict in time: {form}" in ask.log
-
-
 @pytest.mark.parametrize("command, name", [
     ("git reset --hard", "COORDINATOR_ALLOW_ORPHAN"), ("git reset --hard", "COORDINATOR_OVERRIDE_GIT_REVERT"),
-    ("git clean -fd", "COORDINATOR_OVERRIDE_GIT_CLEAN"),
+    ("git clean -fd", "COORDINATOR_OVERRIDE_GIT_CLEAN"), ("git switch -f main", "COORDINATOR_OVERRIDE_GIT_REVERT"),
 ])
 @pytest.mark.parametrize("place", ["environment", "payload"])
 def test_the_overrides_allow_it(ask, monkeypatch, command, name, place):
@@ -141,6 +138,7 @@ def test_the_overrides_allow_it(ask, monkeypatch, command, name, place):
     if place == "environment":
         monkeypatch.setenv(name, "1")
     assert _reason(ask(_OUT_OF_TIME, _CRASH, command, **extra)) is None
+    assert "work-loss allowed, no guard verdict in time: git " in ask.log
 
 
 @pytest.mark.parametrize("cold, reason", [(_ALLOWS, None), (_DENIES, "judged cold")], ids=["allows", "denies"])
@@ -188,20 +186,35 @@ def selftest(tmp_path_factory) -> Path:
     return exe
 
 
+def _work_loss(selftest, rows):
+    """`<state> <form>` of the door for each (command, tool, env)."""
+    lines = "".join(json.dumps({"hook_event_name": "PreToolUse", "tool_name": tool, "env": env, "tool_input": {"command": c}}) + "\n"
+                    for c, tool, env in rows)
+    proc = subprocess.run([str(selftest), "--work-loss"], input=lines.encode(), capture_output=True, timeout=60,
+                          **no_console_creationflags())
+    return proc.stdout.decode().replace("\r", "").split("\n")[:-1]
+
+
+def test_the_door_and_the_shared_table(selftest):
+    rows = [((c, "Bash", {}), f"1 {form}" if form else "0 ") for c, form in FORMS.items()]
+    every = {name for names in OVERRIDES.values() for name in names}
+    rows += [((c, "Bash", {name: "1"}), f"{2 if name in OVERRIDES[form] else 1} {form}")
+             for c, form in FORMS.items() if form for name in sorted(every)]
+    got = _work_loss(selftest, [row for row, _want in rows])
+    assert [(row, g, w) for (row, w), g in zip(rows, got, strict=True) if g != w] == []
+
+
 def test_the_door_reads_commands_as_the_engine_does(selftest):
     loss = pytest.importorskip("coordinator_core.hooks._unjudged_work_loss", reason="the engine's half is not in this tree")
-    gits = [f"git {sub} {a} {b}".rstrip() for sub in ("reset", "clean", "checkout", "restore")
-            for a in ("--hard", "--har", "-f", "-fd", "-nf", "--force", "-e", "--exclude", ".", "--", "-S", "-SW", "-xdf>o")
+    gits = [f"git {sub} {a} {b}".rstrip() for sub in ("reset", "clean", "checkout", "switch", "restore")
+            for a in ("--hard", "--har", "--h", "-f", "-fd", "-nf", "--force", "-e", "--exclude", ".", "--", "-S", "-SW", "-xdf>o",
+                      "--discard-changes", "-b", "-cf", "-s", "-f --")
             for b in ("", "--hard", "-n", "-f", "--dry-run", ".", "HEAD", "-- .")]
     frames = ["%s", "\n\\  %s", "ls; %s", "sudo -u me %s", "bash -c '%s'", 'echo "$(%s)"', "echo '$(%s)'", "x=`%s`", "# %s",
               "cat <<EOF\n%s\nEOF", "@'\n%s\n'@", "pwsh -Command %s", "git -C sub -c a=b x; %s", "echo %s", "cmd /c %s", "C:/t/git.exe -q; %s"]
-    rows = [(frame % git, tool) for frame in frames for git in gits for tool in ("Bash", "PowerShell")]
-    lines = "".join(json.dumps({"hook_event_name": "PreToolUse", "tool_name": tool, "env": {}, "tool_input": {"command": c}}) + "\n"
-                    for c, tool in rows)
-    proc = subprocess.run([str(selftest), "--work-loss"], input=lines.encode(), capture_output=True, timeout=60,
-                          **no_console_creationflags())
-    got = proc.stdout.decode().replace("\r", "").split("\n")[:-1]
-    want = [f"{1 if form[1] else 2} {form[0]}" if (form := loss.form_of(c, tool == "PowerShell")) else "0 " for c, tool in rows]
+    rows = [(frame % git, tool, {}) for frame in frames for git in gits for tool in ("Bash", "PowerShell")]
+    got = _work_loss(selftest, rows)
+    want = [f"1 {form}" if (form := loss.form_of(c, tool == "PowerShell")) else "0 " for c, tool, _env in rows]
     assert len(got) == len(want) and sum(w[0] == "1" for w in want) > 1000
     assert [(row, g, w) for row, g, w in zip(rows, got, want) if g != w][:10] == []
 

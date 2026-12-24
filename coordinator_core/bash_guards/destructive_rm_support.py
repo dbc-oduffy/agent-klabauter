@@ -13,10 +13,11 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from coordinator_core.protected_rm_target import (  # noqa: F401 -- re-exported to the guard modules
     FROM_SESSION as _FROM_SESSION,
+    StorageRoots,
     _CMD_SWITCH_RE,
     _CMD_SWITCH_VERBS,
     _PS_RECURSE_NAME,
@@ -26,6 +27,7 @@ from coordinator_core.protected_rm_target import (  # noqa: F401 -- re-exported 
     _enclosing_repo,
     _home_paths,
     _is_strict_ancestor,
+    _mount_aliases,
     _path_key,
     _ps_recurse_flag,
     _rm_is_rm_segment,
@@ -36,7 +38,6 @@ from coordinator_core.protected_rm_target import (  # noqa: F401 -- re-exported 
     settings_reason,
 )
 from coordinator_core import request_cwd
-from coordinator_core.temp_layout import _unescape_mount
 
 
 def _abs_path(p: str, base: Optional[str] = None) -> str:
@@ -470,40 +471,7 @@ def _is_scratch_or_temp(canonical: str) -> bool:
     return _resolves_under_repo_scratch(canonical)
 
 
-_MOUNTINFO = "/proc/self/mountinfo"
-
-
-def _mount_aliases(canonical: str) -> List[str]:
-    """The other names of the directory `canonical`, where its filesystem is mounted more than once (Linux).
-    A name counts only when both lead to the same directory: another mount may lie on top of it."""
-    try:
-        here = os.path.realpath(canonical)
-        with open(_MOUNTINFO, encoding="utf-8", errors="surrogateescape") as f:
-            rows = [line.split(" ", 5)[2:5] for line in f]
-        at = os.stat(here)
-    except (OSError, ValueError):
-        return []
-    mounts = [(dev, *(_unescape_mount(p).rstrip("/") for p in (root, point))) for dev, root, point in rows]
-    holding = [m for m in mounts if (here + "/").startswith(m[2] + "/")]
-    if not holding:
-        return []
-    # trap: of two mounts on one mountpoint the later row is the visible one; max() returns the first.
-    dev, root, point = max(reversed(holding), key=lambda m: len(m[2]))
-    inside = root + here.rstrip("/")[len(point):]
-    found = []
-    for other_dev, other_root, other_point in mounts:
-        if other_dev != dev or not (inside + "/").startswith(other_root + "/"):
-            continue
-        name = other_point + inside[len(other_root):] or "/"
-        try:
-            if name != here and name not in found and os.path.samestat(at, os.stat(name)):
-                found.append(name)
-        except OSError:
-            continue
-    return found
-
-
-def _protected_reason(canonical: str, contents: bool, session_cwd: str, memo: Dict[str, set]) -> Optional[str]:
+def _protected_reason(canonical: str, contents: bool, session_cwd: str, memo: Dict[str, Any]) -> Optional[str]:
     """Why deleting `canonical` (or, with `contents`, everything in it) is refused, under any name it has."""
     reason = _reason_by_name(canonical, contents, session_cwd, memo)
     if reason or not sys.platform.startswith("linux") or not _statable(canonical):
@@ -514,7 +482,7 @@ def _protected_reason(canonical: str, contents: bool, session_cwd: str, memo: Di
     return next((found for found in names if found), None)
 
 
-def _reason_by_name(canonical: str, contents: bool, session_cwd: str, memo: Dict[str, set]) -> Optional[str]:
+def _reason_by_name(canonical: str, contents: bool, session_cwd: str, memo: Dict[str, Any]) -> Optional[str]:
     if _ROOT_SPELLING_RE.match(canonical):
         return "empties a filesystem or drive root" if contents else "is a filesystem or drive root"
     keys = _spellings(canonical)
@@ -529,6 +497,12 @@ def _reason_by_name(canonical: str, contents: bool, session_cwd: str, memo: Dict
         return in_settings
     if any(_is_strict_ancestor(k, _keys_of(_home_paths())) for k in keys):
         return ("empties a directory that contains " if contents else "contains ") + "the home directory"
+    registered = memo.get("storage")
+    if registered is None:
+        registered = memo["storage"] = StorageRoots()
+    in_storage = registered.reason(canonical, contents)
+    if in_storage:
+        return in_storage
     repos = memo.get("repos")
     if repos is None:
         repos = memo["repos"] = _keys_of([_enclosing_repo(session_cwd)] + _registered_repo_paths())
@@ -546,7 +520,7 @@ def _protected_rm_target(
     cmd: str, session_cwd: str, base: Optional[str] = _FROM_SESSION, depth: int = 0
 ) -> Optional[Tuple[str, str]]:
     """`protected_target` under this guard's own judge, `_protected_reason`."""
-    memo: Dict[str, set] = {}
+    memo: Dict[str, Any] = {}
     return protected_target(
         cmd, session_cwd, lambda canonical, contents, _texts: _protected_reason(canonical, contents, session_cwd, memo),
         base, depth,
@@ -555,5 +529,5 @@ def _protected_rm_target(
 
 def protected_find_start(cmd: str, session_cwd: str) -> Optional[str]:
     """`find_target` under this guard's own judge: the refusal text, else None."""
-    memo: Dict[str, set] = {}
+    memo: Dict[str, Any] = {}
     return find_target(cmd, session_cwd, lambda canonical, contents, _texts: _protected_reason(canonical, contents, session_cwd, memo))

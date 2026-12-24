@@ -900,8 +900,8 @@ def _settle_unjudged(
 ) -> Any:
     """`reply`, or the refusal of `_unjudged_work_loss` when a shell question got no verdict from this reached
     engine, whichever way it was lost: a chain out of time, a full pool, an overdue or dead worker. Its key and
-    journal then read that refusal too. Refusals, their retries, answers that broke, and the forms that are only
-    counted leave a line in the fail-open log."""
+    journal then read that refusal too. Refusals, their retries, answers that broke and overrides leave a line in
+    the fail-open log."""
     if not isinstance(reply, dict):
         return reply
     marked = reply.pop(_NO_VERDICT_KEY, None)
@@ -5038,7 +5038,7 @@ def _lost_cause_wait_secs(msg: Mapping, deadline: float) -> float:
     asked = question.get("tool_input")
     command = asked.get("command") if isinstance(asked, Mapping) else None
     form = loss.form_of(command, question.get("tool_name") == "PowerShell")
-    if not form or not form[1]:
+    if not form:
         return 0.25
     return max(0.0, min(_LOST_CAUSE_SECS, deadline - _ANSWER_WRITE_SECS - time.monotonic()))
 

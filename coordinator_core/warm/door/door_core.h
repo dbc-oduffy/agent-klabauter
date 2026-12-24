@@ -565,9 +565,9 @@ int door_native_guard_verdict(const char *payload, size_t plen, char *reason, si
 int door_protected_delete_verdict(const char *payload, size_t plen, char *reason, size_t rcap);
 
 /* For a call the engine took and gave no verdict on in time: 1 when a PreToolUse Bash or PowerShell command runs
- * `git reset --hard` or a forced `git clean` (refuse it with one of the texts below), 2 when it is allowed and only
- * counted (an override is set, or `git checkout -f`, `git checkout -- .`, `git restore .`), else 0. `form` receives
- * the command's name. Reads env only; no spawn, no file. */
+ * one of the git forms that destroy uncommitted work (`wl_git`; refuse it with one of the texts below), 2 when an
+ * override allows it and it is only counted, else 0. `form` receives the command's name. Reads env only; no spawn,
+ * no file. */
 #define DOOR_WORK_LOSS_REFUSAL "The guard gave no verdict in time; this can destroy uncommitted work. Run it again."
 #define DOOR_WORK_LOSS_WORKER_LOST     "The guard's worker stopped before it gave a verdict; this can destroy uncommitted work. Run it again."
 int door_work_loss_without_verdict(const char *payload, size_t plen, char *form, size_t cap);

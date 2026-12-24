@@ -171,7 +171,7 @@ _CRASH_NOTICE = f"coordinator: the shell guards crashed; allowed, not evaluated.
 def no_verdict(params: dict, late: bool = True) -> dict:
     """The answer when time ran out (`late`) or the shell guards crashed before any verdict: the commands that destroy
     what cannot be got back are refused, any other is allowed and told so. Leaves one line in the fail-open log.
-    `git reset --hard` and `git clean -f` pass with the notice after a crash, and in a run without the engine: there
+    The git forms of `_unjudged_work_loss` pass with the notice after a crash, and in a run without the engine: there
     asking again need not help, and a refusal would block the repair. Never raises."""
     refusal = native_refusal(params)
     try:

@@ -143,23 +143,43 @@ def _embedded_gate(script: str) -> tuple[bool, bool, str | None]:
     return arm[1] != "null", halt[1] != "null", kind[1] if kind else None
 
 
-@pytest.mark.parametrize("damage", ["missing", "changed"])
+@pytest.mark.parametrize("damage", ["missing", "changed", "manifest", "entry-and-body"])
 @pytest.mark.parametrize("explicit_build", [True, False], ids=["build", "recompose"])
 def test_first_recovery_returns_and_reuses_the_corrected_gate(
     repo: Path, ordinary_resume: Path, monkeypatch: pytest.MonkeyPatch, damage: str, explicit_build: bool,
 ) -> None:
     rd = ordinary_resume
     victim = sorted((rd / PROMPTS_DIR).glob("*.md"))[0]
-    if damage == "missing":
+    original = victim.read_bytes()
+    manifest = rd / PROMPTS_DIR / MANIFEST_FILE
+    if damage == "manifest":
+        manifest.unlink()
+        victim.unlink()
+    elif damage == "entry-and-body":
+        entries = json.loads(manifest.read_bytes())
+        del entries[victim.stem]
+        manifest.write_text(json.dumps(entries))
+        victim.unlink()
+    elif damage == "missing":
         victim.unlink()
     else:
         victim.write_text("tampered", encoding="utf-8")
+    real = ask_compose.compose_ask_script
+    calls = []
+
+    def count(**kwargs):
+        calls.append(1)
+        return real(**kwargs)
+
+    monkeypatch.setattr(ask_compose, "compose_ask_script", count)
     if explicit_build:
         record = hrb.build(repo, RUN)
         script = (repo / record["composed_script_rel"]).read_text(encoding="utf-8")
     else:
         script, reason = hrb.recompose_script(repo, RUN)
         assert script is not None, reason
+    assert calls == [1]
+    assert victim.read_bytes() == original
     assert verify(rd) is None
     assert _embedded_gate(script) == (True, False, None)
     with monkeypatch.context() as cache_check:
@@ -223,6 +243,7 @@ def test_unrepaired_bodies_refuse_with_backoff_and_without_a_script(
     from coordinator_core.ops.dispatch_emit import op
 
     rd = ordinary_resume
+    previous = hrb.hrr.read(rd, 1000)["hoisted_fragments"]
     sorted((rd / PROMPTS_DIR).glob("*.md"))[0].unlink()
     if damage == "empty-fragments":
         monkeypatch.setattr(ask_compose, "compose_ask_script", lambda **kw: "unusable")
@@ -232,7 +253,7 @@ def test_unrepaired_bodies_refuse_with_backoff_and_without_a_script(
     start = time.time()
     record = hrb.build(repo, RUN)
     assert record["composed_script_rel"] is None
-    assert record["hoisted_fragments"] == {}
+    assert record["hoisted_fragments"] == previous
     assert record["gate_verdict"]["halt"]["staged_body_kind"] == (
         "missing" if damage == "empty-fragments" else "changed"
     )
@@ -256,7 +277,9 @@ def test_failed_publication_cannot_return_the_old_cached_script(
         raise OSError("staged write failed")
 
     monkeypatch.setattr(op, "_write_staged_prompt", fail_write)
-    assert hrb.recompose_script(repo, RUN) == (None, "OSError: staged write failed")
+    script, reason = hrb.recompose_script(repo, RUN)
+    assert script is None and "staged write failed" in reason
+    assert hrb.hrr.in_backoff(hrb.hrr.read(rd, 1000), time.time())
     assert manifest.read_bytes() == prior
     assert not victim.exists()
 
@@ -291,6 +314,16 @@ def test_the_resume_build_writes_and_verifies_a_phase_child_under_phases(repo: P
     child.write_text("altered", encoding="utf-8")
     with pytest.raises(Exception, match="changed"):
         verify(record_dir(repo, RUN))
+    child.unlink()
+    manifest = record_dir(repo, RUN) / PROMPTS_DIR / MANIFEST_FILE
+    surviving = json.loads(manifest.read_bytes())
+    del surviving[f"phases/{child.name}"]
+    manifest.write_text(json.dumps(surviving))
+
+    script, reason = hrb.recompose_script(repo, RUN)
+    assert script is not None, reason
+    assert child.read_text(encoding="utf-8") == text
+    assert verify(record_dir(repo, RUN)) is None
 
 
 def test_compose_only_reports_each_phase_child_with_its_bytes_and_leaves_the_record_dir_alone(
@@ -304,3 +337,436 @@ def test_compose_only_reports_each_phase_child_with_its_bytes_and_leaves_the_rec
     assert (out / name).read_text(encoding="utf-8") == text
     assert verify(out) is None
     assert not (record_dir(repo, RUN) / "phases").exists()
+
+
+@pytest.mark.parametrize("bad", ["stale", "malformed", "absent-source", "untrusted-name"])
+def test_old_inventory_never_overrules_a_fresh_composition(
+    repo: Path, ordinary_resume: Path, monkeypatch: pytest.MonkeyPatch, bad: str,
+) -> None:
+    rd = ordinary_resume
+    stored = hrb.hrr.read(rd, 1000)
+    inventory = stored["hoisted_fragments"]
+    victim = sorted((rd / PROMPTS_DIR).glob("*.md"))[0]
+    original = victim.read_bytes()
+    if bad == "absent-source":
+        inventory["obsolete-prompt"] = "0" * 64
+    elif bad == "untrusted-name":
+        inventory["../outside"] = "0" * 64
+    else:
+        inventory[victim.stem] = "wrong digest" if bad == "malformed" else "0" * 64
+    hrb.hrr.write(rd, stored)
+    (rd / PROMPTS_DIR / MANIFEST_FILE).unlink()
+    victim.unlink()
+    real = ask_compose.compose_ask_script
+    calls = []
+
+    def compose(**kwargs):
+        calls.append(1)
+        return real(**kwargs)
+
+    monkeypatch.setattr(ask_compose, "compose_ask_script", compose)
+    script, reason = hrb.recompose_script(repo, RUN)
+    assert script and not reason and _embedded_gate(script) == (True, False, None)
+    assert hrb.recompose_script(repo, RUN) == (script, "")
+    assert calls == [1] and victim.read_bytes() == original
+    fresh = hrb.hrr.read(rd, 1000)["hoisted_fragments"]
+    assert fresh[victim.stem] == hashlib.sha256(original).hexdigest()
+    assert "obsolete-prompt" not in fresh and "../outside" not in fresh
+
+
+@pytest.mark.parametrize("failure", ["compose", "publish", "record"])
+@pytest.mark.parametrize("persistent", [False, True])
+def test_one_retry_of_the_failed_step_then_backoff_only_on_persistent_failure(
+    repo: Path, ordinary_resume: Path, monkeypatch: pytest.MonkeyPatch, failure: str, persistent: bool,
+) -> None:
+    rd = ordinary_resume
+    (rd / PROMPTS_DIR / MANIFEST_FILE).unlink()
+    victim = sorted((rd / PROMPTS_DIR).glob("*.md"))[0]
+    original = victim.read_bytes()
+    victim.unlink()
+    prior = hrb.hrr.read(rd, 1000)["hoisted_fragments"]
+    compose = ask_compose.compose_ask_script
+    publish = hrb.asp.publish_bodies
+    attempts = []
+
+    def sometimes(step, call):
+        def run(*args, **kwargs):
+            attempts.append(step)
+            if step == failure and (persistent or attempts.count(step) == 1):
+                raise OSError(f"{step} unavailable")
+            return call(*args, **kwargs)
+
+        return run
+
+    write_record = hrb.hrr.write
+
+    def write(rd, record):
+        if record.get("composed_script_rel"):
+            return sometimes("record", write_record)(rd, record)
+        return write_record(rd, record)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(hrb.hrr, "write", write)
+        fault.setattr(ask_compose, "compose_ask_script", sometimes("compose", compose))
+        fault.setattr(hrb.asp, "publish_bodies", sometimes("publish", publish))
+        script, reason = hrb.recompose_script(repo, RUN)
+        assert attempts.count(failure) == 2
+        if failure == "publish":
+            assert attempts == ["compose", "publish", "publish"] + ([] if persistent else ["record"])
+        if failure == "record":
+            assert attempts == ["compose", "publish", "record", "record"]
+        assert not hrb.building(repo, RUN)
+        if persistent:
+            assert script is None and f"{failure} unavailable" in reason
+            assert not (rd / hrb.COMPOSED_SCRIPT_FILE).exists()
+            record = hrb.hrr.read(rd, 1000)
+            assert record["gate_verdict"]["halt"]["kind"] == "refusal"
+            assert record["hoisted_fragments"] == prior and hrb.hrr.in_backoff(record, time.time())
+            before = attempts.copy()
+            assert hrb.recompose_script(repo, RUN) == (None, reason)
+            assert attempts == before
+            record["retry_not_before"] = 0
+            hrb.hrr.write(rd, record)
+        else:
+            assert script and not reason and _embedded_gate(script) == (True, False, None)
+    restored, reason = hrb.recompose_script(repo, RUN)
+    assert restored and not reason and _embedded_gate(restored) == (True, False, None)
+    assert victim.read_bytes() == original and verify(rd) is None
+
+
+def test_prompt_lock_stall_sets_no_refusal_or_backoff(repo, ordinary_resume, monkeypatch):
+    rd = ordinary_resume
+    (rd / PROMPTS_DIR / MANIFEST_FILE).unlink()
+
+    def busy(*args, **kwargs):
+        raise hrb.LockTimeout("prompts still locked")
+
+    with monkeypatch.context() as m:
+        m.setattr(hrb.asp, "publish_bodies", busy)
+        script, reason = hrb.recompose_script(repo, RUN)
+    assert script is None and reason.startswith(hrb.PUBLICATION_STALL_PREFIX)
+    assert not hrb.hrr.in_backoff(hrb.hrr.read(rd, 1000), time.time())
+    restored, reason = hrb.recompose_script(repo, RUN)
+    assert restored and not reason and verify(rd) is None
+
+
+def test_modern_build_whose_record_vanished_cannot_reuse_the_script(
+    repo: Path, ordinary_resume: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rd = ordinary_resume
+    built = hrb.hrr.read(rd, 1000)
+    (rd / hrb.hrr.RESUME_FILE).unlink()
+    monkeypatch.setattr(hrb, "build", lambda *args: built)
+    script, reason = hrb.recompose_script(repo, RUN)
+    assert script is None and "changed during publication" in reason and hrb.retry_notice(reason)
+
+
+def test_recovery_defers_only_its_body_check_and_preserves_a_held_gate(
+    repo: Path, ordinary_resume: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_gate
+
+    rd = ordinary_resume
+    victim = sorted((rd / PROMPTS_DIR).glob("*.md"))[0]
+    other = repo / "other"
+    other_body = record_dir(other, RUN)
+    from coordinator_core.ops.dispatch_emit import ask_staged_prompts as asp
+
+    asp.publish_bodies(other_body / PROMPTS_DIR, {victim.stem: "original"})
+    asp.body_path(other_body / PROMPTS_DIR, victim.stem).unlink()
+    victim.unlink()
+
+    real = ask_compose.compose_ask_script
+
+    def checked(**kwargs):
+        assert ask_gate._staged_body_refusal({"run_id": RUN}, other)["halt"]["staged_body_kind"] == "missing"
+        with monkeypatch.context() as held:
+            held.setattr(ask_gate, "_peer_merge_held_reply", lambda *a: {"held": "branch held", "held_by": "peer"})
+            return real(**kwargs)
+
+    monkeypatch.setattr(ask_compose, "compose_ask_script", checked)
+    text, reason = hrb.recompose_script(repo, RUN)
+    assert text is not None, reason
+    assert _embedded_gate(text) == (False, True, None)
+    assert "branch held" in text
+    victim.unlink()
+    assert ask_gate._staged_body_refusal({"run_id": RUN}, repo)["halt"]["staged_body_kind"] == "missing"
+
+
+def test_a_reader_declines_reuse_during_each_publication_step(
+    repo: Path, ordinary_resume: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_staged_prompts as asp, op
+
+    monkeypatch.setattr(hrb.asp, "PUBLISH_LOCK_TIMEOUT_S", 0.01)
+    rd = ordinary_resume
+    manifest = rd / PROMPTS_DIR / MANIFEST_FILE
+    entries = json.loads(manifest.read_bytes())
+    entries["unreferenced"] = hashlib.sha256(b"lost extra").hexdigest()
+    manifest.write_text(json.dumps(entries))
+    seen = set()
+
+    def around(label, real, *, matches=lambda args: True):
+        def write(*args, **kwargs):
+            if not matches(args):
+                return real(*args, **kwargs)
+            assert hrb.recompose_script(repo, RUN)[0] is None
+            result = real(*args, **kwargs)
+            assert hrb.recompose_script(repo, RUN)[0] is None
+            seen.add(label)
+            return result
+
+        return write
+
+    monkeypatch.setattr(op, "_write_staged_prompt", around("body", op._write_staged_prompt))
+    monkeypatch.setattr(asp, "write_manifest", around("manifest", asp.write_manifest))
+    monkeypatch.setattr(hrb, "atomic_write_bytes", around("script", hrb.atomic_write_bytes))
+    monkeypatch.setattr(hrb.hrr, "write", around("record", hrb.hrr.write, matches=lambda args: args[1]["composed_script_rel"]))
+    script, reason = hrb.recompose_script(repo, RUN)
+    assert script is not None, reason
+    assert seen == {"body", "manifest", "script", "record"}
+    assert "unreferenced" not in json.loads(manifest.read_bytes())
+    assert _embedded_gate(script) == (True, False, None)
+
+
+def test_two_builders_and_a_snapshot_never_mix_script_and_record(
+    repo: Path, ordinary_resume: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    rd = ordinary_resume
+    after_script, release, waiting = Event(), Event(), Event()
+    real_compose = ask_compose.compose_ask_script
+    real_lock = hrb._generation_lock
+    real_write = hrb.hrr.write
+    calls = []
+
+    def gate(rd, *, timeout):
+        if timeout and after_script.is_set():
+            waiting.set()
+        return real_lock(rd, timeout=timeout)
+
+    def compose(**kwargs):
+        calls.append(len(calls) + 1)
+        return real_compose(**kwargs)
+
+    def write(rd, record):
+        if record["composed_script_rel"] and not after_script.is_set():
+            after_script.set()
+            assert release.wait(2)
+        return real_write(rd, record)
+
+    delivered = hrb.deliver_script
+    monkeypatch.setattr(hrb, "_generation_lock", gate)
+    monkeypatch.setattr(ask_compose, "compose_ask_script", compose)
+    monkeypatch.setattr(hrb, "deliver_script", lambda text: f"// generation {calls[-1]}\n" + delivered(text))
+    monkeypatch.setattr(hrb.hrr, "write", write)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(hrb.build, repo, RUN)
+        try:
+            assert after_script.wait(2)
+            second = pool.submit(hrb.build, repo, RUN)
+            assert waiting.wait(2)
+            assert calls == [1]
+            monkeypatch.setattr(hrb.asp, "PUBLISH_LOCK_TIMEOUT_S", 0.01)
+            text, reason = hrb.recompose_script(repo, RUN)
+            assert text is None and reason.startswith(hrb.PUBLICATION_STALL_PREFIX)
+        finally:
+            release.set()
+        assert first.result(timeout=3)["composed_script_rel"]
+        assert second.result(timeout=3)["composed_script_rel"]
+    assert calls == [1, 2]
+    kept = (rd / hrb.COMPOSED_SCRIPT_FILE).read_text()
+    assert "generation 2" in kept and "generation 1" not in kept
+    assert hrb.recompose_script(repo, RUN) == (kept, "")
+
+
+def test_a_write_error_after_manifest_replacement_leaves_no_reusable_script(
+    repo: Path, ordinary_resume: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_staged_prompts as asp
+
+    rd = ordinary_resume
+    prior = hrb.hrr.read(rd, 1000)["hoisted_fragments"]
+    (rd / PROMPTS_DIR / MANIFEST_FILE).unlink()
+    original = asp.write_manifest
+
+    def broken(prompts, inventory):
+        original(prompts, inventory)
+        raise OSError("failure after manifest replacement")
+
+    monkeypatch.setattr(asp, "write_manifest", broken)
+    script, reason = hrb.recompose_script(repo, RUN)
+    assert script is None and "failure after manifest replacement" in reason
+    assert (rd / PROMPTS_DIR / MANIFEST_FILE).is_file()
+    record = hrb.hrr.read(rd, 1000)
+    assert record["hoisted_fragments"] == prior and hrb.hrr.in_backoff(record, time.time())
+    assert not (rd / hrb.COMPOSED_SCRIPT_FILE).exists()
+
+
+@pytest.mark.twin_needs_script
+def test_staged_twin_reads_the_recovered_kept_script(repo: Path, ordinary_resume: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import launcher_staged_twin as twin
+
+    rd = ordinary_resume
+    (rd / PROMPTS_DIR / MANIFEST_FILE).unlink()
+    victim = sorted((rd / PROMPTS_DIR).glob("*.md"))[0]
+    original = victim.read_bytes()
+    victim.unlink()
+    raw = b'{"rows":[]}'
+    handle = {"path": (rd / "manifest.json").relative_to(repo).as_posix(),
+              "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)}
+    assert twin.ensure_twin(repo, handle["path"], raw, handle, max_bytes=10_000_000, refuse=ValueError) is None
+    assert victim.read_bytes() == original
+    assert _embedded_gate((rd / hrb.COMPOSED_SCRIPT_FILE).read_text()) == (True, False, None)
+
+
+def test_a_writer_cannot_publish_between_the_snapshot_record_and_script_reads(
+    repo: Path, ordinary_resume: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, get_ident
+
+    rd = ordinary_resume
+    original = (rd / hrb.COMPOSED_SCRIPT_FILE).read_text()
+    reader = get_ident()
+    attempted = Event()
+    initial_read = hrb.hrr.read
+    initial_lock = hrb._generation_lock
+    deliver = hrb.deliver_script
+
+    def lock(rd, *, timeout):
+        if get_ident() != reader:
+            attempted.set()
+        return initial_lock(rd, timeout=timeout)
+
+    monkeypatch.setattr(hrb, "_generation_lock", lock)
+    monkeypatch.setattr(hrb, "deliver_script", lambda text: "// rebuilt snapshot\n" + deliver(text))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        writers = []
+
+        def read(*args, **kwargs):
+            record = initial_read(*args, **kwargs)
+            if get_ident() == reader and not writers:
+                writers.append(pool.submit(hrb.build, repo, RUN))
+                assert attempted.wait(2)
+            return record
+
+        monkeypatch.setattr(hrb.hrr, "read", read)
+        assert hrb.recompose_script(repo, RUN) == (original, "")
+        assert writers[0].result(timeout=3)["composed_script_rel"]
+    current = (rd / hrb.COMPOSED_SCRIPT_FILE).read_text()
+    assert current.startswith("// rebuilt snapshot\n")
+    assert _embedded_gate(current) == _embedded_gate(original)
+    assert hrb.recompose_script(repo, RUN) == (current, "")
+
+
+def test_missing_during_composition_is_repaired_before_the_gate_is_served(
+    repo: Path, ordinary_resume: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rd = ordinary_resume
+    body = next((rd / PROMPTS_DIR).glob("*.md"))
+    original = body.read_bytes()
+    compose = ask_compose.compose_ask_script
+    calls = []
+
+    def remove_then_compose(**kwargs):
+        calls.append(1)
+        body.unlink()
+        return compose(**kwargs)
+
+    monkeypatch.setattr(ask_compose, "compose_ask_script", remove_then_compose)
+    record = hrb.build(repo, RUN)
+    script = (repo / record["composed_script_rel"]).read_text(encoding="utf-8")
+    assert body.read_bytes() == original and calls == [1]
+    assert _embedded_gate(script) == (True, False, None)
+    assert hrb.recompose_script(repo, RUN) == (script, "")
+
+
+@pytest.mark.parametrize("damage", ["script", "receipt", "malformed", "missing", "crlf", "empty"])
+def test_cached_script_uses_the_existing_receipt_and_records_replacement(
+    repo: Path, ordinary_resume: Path, monkeypatch: pytest.MonkeyPatch, damage: str,
+) -> None:
+    from coordinator_core.ops.dispatch_emit import emission_receipt
+
+    rd = ordinary_resume
+    kept = rd / hrb.COMPOSED_SCRIPT_FILE
+    receipt = emission_receipt.emission_receipt_path(kept)
+    compose = ask_compose.compose_ask_script
+    calls = []
+
+    def count(**kwargs):
+        calls.append(1)
+        return compose(**kwargs)
+
+    monkeypatch.setattr(ask_compose, "compose_ask_script", count)
+    if damage == "script":
+        kept.write_bytes(b"// hand edit\r\n")
+    elif damage == "receipt":
+        receipt.write_text(json.dumps({"sha256": "0" * 64}), encoding="utf-8")
+    elif damage == "malformed":
+        receipt.write_bytes(b"{")
+    elif damage in {"missing", "empty"}:
+        receipt.unlink()
+        if damage == "empty":
+            kept.write_bytes(b"")
+    else:
+        crlf = kept.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+        kept.write_bytes(crlf)
+        assert emission_receipt._write_emission_receipt(kept, None, {})
+    old = hashlib.sha256(kept.read_bytes()).hexdigest()
+    script, reason = hrb.recompose_script(repo, RUN)
+    assert script and not reason and _embedded_gate(script) == (True, False, None)
+    assert hrb.recompose_script(repo, RUN) == (script, "")
+    assert calls == ([] if damage in {"missing", "crlf"} else [1])
+    record = hrb.hrr.read(rd, 1000)
+    new = hashlib.sha256(kept.read_bytes()).hexdigest()
+    if old != new:
+        assert record["script_replacements"] == [f"sha256 {old} -> {new}"]
+    if damage in {"script", "empty"}:
+        assert old != new and "hand edit" not in script
+        again = hrb.build(repo, RUN)
+        assert again["script_replacements"][0] == f"sha256 {old} -> {new}"
+    if damage == "crlf":
+        assert old == new
+
+
+def test_miswritten_script_retries_publication_without_recomposing(
+    repo: Path, ordinary_resume: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rd = ordinary_resume
+    script = rd / hrb.COMPOSED_SCRIPT_FILE
+    script.unlink()
+    write = hrb.atomic_write_bytes
+    compose = ask_compose.compose_ask_script
+    events = []
+
+    def write_once_badly(path, data):
+        events.append("write")
+        return write(path, b"cut short" if events.count("write") == 1 else data)
+
+    monkeypatch.setattr(hrb, "atomic_write_bytes", write_once_badly)
+    monkeypatch.setattr(ask_compose, "compose_ask_script", lambda **kw: events.append("compose") or compose(**kw))
+    result, reason = hrb.recompose_script(repo, RUN)
+    assert result and not reason and _embedded_gate(result) == (True, False, None)
+    assert events == ["compose", "write", "write"]
+    assert script.read_bytes() == result.encode("utf-8")
+
+
+def test_record_storage_unavailable_names_the_error_without_returning_a_script(
+    repo: Path, ordinary_resume: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rd = ordinary_resume
+    (rd / PROMPTS_DIR / MANIFEST_FILE).unlink()
+    calls = []
+
+    def storage_error(path, record):
+        calls.append(record.get("retry_not_before"))
+        raise OSError("record drive full")
+
+    monkeypatch.setattr(hrb.hrr, "write", storage_error)
+    script, reason = hrb.recompose_script(repo, RUN)
+    assert not script and "record drive full" in reason and "could not save the retry time" in reason
+    assert not (rd / hrb.COMPOSED_SCRIPT_FILE).exists()
+    assert len(calls) == 3 and calls[:2] == [None, None] and calls[2] is not None

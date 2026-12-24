@@ -96,6 +96,14 @@ for _mod_name in [
     if _mod_file and not os.path.abspath(_mod_file).startswith(_REPO_ROOT):
         del sys.modules[_mod_name]
 
+
+# Capture the tripwire's live paths before removing overrides for collection and child processes.
+from coordinator_core.testing import setup_test_guard as _setup_test_guard  # noqa: E402
+
+_HOST_HOME_KEYS = ("CLAUDE_CONFIG_DIR", "CLAUDE_HOME", "CODEX_HOME", "GROK_HOME")
+_INHERITED_HOST_HOMES = {name: os.environ.pop(name) for name in _HOST_HOME_KEYS if name in os.environ}
+
+
 def _refuse_over_depth() -> None:
     """Exit 4 when this session nests past ``spawn_depth.MAX_DEPTH``.
 
@@ -120,6 +128,12 @@ _refuse_over_depth()
 from coordinator_core.testing import node_starts  # noqa: E402
 
 node_starts.install()
+
+# trap: a test faking sys.platform=win32 creates AppData/ under the real HOME unless the host's
+# engine's default slot dir is pinned first; pinning any other dir would split the spawn cap.
+from coordinator_core.machine_local_spawn import _slot_dir  # noqa: E402
+
+os.environ.setdefault("MACHINE_LOCAL_SLOT_DIR", str(_slot_dir()))
 
 _ENGINE_ROOT_ASSERTED_MODULES = ("coordinator_core", "coordinator_core.sizing_assemble")
 
@@ -534,6 +548,97 @@ def _rmtree_with_real_open(path: Path) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _real_home_tripwire(request):
+    # trap: coordinator/bin/tests replaces _isolate_settings_home, so restore opt-ins here.
+    if request.node.get_closest_marker("real_home"):
+        with pytest.MonkeyPatch.context() as mp:
+            for key, value in _INHERITED_HOST_HOMES.items():
+                if key not in os.environ:
+                    mp.setenv(key, value)
+            yield
+        return
+    yield from _setup_test_guard.real_home_tripwire(request)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_settings_home(request, tmp_path_factory):
+    yield from _setup_test_guard.isolate_settings_home(request, tmp_path_factory)
+
+
+_FILE_MANAGER_BINARIES = frozenset({"open", "explorer", "xdg-open"})
+
+
+def _file_manager_argv0(args) -> str:
+    """The file-manager binary a spawn would launch ("" when it is not one): argv[0] basename, or a shell string's first token."""
+    import os.path as _osp  # noqa: PLC0415
+    import shlex  # noqa: PLC0415
+
+    if isinstance(args, (str, bytes, os.PathLike)):
+        text = os.fsdecode(args)
+        try:
+            first = shlex.split(text, posix=os.name != "nt")[0]
+        except (ValueError, IndexError):
+            return ""
+    else:
+        try:
+            first = os.fsdecode(next(iter(args)))
+        except (StopIteration, TypeError):
+            return ""
+    name = _osp.basename(first.replace("\\", "/")).lower()
+    if name.endswith(".exe"):
+        name = name[:-4]
+    return name if name in _FILE_MANAGER_BINARIES else ""
+
+
+@pytest.fixture(autouse=True)
+def file_manager_spawns():
+    """Tripwire: a spawn of open, explorer or xdg-open (or os.startfile) raises instead of launching and fails the test at teardown.
+
+    Yields the recorded attempts; a test that provokes the tripwire on purpose asserts on and clears the list.
+    A test that replaces subprocess.Popen wholesale never reaches this patch, so a mocked launch stays legal.
+    """
+    import subprocess  # noqa: PLC0415
+
+    hits: list[str] = []
+    real_init = subprocess.Popen.__init__
+
+    def guarded_init(self, args, *a, **kw):
+        name = _file_manager_argv0(args)
+        if name:
+            hits.append(f"subprocess spawn of {name}: {args!r}")
+            raise AssertionError(f"test spawned a file manager ({name}); gate the launch or mock subprocess.Popen: {args!r}")
+        return real_init(self, args, *a, **kw)
+
+    def guarded_system(command):
+        name = _file_manager_argv0(command)
+        if name:
+            hits.append(f"os.system of {name}: {command!r}")
+            raise AssertionError(f"test spawned a file manager ({name}) via os.system: {command!r}")
+        return real_system(command)
+
+    def guarded_startfile(path, *a, **kw):
+        hits.append(f"os.startfile: {path!r}")
+        raise AssertionError(f"test called os.startfile({path!r}), which opens a file manager or viewer")
+
+    real_system = os.system
+    missing = object()
+    real_startfile = getattr(os, "startfile", missing)
+    subprocess.Popen.__init__ = guarded_init
+    os.system = guarded_system
+    os.startfile = guarded_startfile
+    try:
+        yield hits
+    finally:
+        subprocess.Popen.__init__ = real_init
+        os.system = real_system
+        if real_startfile is missing:
+            del os.startfile
+        else:
+            os.startfile = real_startfile
+    assert not hits, "file-manager launch attempted during the test: " + "; ".join(hits)
+
+
+@pytest.fixture(autouse=True)
 def _quarantine_real_home(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
     """Redirect every home-resolution env var into a per-test throwaway dir.
 
@@ -577,9 +682,11 @@ def _quarantine_real_home(request: pytest.FixtureRequest, tmp_path_factory: pyte
     # Native sessions are real operator identity, just like the real home. Unit
     # fixtures must supply their own values rather than inherit the Codex/agy/grok
     # session running pytest (which can otherwise claim test writes as live work).
-    for name in ("CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID", "GROK_SESSION_ID",
-                 "MUSE_SESSION_ID", "COORDINATOR_AGENT_VENDOR", "COORDINATOR_AGENT_MODEL", "COORDINATOR_AGENT_SESSION",
-                 "ANTIGRAVITY_APP_DATA_DIR", "AGY_BRAIN_DIR"):
+    for name in _HOST_HOME_KEYS + (
+        "COORDINATOR_SESSION_ID", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID", "GROK_SESSION_ID",
+        "MUSE_SESSION_ID", "COORDINATOR_AGENT_VENDOR", "COORDINATOR_AGENT_MODEL", "COORDINATOR_AGENT_SESSION",
+        "ANTIGRAVITY_APP_DATA_DIR", "AGY_BRAIN_DIR",
+    ):
         monkeypatch.delenv(name, raising=False)
 
     if _REAL_SETTINGS_HOME:

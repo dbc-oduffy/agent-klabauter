@@ -9,6 +9,7 @@ import pytest
 
 from coordinator_core.bash_guards import bump_foreign_repo_write as guard
 from coordinator_core.bash_guards.tests.test_bump_foreign_repo_write import (
+    _repo_template,  # noqa: F401 -- module-scoped autouse fixture `repos` copies from
     _git,
     _init_repo,
     _posix,

@@ -143,16 +143,20 @@ def publish_bodies(prompts_dir, bodies: dict[str, str], write=None) -> dict[str,
 
     put = write or atomic_write_bytes
     target = Path(prompts_dir)
+    if target.is_symlink() or (target / MANIFEST_FILE).is_symlink():
+        raise StagedBodyRefused(MANIFEST_FILE, "changed")
     target.mkdir(parents=True, exist_ok=True)
     for key, text in bodies.items():
         child = _CHILD_KEY.fullmatch(key)
         if child and child.group(2) != body_sha256(text):
             raise ValueError(f"phase child {key!r} does not hash to the sha256 its name carries")
+    written = manifest_of(bodies)
+    validate_inventory(written)
     with _publish_lock(target):
         undo: list[tuple[Path, bytes | None]] = []
         try:
             for name, text in bodies.items():
-                path = body_path(target, manifest_name(name))
+                path = _safe_body_path(target, manifest_name(name))
                 path.parent.mkdir(parents=True, exist_ok=True)
                 try:
                     undo.append((path, path.read_bytes()))
@@ -164,16 +168,17 @@ def publish_bodies(prompts_dir, bodies: dict[str, str], write=None) -> dict[str,
             except StagedBodyRefused:
                 prior = {}
             merged: dict[str, str] = {}
-            written = manifest_of(bodies)
+            published = {name.casefold() for name in written}
             for name, sha in prior.items():
-                if name in written:
+                if name.casefold() in published:
                     continue
                 try:
-                    if hashlib.sha256(body_path(target, name).read_bytes()).hexdigest() == sha:
+                    if hashlib.sha256(_safe_body_path(target, name).read_bytes()).hexdigest() == sha:
                         merged[name] = sha
-                except OSError:
+                except (OSError, StagedBodyRefused):
                     continue
-            merged.update(manifest_of(bodies))
+            merged.update(written)
+            validate_inventory(merged)
             write_manifest(target, merged)
         except BaseException:
             for path, old in reversed(undo):
@@ -219,8 +224,11 @@ def _read_manifest(prompts) -> dict[str, str] | None:
     """The parsed ``prompts/manifest.json``; None when absent; refuses as `MANIFEST_FILE` when unreadable or malformed."""
     import json
 
+    manifest_path = prompts / MANIFEST_FILE
+    if prompts.is_symlink() or manifest_path.is_symlink():
+        raise StagedBodyRefused(MANIFEST_FILE, "changed")
     try:
-        raw = (prompts / MANIFEST_FILE).read_bytes()
+        raw = manifest_path.read_bytes()
     except FileNotFoundError:
         return None
     except OSError:
@@ -229,30 +237,74 @@ def _read_manifest(prompts) -> dict[str, str] | None:
         manifest = json.loads(raw.decode("utf-8"))
     except ValueError:
         raise StagedBodyRefused(MANIFEST_FILE, "changed") from None
-    if not isinstance(manifest, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in manifest.items()):
-        raise StagedBodyRefused(MANIFEST_FILE, "changed")
+    validate_inventory(manifest)
     if not manifest and any(prompts.glob("*.md")):
         raise StagedBodyRefused(MANIFEST_FILE, "changed")
     return manifest
 
 
+_PROMPT_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+_RESERVED = re.compile(r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9])", re.IGNORECASE)
+
+
+def validate_inventory(inventory) -> None:
+    """Reject malformed names and digests before resolving any manifest entry as a path."""
+    if not isinstance(inventory, dict):
+        raise StagedBodyRefused(MANIFEST_FILE, "changed")
+    seen = set()
+    for name, digest in inventory.items():
+        if not isinstance(name, str) or not (
+            _CHILD_NAME.fullmatch(name)
+            or (_PROMPT_NAME.fullmatch(name) and not _RESERVED.fullmatch(name.split(".", 1)[0]))
+        ):
+            raise StagedBodyRefused(MANIFEST_FILE, "changed")
+        folded = name.casefold()
+        if folded in seen or not isinstance(digest, str) or not _DIGEST.fullmatch(digest):
+            raise StagedBodyRefused(MANIFEST_FILE, "changed")
+        seen.add(folded)
+
+
+def _safe_body_path(prompts, name: str) -> Path:
+    path = body_path(prompts, name)
+    if path.parent.is_symlink() or path.is_symlink():
+        raise StagedBodyRefused(name, "changed")
+    return path
+
+
 def _check_bodies(prompts, manifest: dict[str, str]) -> None:
     for name in sorted(manifest):
         try:
-            data = body_path(prompts, name).read_bytes()
+            data = _safe_body_path(prompts, name).read_bytes()
         except OSError:
             raise StagedBodyRefused(name, "missing") from None
         if hashlib.sha256(data).hexdigest() != manifest[name]:
             raise StagedBodyRefused(name, "changed")
 
 
-def verify(record_dir) -> None:
+def _verify_inventory(prompts, expected, *, previous=None) -> None:
+    manifest = _read_manifest(prompts)
+    if manifest is None:
+        if previous is not None:
+            raise previous
+        if expected:
+            raise StagedBodyRefused(MANIFEST_FILE, "missing")
+        return
+    for name, digest in expected.items():
+        if manifest.get(name) != digest:
+            kind = "changed" if name in manifest else "missing"
+            raise StagedBodyRefused(name, kind)
+    _check_bodies(prompts, manifest)
+
+
+def verify(record_dir, expected=None) -> None:
     """Check every body named in ``<record_dir>/prompts/manifest.json`` exists and hashes to its entry.
 
     Raises `StagedBodyRefused` naming the first body (sorted) that is `missing` or `changed`. Fail-closed: a
     manifest that is unreadable, not a flat name -> sha map, or empty beside staged `.md` bodies is refused as
     name `MANIFEST_FILE`, kind `changed`. No manifest at all is not checked (the emit route writes none).
-    A hash pass over the manifest only: no git, no directory-wide read of bodies the manifest does not name.
+    A recorded `expected` inventory requires its manifest entries and their exact digests. The check reads
+    only manifest entries and their bodies.
 
     The manifest read and hash pass run under the same per-prompts-dir lock `publish_bodies` holds across its
     bodies and manifest, so a reader only sees a finished (bodies, manifest) pair; a mismatch under the lock is
@@ -267,33 +319,27 @@ def verify(record_dir) -> None:
     from coordinator_core.locked_write import LockTimeout
 
     prompts = Path(record_dir) / PROMPTS_DIR
+    expected = {} if expected is None else expected
+    validate_inventory(expected)
     try:
         with _publish_lock(prompts):
-            manifest = _read_manifest(prompts)
-            if manifest is None:
-                return  # a run whose staging wrote no manifest (the emit route) has nothing hash-bound to check
-            _check_bodies(prompts, manifest)
+            _verify_inventory(prompts, expected)
             return
     except LockTimeout:
         pass
-    _verify_settled(prompts)
+    _verify_settled(prompts, expected)
 
 
-def _verify_settled(prompts) -> None:
-    """The lock-free read / settle / re-read pass, used only when the publish lock times out."""
-    manifest = _read_manifest(prompts)
-    if manifest is None:
-        return  # a run whose staging wrote no manifest (the emit route) has nothing hash-bound to check
+def _verify_settled(prompts, expected=None) -> None:
+    """Confirm one refusal after a concurrent publisher may have settled."""
+    expected = {} if expected is None else expected
     try:
-        _check_bodies(prompts, manifest)
+        _verify_inventory(prompts, expected)
         return
     except StagedBodyRefused as first:
         refusal = first
     _settle()
-    manifest = _read_manifest(prompts)
-    if manifest is None:
-        raise refusal
-    _check_bodies(prompts, manifest)
+    _verify_inventory(prompts, expected, previous=refusal)
 
 
 def main(argv: list[str]) -> int:

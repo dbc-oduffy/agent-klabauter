@@ -794,20 +794,22 @@ int main(int argc, char **argv) {
         static const char *const loss[] = {
             "git reset --hard", "git reset -q --hard HEAD~1", "git clean -fd", "git clean --force -d", "ls && git clean -f; echo x",
             "git -C sub -c a.b=c reset --hard origin/x", "bash -c 'git reset --hard'", "GIT_DIR=x git reset --hard",
-            "echo \\\"$(git reset --hard)\\\"", "git clean -f -e -n", NULL };
+            "echo \\\"$(git reset --hard)\\\"", "git clean -f -e -n", "git checkout -- .", "git checkout -f -- .", "git checkout -f",
+            "git checkout -f main", "git switch -f main", "git switch --discard-changes main", "git restore .", "git restore -SW .", NULL };
         static const char *const no_loss[] = {
             "git reset --soft HEAD~1", "git reset -- --hard", "git clean -n", "git clean -nfd", "git clean -fd --dry-run", "git clean -d -ef",
-            "git commit -m 'then git reset --hard'", "echo git reset --hard", "cat <<EOF\\ngit clean -fd\\nEOF", "git status", NULL };
-        static const char *const counted[] = { "git checkout -- .", "git checkout -f", "git restore .", NULL };
+            "git commit -m 'then git reset --hard'", "echo git reset --hard", "cat <<EOF\\ngit clean -fd\\nEOF", "git status",
+            "git checkout -f -- a.py", "git checkout -bfix", "git switch -cfix", "git switch --force-create topic", "git restore --staged .", NULL };
         for (const char *const *c = loss; *c; c++) check_work_loss("Bash", *c, "", 1);
         for (const char *const *c = no_loss; *c; c++) check_work_loss("Bash", *c, "", 0);
-        for (const char *const *c = counted; *c; c++) check_work_loss("Bash", *c, "", 2);
         check_work_loss("PowerShell", "git reset `\\n --hard", "", 1);
         check_work_loss("PowerShell", "git commit -m @'\\ngit reset --hard\\n'@", "", 0);
         check_work_loss("Bash", "git reset --hard", "\"env\":{\"COORDINATOR_ALLOW_ORPHAN\":\"1\"},", 2);
         check_work_loss("Bash", "git reset --hard", "\"env\":{\"COORDINATOR_OVERRIDE_GIT_REVERT\":\"1\"},", 2);
         check_work_loss("Bash", "git clean -f", "\"env\":{\"COORDINATOR_OVERRIDE_GIT_CLEAN\":\"1\"},", 2);
         check_work_loss("Bash", "git clean -f", "\"env\":{\"COORDINATOR_ALLOW_ORPHAN\":\"1\"},", 1);
+        check_work_loss("Bash", "git switch -f x", "\"env\":{\"COORDINATOR_OVERRIDE_GIT_REVERT\":\"1\"},", 2);
+        check_work_loss("Bash", "git switch -f x", "\"env\":{\"COORDINATOR_ALLOW_ORPHAN\":\"1\"},", 1);
         check_work_loss("Read", "git reset --hard", "", 0);
         check_work_loss("Bash", "\\n\\\\  git reset --hard", "", 0); /* an empty first line is kept */
         check_int("work-loss/late", door_error_no_verdict(JSONRPC_WARM_DISPATCH_INDETERMINATE, "x"), DOOR_NO_VERDICT_LATE);

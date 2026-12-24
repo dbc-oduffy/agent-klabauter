@@ -177,7 +177,10 @@ def test_resume_paused_recomposes_after_the_plan_gains_claims_and_reuses_an_unch
     assert first["exit_code"] == 0, first
     script = Path(first["script_path"])
     first_hash = hrr.read(rd, 1000)["fingerprint"]["plan_sha256"]
+    from coordinator_core.ops.dispatch_emit import emission_receipt
+
     script.write_text(script.read_text(encoding="utf-8") + "\n// kept marker\n", encoding="utf-8")
+    assert emission_receipt._write_emission_receipt(script, None, {})
 
     again = halt_pauses.resume_paused({"run_id": RUN}, repo)
     assert again["exit_code"] == 0 and "// kept marker" in Path(again["script_path"]).read_text(encoding="utf-8")
@@ -326,6 +329,20 @@ def test_an_unsized_halt_stays_off_resume_paused_and_the_refusal_names_the_aband
 def test_resume_paused_refuses_an_unsafe_run_id(repo: Path, bad) -> None:
     reply = halt_pauses.resume_paused({"run_id": bad}, repo)
     assert reply["exit_code"] == 1 and "safe path segment" in reply["error"]
+
+
+@pytest.mark.parametrize("kind", ["pack", "publication"])
+def test_resume_paused_counts_no_attempt_for_a_stall(repo, monkeypatch, kind):
+    rd = _halt(repo)
+    hrb = halt_resume_build
+    prefix = hrb.STALL_REASON_PREFIX if kind == "pack" else hrb.PUBLICATION_STALL_PREFIX
+    monkeypatch.setattr(hrb, "recompose_script", lambda *a: (None, prefix + " busy"))
+    halt_pauses._journaled_provider_hash(repo, RUN)
+    before = {p.name: p.read_bytes() for p in rd.iterdir() if p.is_file()}
+    reply = halt_pauses.resume_paused({"run_id": RUN}, repo)
+    assert reply["retryable"] and not reply["applied"] and reply["exit_code"] == 1
+    assert "Retry the same call" in reply["error"] and "Clear that cause" not in reply["error"]
+    assert {p.name: p.read_bytes() for p in rd.iterdir() if p.is_file()} == before
 
 
 def test_resume_paused_carries_the_compose_refusal_reason(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:

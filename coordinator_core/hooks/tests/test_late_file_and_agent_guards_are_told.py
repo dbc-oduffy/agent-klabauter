@@ -152,4 +152,4 @@ def test_a_nested_dispatcher_that_runs_late_is_told_once(monkeypatch, log, tmp_p
     ("git clean --f --d", None), ("git reset --soft HEAD~1", None),
 ])
 def test_git_takes_any_unambiguous_start_of_a_long_option(command, form):
-    assert (uwl.form_of(command) or (None,))[0] == form
+    assert uwl.form_of(command) == form

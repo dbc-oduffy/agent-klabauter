@@ -590,8 +590,8 @@ def test_a_registered_scratch_root_is_exempt_in_the_fallback_and_the_door(door, 
     payload = _elsewhere(beside, "rm -rf {repo}")
     try:
         for text, refused in (("", True), ('"paths.scratch_root" = "C:/other"\n', True),
-                              ('a = 1\n"paths.scratch_root" = \'%s\'  # note\n' % beside["repo"], False),
-                              ('[paths]\nscratch_root = "%s"\n' % beside["repo"], False)):
+                              ('a = 1\n"paths.scratch_root" = \'%s\'  # note\n' % beside["parent"], False),
+                              ('[paths]\nscratch_root = "%s"\n' % beside["parent"], False)):
             (registry / "registry.local.toml").write_text(text, encoding="utf-8")
             assert bool(protected_rm_target.native_refusal(payload)) is refused, text
             assert bool(_reason(_run_door(harness._exe, harness.root, payload))) is refused, text
