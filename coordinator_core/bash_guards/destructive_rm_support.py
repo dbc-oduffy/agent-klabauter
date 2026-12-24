@@ -497,23 +497,21 @@ def _reason_by_name(canonical: str, contents: bool, session_cwd: str, memo: Dict
         return in_settings
     if any(_is_strict_ancestor(k, _keys_of(_home_paths())) for k in keys):
         return ("empties a directory that contains " if contents else "contains ") + "the home directory"
-    registered = memo.get("storage")
-    if registered is None:
-        registered = memo["storage"] = StorageRoots()
-    in_storage = registered.reason(canonical, contents)
-    if in_storage:
-        return in_storage
     repos = memo.get("repos")
     if repos is None:
         repos = memo["repos"] = _keys_of([_enclosing_repo(session_cwd)] + _registered_repo_paths())
-    if any(_is_strict_ancestor(k, repos) for k in keys):
-        if _is_scratch_or_temp(canonical):
-            return None
-        return ("empties a directory that contains " if contents else "contains ") + "a repository"
-    if contents and (keys & repos or (_statable(canonical) and os.path.exists(os.path.join(canonical, ".git")))):
-        if not _is_scratch_or_temp(canonical):
-            return "empties a repository root"
-    return None
+    above = any(_is_strict_ancestor(k, repos) for k in keys)
+    named = bool(keys & repos)
+    lost = above or contents and (named or (_statable(canonical) and os.path.exists(os.path.join(canonical, ".git"))))
+    free = bool(lost or named) and _is_scratch_or_temp(canonical)
+    if lost and not free:
+        if above:
+            return ("empties a directory that contains " if contents else "contains ") + "a repository"
+        return "empties a repository root"
+    registered = memo.get("storage")
+    if registered is None:
+        registered = memo["storage"] = StorageRoots()
+    return registered.reason(canonical, contents, repos=not free)
 
 
 def _protected_rm_target(

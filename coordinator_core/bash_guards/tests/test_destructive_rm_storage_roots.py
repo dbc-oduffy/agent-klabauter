@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Callable, Dict
+from typing import Callable, Dict, Iterator
 
 import pytest
 
@@ -36,8 +36,12 @@ both = pytest.mark.parametrize("judge", [_by_engine, _by_fallback])
 
 
 @pytest.fixture
-def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
-    w = tmp_path.resolve() / "w"
+def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
+    with forms.open_ground(tmp_path, monkeypatch) as ground:
+        yield _built(ground / "w", monkeypatch)
+
+
+def _built(w: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     for folder in forms.FOLDERS:
         (w / folder).mkdir(parents=True, exist_ok=True)
     for file in forms.FILES:
@@ -124,5 +128,6 @@ def test_a_first_level_folder_that_cannot_be_listed_is_refused(
     def fails(_path: str) -> None:
         raise PermissionError
 
-    monkeypatch.setattr(protected_rm_target.os, "scandir", fails)
-    assert _asked(judge, w, "rm -rf {w}/disk/durable/empty") == forms.REFUSED
+    with monkeypatch.context() as patched:
+        patched.setattr(protected_rm_target.os, "scandir", fails)
+        assert _asked(judge, w, "rm -rf {w}/disk/durable/empty") == forms.REFUSED

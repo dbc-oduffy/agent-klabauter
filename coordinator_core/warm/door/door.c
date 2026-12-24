@@ -2175,8 +2175,8 @@ typedef char door_hook_bounds_match_core_h[
 /* `door_submission_kind` of the payload in `g_hook_payload`. */
 #define g_submission_kind (door_call()->submission_kind)
 static int door_wd_emit_submission(int delivered);
-static int work_loss_state(char *form, size_t cap);
-static int work_loss_logged(void);
+static int work_loss_state(char *form, size_t cap, char *text, size_t tcap);
+static int work_loss_logged(char *text, size_t tcap);
 #define g_leg_started_ticks (door_call()->leg_started_ticks)
 static void door_enter_leg(const char *leg) { g_leg = leg; g_leg_started_ticks = GetTickCount64(); }
 static int door_read_deadline_ms_for_mode(void);
@@ -2234,10 +2234,11 @@ static void door_wd_expire(void) {
             ExitProcess(0);
         }
         g_no_verdict = g_wd_delivered ? DOOR_NO_VERDICT_LATE : 0;
-        if (work_loss_state(NULL, 0) == 1 && buf_init(&deny, 512) &&
-            door_built(build_hook_deny_envelope(&deny, DOOR_WORK_LOSS_REFUSAL))) {
+        char loss_text[DOOR_WORK_LOSS_TEXT];
+        if (work_loss_state(NULL, 0, loss_text, sizeof loss_text) == 1 && buf_init(&deny, 512) &&
+            door_built(build_hook_deny_envelope(&deny, loss_text))) {
             write_all(hout, deny.data, deny.len);
-            work_loss_logged();
+            work_loss_logged(NULL, 0);
             ExitProcess(0);
         }
     }
@@ -2812,16 +2813,16 @@ static void hook_precheck_prepare(void) {
 }
 
 /* `door_work_loss_without_verdict` of this call: 0 unless a guard question ran out of time. */
-static int work_loss_state(char *form, size_t cap) {
+static int work_loss_state(char *form, size_t cap, char *text, size_t tcap) {
     if (!g_no_verdict || !g_door_hook_mode || !g_hook_payload ||
         !door_hook_call_reverdicts_cold(g_hook_op, g_hook_payload, g_hook_payload_len)) return 0;
-    return door_work_loss_without_verdict(g_hook_payload, g_hook_payload_len, form, cap);
+    return door_work_loss_without_verdict(g_hook_payload, g_hook_payload_len, g_no_verdict, form, cap, text, tcap);
 }
 
 /* `work_loss_state`, with the line that counts it. */
-static int work_loss_logged(void) {
+static int work_loss_logged(char *text, size_t tcap) {
     char form[32] = "", cause[120];
-    int state = work_loss_state(form, sizeof form);
+    int state = work_loss_state(form, sizeof form, text, tcap);
     if (!state) return 0;
     snprintf(cause, sizeof cause, "work-loss %s, %s: %s", state == 1 ? "refused" : "allowed",
              g_no_verdict == DOOR_NO_VERDICT_WORKER_LOST ? "the guard's worker died" : "no guard verdict in time", form);
@@ -2832,15 +2833,15 @@ static int work_loss_logged(void) {
 
 /* 1 when the call was refused here; an allowed work-loss command only leaves its log line. */
 static int emit_work_loss_refusal(int *rc) {
-    if (work_loss_logged() != 1) return 0;
-    *rc = emit_hook_deny(g_no_verdict == DOOR_NO_VERDICT_WORKER_LOST ? DOOR_WORK_LOSS_WORKER_LOST
-                                                                     : DOOR_WORK_LOSS_REFUSAL);
+    char text[DOOR_WORK_LOSS_TEXT];
+    if (work_loss_logged(text, sizeof text) != 1) return 0;
+    *rc = emit_hook_deny(text);
     return 1;
 }
 
 static int emit_precheck_if_matched(void) {
     if (!g_precheck_armed || g_precheck_env.len == 0) return 0;
-    if (work_loss_state(NULL, 0) == 1) return 0; /* the rewrite is an allow */
+    if (work_loss_state(NULL, 0, NULL, 0) == 1) return 0; /* the rewrite is an allow */
     write_all(GetStdHandle(STD_OUTPUT_HANDLE), g_precheck_env.data, g_precheck_env.len);
     return 1;
 }

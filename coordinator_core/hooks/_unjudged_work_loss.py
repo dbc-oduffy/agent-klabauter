@@ -4,7 +4,7 @@ see what is uncommitted, and asking again gets a real answer.
 external-constraint: DR-402 lets a call proceed when its guard gave no verdict, except where a guard against
 unrecoverable loss says so at its own site; this is that site, for the forms of `_OVERRIDES`, and only when the
 engine was reached (`residency.answers_for_engine`; state/apm-rulings/2026-12-23-git-reset-clean-without-verdict.md,
-state/apm-rulings/2026-12-24-forced-checkout-without-verdict.md). With the
+state/apm-rulings/2026-12-24-forced-checkout-without-verdict.md, 2026-12-24-recursive-delete-late-answer.md). With the
 engine down or its imports broken they proceed, since a refusal would block the repair and a retry could not help.
 Keep it apart from `_irreversible_shapes._IRREVERSIBLE`, which serves that case. Stdlib only.
 """
@@ -16,12 +16,36 @@ import re
 import threading
 from typing import Any, Iterator, List, Optional, Tuple
 
-from coordinator_core.protected_rm_target import _PS_HOSTS, _as_judged, _nested_command, _quoted_segments, _verb_and_args
+from coordinator_core.protected_rm_target import (
+    _PS_HOSTS, _as_judged, _nested_command, _quoted_segments, _verb_and_args, repository_target,
+)
 
 REFUSAL = "The guard gave no verdict in time; this can destroy uncommitted work. Run it again."
 WORKER_LOST = "The guard's worker stopped before it gave a verdict; this can destroy uncommitted work. Run it again."
 
+#: Every refusal for a late answer starts with it.
+LATE_START = "The guard gave no verdict in time"
+DELETE_REFUSAL = (
+    "The guard gave no verdict in time on '%.300s', which is inside a git repository; untracked files there cannot be "
+    "restored. Run it again. If you named many folders, name fewer per command."
+)
+DELETE_WORKER_LOST = (
+    "The guard's worker stopped before it gave a verdict on '%.300s', which is inside a git repository; untracked files "
+    "there cannot be restored. Run it again."
+)
+BARE_REFUSAL = (
+    "The guard gave no verdict in time on '%.300s', which is a bare git repository; its history cannot be restored. "
+    "Run it again."
+)
+BARE_WORKER_LOST = (
+    "The guard's worker stopped before it gave a verdict on '%.300s', which is a bare git repository; its history cannot "
+    "be restored. Run it again."
+)
+#: A recursive delete of something in a git repository, or of a bare one (`protected_rm_target.repository_target`).
+DELETE = "recursive delete"
+
 _OVERRIDES = {
+    DELETE: ("COORDINATOR_ALLOW_RM",),
     "git reset --hard": ("COORDINATOR_ALLOW_ORPHAN", "COORDINATOR_OVERRIDE_GIT_REVERT"),
     "git clean -f": ("COORDINATOR_OVERRIDE_GIT_CLEAN",),
     "git checkout -f": ("COORDINATOR_OVERRIDE_GIT_REVERT",),
@@ -180,16 +204,43 @@ def form_of(command: Any, powershell: bool = False) -> Optional[str]:
     return None
 
 
-def refusal(payload: dict) -> Optional[str]:
-    """`REFUSAL` for a shell payload of a refused form that carries no override, else None. Counts nothing."""
-    tool_input, env = payload.get("tool_input"), payload.get("env")
+def _loss(payload: dict, env: dict) -> Tuple[Optional[str], Optional[Tuple[str, bool]], bool]:
+    """(the form, its `repository_target` where it is a delete, whether an override allows it) of the first command in a shell
+    payload that destroys work and has no override, else of the first that has one, else (None, None, False)."""
+    tool_input = payload.get("tool_input")
     command = tool_input.get("command") if isinstance(tool_input, dict) else None
+    if not isinstance(command, str):
+        return None, None, False
     form = form_of(command, payload.get("tool_name") == "PowerShell")
-    env = env if isinstance(env, dict) else os.environ
-    return REFUSAL if form and not any(env.get(name) == "1" for name in _OVERRIDES[form]) else None
+    if form and not any(env.get(name) == "1" for name in _OVERRIDES[form]):
+        return form, None, False
+    cwd = payload.get("cwd")
+    target = repository_target(command, cwd if isinstance(cwd, str) else "")
+    if target and env.get(_OVERRIDES[DELETE][0]) != "1":
+        return DELETE, target, False
+    return (form, None, True) if form else (DELETE, target, True) if target else (None, None, False)
 
 
-#: (session, folder, command) of each refusal still waiting for its retry, oldest first.
+def _said(form: str, target: Optional[Tuple[str, bool]], state: str) -> str:
+    if form == DELETE and target:
+        late, lost = (BARE_REFUSAL, BARE_WORKER_LOST) if target[1] else (DELETE_REFUSAL, DELETE_WORKER_LOST)
+        return (lost if state == LOST else late) % target[0]
+    return WORKER_LOST if state == LOST else REFUSAL
+
+
+def destroys_work(payload: dict) -> bool:
+    """Whether a shell payload runs a command this module refuses or, with an override, counts."""
+    return _loss(payload, {})[0] is not None
+
+
+def refusal(payload: dict) -> Optional[str]:
+    """The refusal for a shell payload of a refused form that carries no override, else None. Counts nothing."""
+    env = payload.get("env")
+    form, target, allowed = _loss(payload, env if isinstance(env, dict) else os.environ)
+    return _said(form, target, LATE) if form and not allowed else None
+
+
+#: (session, folder, command) -> form of each refusal still waiting for its retry, oldest first.
 _waiting: dict = {}
 _waiting_lock = threading.Lock()
 _WAITING_MAX = 256
@@ -204,29 +255,27 @@ def settle(payload: Any, env: Any, state: str) -> Tuple[Optional[str], Optional[
     """(the refusal, the event to count, the form) for the reply to a PreToolUse shell question.
     Events: `refused`, `retry-refused`, both with `worker-lost-` in front where that was the cause;
     `retry-judged`; `broken-allowed`; and `allowed` for an override."""
-    judged = state == JUDGED
     if not isinstance(payload, dict) or payload.get("hook_event_name") != "PreToolUse":
         return None, None, ""
     if payload.get("tool_name") not in ("Bash", "PowerShell") or not isinstance(payload.get("tool_input"), dict):
         return None, None, ""
-    command = payload["tool_input"].get("command")
-    if judged and not _waiting:
-        return None, None, ""
-    form = form_of(command, payload["tool_name"] == "PowerShell")
+    key = (payload.get("session_id"), payload.get("cwd"), payload["tool_input"].get("command"))
+    if state == JUDGED:
+        with _waiting_lock:
+            form = _waiting.pop(key, None) if _waiting and isinstance(key[2], str) else None
+        return None, "retry-judged" if form else None, form or ""
+    env = payload["env"] if isinstance(payload.get("env"), dict) else env if isinstance(env, dict) else {}
+    form, target, allowed = _loss(payload, env)
     if not form:
         return None, None, ""
     if state == BROKEN:
         return None, "broken-allowed", form
-    key = (payload.get("session_id"), payload.get("cwd"), command)
     with _waiting_lock:
         again = _waiting.pop(key, None) is not None
-        if judged:
-            return None, "retry-judged" if again else None, form
-        env = payload["env"] if isinstance(payload.get("env"), dict) else env if isinstance(env, dict) else {}
-        if any(env.get(name) == "1" for name in _OVERRIDES[form]):
+        if allowed:
             return None, "allowed", form
         while len(_waiting) >= _WAITING_MAX:
             _waiting.pop(next(iter(_waiting)))
-        _waiting[key] = True
+        _waiting[key] = form
     event = "retry-refused" if again else "refused"
-    return (WORKER_LOST, f"worker-lost-{event}", form) if state == LOST else (REFUSAL, event, form)
+    return _said(form, target, state), f"worker-lost-{event}" if state == LOST else event, form

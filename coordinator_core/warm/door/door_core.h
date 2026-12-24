@@ -565,12 +565,27 @@ int door_native_guard_verdict(const char *payload, size_t plen, char *reason, si
 int door_protected_delete_verdict(const char *payload, size_t plen, char *reason, size_t rcap);
 
 /* For a call the engine took and gave no verdict on in time: 1 when a PreToolUse Bash or PowerShell command runs
- * one of the git forms that destroy uncommitted work (`wl_git`; refuse it with one of the texts below), 2 when an
- * override allows it and it is only counted, else 0. `form` receives the command's name. Reads env only; no spawn,
- * no file. */
+ * one of the git forms that destroy uncommitted work (`wl_git`) or recursively deletes something in a git repository or a bare one,
+ * 2 when an override allows it and it is only counted, else 0. `why` is DOOR_NO_VERDICT_LATE or _WORKER_LOST; `form`
+ * receives the command's name, `text` the refusal. For a delete it looks at file attributes and the machine registry;
+ * no spawn. */
 #define DOOR_WORK_LOSS_REFUSAL "The guard gave no verdict in time; this can destroy uncommitted work. Run it again."
 #define DOOR_WORK_LOSS_WORKER_LOST     "The guard's worker stopped before it gave a verdict; this can destroy uncommitted work. Run it again."
-int door_work_loss_without_verdict(const char *payload, size_t plen, char *form, size_t cap);
+#define DOOR_DELETE_REFUSAL \
+    "The guard gave no verdict in time on '%.300s', which is inside a git repository; untracked files there cannot be " \
+    "restored. Run it again. If you named many folders, name fewer per command."
+#define DOOR_DELETE_WORKER_LOST \
+    "The guard's worker stopped before it gave a verdict on '%.300s', which is inside a git repository; untracked files " \
+    "there cannot be restored. Run it again."
+#define DOOR_BARE_REFUSAL \
+    "The guard gave no verdict in time on '%.300s', which is a bare git repository; its history cannot be restored. " \
+    "Run it again."
+#define DOOR_BARE_WORKER_LOST \
+    "The guard's worker stopped before it gave a verdict on '%.300s', which is a bare git repository; its history cannot " \
+    "be restored. Run it again."
+#define DOOR_WORK_LOSS_TEXT 640
+int door_work_loss_without_verdict(const char *payload, size_t plen, int why, char *form, size_t cap,
+                                   char *text, size_t tcap);
 
 /* 1 when a guard's reply says its own time ran out before a verdict (`preuse_bash_dispatch.NO_VERDICT_NOTICE`). */
 int door_reply_ran_out_of_time(const char *out, size_t len);

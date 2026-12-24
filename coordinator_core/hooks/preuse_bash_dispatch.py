@@ -165,13 +165,15 @@ def _handler(params: dict, repo_root=None) -> dict:
 
 #: `warm.server._settle_unjudged` and the door know a reply without a verdict by this text.
 NO_VERDICT_NOTICE = "coordinator: guard did not finish in time; allowed, not evaluated."
+#: Its own text: the rest of the command was judged, and asking again would run out of time again.
+RECORDS_NOTICE = "coordinator: a record folder was too large to search for untracked files; allowed, that part not evaluated."
 _CRASH_NOTICE = f"coordinator: the shell guards crashed; allowed, not evaluated. {NOT_RUN_NOTICE}"
 
 
 def no_verdict(params: dict, late: bool = True) -> dict:
     """The answer when time ran out (`late`) or the shell guards crashed before any verdict: the commands that destroy
     what cannot be got back are refused, any other is allowed and told so. Leaves one line in the fail-open log.
-    The git forms of `_unjudged_work_loss` pass with the notice after a crash, and in a run without the engine: there
+    The forms of `_unjudged_work_loss` pass with the notice after a crash, and in a run without the engine: there
     asking again need not help, and a refusal would block the repair. Never raises."""
     refusal = native_refusal(params)
     try:
@@ -193,13 +195,13 @@ def no_verdict(params: dict, late: bool = True) -> dict:
     return {"systemMessage": notice, **context_only("PreToolUse", notice)}
 
 
-def _with_notice(out: object) -> dict:
+def _with_notice(out: object, notice: str = NO_VERDICT_NOTICE) -> dict:
     """`out` with the notice that a guard did not finish; its own message, context and rewrite stay."""
     out = out if isinstance(out, dict) else {}
     specific = out.get("hookSpecificOutput")
     specific = specific if isinstance(specific, dict) else {"hookEventName": "PreToolUse"}
-    joined = [text for text in (specific.get("additionalContext"), NO_VERDICT_NOTICE) if text]
-    said = [text for text in (out.get("systemMessage"), NO_VERDICT_NOTICE) if text]
+    joined = [text for text in (specific.get("additionalContext"), notice) if text]
+    said = [text for text in (out.get("systemMessage"), notice) if text]
     return {**out, "systemMessage": "\n".join(said),
             "hookSpecificOutput": {**specific, "additionalContext": "\n".join(joined)}}
 
@@ -243,7 +245,7 @@ def _run_chain(params: dict) -> dict:
 
     try:
         with leg("prelude"):
-            from coordinator_core.bash_guards.dispatch import evaluate_payload_json, lookup_unanswered
+            from coordinator_core.bash_guards.dispatch import evaluate_payload_json, lookup_unanswered, records_unread
             from coordinator_core.hooks._guard_policy_inputs import (
                 engine_resolution_class as _engine_resolution_class,
                 policy_file_for as _policy_file_for,
@@ -260,6 +262,7 @@ def _run_chain(params: dict) -> dict:
             resolution_class = _engine_resolution_class()
         out = evaluate_payload_json(raw, policy_file=policy_file, resolution_class=resolution_class)
         unanswered = lookup_unanswered() and not _is_deny(out)
+        records = records_unread() and not unanswered and not _is_deny(out)
     except DeadlineStop:
         raise
     except Exception as exc:
@@ -269,13 +272,16 @@ def _run_chain(params: dict) -> dict:
         refusal = no_verdict(params)
         if _is_deny(refusal):
             out, unanswered = refusal, False
+    if records:
+        log_unjudged(params, "the search of a record folder did not finish", False)
+    notice = NO_VERDICT_NOTICE if unanswered else RECORDS_NOTICE if records else None
     # A chain that finished without an objection has judged: a later leg running late is no missing verdict.
-    hold_verdict(_with_notice(out) if unanswered else out if isinstance(out, dict) else no_advisory())
+    hold_verdict(_with_notice(out, notice) if notice else out if isinstance(out, dict) else no_advisory())
     with leg("render"):
         if _is_deny(out):
             return out
         after = _after_chain(params, out)
-        return _with_notice(after) if unanswered and not _is_deny(after) else after
+        return _with_notice(after, notice) if notice and not _is_deny(after) else after
 
 
 def _open_shell_window(params: dict) -> None:

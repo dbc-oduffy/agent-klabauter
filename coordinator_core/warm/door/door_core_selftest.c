@@ -146,13 +146,13 @@ static int run_native_guard_mode(void) {
     return 0;
 }
 
-/* `--work-loss`: payloads from stdin, one per line; prints `<state> <form>` for each. */
+/* `--work-loss`: payloads from stdin, one per line; prints `<state> <form>` for each, for a delete a tab and the refusal behind it. */
 static int run_work_loss_mode(void) {
     static char line[1 << 18];
     while (fgets(line, sizeof line, stdin)) {
-        char form[32];
-        int r = door_work_loss_without_verdict(line, strlen(line), form, sizeof form);
-        printf("%d %s\n", r, form);
+        char form[32], text[DOOR_WORK_LOSS_TEXT];
+        int r = door_work_loss_without_verdict(line, strlen(line), DOOR_NO_VERDICT_LATE, form, sizeof form, text, sizeof text);
+        printf("%d %s%s%s\n", r, form, strcmp(form, "recursive delete") ? "" : "\t", strcmp(form, "recursive delete") ? "" : text);
     }
     return 0;
 }
@@ -229,7 +229,7 @@ static void check_work_loss(const char *tool, const char *cmd, const char *env, 
     snprintf(payload, sizeof payload,
              "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"%s\",%s\"tool_input\":{\"command\":\"%s\"}}", tool, env, cmd);
     snprintf(label, sizeof label, "work-loss/%s/%.60s%.80s", tool, env, cmd);
-    check_int(label, door_work_loss_without_verdict(payload, strlen(payload), NULL, 0), want);
+    check_int(label, door_work_loss_without_verdict(payload, strlen(payload), DOOR_NO_VERDICT_LATE, NULL, 0, NULL, 0), want);
 }
 
 static void print_hex(const char *label, const char *data, size_t len) {

@@ -134,13 +134,6 @@ def test_a_refusal_made_from_the_text_alone_still_wins(silent_git, tmp_path, mon
 _KEEP = "git reset --keep HEAD~1"
 
 
-def test_an_unanswered_lookup_does_not_lose_the_legs_after_the_chain(silent_git, tmp_path, monkeypatch):
-    said = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                   "permissionDecisionReason": "survey first"}}
-    monkeypatch.setattr(preuse_bash_dispatch, "_prefire_deny", lambda _params: said)
-    assert _refused(_ask(_KEEP, tmp_path)) == "survey first"
-
-
 def test_an_unanswered_lookup_keeps_the_chains_rewrite_and_the_later_ops(silent_git, tmp_path, monkeypatch):
     def _rewrites(*_a, **_k):
         _dc_git_probe._git_probe_unanswered.set(True)

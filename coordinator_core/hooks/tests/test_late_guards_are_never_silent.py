@@ -284,7 +284,6 @@ def test_a_judged_command_keeps_its_answer_when_a_later_op_is_late(running_out, 
     real = ed._call_op
     said = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": "from the guards"}}
     monkeypatch.setattr(dispatch, "evaluate_payload_json", lambda *_a, **_k: said)
-    monkeypatch.setattr(pbd, "_prefire_deny", lambda _params: None)
 
     def call(op, event):
         if op == _SHELL_OP:

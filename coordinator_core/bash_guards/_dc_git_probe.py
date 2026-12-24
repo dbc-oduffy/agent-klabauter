@@ -228,6 +228,7 @@ def _arm_git_probe_deadline(budget: Optional[float] = None) -> None:
     if budget is None:
         budget = _GIT_PROBE_BUDGET_SECONDS
     _git_probe_unanswered.set(False)
+    _records_unread.set(False)
     _git_probe_deadline.set(time.monotonic() + budget)
 
 
@@ -244,6 +245,9 @@ def _disarm_git_probe_deadline() -> None:
 _git_probe_unanswered: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "_dispatch_checks_git_probe_unanswered", default=False
 )
+
+#: True once the search of a record folder ran out of time with nothing found. Reset like the flag above.
+_records_unread: contextvars.ContextVar[bool] = contextvars.ContextVar("_dispatch_checks_records_unread", default=False)
 
 
 def _noting_unanswered(run: Callable[..., Tuple[int, str]]) -> Callable[..., Tuple[int, str]]:

@@ -226,6 +226,9 @@ def test_the_door_and_the_engine_say_the_same():
     header, core = ((_DOOR_DIR / name).read_text(encoding="utf-8") for name in ("door_core.h", "door_core.c"))
     assert (loss.REFUSAL, loss.WORKER_LOST) == (_LATE, _LOST)
     assert f'"{_LATE}"' in header and f'"{_LOST}"' in header
+    joined = header.replace('" \\\n    "', "")
+    for text in (loss.DELETE_REFUSAL, loss.DELETE_WORKER_LOST, loss.BARE_REFUSAL, loss.BARE_WORKER_LOST):
+        assert f'"{text}"' in joined
     assert NO_VERDICT_NOTICE.startswith("coordinator: guard did not finish in time") and "coordinator: guard did not finish in time" in core
 
 
@@ -234,6 +237,6 @@ def test_both_doors_refuse_at_the_same_places(name):
     text = (_DOOR_DIR / name).read_text(encoding="utf-8")
     assert text.count("g_no_verdict = door_error_no_verdict(error_code, server_detail);") == 1
     assert text.count("if (emit_work_loss_refusal(&refused_rc))") == 2
-    assert text.count("work_loss_logged();") == 1  # the whole-call deadline's refusal is counted too
+    assert text.count("work_loss_logged(NULL, 0);") == 1  # the whole-call deadline's refusal is counted too
     passed = text[text.index("static int emit_hook_pass_loudly("):]
     assert "work_loss" not in passed[: passed.index("\n}\n")]

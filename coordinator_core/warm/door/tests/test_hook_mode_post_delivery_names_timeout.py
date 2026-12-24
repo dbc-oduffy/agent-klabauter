@@ -215,7 +215,7 @@ def test_the_watchdog_denies_a_named_target_and_a_delivered_work_loss_command():
     expire = expire[: expire.index("\n}\n")]
     assert expire.count("deny_envelope(") == 2
     assert expire.count("build_hook_deny_envelope(&deny, delete_reason)") == 1
-    assert expire.count("build_hook_deny_envelope(&deny, DOOR_WORK_LOSS_REFUSAL)") == 1
+    assert expire.count("build_hook_deny_envelope(&deny, loss_text)") == 1
     assert "g_no_verdict = g_wd_delivered ? DOOR_NO_VERDICT_LATE : 0;" in expire
     assert expire.index("g_wd_reply_read") < expire.index("door_protected_delete_verdict(")
     assert expire.index("door_protected_delete_verdict(") < expire.index("build_hook_deny_envelope(")

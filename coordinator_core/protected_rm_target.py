@@ -741,6 +741,32 @@ _LIST_PART_RE = re.compile(rb"[\s,]+|#[^\n]*|\"(?P<double>[^\"\n]*)\"|'(?P<singl
 _ABSOLUTE_RE = re.compile(r"[/\\]|[A-Za-z]:[/\\]")
 
 
+_NAME = rb"(?:[\w-]+|\"[^\"\n]*\"|'[^'\n]*')"
+_NAME_RE = rb"(?P<name>" + _NAME + rb"(?:[ \t]*\.[ \t]*" + _NAME + rb")*)[ \t]*"
+_HEADING_RE = re.compile(rb"[ \t]*\[[ \t]*" + _NAME_RE + rb"\]")
+_KEY_RE = re.compile(rb"[ \t]*" + _NAME_RE + rb"=")
+_NO_BRACKET_RE = re.compile(rb"\"(?:[^\"\\\n]|\\.)*\"|'[^'\n]*'|#.*")
+
+
+def _full_names(text: bytes) -> bytes:
+    """`text` with every key under the full name `machine_resolver.load_flat_registry_file` gives it. Below a heading in
+    double brackets, or one that cannot be read, no key names a root. A line in a list that goes over several lines
+    is no heading and has no key."""
+    lines, table, depth = text.split(b"\n"), b"", 0
+    for i, line in enumerate(lines):
+        if not depth and line.lstrip(b" \t").startswith(b"["):
+            heading = _HEADING_RE.match(line)
+            table = re.sub(rb"[\"' \t]", b"", heading["name"]) + b"." if heading else b"?."
+            continue
+        key = None if depth else _KEY_RE.match(line)
+        if key:
+            lines[i] = table + re.sub(rb"[\"' \t]", b"", key["name"]) + line[key.end() - 1:]
+        if depth or b"[" in line:
+            bare = _NO_BRACKET_RE.sub(b"", line)
+            depth = max(0, depth + bare.count(b"[") - bare.count(b"]"))
+    return b"\n".join(lines)
+
+
 #: In every reason `StorageRoots.reason` gives; `_find_reason` knows them by it.
 _STORAGE = "registered storage root"
 
@@ -885,7 +911,8 @@ class _Sets(NamedTuple):
     listed: set  # paths.protected_roots
     listed_deep: set  # those written with a trailing /*
     scratch: set
-    kept: set  # paths.durable_root, build_root, scratch_root, repos.*
+    kept: set  # paths.durable_root, build_root, scratch_root
+    repos: set
     stores: set  # stores.*.path that are not rebuildable
     durable: set
     rebuildable: set
@@ -903,7 +930,7 @@ class StorageRoots:
         stores: Dict[bytes, set] = {}
         rebuildable: Dict[bytes, bool] = {}
         texts, unread = _registry_texts()
-        for text in texts:
+        for text in map(_full_names, texts):
             for line in _ROOT_LINE_RE.finditer(text):
                 raw = line["value"] or b""
                 value = raw.decode("utf-8", "replace")
@@ -915,7 +942,7 @@ class StorageRoots:
                 elif line["store"]:
                     rebuildable[line["store"]] = (line["bare"] or raw) == b"true"
                 elif line["kind"].startswith(b"repos."):
-                    self.by_name.kept.update(_named(value))
+                    self.by_name.repos.update(_named(value))
                 elif line["kind"].endswith(b"durable_root"):
                     self.by_name.durable.update(_named(value))
                 else:
@@ -966,9 +993,9 @@ class StorageRoots:
             self._by_drive[drive] = _Sets(*(keys.union(*(real.get(key, ()) for key in keys)) for keys in self.by_name))
         return self._by_drive[drive]
 
-    def reason(self, canonical: str, contents: bool) -> Optional[str]:
+    def reason(self, canonical: str, contents: bool, repos: bool = True) -> Optional[str]:
         """Why a recursive delete of `canonical` would lose a registered storage root, under its name or behind the
-        links in it. The caller lets a link that goes alone go."""
+        links in it. The caller lets a link that goes alone go. Without `repos` a repository is no root."""
         names = [canonical]
         if _askable(canonical):
             try:
@@ -978,7 +1005,7 @@ class StorageRoots:
         drive = _drive(names[-1], self.mounts)
         for sets in (lambda: self.by_name, lambda: self._with_real_paths(drive) if drive else self.by_name):
             for name in dict.fromkeys(names):
-                found = self._judge(name, contents, sets())
+                found = self._judge(name, contents, sets() if repos else sets()._replace(repos=set()))
                 if found:
                     return found
         return None
@@ -988,7 +1015,7 @@ class StorageRoots:
         found = self._loses(canonical, key, contents, sets.listed, sets.listed_deep, sets.rebuildable)
         if found or any(key != root and _under(key, root) for root in sets.scratch):
             return found
-        return self._loses(canonical, key, contents, sets.kept | sets.stores, sets.durable, sets.rebuildable)
+        return self._loses(canonical, key, contents, sets.kept | sets.repos | sets.stores, sets.durable, sets.rebuildable)
 
     def _loses(self, canonical: str, key: str, contents: bool, roots: set, deep: set, free: set) -> Optional[str]:
         does = "empties " if contents else "is "
@@ -1104,7 +1131,8 @@ def _native_judge(session_cwd: str, finds: bool = False) -> Callable[[str, bool,
             places.append(_places(homes | held, settings))
         name = _other_name(canonical, places[0], settings)
         for other in [] if not contents and os.path.islink(canonical) else _mount_aliases(canonical, roots().mounts):
-            in_storage = roots().reason(other, contents)
+            thrown = any(_maybe_scratch(n, _path_key(n), temps) for n in (canonical, other))
+            in_storage = roots().reason(other, contents, repos=not thrown)
             if in_storage:
                 return in_storage
         return by_name(name, contents, texts) if name else None
@@ -1122,11 +1150,10 @@ def _native_judge(session_cwd: str, finds: bool = False) -> Callable[[str, bool,
             holds = "empties a directory that contains "
         if _is_strict_ancestor(key, homes):
             return holds + "the home directory"
-        in_storage = roots().reason(canonical, contents)
-        if in_storage:
+        thrown = _maybe_scratch(canonical, key, temps)
+        in_storage = roots().reason(canonical, contents, repos=not thrown)
+        if in_storage or thrown:
             return in_storage
-        if _maybe_scratch(canonical, key, temps):
-            return None
         holds_repo = _is_strict_ancestor(key, held)
         store = not finds and _in_git_store(canonical)
         whole = not (holds_repo or store) and (contents or guard_reads(key, texts)) and _is_repo_root(canonical)
@@ -1315,3 +1342,56 @@ def native_refusal(payload: object) -> Optional[str]:
         return found or (None if env.get("COORDINATOR_ALLOW_FIND_ROOT") == "1" else find_refusal(command, cwd if isinstance(cwd, str) else ""))
     except Exception:  # noqa: BLE001 -- no verdict: the caller keeps its not-evaluated note
         return None
+
+
+_BARE = "is a bare git repository"
+#: The caches `_dc_rm._REGENERABLE_CACHE_DIRS` lets go.
+_TOOL_CACHES = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"})
+
+
+def repository_target(cmd: str, session_cwd: str) -> Optional[Tuple[str, bool]]:
+    """(target as typed, whether it is a bare repository) for the first target of a recursive delete in `cmd` that is
+    there and lies in a git repository or is a bare one, else None.
+    A link that goes alone, a tool cache and anything in or below a scratch or temp folder never count, nor does what
+    cannot be read from the text or looked up. Looks at `.git` once per folder; no process start."""
+    if len(cmd) > _MAX_COMMAND:
+        return None
+    cmd = _as_judged(cmd)
+    if not _DELETE_WORD_RE.search(cmd):
+        return None
+    free: List[Optional[set]] = []
+    without: set = set()
+
+    def real_of(path: str) -> Optional[str]:
+        try:
+            real = _canonical(os.path.realpath(path)) if _askable(path) else None
+            return real if real and _askable(real) and os.path.lexists(real) else None
+        except (OSError, ValueError):
+            return None
+
+    def free_roots() -> Optional[set]:
+        if not free:
+            scratch = StorageRoots().scratch
+            named = _key_set([os.environ.get("TMPDIR"), os.environ.get("TEMP"), os.environ.get("TMP")]) | (scratch or set())
+            free.append(None if scratch is None else named | _key_set([real_of(root) for root in named]))
+        return free[0]
+
+    def judge(canonical: str, _contents: bool, _texts: Tuple[str, ...]) -> Optional[str]:
+        real = real_of(canonical)
+        roots = free_roots() if real else None
+        if real is None or roots is None or _maybe_scratch(real, _path_key(real), roots):
+            return None
+        if real.rsplit("/", 1)[-1] in _TOOL_CACHES and os.path.isdir(real):
+            return None
+        if all(os.path.lexists(real.rstrip("/") + name) for name in ("/HEAD", "/objects", "/refs")):
+            return _BARE
+        folder = real
+        while folder not in without:
+            if os.path.lexists(folder.rstrip("/") + "/.git"):
+                return "lies in a git repository"
+            without.add(folder)
+            folder = os.path.dirname(folder)
+        return None
+
+    found = protected_target(cmd, session_cwd, judge, askable=_askable)
+    return (found[0], found[1] == _BARE) if found else None

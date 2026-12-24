@@ -43,6 +43,7 @@ FORMS = {
 
 #: Form -> the variables that allow it.
 OVERRIDES = {
+    "recursive delete": ("COORDINATOR_ALLOW_RM",),
     "git reset --hard": ("COORDINATOR_ALLOW_ORPHAN", "COORDINATOR_OVERRIDE_GIT_REVERT"),
     "git clean -f": ("COORDINATOR_OVERRIDE_GIT_CLEAN",),
     "git checkout -f": ("COORDINATOR_OVERRIDE_GIT_REVERT",),

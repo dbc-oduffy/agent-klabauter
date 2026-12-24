@@ -268,7 +268,9 @@ def test_unreadable_registry_keeps_the_other_protections(world, monkeypatch):
     monkeypatch.setattr("coordinator_core.machine_resolver.load_flat_registry_file", boom)
     for command in ("rm -rf /", "rm -rf ~", "rm -rf .."):
         _assert_denied(command, world["repo"])
-    assert _ask("rm -rf {group}".format(**world), world["repo"])[0] != "deny"
+    # The storage rule reads the file itself.
+    decision, reason = _ask("rm -rf {group}".format(**world), world["repo"])
+    assert decision == "deny" and "contains a registered storage root" in reason
 
 
 _ALLOWED = [

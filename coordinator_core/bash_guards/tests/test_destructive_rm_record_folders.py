@@ -267,8 +267,10 @@ def test_an_untracked_file_found_by_the_walk_saves_the_status(records: Path, mon
 def test_a_walk_out_of_time_is_not_a_silent_allow(records: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_rm_untracked, "_WALK_SECONDS", 0.0)
     _dc_git_probe._git_probe_unanswered.set(False)
+    _dc_git_probe._records_unread.set(False)
     assert _reason(records, "rm -rf state") is None
-    assert _dc_git_probe._git_probe_unanswered.get()
+    assert _dc_git_probe._records_unread.get() and not _dc_git_probe._git_probe_unanswered.get()
+    _dc_git_probe._records_unread.set(False)
 
 
 def test_a_status_out_of_time_is_not_clean(records: Path, monkeypatch: pytest.MonkeyPatch) -> None:

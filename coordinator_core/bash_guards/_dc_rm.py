@@ -236,7 +236,7 @@ def check_destructive_rm(
         walk = _untracked.first(folder.root, folder.rel, records=True)
         if walk.found is None:
             if not walk.finished and not rm_override:
-                _dc_git_probe._git_probe_unanswered.set(True)
+                _dc_git_probe._records_unread.set(True)
             return None
         peer = _peer_of(tgt_abs, folder.root, True)
         if peer:

@@ -3701,8 +3701,9 @@ __declspec(dllimport) int __stdcall CloseHandle(void *handle);
 
 typedef struct pr_block { struct pr_block *next; } pr_block_t;
 typedef struct { const char **w; size_t n; } pr_words_t;
-/* `_Sets`, the stores among the kept, and the same with real paths for the roots on `drive`. */
-typedef struct { pr_words_t listed, listed_deep, scratch, kept, durable, rebuildable; } pr_roots_t;
+/* `_Sets`, the stores and repositories among the kept (`others`: the kept without the repositories), and the same with
+ * real paths for the roots on `drive`. */
+typedef struct { pr_words_t listed, listed_deep, scratch, kept, others, durable, rebuildable; } pr_roots_t;
 typedef struct { char drive[128]; pr_roots_t roots; } pr_real_t;
 typedef struct { const char *point, *device, *root, *kind; } pr_mount_t;
 #define PR_DRIVES 8
@@ -3729,6 +3730,8 @@ typedef struct {
     size_t nplaces;
     int places_known;
     int roots_known;    /* 0 not read, 1 read, -1 in doubt */
+    int unjudged;       /* asking `repository_target`, not the judge */
+    pr_words_t no_git;  /* folders without a `.git` */
     int finds, narrowed, follows; /* judging the starts of a deleting `find`, not an `rm`: see `pr_find_starts` */
 } pr_ctx_t;
 
@@ -5042,7 +5045,7 @@ static int pr_untracked(pr_ctx_t *x, const char *root, const char *rel) {
 
 /* STORAGE ROOTS -- C twin of `StorageRoots`, `_mounts`, `_drive` and `_mount_aliases`; the rules are
  * pinned by warm/tests/storage_root_forms.py, which runs through both. */
-enum { PR_K_KEPT = 1, PR_K_SCRATCH, PR_K_DURABLE, PR_K_LIST, PR_K_STORE, PR_K_REBUILDABLE, PR_K_KIND = 7, PR_V_BARE = 8, PR_V_LIST = 16 };
+enum { PR_K_KEPT = 1, PR_K_SCRATCH, PR_K_DURABLE, PR_K_LIST, PR_K_STORE, PR_K_REBUILDABLE, PR_K_REPO, PR_K_KIND = 7, PR_V_BARE = 8, PR_V_LIST = 16 };
 #define PR_STORAGE "a registered storage root"
 typedef struct { const char *s; size_t n; } pr_span_t;
 
@@ -5052,7 +5055,7 @@ static int pr_ends(pr_span_t t, const char *tail) {
 }
 
 static int pr_root_key(pr_span_t k, pr_span_t *store) {
-    if (k.n > 6 && memcmp(k.s, "repos.", 6) == 0) return PR_K_KEPT;
+    if (k.n > 6 && memcmp(k.s, "repos.", 6) == 0) return PR_K_REPO;
     if (k.n > 7 && memcmp(k.s, "stores.", 7) == 0) {
         store->s = k.s + 7;
         store->n = k.n - 7;
@@ -5066,18 +5069,63 @@ static int pr_root_key(pr_span_t k, pr_span_t *store) {
          : pr_is(k.s, k.n, "durable_root") ? PR_K_DURABLE : paths && pr_is(k.s, k.n, "protected_roots") ? PR_K_LIST : 0;
 }
 
-/* `_ROOT_LINE_RE` on the line `[s, e)`: the PR_K_ kind with how its value is written, 0 for any other line. */
-static int pr_root_line(const char *s, const char *e, pr_span_t *store, pr_span_t *value) {
+/* Appends a dotted TOML key to `out`, its quotes taken off, and returns what follows `stop`; NULL when it is no key. */
+static const char *pr_toml_key(const char *s, const char *e, char stop, char *out, size_t cap) {
+    size_t n = strlen(out);
+    for (;;) {
+        while (s < e && (*s == ' ' || *s == '\t')) s++;
+        const char *from = s, *to;
+        if (s < e && (*s == '"' || *s == '\'')) {
+            from = s + 1;
+            to = (const char *)memchr(from, *s, (size_t)(e - from));
+            if (!to) return NULL;
+            s = to + 1;
+        } else {
+            while (s < e && (pr_word(*s) || *s == '-')) s++;
+            to = s;
+        }
+        if (to == from || n + (size_t)(to - from) + 2 > cap) return NULL;
+        memcpy(out + n, from, (size_t)(to - from));
+        n += (size_t)(to - from);
+        while (s < e && (*s == ' ' || *s == '\t')) s++;
+        int more = s < e && *s == '.';
+        if (more) out[n++] = '.';
+        out[n] = '\0';
+        if (!more) return s < e && *s == stop ? s + 1 : NULL;
+        s++;
+    }
+}
+
+/* How many lists are open after the line `[s, e)`, with `depth` open before it: brackets in strings and comments do not
+ * count. A line in an open list is no heading and has no key. */
+static int pr_list_depth(const char *s, const char *e, int depth) {
+    for (; s < e && *s != '#'; s++) {
+        if (*s == '"' || *s == '\'') {
+            const char *p = s + 1;
+            while (p < e && *p != *s) p += *s == '"' && *p == '\\' && p + 1 < e ? 2 : 1;
+            if (p < e) s = p;
+        } else if (*s == '[') depth++;
+        else if (*s == ']' && depth) depth--;
+    }
+    return depth;
+}
+
+/* `_ROOT_LINE_RE` on the line `[s, e)`: the PR_K_ kind with how its value is written, 0 for any other line.
+ * `head`, the table the lines stand in, ends in a dot; "?." for one that names no root, such as an array of tables.
+ * `store` points into `key`. */
+static int pr_root_line(const char *s, const char *e, char *head, char *key, size_t cap, pr_span_t *store, pr_span_t *value) {
     while (s < e && (*s == ' ' || *s == '\t')) s++;
-    if (s < e && (*s == '"' || *s == '\'')) s++;
-    pr_span_t k = { s, 0 };
-    while (s < e && (pr_word(*s) || *s == '.' || *s == '-')) s++;
-    k.n = (size_t)(s - k.s);
-    int kind = pr_root_key(k, store);
+    if (s < e && *s == '[') {
+        head[0] = '\0';
+        if (pr_toml_key(s + 1, e, ']', head, cap - 1)) strcat(head, ".");
+        else memcpy(head, "?.", 3);
+        return 0;
+    }
+    snprintf(key, cap, "%s", head);
+    s = pr_toml_key(s, e, '=', key, cap);
+    if (!s) return 0;
+    int kind = pr_root_key((pr_span_t){ key, strlen(key) }, store);
     if (!kind) return 0;
-    if (s < e && (*s == '"' || *s == '\'')) s++;
-    while (s < e && (*s == ' ' || *s == '\t')) s++;
-    if (s >= e || *s++ != '=') return 0;
     while (s < e && (*s == ' ' || *s == '\t')) s++;
     if (s >= e) return 0;
     value->s = s + 1;
@@ -5294,6 +5342,7 @@ static const pr_roots_t *pr_real_roots(pr_ctx_t *x, const char *drive) {
     pr_add_real(x, &r->roots.listed_deep, &x->named.listed_deep, drive);
     pr_add_real(x, &r->roots.scratch, &x->named.scratch, drive);
     pr_add_real(x, &r->roots.kept, &x->named.kept, drive);
+    pr_add_real(x, &r->roots.others, &x->named.others, drive);
     pr_add_real(x, &r->roots.durable, &x->named.durable, drive);
     pr_add_real(x, &r->roots.rebuildable, &x->named.rebuildable, drive);
     return &r->roots;
@@ -5319,11 +5368,18 @@ static int pr_registered_roots(pr_ctx_t *x) {
         if (!whole) { known = -1; continue; }
         text[got] = '\0';
         const char *end = text + got;
+        char head[512] = "", key[512];
+        int lists = 0;
         for (const char *s = text, *e; s < end; s = e + 1) {
             pr_span_t store = { NULL, 0 }, v = { NULL, 0 };
             e = (const char *)memchr(s, '\n', (size_t)(end - s));
             if (!e) e = end;
-            int got_line = pr_root_line(s, e, &store, &v), kind = got_line & PR_K_KIND;
+            int inside = lists;
+            const char *first = s;
+            while (first < e && (*first == ' ' || *first == '\t')) first++;
+            if (inside || first == e || *first != '[') lists = pr_list_depth(s, e, lists);
+            if (inside) continue;
+            int got_line = pr_root_line(s, e, head, key, sizeof key, &store, &v), kind = got_line & PR_K_KIND;
             if (kind == PR_K_REBUILDABLE) {
                 char *mark = pr_dup(x, store.s - 1, store.n + 1);
                 if (mark) mark[0] = pr_is(v.s, v.n, "true") ? '1' : '0';
@@ -5339,6 +5395,7 @@ static int pr_registered_roots(pr_ctx_t *x) {
                 pr_add_root(x, &stores, v, 0);
                 if (stores.n > had) pr_push(x, &of, pr_dup(x, store.s, store.n));
             } else pr_add_root(x, kind == PR_K_DURABLE ? &x->named.durable : &x->named.kept, v, 0);
+            if (kind == PR_K_KEPT || kind == PR_K_SCRATCH) pr_add_root(x, &x->named.others, v, 0);
         }
     }
     free(text);
@@ -5349,10 +5406,12 @@ static int pr_registered_roots(pr_ctx_t *x) {
         if (k > 0 && (size_t)k < sizeof file) pr_add_root(x, &x->named.durable, (pr_span_t){ file, (size_t)k }, 1);
     }
     pr_add_all(x, &x->named.kept, &x->named.durable);
+    pr_add_all(x, &x->named.others, &x->named.durable);
     for (size_t i = 0; i < stores.n && i < of.n; i++) {
         int rebuildable = 0;
         for (size_t m = 0; m < marks.n; m++) if (di_eq(marks.w[m] + 1, of.w[i])) rebuildable = marks.w[m][0] == '1';
         pr_push(x, rebuildable ? &x->named.rebuildable : &x->named.kept, stores.w[i]);
+        if (!rebuildable) pr_push(x, &x->named.others, stores.w[i]);
     }
 #ifdef __linux__
     pr_read_mounts(x);
@@ -5412,26 +5471,26 @@ static const char *pr_loses(const pr_ctx_t *x, const pr_words_t *kept, const pr_
 }
 
 /* `StorageRoots._judge`. A listed root holds everywhere, any other not below a scratch root. */
-static const char *pr_storage_judge(const pr_ctx_t *x, const char *canonical, int contents, const pr_roots_t *r) {
+static const char *pr_storage_judge(const pr_ctx_t *x, const char *canonical, int contents, int repos, const pr_roots_t *r) {
     char key[PR_PATH];
     snprintf(key, sizeof key, "%s", canonical);
     pr_key(key);
     const char *why = pr_loses(x, &r->listed, &r->listed_deep, &r->rebuildable, canonical, key, contents);
     for (size_t i = 0; i < r->scratch.n && !why; i++) if (pr_inside(key, r->scratch.w[i])) return NULL;
-    return why ? why : pr_loses(x, &r->kept, &r->durable, &r->rebuildable, canonical, key, contents);
+    return why ? why : pr_loses(x, repos ? &r->kept : &r->others, &r->durable, &r->rebuildable, canonical, key, contents);
 }
 
 /* `StorageRoots.reason`: why a delete would lose a registered storage root, under the target's name or behind the links
- * in it, else NULL. */
-static const char *pr_storage_reason(pr_ctx_t *x, const char *canonical, int contents) {
+ * in it, else NULL. Without `repos` a repository is no root. */
+static const char *pr_storage_reason(pr_ctx_t *x, const char *canonical, int contents, int repos) {
     char real[PR_PATH], drive[128];
     if (!x->roots_known) x->roots_known = pr_registered_roots(x);
     int linked = pr_real_path(canonical, real) && !di_eq(real, canonical);
-    const char *why = pr_storage_judge(x, canonical, contents, &x->named);
-    if (!why && linked) why = pr_storage_judge(x, real, contents, &x->named);
+    const char *why = pr_storage_judge(x, canonical, contents, repos, &x->named);
+    if (!why && linked) why = pr_storage_judge(x, real, contents, repos, &x->named);
     const pr_roots_t *r = !why && pr_drive(x, linked ? real : canonical, drive, sizeof drive) ? pr_real_roots(x, drive) : NULL;
-    if (r) why = pr_storage_judge(x, canonical, contents, r);
-    if (r && !why && linked) why = pr_storage_judge(x, real, contents, r);
+    if (r) why = pr_storage_judge(x, canonical, contents, repos, r);
+    if (r && !why && linked) why = pr_storage_judge(x, real, contents, repos, r);
     return why;
 }
 
@@ -5442,6 +5501,10 @@ static const char *pr_mounted_reason(pr_ctx_t *x, const char *canonical, int con
     struct stat at, other;
     if (!pr_askable(canonical) || (!contents && pr_stat(canonical) == PR_LINK) || !pr_real_path(canonical, here)) return NULL;
     const pr_mount_t *m = pr_mount_of(x, here);
+    char key[PR_PATH];
+    snprintf(key, sizeof key, "%s", canonical);
+    pr_key(key);
+    int thrown = pr_maybe_scratch(x, canonical, key);
     size_t same = 0;
     for (size_t i = 0; m && i < x->nmounts; i++) same += di_eq(x->mounts[i].device, m->device);
     if (same < 2 || stat(here, &at) != 0) return NULL;
@@ -5459,7 +5522,9 @@ static const char *pr_mounted_reason(pr_ctx_t *x, const char *canonical, int con
         if (k >= PR_PATH) continue;
         if (!k) strcpy(name, "/");
         if (di_eq(name, here) || stat(name, &other) != 0 || other.st_dev != at.st_dev || other.st_ino != at.st_ino) continue;
-        const char *why = pr_storage_reason(x, name, contents);
+        snprintf(key, sizeof key, "%.*s", k, name);
+        pr_key(key);
+        const char *why = pr_storage_reason(x, name, contents, !thrown && !pr_maybe_scratch(x, name, key));
         if (why) return why;
     }
     return NULL;
@@ -5478,9 +5543,9 @@ static const char *pr_judge_name(pr_ctx_t *x, const char *canonical, int content
     for (int i = 0; i < 2; i++)
         if (x->home_key[i][0] && pr_inside(x->home_key[i], key))
             return contents ? "empties a directory that contains the home directory" : "contains the home directory";
-    const char *in_storage = pr_storage_reason(x, canonical, contents);
-    if (in_storage) return in_storage;
-    if (pr_maybe_scratch(x, canonical, key)) return NULL;
+    int thrown = pr_maybe_scratch(x, canonical, key);
+    const char *in_storage = pr_storage_reason(x, canonical, contents, !thrown);
+    if (in_storage || thrown) return in_storage;
     int holds_repo = x->held_key[0] && pr_inside(x->held_key, key);
     int store = !x->finds && pr_in_git_store(canonical);
     int whole = !holds_repo && !store && (contents || pr_guard_reads_key(x, key)) && pr_repo_root(canonical);
@@ -5612,6 +5677,42 @@ static int pr_find_refused(pr_ctx_t *x, const char *start, const char *why) {
     return 1;
 }
 
+/* Whether `key` is `root` or below it, by the name of `root` or its real path. */
+static int pr_below(const char *key, const char *root) {
+    char real[PR_PATH];
+    if (!*root) return 0;
+    if (di_eq(key, root) || pr_inside(key, root)) return 1;
+    if (!pr_real_path(root, real)) return 0;
+    pr_key(real);
+    return di_eq(key, real) || pr_inside(key, real);
+}
+
+/* The judge of `repository_target`: 1 when `canonical` is there and lies in a git repository, 2 when it is a bare one; 0
+ * also for a tool cache and anything in or below a scratch or temp folder. */
+static int pr_in_repository(pr_ctx_t *x, const char *canonical) {
+    static const char *const caches[] = { "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", NULL };
+    char at[PR_PATH], key[PR_PATH];
+    if (!pr_real_path(canonical, at)) return 0;
+    if (!x->roots_known) x->roots_known = pr_registered_roots(x);
+    if (x->roots_known < 0) return 0;
+    snprintf(key, sizeof key, "%s", at);
+    pr_key(key);
+    if (pr_maybe_scratch(x, at, key)) return 0;
+    for (int i = 0; i < 3; i++) if (pr_below(key, x->temp_key[i])) return 0;
+    for (size_t i = 0; i < x->named.scratch.n; i++) if (pr_below(key, x->named.scratch.w[i])) return 0;
+    const char *last = strrchr(at, '/');
+    if (last && dg_in(last + 1, caches) && pr_is_dir(at)) return 0;
+    if (pr_child(at, "HEAD") != PR_ABSENT && pr_child(at, "objects") != PR_ABSENT && pr_child(at, "refs") != PR_ABSENT) return 2;
+    while (!pr_listed(&x->no_git, at)) {
+        if (pr_child(at, ".git") != PR_ABSENT) return 1;
+        pr_push(x, &x->no_git, pr_dup(x, at, strlen(at)));
+        char *s = strrchr(at, '/');
+        if (x->failed || !s || !s[1]) return 0;
+        if (s == at || s[-1] == ':') s[1] = '\0'; else *s = '\0';
+    }
+    return 0;
+}
+
 /* One operand of a recursive removal run in `here` (NULL: unknown). */
 static int pr_refuse_operand(pr_ctx_t *x, const char *operand, const char *here) {
     if (x->finds && pr_find_root(operand)) return pr_find_refused(x, operand, "is a whole drive or the home directory");
@@ -5657,6 +5758,13 @@ static int pr_refuse_operand(pr_ctx_t *x, const char *operand, const char *here)
     if (strpbrk(bare, "*?[")) return 0;
     char canonical[PR_PATH];
     if (!pr_canonical(target, here, canonical)) return 0;
+    if (x->unjudged) {
+        int found = pr_in_repository(x, canonical);
+        if (!found || x->failed) return 0;
+        if (!contents && !pr_sep(raw[strlen(raw) - 1]) && pr_stat(canonical) == PR_LINK) return 0;
+        if (x->reason && x->rcap) snprintf(x->reason, x->rcap, "%c%.300s", found == 2 ? 'b' : '-', operand);
+        return 1;
+    }
     int repo_root = 0;
     const char *why = pr_judge(x, canonical, contents || x->finds, &repo_root);
     if (x->finds) why = pr_find_reason(x, why, canonical);
@@ -5930,9 +6038,10 @@ static int pr_walk(pr_ctx_t *x, const char *cmd, const char *base, int depth) {
             pr_block_t *mark = x->blocks;
             size_t used = x->used;
             int known = x->roots_known, listed = x->places_known;
-            size_t reals = x->nreal;
+            size_t reals = x->nreal, seen = x->no_git.n;
             if (pr_refuse_operand(x, ops.w[i], here)) return !x->failed;
-            if (known == x->roots_known && listed == x->places_known && reals == x->nreal) pr_release(x, mark, used);
+            if (known == x->roots_known && listed == x->places_known && reals == x->nreal && seen == x->no_git.n)
+                pr_release(x, mark, used);
         }
     }
     return 0;
@@ -5949,7 +6058,9 @@ static int pr_delete_word(const char *t) {
     return 0;
 }
 
-static int pr_protected(const char *cmd, size_t len, const char *cwd, char *reason, size_t rcap, int finds) {
+enum { PR_ASK_DELETE, PR_ASK_FIND, PR_ASK_UNJUDGED };
+static int pr_protected(const char *cmd, size_t len, const char *cwd, char *reason, size_t rcap, int ask) {
+    int finds = ask == PR_ASK_FIND;
     if (len > PR_MAX_COMMAND || memchr(cmd, '\0', len)) return 0;
     pr_ctx_t x;
     memset(&x, 0, sizeof x);
@@ -5957,6 +6068,7 @@ static int pr_protected(const char *cmd, size_t len, const char *cwd, char *reas
     x.reason = reason;
     x.rcap = rcap;
     x.finds = finds;
+    x.unjudged = ask == PR_ASK_UNJUDGED;
     x.walk_left = PR_WALK_MS;
     char *text = pr_dup(&x, cmd, len), base[PR_PATH];
     int r = 0;
@@ -5981,21 +6093,21 @@ static int pr_protected(const char *cmd, size_t len, const char *cwd, char *reas
 }
 
 static int pr_delete_deny(const char *cmd, size_t len, const char *cwd, char *reason, size_t rcap) {
-    return pr_protected(cmd, len, cwd, reason, rcap, 0);
+    return pr_protected(cmd, len, cwd, reason, rcap, PR_ASK_DELETE);
 }
 
 /* `find_refusal`. */
 static int pr_find_deny(const char *cmd, size_t len, const char *cwd, char *reason, size_t rcap) {
-    return pr_protected(cmd, len, cwd, reason, rcap, 1);
+    return pr_protected(cmd, len, cwd, reason, rcap, PR_ASK_FIND);
 }
 
 /* Commands that destroy uncommitted work, for a call the engine took and never judged in time: the C twin of
  * coordinator_core/hooks/_unjudged_work_loss.py `form_of`. Only a guard can see what is uncommitted, and asking
  * again gets a real answer.
  * external-constraint: DR-402 lets a call proceed without a verdict except where a guard against unrecoverable
- * loss says so at its own site; this is that site, for the forms `wl_git` names
+ * loss says so at its own site; this is that site, for the forms `wl_git` names and `WL_DELETE`
  * (state/apm-rulings/2026-12-23-git-reset-clean-without-verdict.md and
- * 2026-12-24-forced-checkout-without-verdict.md). Kept apart from
+ * 2026-12-24-forced-checkout-without-verdict.md, 2026-12-24-recursive-delete-late-answer.md). Kept apart from
  * `door_irreversible_command_shapes`, which also denies with the engine down. */
 enum { WL_HARD = 1, WL_FORCE = 2, WL_DRY = 4, WL_STAGED = 8, WL_WORKTREE = 16, WL_WHOLE = 32, WL_DISCARD = 64,
        WL_DASHES = 128 };
@@ -6197,30 +6309,53 @@ static int dg_override_set(const char *env_s, const char *env_e, const char *nam
     return set;
 }
 
-/* 1 refused, 2 allowed by an override and counted, 0 no such command; `form` receives its name. */
-static int wl_judge(const char *cmd, size_t len, int ps, const char *env_s, const char *env_e, char *form, size_t cap) {
-    if (len > PR_MAX_COMMAND || memchr(cmd, '\0', len) || !dg_has(cmd, len, "git")) return 0;
-    pr_ctx_t x;
-    memset(&x, 0, sizeof x);
+#define WL_DELETE "recursive delete"
+
+/* `_loss` and `_said`: 1 refused with `text` for `why`, 2 allowed by an override and counted, 0 no such command; `form`
+ * receives its name. */
+static int wl_judge(const char *cmd, size_t len, int ps, const char *env_s, const char *env_e, const char *cwd, int why,
+                    char *form, size_t cap, char *text, size_t tcap) {
+    if (len > PR_MAX_COMMAND || memchr(cmd, '\0', len)) return 0;
+    int lost = why == DOOR_NO_VERDICT_WORKER_LOST;
     const char *name = NULL;
-    char *text = pr_dup(&x, cmd, len);
-    if (text) wl_walk(&x, text, ps, 0, &name);
-    int failed = x.failed;
-    pr_release(&x, NULL, 0);
-    if (failed || !name) return 0;
-    if (form && cap) snprintf(form, cap, "%s", name);
-    int off = di_eq(name, "git clean -f")
-                  ? dg_override_set(env_s, env_e, "COORDINATOR_OVERRIDE_GIT_CLEAN")
-                  : dg_override_set(env_s, env_e, "COORDINATOR_OVERRIDE_GIT_REVERT") ||
-                        (di_eq(name, "git reset --hard") && dg_override_set(env_s, env_e, "COORDINATOR_ALLOW_ORPHAN"));
-    return off ? 2 : 1;
+    if (dg_has(cmd, len, "git")) {
+        pr_ctx_t x;
+        memset(&x, 0, sizeof x);
+        char *copy = pr_dup(&x, cmd, len);
+        if (copy) wl_walk(&x, copy, ps, 0, &name);
+        if (x.failed) name = NULL;
+        pr_release(&x, NULL, 0);
+    }
+    if (name) {
+        if (form && cap) snprintf(form, cap, "%s", name);
+        int off = di_eq(name, "git clean -f")
+                      ? dg_override_set(env_s, env_e, "COORDINATOR_OVERRIDE_GIT_CLEAN")
+                      : dg_override_set(env_s, env_e, "COORDINATOR_OVERRIDE_GIT_REVERT") ||
+                            (di_eq(name, "git reset --hard") && dg_override_set(env_s, env_e, "COORDINATOR_ALLOW_ORPHAN"));
+        if (!off) {
+            if (text && tcap) snprintf(text, tcap, "%s", lost ? DOOR_WORK_LOSS_WORKER_LOST : DOOR_WORK_LOSS_REFUSAL);
+            return 1;
+        }
+    }
+    char target[320];
+    if (!pr_protected(cmd, len, cwd, target, sizeof target, PR_ASK_UNJUDGED)) return name ? 2 : 0;
+    int off = dg_override_set(env_s, env_e, "COORDINATOR_ALLOW_RM");
+    if ((!off || !name) && form && cap) snprintf(form, cap, "%s", WL_DELETE);
+    if (off) return 2;
+    int bare = target[0] == 'b'; /* set by `pr_refuse_operand`, before the operand */
+    if (text && tcap)
+        snprintf(text, tcap, bare ? (lost ? DOOR_BARE_WORKER_LOST : DOOR_BARE_REFUSAL)
+                                  : (lost ? DOOR_DELETE_WORKER_LOST : DOOR_DELETE_REFUSAL), target + 1);
+    return 1;
 }
 
 /* Which rows `dg_payload_verdict` asks. */
 enum { DG_ALL = 0, DG_JUDGES = 1, DG_WORK_LOSS = 2 };
 
-static int dg_payload_verdict(const char *payload, size_t plen, char *reason, size_t rcap, int which) {
+static int dg_payload_verdict(const char *payload, size_t plen, char *reason, size_t rcap, int which, int why,
+                              char *form, size_t cap) {
     if (reason && rcap) reason[0] = '\0';
+    if (form && cap) form[0] = '\0';
     if (!payload) return 0;
     cursor_t c = { payload, payload + plen };
     skip_ws(&c);
@@ -6270,11 +6405,11 @@ static int dg_payload_verdict(const char *payload, size_t plen, char *reason, si
             }
         }
     }
+    if (!buf_append(&cwd, "", 1)) goto out;
     if (which == DG_WORK_LOSS) {
-        if (event.len && cmd.len) r = wl_judge(cmd.data, cmd.len, ps, env_s, env_e, reason, rcap);
+        if (event.len && cmd.len) r = wl_judge(cmd.data, cmd.len, ps, env_s, env_e, cwd.data, why, form, cap, reason, rcap);
         goto out;
     }
-    if (!buf_append(&cwd, "", 1)) goto out;
     for (size_t k = 0; k < sizeof door_native_guard_rows / sizeof door_native_guard_rows[0] && !r; k++) {
         const door_native_guard_row_t *row = &door_native_guard_rows[k];
         if (which == DG_JUDGES && !row->judge) continue;
@@ -6298,15 +6433,16 @@ out:
 }
 
 int door_native_guard_verdict(const char *payload, size_t plen, char *reason, size_t rcap) {
-    return dg_payload_verdict(payload, plen, reason, rcap, DG_ALL);
+    return dg_payload_verdict(payload, plen, reason, rcap, DG_ALL, 0, NULL, 0);
 }
 
 int door_protected_delete_verdict(const char *payload, size_t plen, char *reason, size_t rcap) {
-    return dg_payload_verdict(payload, plen, reason, rcap, DG_JUDGES);
+    return dg_payload_verdict(payload, plen, reason, rcap, DG_JUDGES, 0, NULL, 0);
 }
 
-int door_work_loss_without_verdict(const char *payload, size_t plen, char *form, size_t cap) {
-    return dg_payload_verdict(payload, plen, form, cap, DG_WORK_LOSS);
+int door_work_loss_without_verdict(const char *payload, size_t plen, int why, char *form, size_t cap,
+                                   char *text, size_t tcap) {
+    return dg_payload_verdict(payload, plen, text, tcap, DG_WORK_LOSS, why, form, cap);
 }
 
 int door_reply_ran_out_of_time(const char *out, size_t len) {

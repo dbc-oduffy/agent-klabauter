@@ -24,10 +24,39 @@ The rules the table pins:
 
 from __future__ import annotations
 
-from typing import Dict, List, Tuple
+import os
+import shutil
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Dict, Iterator, List, Tuple
+
+import pytest
 
 REFUSED, FREE = "refused", "free"
 Row = Tuple[str, str]
+
+@contextmanager
+def open_ground(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """A folder no scratch or temp exemption covers, and the temp folders moved out of it.
+    trap: below /tmp the repositories of a table are throwaway ones by the folder's name, and no row about them holds."""
+    aside = tmp_path / "temporary"
+    aside.mkdir()
+    for name in ("TMPDIR", "TEMP", "TMP"):
+        monkeypatch.setenv(name, str(aside))
+    monkeypatch.setattr(tempfile, "tempdir", str(aside))
+    base = tmp_path.resolve()
+    if {"scratch", "temp", "tmp"}.isdisjoint(base.as_posix().casefold().split("/")):
+        yield base
+        return
+    if not os.path.isdir("/dev/shm"):
+        pytest.skip("pytest's temp folder lies in a scratch or temp folder; give --basetemp a folder outside")
+    made = Path(tempfile.mkdtemp(prefix="open-ground-", dir="/dev/shm"))
+    try:
+        yield made
+    finally:
+        shutil.rmtree(made)
+
 
 FOLDERS: List[str] = [
     "home/durable/mine/deep", "home/durable/empty", "disk/durable/kept/deep", "disk/durable/empty", "disk/builds/job",
@@ -36,6 +65,7 @@ FOLDERS: List[str] = [
     "disk/free/sub", "disk/named/only", "disk/odd/no#1/sub",
     "disk/again/cache/sub", "disk/again/other/sub", "disk/[x]", "disk/two/full/sub", "disk/durable/more/inner",
     "disk/scratch/big/sealed/one/deep", "disk/scratch/big/beside", "disk/locks", "disk/one", "disk/two/sub", "disk/three/sub", "elsewhere/sub",
+    "disk/code/app/scratch/r/.git", "disk/code/app/scratch/r/src",
 ]
 FILES: List[str] = ["disk/locks/slot.lock", "disk/durable/note.txt", "disk/code/app/.git/HEAD"]
 LINKS: List[Tuple[str, str]] = [
@@ -43,8 +73,7 @@ LINKS: List[Tuple[str, str]] = [
     ("byname", "disk/three"),
 ]
 
-_MAIN = """[machine]
-"paths.durable_root" = '{w}/disk/durable'  # set 2026-12-24T00:00:00Z
+_MAIN = """"paths.durable_root" = '{w}/disk/durable'  # set 2026-12-24T00:00:00Z
 "paths.build_root" = "{w}/disk/builds"
   "paths.scratch_root" = '{w}/disk/scratch'
 "repos.app" = '{w}/disk/code/app'
@@ -160,6 +189,92 @@ CASES: List[Tuple[str, Dict[str, str], List[Row]]] = [
     ("a list that never ends", {
         "registry.local.toml": "\"paths.protected_roots\" = [\n  '{w}/disk/people/*',\n  '{w}/disk/two',\n  '{w}/disk/three",
     }, _LIST_ROWS),
+    ("names under a heading", {
+        "registry.local.toml": "[paths]\nprotected_roots = [\n  '{w}/disk/people/*',\n]\nbuild_root = '{w}/disk/builds'\n"
+                               "scratch_root = '{w}/disk/scratch'\ndurable_root = '{w}/disk/durable'\n[ repos ]  # all of them\n"
+                               "app = '{w}/disk/code/app'\n\"scratch_root\" = '{w}/disk/one'\nx.y = '{w}/disk/two'\n"
+                               "[stores.slot]\nowner = '{w}/disk/named'\npath = '{w}/disk/odd/no#1'\n[stores]\ny.path = '{w}/disk/three'\n"
+                               "[engine]\npath = '{w}/disk/free'\napp = '{w}/disk/free'\n",
+    }, [
+        ("rm -rf {w}/disk/people", REFUSED),
+        ("rm -rf {w}/disk/people/pictures", REFUSED),
+        ("rm -rf {w}/disk/builds", REFUSED),
+        ("rm -rf {w}/disk/scratch", REFUSED),
+        ("rm -rf {w}/disk/scratch/job", FREE),
+        ("rm -rf {w}/disk/durable/kept", REFUSED),
+        ("rm -rf {w}/home/durable", FREE),
+        ("rm -rf {w}/disk/code", REFUSED),
+        ("rm -rf {w}/disk/one", REFUSED),
+        ("rm -rf {w}/disk/two", REFUSED),
+        ("rm -rf {w}/disk/odd", REFUSED),
+        ("rm -rf {w}/disk/three", REFUSED),
+        ("rm -rf {w}/disk/free", FREE),
+        ("rm -rf {w}/disk/named", FREE),
+    ]),
+    ("odd headings, and lists that hold what looks like one", {
+        "registry.local.toml": "[ \"stores\" . 'x-1' ]  # [engine]\npath = '{w}/disk/two'\n"
+                               "[repos]\nnames = [\n  [\"engine\"]\n]\nseen = [ \"]\", # ]\n  'x' ]\napp = '{w}/disk/three'\n"
+                               "[stores.fast]\npath = '{w}/disk/builds/fast'\nrebuildable = true\n"
+                               "[paths]\nprotected_roots = [ '{w}/disk/one',\n  '{w}/disk/[x]' ]\nbuild_root = '{w}/disk/builds'\n",
+    }, [
+        ("rm -rf {w}/disk/two", REFUSED),
+        ("rm -rf {w}/disk/free", FREE),
+        ("rm -rf {w}/disk/three", REFUSED),
+        ("rm -rf {w}/disk/one", REFUSED),
+        ("rm -rf {w}/disk/builds", REFUSED),
+        ("rm -rf {w}/disk/builds/job", FREE),
+    ]),
+    ("a registered repository in a scratch folder", {
+        "registry.local.toml": "[repos]\napp = '{w}/disk/code/app'\nthrown = '{w}/disk/code/app/scratch/r'\n",
+    }, [
+        ("rm -rf {w}/disk/code/app/scratch", FREE),
+        ("rm -rf {w}/disk/code/app/scratch/*", FREE),
+        ("rm -rf {w}/disk/code/app/scratch/r", FREE),
+        ("rm -rf {w}/disk/code/app/scratch/r/*", FREE),
+        ("rm -rf {w}/disk/code/app", REFUSED),
+        ("rm -rf {w}/disk/code/app/*", REFUSED),
+        ("rm -rf {w}/disk/code", REFUSED),
+    ]),
+    ("a repository in a scratch folder on the protected list", {
+        "registry.local.toml": "\"paths.protected_roots\" = ['{w}/disk/code/app/scratch/r']\n"
+                               "[repos]\nthrown = '{w}/disk/code/app/scratch/r'\n",
+    }, [
+        ("rm -rf {w}/disk/code/app/scratch", REFUSED),
+        ("rm -rf {w}/disk/code/app/scratch/*", REFUSED),
+        ("rm -rf {w}/disk/code/app/scratch/r", REFUSED),
+        ("rm -rf {w}/disk/code/app/scratch/r/*", REFUSED),
+        ("rm -rf {w}/disk/code/app/scratch/r/src", FREE),
+    ]),
+    ("a full name under another heading names nothing", {
+        "registry.local.toml": "\"paths.durable_root\" = '{w}/disk/durable'\n[machine]\n\"paths.build_root\" = '{w}/disk/builds'\n"
+                               "\"repos.app\" = '{w}/disk/two'\n\"paths.protected_roots\" = ['{w}/disk/three']\n"
+                               "[repos]\n\"repos.app\" = '{w}/disk/one'\nz . \"q\" = '{w}/disk/code/app'\n",
+    }, [
+        ("rm -rf {w}/disk/durable", REFUSED),
+        ("rm -rf {w}/disk/builds", FREE),
+        ("rm -rf {w}/disk/two", FREE),
+        ("rm -rf {w}/disk/three", FREE),
+        ("rm -rf {w}/disk/one", REFUSED),
+        ("rm -rf {w}/disk/code", REFUSED),
+    ]),
+    ("a heading in double brackets names nothing", {
+        "registry.local.toml": "[stores.held]\npath = '{w}/disk/two'\n[[repos]]\napp = '{w}/disk/free'\npath = '{w}/disk/three'\n",
+    }, [("rm -rf {w}/disk/two", REFUSED), ("rm -rf {w}/disk/free", FREE), ("rm -rf {w}/disk/three", FREE)]),
+    ("full names first, then repositories and other tables under headings", {
+        "registry.local.toml": "\"paths.scratch_root\" = '{w}/disk/scratch'\n\"paths.protected_roots\" = [\n  '{w}/disk/people/*',\n]\n"
+                               "\n[repos]\napp = '{w}/disk/code/app'  # set 2026-12-24T00:00:00Z\ntwo = \"{w}/disk/two\"\n"
+                               "[engine]\ntarget = 'candidate'\nworking_repos.app = '{w}/disk/three'\npath = '{w}/disk/three'\n"
+                               "[plugin.mirrors.x]\nsource_path = '{w}/disk/free'\nlive_path = '{w}/disk/named'\npath = '{w}/disk/one'\n",
+    }, [
+        ("rm -rf {w}/disk/people/pictures", REFUSED),
+        ("rm -rf {w}/disk/code", REFUSED),
+        ("rm -rf {w}/disk/two", REFUSED),
+        ("rm -rf {w}/disk/scratch/job", FREE),
+        ("rm -rf {w}/disk/three", FREE),
+        ("rm -rf {w}/disk/free", FREE),
+        ("rm -rf {w}/disk/named", FREE),
+        ("rm -rf {w}/disk/one", FREE),
+    ]),
     ("one protected root as a plain string", {
         "registry.local.toml": "\"paths.protected_roots\" = '{w}/disk/two'\n",
     }, [("rm -rf {w}/disk/two", REFUSED), ("rm -rf {w}/disk/two/sub", FREE), ("rm -rf {w}/disk/people", FREE)]),

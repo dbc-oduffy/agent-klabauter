@@ -888,7 +888,7 @@ def _answered_state(reply: Mapping) -> Optional[str]:
     specific = answer.get("hookSpecificOutput") if isinstance(answer, Mapping) else None
     if isinstance(specific, Mapping) and specific.get("permissionDecision") == "deny":
         # The chain refuses work loss itself when it ran late: still no verdict, and counted as one.
-        return loss.LATE if loss.REFUSAL in str(specific.get("permissionDecisionReason")) else loss.JUDGED
+        return loss.LATE if loss.LATE_START in str(specific.get("permissionDecisionReason")) else loss.JUDGED
     text = str(answer)
     if NOT_RUN_NOTICE in text:
         return f"{loss.BROKEN}: {text}"
@@ -5034,11 +5034,7 @@ def _lost_cause_wait_secs(msg: Mapping, deadline: float) -> float:
     """How long to wait for the cause of a lost worker. `deadline` is the question's own, on the monotonic clock."""
     from coordinator_core.hooks import _unjudged_work_loss as loss
 
-    question = _shell_question(msg)
-    asked = question.get("tool_input")
-    command = asked.get("command") if isinstance(asked, Mapping) else None
-    form = loss.form_of(command, question.get("tool_name") == "PowerShell")
-    if not form:
+    if not loss.destroys_work(_shell_question(msg)):
         return 0.25
     return max(0.0, min(_LOST_CAUSE_SECS, deadline - _ANSWER_WRITE_SECS - time.monotonic()))
 

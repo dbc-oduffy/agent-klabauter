@@ -219,6 +219,12 @@ def lookup_unanswered() -> bool:
     return _dc_git_probe._git_probe_unanswered.get()
 
 
+def records_unread() -> bool:
+    """True when the last `evaluate_payload_json` stopped searching a record folder before it found or ruled out an
+    untracked file. Everything else in that call was judged."""
+    return _dc_git_probe._records_unread.get()
+
+
 import contextvars as _contextvars
 
 from coordinator_core.guard_advisory_counter import (
