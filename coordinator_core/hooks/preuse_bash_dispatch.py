@@ -84,8 +84,10 @@ from collections.abc import Generator
 
 from coordinator_core.bash_guards import leg_attribution
 from coordinator_core.bash_guards.leg_attribution import leg
+from coordinator_core.hooks import _unjudged_work_loss
+from coordinator_core.hooks._irreversible_shapes import _IRREVERSIBLE, _irreversible_on_import_failure
 from coordinator_core.hooks._envelope import allow_advisory, context_only, deny, no_advisory, payload_of
-from coordinator_core.hooks._preuse_phases import DeadlineStop, check_deadline, hold_verdict, run_phased
+from coordinator_core.hooks._preuse_phases import DeadlineStop, check_deadline, hold_verdict, log_unjudged, run_phased
 from coordinator_core.ipc import register_op
 from coordinator_core.protected_rm_target import native_refusal
 from coordinator_core.telemetry import op_row_fields
@@ -100,34 +102,14 @@ def _unevaluated(detail: str) -> dict:
     return allow_advisory("PreToolUse", message)
 
 
-_SEGMENT_SPLIT = re.compile(r"&&|\|\||[;&|\n]")
-_GIT = r"(?:^|\s)git\s+(?:(?:-[cC]\s+\S+|--\S+)\s+)*"
-# TRAP: closed list (APM ruling 2026-10-22-bash-dispatch-import-failure-mode). Stdlib only: this
-# runs exactly when engine imports are broken, so it must import nothing from bash_guards/ops.
-# Do not extend with local, reflog-recoverable commands (reset --hard, rebase): they block the fix.
-_IRREVERSIBLE = (
-    (re.compile(_GIT + r"push\b"), "git push"),
-    (re.compile(r"(?:^|\s)p4\s+(?:-\S+\s+(?:\S+\s+)?)*submit\b", re.I), "p4 submit"),
-    (re.compile(r"(?:^|\s)p4\s+(?:-\S+\s+(?:\S+\s+)?)*shelve\b", re.I), "p4 shelve"),
-    (re.compile(r"(?:^|\s)gh\s+pr\s+merge\b", re.I), "gh pr merge"),
-    (re.compile(r"(?:^|\s)gh\s+release\s+create\b", re.I), "gh release create"),
-    (re.compile(_GIT + r"branch\s+(?:\S+\s+)*(?:-D\b|--delete\s+(?:\S+\s+)*--force\b|--force\s+(?:\S+\s+)*--delete\b)"),
-     "git branch -D"),
-    (re.compile(_GIT + r"stash\s+drop\b"), "git stash drop"),
-    (re.compile(_GIT + r"stash\s+clear\b"), "git stash clear"),
-)
-
-
-def _irreversible_on_import_failure(command: str) -> str | None:
-    """Name of the irreversible command found in any segment of ``command``, else None."""
-    if not isinstance(command, str):
-        return None
-    for segment in _SEGMENT_SPLIT.split(command):
-        segment = segment.strip()
-        for pattern, name in _IRREVERSIBLE:
-            if pattern.search(segment):
-                return name
-    return None
+def _runs_irreversible(command: str, powershell: bool) -> bool:
+    """True when `command` runs one of `_IRREVERSIBLE`. Quote-aware, unlike the segment split above: once time ran
+    out nothing is known to be broken, so `git commit -m "do not git push yet"` must pass."""
+    for verb, args in _unjudged_work_loss.commands(command, powershell):
+        words = " ".join([verb, *(re.sub(r"\s", "_", arg) or "_" for arg in args)])
+        if any(pattern.match(words) for pattern, _name in _IRREVERSIBLE):
+            return True
+    return False
 
 
 def _cannot_evaluate(params: dict, exc: Exception, phase: str) -> dict:
@@ -200,13 +182,33 @@ def _handler(params: dict, repo_root=None) -> dict:
     `legs` / `handler_thread_ms` to this call's process_time row (`op_row_fields`; a no-op
     when no row is bound)."""
     params = payload_of(params)
-    return run_phased("hooks.preuse_bash_dispatch", params, _timed_chain, no_verdict=_no_verdict)
+    return run_phased("hooks.preuse_bash_dispatch", params, _timed_chain, no_verdict=no_verdict)
 
 
-def _no_verdict(params: dict) -> dict:
-    """The answer when the deadline ended the chain before any verdict."""
+NO_VERDICT_NOTICE = "coordinator: guard did not finish; allowed, not evaluated."
+
+
+def no_verdict(params: dict, late: bool = True) -> dict:
+    """The answer when time ran out (`late`) or the shell guards crashed before any verdict: the commands that destroy
+    what cannot be got back are refused, any other is allowed and told so. Leaves one line in the fail-open log.
+    After a crash `git reset --hard` and `git clean -f` pass with the notice: asking again would crash again. Never raises."""
     refusal = native_refusal(params)
-    return deny("PreToolUse", refusal) if refusal else no_advisory()
+    try:
+        if not refusal and late:
+            refusal = _unjudged_work_loss.refusal(params)
+        if not refusal:
+            command = (params.get("tool_input") or {}).get("command")
+            if _runs_irreversible(command, params.get("tool_name") == "PowerShell"):
+                refusal = (
+                    "coordinator: irreversible-shaped command DENIED, no engine verdict (the guards did not finish): "
+                    f"{command[:240]}; retry once the engine answers"
+                )
+    except Exception:  # noqa: BLE001 -- a command this cannot read is told, never a lost answer
+        pass
+    log_unjudged(params, f"the guards {'ran past the hook deadline' if late else 'crashed'}", bool(refusal))
+    if refusal:
+        return deny("PreToolUse", refusal)
+    return {"systemMessage": NO_VERDICT_NOTICE, **context_only("PreToolUse", NO_VERDICT_NOTICE)}
 
 
 def _timed_chain(params: dict) -> dict:
@@ -269,7 +271,8 @@ def _run_chain(params: dict) -> dict:
     except Exception as exc:
         return _cannot_evaluate(params, exc, "evaluate")
 
-    hold_verdict(out)
+    # A chain that finished without an objection has judged: a later leg running late is no missing verdict.
+    hold_verdict(out if isinstance(out, dict) else no_advisory())
     with leg("render"):
         if _is_deny(out):
             return out

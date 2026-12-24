@@ -1429,7 +1429,9 @@ def _check_run_base(root: Path, run_dir: Path, run_id: str, manifest: dict, base
 
     Invariant: manifest `head_sha` is HEAD at the (re)stage write, so a resumed run, or a sibling's halt
     commit landing before the restage, moves it off the run's base. The pinned bases are the write-once
-    `run-base` file and the halted record's `run_base_sha`; a sibling commit must never refuse the leg."""
+    `run-base` file and the halted record's `run_base_sha`; a sibling commit must never refuse the leg.
+    With neither recorded, a full sha that is an ancestor of the manifest `head_sha` is accepted."""
+    from coordinator_core.git_ancestry import is_ancestor
     from coordinator_core.ops.dispatch_emit import ask_contract, ask_fanout_contract, halted_run
 
     pinned = ask_fanout_contract.pinned_run_base(root, run_id, manifest)
@@ -1440,6 +1442,9 @@ def _check_run_base(root: Path, run_dir: Path, run_id: str, manifest: dict, base
         halted = halted_run.halted_run_base(ask_contract.record_dir(root, run_id))
     except ValueError:
         halted = None
+    if not halted and not ask_fanout_contract.recorded_run_base(root, run_id):
+        if re.fullmatch(r"[0-9a-f]{40}", str(base)) and is_ancestor(base, pinned, cwd=str(root)) == (True, True):
+            return
     if halted and halted not in accepted:
         accepted.append(halted)
     if base not in accepted:

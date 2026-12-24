@@ -17,7 +17,7 @@ from __future__ import annotations
 import inspect
 import re
 from dataclasses import dataclass
-from typing import Any, Iterable, Optional, Tuple
+from typing import Any, Callable, Iterable, Optional, Tuple
 
 from coordinator_core._hook_envelope import no_advisory, payload_of
 from coordinator_core.ipc import register_op
@@ -344,6 +344,45 @@ async def _await(awaitable: Any) -> Any:
     return await awaitable
 
 
+#: Once it answered, the command is judged: a later op running late is no missing verdict.
+_SHELL_GUARDS = "hooks.preuse_bash_dispatch"
+
+
+def _broken_shell_guards(event: dict, late: bool = True) -> dict:
+    """The answer when the bash dispatcher itself does not import: that of its own import-failure leg."""
+    from coordinator_core._hook_envelope import context_only, deny
+    from coordinator_core.hooks._irreversible_shapes import _irreversible_on_import_failure
+    from coordinator_core.hooks._preuse_phases import log_unjudged
+
+    tool_input = event.get("tool_input")
+    matched = _irreversible_on_import_failure(tool_input.get("command") if isinstance(tool_input, dict) else None)
+    refusal = f"`{matched}` denied: bash guard chain failed to import." if matched else None
+    if not refusal:
+        try:
+            from coordinator_core.protected_rm_target import native_refusal
+
+            refusal = native_refusal(event)
+        except Exception:  # noqa: BLE001 -- broken as well: the notice below still says that nothing ran
+            pass
+    log_unjudged(event, "the shell guards failed to import", bool(refusal))
+    if refusal:
+        return deny("PreToolUse", refusal)
+    message = "coordinator: the shell guards failed to import; allowed, not evaluated."
+    return {"systemMessage": message, **context_only("PreToolUse", message)}
+
+
+def _shell_no_verdict(event: dict) -> Optional[Callable[..., dict]]:
+    """What answers a PreToolUse shell call its guards gave no verdict on, else None. Loaded before the chain starts:
+    once the deadline is spent, an import still held by the chain thread would block the answer."""
+    if event.get("hook_event_name") != "PreToolUse" or event.get("tool_name") not in ("Bash", "PowerShell"):
+        return None
+    try:
+        from coordinator_core.hooks.preuse_bash_dispatch import no_verdict
+    except Exception:  # noqa: BLE001
+        return _broken_shell_guards
+    return no_verdict
+
+
 def _chain(event: dict) -> dict:
     from coordinator_core.bash_guards.leg_attribution import leg
     from coordinator_core.hooks._preuse_phases import check_deadline, hold_verdict
@@ -353,10 +392,13 @@ def _chain(event: dict) -> dict:
     for op in ops_for(name, matcher_subject(event)):
         check_deadline(op)
         with leg(op):
-            out = _shape(name, _call_op(op, event), op)
+            raw = _call_op(op, event)
+            crashed = _shell_no_verdict(event) if raw is None and op == _SHELL_GUARDS else None
+            out = crashed(event, late=False) if crashed else _shape(name, raw, op)
         envelopes.append(out)
-        if _is_deny(out):
+        if _is_deny(out) or op == _SHELL_GUARDS:
             hold_verdict(merge_envelopes(name, envelopes))
+        if _is_deny(out):
             break
         updated = _hso(out).get("updatedInput")
         if isinstance(updated, dict):
@@ -368,12 +410,12 @@ def dispatch_event(event: dict) -> dict:
     """Contract: `event` is the flat hook payload (`hook_event_name`, `tool_name`, ...); returns the
     merged envelope of every op `ops_for(hook_event_name, matcher_subject(event))` names, run in
     table order under one `run_phased` frame and stopping at the first deny. A deadline stop answers
-    the held deny, else `no_advisory()`."""
+    the held verdict, else `_shell_no_verdict`'s answer, else `no_advisory()`."""
     from coordinator_core.hooks._preuse_phases import run_phased
 
     if not isinstance(event, dict) or not ops_for(event.get("hook_event_name") or "", matcher_subject(event)):
         return no_advisory()
-    return run_phased(OP_NAME, event, _chain)
+    return run_phased(OP_NAME, event, _chain, _shell_no_verdict(event))
 
 
 @register_op(OP_NAME)

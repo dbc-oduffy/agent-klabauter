@@ -4652,6 +4652,8 @@ def _test_verdict_empty_halt_js(sizing_rel: Optional[str]) -> str:
         "const _rvx = new Set([..._rvAtBase, ..._rvl(_rvh.kept)]); "
         "const _rvFail = [...new Set(_rvl(_rvh.failing))].filter((n) => n !== " + _SYNTHETIC_LEG_JS + " && !_rvx.has(n)); "
         "const _rvPre = [...new Set(_rvAtBase)]; "
+        f"const _rvBase = [typeof {_VERIFY_TEST_THREW_VAR} !== 'undefined' ? {_VERIFY_TEST_THREW_VAR} : null, _rvh.reverify_error]"
+        ".map((v) => String(v ?? '')).find((v) => v.includes('run_base_mismatch'))?.slice(0, 600) ?? ''; "
         "const _rvCause = (typeof _rvt.zero_run_cause === 'string') ? _rvt.zero_run_cause : ''; "
         "const _rvWait = _rvCause === " + json.dumps(CO_TENANT_WAIT_CAUSE) + "; "
         "const _rvCycle = _rvCause === " + json.dumps(CO_TENANT_CYCLE_CAUSE) + "; "
@@ -4673,7 +4675,8 @@ def _test_verdict_empty_halt_js(sizing_rel: Optional[str]) -> str:
         + " : " + _zero_run_halt_js("_testResult?.zero_run_cause") + ") } : {}), "
         "failing: _rvFail, pre_existing: _rvPre, "
         "detail: (_testRan() "
-        "? 'the test leg proved nothing: ' + " + _TEST_UNPROVEN_CAUSE_JS + " + '; the run did not pass its tests' "
+        "? 'the test leg proved nothing: ' + " + _TEST_UNPROVEN_CAUSE_JS + " + (_rvBase ? '; ' + _rvBase : '') + '; the run did not pass its tests' "
+        ": _rvBase ? 'a host test leg refused the run base: ' + _rvBase + '; no test verdict was recorded' "
         ": 'the test leg returned no verdict (empty sidecar or not_run); the run did not pass its tests') + "
         "(_rvFail.length ? '; re-verify reds not red at the run base: ' + _rvFail.join(', ') : "
         "(_rvPre.length ? '; re-verify reds all pre-existing, none this run\\'s: ' + _rvPre.join(', ') : '')), "
@@ -4956,11 +4959,13 @@ def _usage_limit_helper_js() -> str:
 
 
 def _verify_tests_catch_js() -> str:
-    """The verify-tests leg's catch: a limit refusal rethrows to the verify catch, any other throw nulls the result."""
+    """The verify-tests leg's catch: a limit refusal rethrows to the verify catch, any other throw nulls the result
+    and keeps its text for the empty-verdict halt, which names a refused run base."""
     return (
         "catch (e) { if (_errLimitText(e) !== null) throw e; "
         "_testRelayRecord('verify-tests', e); "
         "log('verify-tests leg threw: ' + String((e && e.message) ?? e)); "
+        f"{_VERIFY_TEST_THREW_VAR} = String((e && e.message) ?? e); "
         f"{_VERIFY_TEST_RESULT_VAR} = null; }}"
     )
 
@@ -5183,6 +5188,7 @@ _VERIFY_TEST_RESULT_VAR = "_verifyTest"
 #: pointed-file content of a sidecar pointer, or a typed remediable refusal -- never a literal null
 #: beside the run-nothing instruction (the test_infra_failure burn of ask-20261203T013332-e56a57).
 _VERIFY_TEST_EVIDENCE_VAR = "_verifyEvidence"
+_VERIFY_TEST_THREW_VAR = "_verifyTestThrew"
 _VERIFY_EVIDENCE_RESOLVE_FN = "_resolveVerifyEvidence"
 _VERIFY_SIDECAR_READ_LABEL = "verify-tests-sidecar"
 _VERIFY_EVIDENCE_ABSENT = (
@@ -11885,6 +11891,7 @@ def compose_ask_script(
         *(["    let _trReasked = false;"] if in_run_commit else []),
         f"    let {_VERIFY_TEST_RESULT_VAR} = null;",
         f"    let {_VERIFY_TEST_EVIDENCE_VAR} = null;",
+        f"    let {_VERIFY_TEST_THREW_VAR} = null;",
         # The tests leg runs first and its result rides the verify prompt; a throw there that is not a usage
         # limit leaves the result null, and the resolver below turns any absent or pointer-shaped result into
         # resolved evidence or a typed remediable refusal -- never a literal null beside run-nothing.
@@ -11893,7 +11900,7 @@ def compose_ask_script(
         _verify_test_evidence_resolver_js(
             _verify_sidecar_read_call(run_id=run_id, stager=prompt_stager, agent_type_host=agent_type_host)
         ),
-        f"    const _runTests = async () => {{ try {{ {_VERIFY_TEST_RESULT_VAR} = await _relayRetryOnce('verify-tests', () => {verify_tests_call}, () => ({{ targets: _manifest?.test_targets ?? [], head: typeof {_emit._RUN_BASE_VAR} !== 'undefined' ? {_emit._RUN_BASE_VAR} : null }})); if (_rpcRefusal({_VERIFY_TEST_RESULT_VAR})) {{ _testRelayRecord('verify-tests', {_VERIFY_TEST_RESULT_VAR}); {_VERIFY_TEST_RESULT_VAR} = null; }} }} {_verify_tests_catch_js()} _lateFoldTake({_VERIFY_TEST_RESULT_VAR}); await {_VERIFY_EVIDENCE_RESOLVE_FN}(); }};",
+        f"    const _runTests = async () => {{ {_VERIFY_TEST_THREW_VAR} = null; try {{ {_VERIFY_TEST_RESULT_VAR} = await _relayRetryOnce('verify-tests', () => {verify_tests_call}, () => ({{ targets: _manifest?.test_targets ?? [], head: typeof {_emit._RUN_BASE_VAR} !== 'undefined' ? {_emit._RUN_BASE_VAR} : null }})); if (_rpcRefusal({_VERIFY_TEST_RESULT_VAR})) {{ _testRelayRecord('verify-tests', {_VERIFY_TEST_RESULT_VAR}); {_VERIFY_TEST_RESULT_VAR} = null; }} }} {_verify_tests_catch_js()} _lateFoldTake({_VERIFY_TEST_RESULT_VAR}); await {_VERIFY_EVIDENCE_RESOLVE_FN}(); }};",
         # A fold-read id the run has not served: one bounded re-plan and executor leg, then the legs that ran re-run once.
         "    const _lateFoldAct = async () => {\n"
         "      const _ids = _lateFold.ids;\n"

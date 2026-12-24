@@ -1305,18 +1305,18 @@ def _start_requirements(ask_ctx: dict, *, all_of_pm_ask: bool) -> Optional[objec
     if held_secs > 0.0:
         raise ledger.HandoverPending(held_secs)
     root = Path(ask_ctx["root"])
+    run_base = ask_ctx.get("run_base") or ask_ctx.get("inherited_base")
     if ask_ctx.get("reserved_parent"):
-        # Before the bind, which records HEAD write-once: a resumed halted run keeps its halted base.
-        _seed_run_base(root, ask_ctx["run_id"], ask_ctx.get("inherited_base"))
+        # trap: the bind records HEAD write-once, so seed before it.
+        _seed_run_base(root, ask_ctx["run_id"], run_base)
         _bind_reserved_run(root, ask_ctx["run_id"], ask_ctx["reserved_parent"], ask_ctx.get("sizing_rel"))
     launched = bool(ask_ctx.get("launcher_child"))
     if ask_ctx.get("rebound"):
         _resume_halt_marker(root, ask_ctx["run_id"], ask_ctx["run_id"], launched=launched)
     if ask_ctx.get("resumes_ask"):
         _resume_halt_marker(root, ask_ctx["run_id"], ask_ctx["resumes_ask"], launched=launched)
-    if ask_ctx.get("sizing_rel") and not ask_ctx.get("reserved_parent"):
-        _seed_run_base(root, ask_ctx["run_id"], ask_ctx.get("inherited_base"))
-        _record_run_base(root, ask_ctx["run_id"])
+    if not ask_ctx.get("reserved_parent"):
+        _seed_run_base(root, ask_ctx["run_id"], run_base)
     # A raw ask sourced `pm` is the PM's own words: the whole of it is mandatory from the first write.
     pm_raw_ask = ask_ctx.get("ask_source") == ASK_SOURCE_PM and not ask_ctx.get("sizing_rel")
     # invariant: an in-place rebuild resumes the run itself; the ledger keeps its prior link, never a self-link.
@@ -5256,6 +5256,16 @@ def _dispatch_emit_body(
             native_xs = _native_xs_preassembly(ask_ctx, params)
             if native_xs is not None:
                 ask_ctx["preassembled_sizing"] = native_xs.sizing_rel
+            from coordinator_core.git.git_state import head_sha
+            from coordinator_core.ops.dispatch_emit.halted_run import halted_run_base
+
+            # invariant: the script and the run-base file carry this one read, however HEAD moves.
+            ask_ctx["run_base"] = (
+                _recorded_run_base(Path(ask_ctx["root"]), ask_ctx["run_id"])
+                or ask_ctx.get("inherited_base")
+                or halted_run_base(record_dir(Path(ask_ctx["root"]), ask_ctx["run_id"]))
+                or head_sha(Path(ask_ctx["root"]).as_posix())
+            )
             script = compose_ask_script(
                 staged_out=staged_prompts,
                 review_roster_fragment=review_roster_fragment,
@@ -5295,11 +5305,7 @@ def _dispatch_emit_body(
                     ask_ctx["sizing_rel"]
                     and _pending_oracle_sizing_scope(Path(ask_ctx["root"]), ask_ctx["sizing_rel"]) == "review-only"
                 ),
-                run_base_sha=ask_ctx.get("inherited_base") or (
-                    _recorded_run_base(Path(ask_ctx["root"]), ask_ctx["run_id"])
-                    if ask_ctx.get("reserved_parent") or ask_ctx.get("rebound")
-                    else None
-                ),
+                run_base_sha=ask_ctx["run_base"],
             )
             second_key = (
                 str(ask_ctx["root"]), ask_ctx["run_id"], ask_ctx["ask_source"], ask_ctx["prompt"] or ask_ctx["relayed_slice_text"],
@@ -5314,6 +5320,9 @@ def _dispatch_emit_body(
                 pref_file = record_dir(Path(ask_ctx["root"]), ask_ctx["run_id"]) / _route_pref.ROUTE_PREFERENCE_FILE
                 pref_file.parent.mkdir(parents=True, exist_ok=True)
                 pref_file.write_text(_route_pref.to_json(ask_ctx["route_preference"]), encoding="utf-8", newline="\n")
+            # trap: tracked only here; a refused duplicate emit must not roll back the base the live run recorded.
+            if _recorded_run_base(Path(ask_ctx["root"]), ask_ctx["run_id"]) is None:
+                _writes.track(Path(ask_ctx["root"]) / _run_base_rel(ask_ctx["run_id"]))
             bound = _start_requirements(ask_ctx, all_of_pm_ask=bool(params.get("all_of_pm_ask")))
             record_dir(Path(ask_ctx["root"]), ask_ctx["run_id"]).mkdir(parents=True, exist_ok=True)
             ask_ctx["pinned_records"] = _pin_run_records(

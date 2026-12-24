@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.workflow_fire import headless
+from coordinator_core.testing.tmp_git_repo import init_tmp_git_repo, tmp_git
 
 
 def _pin(repo):
@@ -330,6 +331,66 @@ def test_the_halted_record_run_base_is_accepted_beside_the_run_base_file(tmp_pat
     _base_run(tmp_path, pinned=run_base, manifest_head="6" * 40)
     monkeypatch.setattr(halted_run, "halted_run_base", lambda _record: halt_base)
     assert _verify_with_base(tmp_path, halt_base)["tests_run"] == 1
+
+
+def _commits(root):
+    """`(base, head, later)` in a real repo, oldest first: base is an ancestor of head, later is not."""
+    def commit(name):
+        (root / name).write_text(name, encoding="utf-8")
+        tmp_git(root, "add", name)
+        tmp_git(root, "commit", "-q", "-m", name)
+        return tmp_git(root, "rev-parse", "HEAD").stdout.strip()
+
+    init_tmp_git_repo(root)
+    return commit("base.txt"), commit("neighbour.txt"), commit("later.txt")
+
+
+def _verify_outcome(tmp_path, monkeypatch, base):
+    try:
+        return _verify_with_base(tmp_path, base)["tests_run"], ""
+    except headless.RunBaseMismatch as exc:
+        return 0, str(exc)
+
+
+def _reverify_outcome(tmp_path, monkeypatch, base):
+    inventory = {"inventories": [{"edited": ["module.py"], "owned": ["test_product.py"]}]}
+    monkeypatch.setattr(headless, "_invoke_source", lambda *_a: inventory)
+    monkeypatch.setattr(headless, "_record_measured_rev", lambda *_a: ("a" * 40, None))
+    monkeypatch.setattr(headless, "_run_pinned_test_leg", lambda *_a, **_k: (0, {
+        "tests_run": 1, "status_after": "pass", "own_tree": {"at": "a" * 40}}))
+    result = headless._reverify_test_leg(
+        {"run_key": "active", "slice_prefixes": ["prep"], "base": base, "verify_scope_targets": {}},
+        str(tmp_path), tmp_path / "ops", 30, run_id="active",
+    )
+    return result["tests_run"], result.get("reverify_error") or ""
+
+
+_LEGS = pytest.mark.parametrize("leg", [_verify_outcome, _reverify_outcome], ids=["verify", "reverify"])
+
+
+@_LEGS
+def test_with_no_recorded_base_an_ancestor_of_the_manifest_head_is_measured(tmp_path, monkeypatch, leg):
+    base, head, _later = _commits(tmp_path)
+    _base_run(tmp_path, pinned=None, manifest_head=head)
+    assert leg(tmp_path, monkeypatch, base) == (1, "")
+
+
+@_LEGS
+@pytest.mark.parametrize("which", ["non_ancestor", "unreadable", "symbolic"])
+def test_with_no_recorded_base_anything_else_is_refused(tmp_path, monkeypatch, leg, which):
+    _base, head, later = _commits(tmp_path)
+    _base_run(tmp_path, pinned=None, manifest_head=head)
+    offered = {"non_ancestor": later, "unreadable": "1" * 40, "symbolic": "HEAD~1"}[which]
+    ran, error = leg(tmp_path, monkeypatch, offered)
+    assert ran == 0 and "run_base_mismatch" in error
+
+
+@_LEGS
+def test_with_a_recorded_base_an_ancestor_is_still_refused(tmp_path, monkeypatch, leg):
+    base, head, _later = _commits(tmp_path)
+    _base_run(tmp_path, pinned=head, manifest_head=head)
+    ran, error = leg(tmp_path, monkeypatch, base)
+    assert ran == 0 and "run_base_mismatch" in error
 
 
 def _fixable_run(tmp_path, monkeypatch, targets, measured, owned, on_disk=()):

@@ -107,13 +107,45 @@ def _door_deadline_s() -> float:
     return float(_DOOR_HOOK_READ_DEADLINE_S)
 
 
+def already_answered() -> bool:
+    """True when the `run_phased` around this one spent its deadline and gave the answer itself."""
+    gone = _ABANDONED.get()
+    return gone is not None and gone.is_set()
+
+
+#: Longest an answer waits for its log line. The thread writes on in a resident engine.
+_LOG_WAIT_SECS = 0.05
+
+
+def log_unjudged(event: dict, cause: str, refused: bool) -> None:
+    """One fail-open log line for a shell command answered without a verdict. Never raises, never holds the answer."""
+    def write() -> None:
+        try:
+            from coordinator_core.warm.hook_http import record_failure
+
+            detail = f"{cause}; {'refused' if refused else 'allowed, not evaluated'}"
+            record_failure(
+                "PreToolUse", "guard-unjudged", detail, event.get("session_id"), "hooks.preuse_bash_dispatch", "no-verdict"
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+    if already_answered():
+        return
+    try:
+        thread = threading.Thread(target=write, daemon=True)
+        thread.start()
+        thread.join(_LOG_WAIT_SECS)
+    except RuntimeError:  # no thread to be had
+        pass
+
+
 def past_deadline() -> bool:
     """True when the dispatch is abandoned or the earlier of the dispatcher's deadline and the
     door's hook deadline is within `REPLY_MARGIN_SECS`; False when neither is bound."""
     if dispatch_abandon.is_abandoned():
         return True
-    gone = _ABANDONED.get()
-    if gone is not None and gone.is_set():
+    if already_answered():
         return True
     left = dispatch_abandon.remaining()
     hook = _HOOK_DEADLINE.get()
