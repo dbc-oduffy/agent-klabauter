@@ -8,10 +8,13 @@ from __future__ import annotations
 
 import os
 import time
-from typing import Callable, FrozenSet, List, Optional, Tuple
+from typing import Callable, Dict, FrozenSet, List, Optional, Tuple
 
 from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.session_hub_path import hub_for_common
+
+#: Root -> its live peer sessions and what they claim.
+PeerClaims = Dict[str, List[Tuple[str, Optional[FrozenSet[str]]]]]
 
 
 def rm_peer_claim_of(
@@ -19,6 +22,7 @@ def rm_peer_claim_of(
     root: str,
     dirty_paths_lookup: "Optional[Callable[[str], Optional[FrozenSet[str]]]]" = None,
     dirty_among: "Optional[Callable[[str, List[str]], Optional[FrozenSet[str]]]]" = None,
+    peers: "Optional[PeerClaims]" = None,
 ) -> str:
     """Port of bash's `_rm_peer_claim_of` / `_gr_peer_claim_of` (identical
     trees in both source hooks; this one function serves both
@@ -47,6 +51,8 @@ def rm_peer_claim_of(
     exists to forbid (`test_no_unbatched_per_item_git_spawn.py`).
     ``dirty_among(root, claimed_paths)`` answers for the matched paths only and
     goes ahead of it. Neither is asked when no claim matches.
+    ``peers`` is the per-command store of ``_live_peer_claims`` by root: a caller
+    with several paths passes one dict, or every path judges every session again.
 
     FAIL SAFE: ``dirty_paths_lookup`` returning ``None`` (the whole-tree
     ``git status`` itself failed) disables this filter entirely for that
@@ -89,10 +95,7 @@ def rm_peer_claim_of(
     nothing" rather than "exclude everything" -- a genuine live peer stays
     contested, never a false-ALLOW.
     """
-    from coordinator_core.bash_guards._dc_git_probe import (
-        _UNKNOWN_MTIME,
-        _new_dirty_paths_memo,
-    )
+    from coordinator_core.bash_guards._dc_git_probe import _new_dirty_paths_memo
 
     sess_dir = str(hub_for_common(resolve_git_common_dir(root)))
     if not os.path.isdir(sess_dir):
@@ -103,6 +106,39 @@ def rm_peer_claim_of(
         return ""
     if not tgt_rel:
         return ""
+
+    peers = {} if peers is None else peers
+    if root not in peers:
+        peers[root] = _live_peer_claims(root, sess_dir)
+    matched: List[Tuple[str, str]] = []
+    for sid, claimed_paths in peers[root]:
+        if claimed_paths is None:
+            return sid
+        for opath in claimed_paths:
+            if (
+                opath.startswith(tgt_rel + "/")
+                or tgt_rel.startswith(opath + "/")
+                or opath == tgt_rel
+            ):
+                matched.append((sid, opath))
+    if not matched:
+        return ""
+    # Uncommitted-delta gate, asked ONCE per call (never per-sid, never
+    # per-path): a claim on a path with NO outstanding delta right now is a
+    # touch record that outlived the commit that landed it, not a live
+    # contest. ``None`` means the status probe itself failed -- fail SAFE,
+    # every matched claim stays contested.
+    if dirty_among is not None:
+        dirty_now = dirty_among(root, [opath for _sid, opath in matched])
+    else:
+        dirty_now = (dirty_paths_lookup or _new_dirty_paths_memo())(root)
+    return next((sid for sid, opath in matched if dirty_now is None or opath in dirty_now), "")
+
+
+def _live_peer_claims(root: str, sess_dir: str) -> List[Tuple[str, Optional[FrozenSet[str]]]]:
+    """Each live peer session of ``root`` with the paths it claims, None when its record cannot be read
+    (it then contests every path). Ends at the first unreadable one: nothing after it is ever asked."""
+    from coordinator_core.bash_guards._dc_git_probe import _UNKNOWN_MTIME
 
     # lazy, per-call import. An
     # ImportError here (or any other exception) degrades identically to the
@@ -135,9 +171,9 @@ def rm_peer_claim_of(
     try:
         entries = os.listdir(sess_dir)
     except OSError:
-        return ""
+        return []
 
-    matched: List[Tuple[str, str]] = []
+    peers: List[Tuple[str, Optional[FrozenSet[str]]]] = []
     for sid in entries:
         if sid in (".archive", ".agents"):
             continue
@@ -192,40 +228,17 @@ def rm_peer_claim_of(
         # emit that dialect now, so a restored union would read a corpus that cannot grow, and would
         # re-admit the legacy PARSER this seam exists to retire. If a legacy
         # writer ever reappears, the defect is the writer.
-        new_claimed_paths: set = set()
-        new_seam_degraded = False
         try:
             from coordinator_core.session.touch_record import (
                 project_live_claims,
                 sink_path,
             )
 
-            touch_record_path = sink_path(sid_dir)
-            projection = project_live_claims(touch_record_path, cwd=root)
-            new_claimed_paths = set(projection.claims.keys())
-            new_seam_degraded = projection.degraded
+            projection = project_live_claims(sink_path(sid_dir), cwd=root)
+            claimed = None if projection.degraded else frozenset(projection.claims)
         except Exception:
-            new_seam_degraded = True
-
-        if new_seam_degraded:
-            return sid
-        for opath in new_claimed_paths:
-            if not (
-                opath.startswith(tgt_rel + "/")
-                or tgt_rel.startswith(opath + "/")
-                or opath == tgt_rel
-            ):
-                continue
-            matched.append((sid, opath))
-    if not matched:
-        return ""
-    # Uncommitted-delta gate, asked ONCE per call (never per-sid, never
-    # per-path): a claim on a path with NO outstanding delta right now is a
-    # touch record that outlived the commit that landed it, not a live
-    # contest. ``None`` means the status probe itself failed -- fail SAFE,
-    # every matched claim stays contested.
-    if dirty_among is not None:
-        dirty_now = dirty_among(root, [opath for _sid, opath in matched])
-    else:
-        dirty_now = (dirty_paths_lookup or _new_dirty_paths_memo())(root)
-    return next((sid for sid, opath in matched if dirty_now is None or opath in dirty_now), "")
+            claimed = None
+        peers.append((sid, claimed))
+        if claimed is None:
+            break
+    return peers

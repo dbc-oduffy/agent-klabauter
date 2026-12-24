@@ -2021,6 +2021,10 @@ def _check_destructive_git_revert_full(
     # resolution for why every verb needs it, not stash alone.
     _verb_invocation_confirmed: Dict[str, bool] = {}
 
+    # trap: the hook process can stand in another repository than the session.
+    _pc = (hook_payload or {}).get("cwd")
+    _session_cwd = _pc if isinstance(_pc, str) and os.path.isdir(_pc) else None
+
     # F0-b-adjacent spawn-count defect (2026-08-07, spawn-storm sweep D6):
     # the `git status --porcelain` oracle below ran once PER SEGMENT even
     # though `git_cwd` is almost always identical across a chained command
@@ -2070,6 +2074,7 @@ def _check_destructive_git_revert_full(
     # through, rather than left for that function's own one-shot fallback
     # (which would spawn `git status` once per affected path per segment).
     _dirty_paths_lookup = _new_dirty_paths_memo()
+    _peers: Dict[str, Any] = {}
 
     for seg in _split_segments(cmd):
         if not seg.strip():
@@ -2108,7 +2113,7 @@ def _check_destructive_git_revert_full(
         # files). `-C <dir>` on THIS segment still wins where present.
         git_cwd = _orphan_c_cwd(
             c_dir, (hook_payload or {}).get("cwd") or git_root
-        ) or _bt_leading_cd_prefix_cwd(cmd, (hook_payload or {}).get("cwd") or None)
+        ) or _bt_leading_cd_prefix_cwd(cmd, (hook_payload or {}).get("cwd") or None) or _session_cwd
         after = re.sub(r".*(^|\s)" + verb + r"(\s|$)", " ", seg, count=1)
 
         affected: List[str] = []
@@ -2375,6 +2380,7 @@ def _check_destructive_git_revert_full(
                     ap if os.path.isabs(ap) else os.path.join(repo_root, ap),
                     repo_root,
                     _dirty_paths_lookup,
+                    peers=_peers,
                 )
                 if repo_root
                 else ""

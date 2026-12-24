@@ -505,10 +505,12 @@ def _new_dirty_paths_memo() -> Callable[[str], Optional[FrozenSet[str]]]:
     return _lookup
 
 
-def _rm_peer_claim_of(tgt_abs: str, root: str, dirty_paths_lookup: Any = None, dirty_among: Any = None) -> str:
+def _rm_peer_claim_of(
+    tgt_abs: str, root: str, dirty_paths_lookup: Any = None, dirty_among: Any = None, peers: Any = None
+) -> str:
     from coordinator_core.bash_guards.guard_bodies_relocated import rm_peer_claim_of
 
-    return rm_peer_claim_of(tgt_abs, root, dirty_paths_lookup, dirty_among)
+    return rm_peer_claim_of(tgt_abs, root, dirty_paths_lookup, dirty_among, peers)
 
 
 #: Staged-path count above which the per-file unstage remedy stops being

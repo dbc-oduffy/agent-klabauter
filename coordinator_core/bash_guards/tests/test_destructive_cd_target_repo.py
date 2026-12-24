@@ -48,7 +48,9 @@ def _rm(cmd: str, cwd: Path):
 
 
 def _revert(cmd: str, cwd: Path):
-    return dc.check_destructive_git_revert(cmd, "cd-target", {"cwd": str(cwd)})
+    """The refusal, or the warning given when no changed file is load-bearing or claimed by a peer."""
+    asked = (cmd, "cd-target", {"cwd": str(cwd)})
+    return dc.check_destructive_git_revert(*asked) or dc.check_destructive_git_revert_advisory(*asked)
 
 
 def test_rm_control_session_cwd_repo_is_denied(repos):
@@ -83,6 +85,14 @@ def test_git_control_session_cwd_repo_is_denied(repos):
     assert _revert("git checkout -q -f FETCH_HEAD", live) is not None
 
 
+def test_git_judges_the_sessions_repo_not_the_hook_processs(repos, monkeypatch):
+    live, clone = repos
+    monkeypatch.chdir(clone)
+    assert _revert("git checkout -q -f HEAD", live) is not None
+    monkeypatch.chdir(live)
+    assert _revert("git checkout -q -f HEAD", clone) is None
+
+
 def test_git_var_cd_to_clean_clone_evaluates_the_clone(repos):
     live, clone = repos
     cmd = f"C={clone.as_posix()}; cd $C && git checkout -q -f FETCH_HEAD"
@@ -92,3 +102,22 @@ def test_git_var_cd_to_clean_clone_evaluates_the_clone(repos):
 def test_git_unresolved_target_keeps_session_cwd_behavior(repos):
     live, _ = repos
     assert _revert("cd $NOT_ASSIGNED_ANYWHERE && git checkout -q -f FETCH_HEAD", live) is not None
+
+
+def test_the_live_sessions_are_judged_once_for_many_changed_files(repos, monkeypatch):
+    from coordinator_core.session import liveness
+
+    live, _ = repos
+    for n in range(30):
+        (live / f"f{n}.py").write_text("base\n", encoding="utf-8")
+    _git(live, "add", "-A")
+    _git(live, "commit", "-qm", "many")
+    for n in range(30):
+        (live / f"f{n}.py").write_text("changed\n", encoding="utf-8")
+    (live / ".coordinator-local" / "coordinator-sessions" / "peer").mkdir(parents=True)
+    asked = []
+    real = liveness.live_session_ids
+    monkeypatch.setattr(liveness, "live_session_ids", lambda *a, **k: asked.append(1) or real(*a, **k))
+
+    assert dc.check_destructive_git_revert_advisory("git checkout -q -f HEAD", "cd-target", {"cwd": str(live)})
+    assert len(asked) == 1

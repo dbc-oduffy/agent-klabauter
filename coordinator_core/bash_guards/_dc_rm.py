@@ -211,10 +211,11 @@ def check_destructive_rm(
     # One of each per command, or every target reads the index and asks git again.
     _untracked = _rm_untracked.Untracked()
     _claimed_dirty = _rm_untracked.ClaimedDirty(_untracked)
+    _peers: Dict[str, Any] = {}
 
     def _peer_of(tgt_abs: str, root: str, refused_anyway: bool) -> str:
         def look() -> str:
-            return _rm_peer_claim_of(tgt_abs, root, dirty_among=_claimed_dirty)
+            return _rm_peer_claim_of(tgt_abs, root, dirty_among=_claimed_dirty, peers=_peers)
 
         # Under the override the peer refusal is the only one left, so a slow lookup may not skip it.
         if rm_override or not refused_anyway:
